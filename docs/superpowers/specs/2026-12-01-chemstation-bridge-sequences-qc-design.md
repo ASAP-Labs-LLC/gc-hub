@@ -1,0 +1,429 @@
+# ChemStation bridge, hub-built sequences, QC gate and QC only
+
+**Status:** design approved by Ryan, 2026-12-01; rev 2 after a blind spec review (same day). Not built.
+**Builds on:** the Claude Doc "GC Hub ChemStation Bridge Spec"
+(https://claude.ai/artifact/UUdmrEoe63rQeiHnAJytXr, rev 16): the DDE bridge in
+the agent, its allowlist, the three switches and the request lifecycle. This
+file repeats what an implementer needs from it, and replaces it where the two
+differ (marked **changed**).
+**Branch:** `feat/chemstation-bridge`, from v8.3.0 (main fast-forwarded to
+v8.3.0 on 2026-12-01).
+**Release:** one MAJOR release (v9.0.0). Control ships switched off and stays
+locked per GC until that GC's run setup checklist is complete (§14).
+
+## Contents
+
+1. Decisions
+2. What it does
+3. Architecture
+4. The ChemStation layer (agent)
+5. The vial runner (agent)
+6. Data model (hub, schema v5)
+7. Sequences (hub)
+8. Run ↔ result link
+9. QC verdict
+10. The gate
+11. QC only
+12. Alerts
+13. ETA and the rack
+14. Run setup page
+15. Endpoints
+16. Pages
+17. Safety and permissions
+18. When things go wrong
+19. Testing
+20. Rollout
+21. Open questions (phase 0)
+22. Later
+
+## 1. Decisions
+
+Ryan's, 2026-12-01, in the brainstorming session (mockups in
+`.superpowers/brainstorm/*/content/`, not committed):
+
+| # | Decision |
+|---|---|
+| D1 | All of it in **one release**, not one release per phase. Control is locked per GC until its setup checklist passes. |
+| D2 | **The hub judges QC**, comparing its own fresh result with **LEM's limits** (`effective_specs` from LEM's public `/api/machines`). LEM's RED/GREEN colour is never the trigger (on 2026-12-01 LEM showed both GCs RED for "90% Recovery" while every latest AF26 cut was in spec). |
+| D3 | The QC sample is whatever LEM names in `qc_targets` (AF26 today), never hard-coded. |
+| D4 | **Hard stops:** a failed QC, and run problems (stuck > 10 min, ChemStation ERROR, a vial that did not inject). A dirty blank or a shifted CAL is not a stop. |
+| D5 | **The agent starts one vial at a time, only when the hub says go.** Anything broken means the next vial does not start. Not a ChemStation sequence (rejected: it keeps injecting after a failed QC when the agent or hub is down, and needs unproven table writes and a pause command). |
+| D6 | After a QC run the next vial waits for the verdict. The verdict normally lands during the oven cooldown, so the hold costs nothing. |
+| D7 | **Alerts:** ntfy push to phones, plus the hub's notification panel. No email, no Teams. No customer names or Lab IDs in ntfy text. |
+| D8 | **Sequences are built in the hub:** scan / type / paste Lab IDs, upload a CSV, or pick a day's D2887 samples from LabVision. Run order and the input are one panel; rows can be inserted, removed and dragged. The vial follows the run order; typing a vial pins it. |
+| D9 | The hub adds a **Blank** and the **QC sample** at the start of every sequence. |
+| D10 | **QC only** (renamed from "Recovery", which clashes with the "90% Recovery" cut names): after a failed QC, only Blank, CAL, QC and Test runs may start; customer samples wait. A failed QC turns it on; a person can too. **Only a person ends it**, and only after every QC in the latest batch passed. |
+| D11 | Inside QC only, a **calibrate loop**: run CAL, assign its peaks on the existing Calibration page, repeat until happy, then run a batch of N QCs. |
+| D12 | **Rack page = layout C:** a 100-vial tray over a timeline, the run list beside. |
+| D13 | Starting, pausing, cancelling and every QC-only action need the **admin unlock** (the bridge spec's rule). |
+| D14 | Each GC has its own PC and agent; a sequence runs on that GC's agent only. Every agent connects out to gc.asaplabs.net (Cloudflare tunnel to ASAPSV1); nothing listens on a GC PC. |
+| D15 | A **run setup page** per GC (§14). |
+| D16 | Later, not now: an optional camera on the GC PC sending pictures to the hub (§22). |
+
+**Rev 2 changes** (after the blind review): the queue lives only in the hub and the agent asks for each vial by name (no queue copy on the PC, no `start-queue`/`queue-update` ops); the gate holds while any earlier run is unsettled; a QC check needs every LEM test present; verdict and QC only commit together; every hold has a way out (§10); vials and file names freeze at start; the run setup checklist gains a supervised trial (it was circular); method snapshots are deferred (§22).
+
+## 2. What it does
+
+- Shows each GC's live run state (ChemStation's ACQSTATUS$, method, data file, sample, time in this state) on its run page.
+- Builds a sequence in the hub and runs it on that GC, one vial at a time, with a 100-vial tray, a timeline and a live finish time.
+- Judges every QC run against LEM's limits as soon as its result is processed; a fail holds the next vial, turns on QC only and alerts phones.
+- Pauses the sequence and alerts on run problems.
+- In QC only, runs CAL and QC batches and lets a person end it.
+
+**Non-goals:** no raw ChemStation command text ever crosses from the hub; no method editing; no writing ChemStation sequence tables; no control while any switch is off; no method snapshots in v9.0.0 (§22).
+
+## 3. Architecture
+
+```
+ Browser ──https──▶ Cloudflare ──▶ ASAPSV1: GC hub (Flask, SQLite, port 5560)
+                                     │  reads LEM /api/machines (limits)
+                                     │  reads LabCore /api/samples (LabVision picker)
+                                     │  posts to ntfy (alerts)
+                     ▲               │
+       agent → hub only (https, bearer token, gc.asaplabs.net)
+                     │
+ GC-1 PC: agent ── DDE ──▶ ChemStation (GC 1)      GC-2 PC: agent ── DDE ──▶ ChemStation (GC 2)
+```
+
+- **The hub decides; the agent acts.** The hub holds sequences, runs, verdicts, QC only, ETA and alerts. The agent holds no queue: it asks the hub for the next vial and starts exactly the run the hub names. It is the only thing that sends DDE to ChemStation, and only from its allowlist.
+- **Per GC.** An instrument has one agent (one token). Sequences, requests, the gate and QC only are per instrument; the hub never gives one GC's run to another GC's agent (the token decides the instrument).
+- **No new inbound port.** Everything the hub tells an agent is an answer to a request the agent made: the heartbeat, the control long-poll (`wait=25`, under Cloudflare's 100 s limit) and the gate (`/next`).
+
+## 4. The ChemStation layer (agent)
+
+New package `agent/gc_agent/chemstation/`, shipped in the hub-built agent package. Stdlib only. Everything Windows-only is imported lazily so the package imports (and its tests run) on macOS/Linux.
+
+| Module | Does |
+|---|---|
+| `dde.py` | Thin DDEML client over `ctypes` (DdeInitializeW, DdeConnect, DdeClientTransaction, DdeDisconnect, DdeUninitialize). CF_TEXT, decoded cp1252. Behind a `Transport` interface (`request(topic, item)`, `execute(topic, command, wait)`) so everything above it runs against an in-memory double. |
+| `probe.py` | Reads the service name from `win.ini` `[PCS,<n>]` `_DDEOnline` (never hard-coded), connects, reads `SYSTEM` Status and the status variables. `python -m gc_agent.chemstation.probe` prints a report and exits; never executes a command. |
+| `poller.py` | Reads the status set every 5 s (2 s while a run it started is in flight): `ACQSTATUS$`, `_MethodOn`, `_SequenceOn`, `_MethPath$`, `_MethFile$`, `_DataPath$`, `_DataFile$`, `_SAMPLE$`, `_InstName$`, plus SYSTEM Status (BUSY/READY). Keeps the last snapshot, the time it entered the current ACQSTATUS$, and every transition (an event). |
+| `ops.py` | The allowlist (below). Each op: argument validator, preconditions on a fresh read, the exact command string(s), a post-check. No other code builds a command string. |
+| `runner.py` | The vial runner (§5). |
+| `executor.py` | Takes control requests (§15), checks local consent, runs them, reports. |
+| `outbox.py` | Durable reports: every run report and event goes into `ledger.db` first and is sent in order; nothing is dropped on a network error. |
+| `hooks/asap_hooks.mac` | Optional ChemStation macro: registers PreRun/PostRun/LoadMethod/CloseApp hooks that append one line each to `%LOCALAPPDATA%\ASAPLabs\gc-agent\cs_events.log`. Installed by a person (DEPLOY.md: copy the file, add one line to ChemStation's user macro); the bridge works without it. |
+
+**Threads** (the agent today is one `tick()` loop; **changed**):
+- the existing loop (scan, send, heartbeat, results mirror, self-update) is unchanged;
+- one **bridge thread** owns the DDE instance (DDEML instances are tied to their thread) and runs the poller, the runner and the executor's ops; an `abort` request jumps ahead of everything else in its loop;
+- one **control thread** does the long-poll (HTTP only) and hands requests to the bridge thread through a queue.
+
+**Allowlist** (`ops.py`; status from the bridge spec, confirmed in phase 0):
+
+| Op | ChemStation command(s) | Status |
+|---|---|---|
+| `load-method` | `LoadMethod _MethPath$, "<M>.M"` (CPWAIT, 60 s) | documented |
+| `run-vial` | `_SAMPLE$ = "<name>"`, set the vial (variable confirmed in phase 0), `RunMethod _DataPath$,, "<file>"` (CPNOWAIT) | documented (vial variable to confirm) |
+| `abort` | the Run Control abort command | to verify in phase 0 |
+
+Pausing needs no command: the runner simply gets `hold`. `load-sequence`, `run-sequence` and `run-macro` from the bridge spec are **dropped** (D5).
+
+**Argument rules** (agent and hub both enforce): method names `^[A-Za-z0-9_-]{1,32}\.M$` and present in the PC's latest inventory; sample names letters, digits, space, `_ - .`, 1–40 characters, no quotes; data file names `^[A-Za-z0-9_-]{1,32}$`; vial an integer from 1 to the GC's tray size.
+
+**Interlocks** (agent, fresh read, before every execute):
+- *Wait, don't refuse,* while the GC is idle but not ready (ACQSTATUS$ NOTREADY or PRERUN with `_MethodOn` 0, e.g. the oven cooling): the runner keeps the `go` and starts the vial when ACQSTATUS$ is STANDBY. (Idle and not ready for longer than `stuck_minutes` is a run problem, §5.)
+- *Refuse* (a real fault): SYSTEM Status BUSY for over 60 s; `_SequenceOn` 1 or `_MethodOn` 1 (something else is running); `_InstName$` differs from the instrument name the hub sent; local consent off (`agent.json` `chemstation.control_enabled`, the tray's **Allow remote control**).
+
+**Config** (`agent.json`, all off by default): `"chemstation": {"enabled": false, "instrument": 1, "dde_service": null, "control_enabled": false, "poll_seconds": 5}`. **Changed:** `enabled`, `instrument` and `dde_service` may also come from the hub's run setup page as `cs_config` in the heartbeat answer. The agent accepts only those three keys (`instrument` an integer 1–8; `dde_service` null or `^[A-Za-z0-9 _.-]{1,64}$`), writes them to `agent.json` and never touches `control_enabled`: only the person at the PC turns that on (tray).
+
+**Self-update** waits while the runner has a run starting or in flight, so a release never cuts a run in half; between vials it may update (the next `/next` after the restart is handled as a restart, §5).
+
+**Fallback:** if phase 0 shows DDE is not served, the hook macro plus the data folder still give read-only status. Control is then unavailable on that GC (the setup page says so); nothing polls inside ChemStation.
+
+## 5. The vial runner (agent)
+
+The runner keeps no queue. It knows only the run it is starting or watching (kept in `ledger.db`, so a restart knows it).
+
+**When it asks.** Whenever the heartbeat answer names an active sequence for this GC (`cs_sequence: {id}`), or a `wake` control request arrives, and the runner has no run in flight, it asks `POST /api/agent/chemstation/sequences/<id>/next` with its last status block and `restarted` (true on the first ask after the agent started). It asks again every 5 s while the answer is `hold`.
+
+**Only one answer starts a vial:** a well-formed HTTP 200 with `{"decision": "go", "run": {id, vial, name, kind, method, data_file, instrument_name}}` whose fields pass §4's rules. Anything else (`hold`, `stop`, a 4xx including an old hub's 401, a 5xx, a timeout of 10 s, a malformed body) means: start nothing, ask again later. `stop` also ends the asking until the heartbeat names a sequence again.
+
+**On go:**
+1. Interlocks (§4). Wait while not ready; on a fault, report the run `refused` with the reason and start nothing.
+2. Load the method if `_MethFile$` differs (`load-method`).
+3. `run-vial`. Post-check: ACQSTATUS$ leaves STANDBY within 60 s, else report `failed` ("did not start").
+4. Report `started`, then `running` when ACQSTATUS$ reaches RUN, then `ended` when it is back in STANDBY with `_MethodOn` 0 (with the data file and the last status block). Each report goes through the outbox and is delivered before the runner asks `/next` again.
+
+**Restart.** A restarted agent that had a run in flight reports it `unknown` (with what the status shows now) and asks with `restarted: true`; the hub pauses the sequence and alerts (§18).
+
+**Events** the poller raises (sent through the outbox to `/events`):
+- `external-run`: ACQSTATUS$ left STANDBY while the runner had no run starting or in flight (someone used the PC);
+- `stuck`: a run the runner started sits in PRERUN, INJECTING or NOTREADY longer than `stuck_minutes` (default 10), or the GC is idle and not ready that long after the previous run ended, or SYSTEM is BUSY that long;
+- `error`: ACQSTATUS$ ERROR or BREAK;
+- `no-injection`: a started run went back to STANDBY without reaching RUN, or ended with no new data file (how ChemStation shows a missing vial is confirmed in phase 0).
+
+## 6. Data model (hub, schema v5)
+
+One additive migration (schema v5). v8.3.0 still starts on a v5 database.
+
+| Table / column | Holds |
+|---|---|
+| `agents.chemstation` (TEXT JSON), `agents.cs_seen` | Latest status block and when it came. |
+| `instruments.cs_settings` (TEXT JSON) | Per GC: `bridge_enabled`, `cs_instrument` (1), `dde_service`, `tray_size` (100), `blank_vial` (1), `qc_vial` (2), `cal_vial` (100), `cal_name`, `default_method`, `stuck_minutes` (10), `verdict_minutes` (20), `qc_columns` (§9). Validated by `cs_settings.clean`. |
+| `instruments.cs_control_enabled` | Hub-side control switch, default 0. |
+| `instruments.cs_trial_until`, `cs_trial_by` | The supervised trial window (§14), NULL when none. |
+| `instruments.qc_only_since`, `qc_only_by`, `qc_only_reason`, `qc_only_ended_at` | QC only (§11); `qc_only_since` NULL when off. |
+| `cs_checklist` | `instrument_id, item, done_by, done_at, note`: the manual setup ticks (§14). |
+| `cs_timeline` | `instrument_id, agent_seq, at, kind, from_state, to_state, method, data_file, detail`; 180 days, pruned by `hub.Maintenance`. |
+| `cs_inventory` | `instrument_id, name, seen_at`: method names on the PC; replaced per upload. |
+| `cs_requests` | Control requests: `id (csr_…), instrument_id, op, args, state, issued_by, issued_at, expires_at, delivered_at, accepted_at, finished_at, detail, error, status_after`. |
+| `sequences` | `id, instrument_id, state, method, created_by, created_at, started_at, ended_at, paused_at, paused_by, pause_reason, qc_only_carrier`. States: `draft`, `starting`, `running`, `paused`, `finished`, `cancelled`. |
+| `sequence_runs` | `id, sequence_id, position, vial, vial_pinned, name, kind (sample/test/qc/blank/cal), data_file, state, batch_id, added_in_qc_only, started_at, ended_at, sample_id, resolution, note`. States: `waiting`, `starting`, `running`, `ended`, `failed`, `refused`, `unknown`, `removed`, `skipped`. |
+| `qc_verdicts` | `id, sample_id, revision, instrument_id, run_id, at, outcome (pass/fail/no-verdict), reason, cuts JSON, limits JSON (source, fetched_at), first` (1 for the verdict the gate uses). |
+| `alert_outbox` | `id, at, instrument_id, event, title, body, priority, click, state, tries, next_try_at, sent_at, error`. |
+
+- `store.EVENT_KINDS` gains (underscores, like the existing ones) `cs_control_changed`, `cs_request`, `cs_setup_ticked`, `cs_trial`, `sequence_started`, `sequence_paused`, `sequence_resumed`, `sequence_cancelled`, `sequence_finished`, `run_resolved`, `qc_failed`, `qc_only_started`, `qc_only_ended`; the Activity feed shows them.
+- **Purge:** `qc_verdicts` joins `purge.OWNER_COLUMNS` (its rows go with their sample). `sequence_runs.sample_id` gets a new fate, **unlink**: set to NULL in the purge transaction, the run stays as a record. Both go into `KNOWN_REFERENCES`, pinned by `tests/test_purge.py`. The new instrument-keyed tables are not purged (they are instrument history, not sample data).
+- ntfy topic and token live in `settings_kv` (`alerts_ntfy`); the diagnostics bundle redacts both (`diagnostics.is_secret_key` and the known-value pass).
+
+## 7. Sequences (hub)
+
+**Run kinds:** `sample` (customer), `test`, `qc`, `blank`, `cal`. The kind decides the gate in QC only (§10); a person picks it and it is audited.
+
+**Names sent to ChemStation** (the CDF's sample name, so the hub's `cdf_lab_name` gives the Lab ID back): a sample's Lab ID; `Blank` for blanks (matches the pipeline's blank rule); the GC's `cal_name` for CAL; LEM's QC sample name for QC; a test's typed name.
+
+**Building a draft.** The builder starts with Blank (pinned to `blank_vial`) and the QC sample (pinned to `qc_vial`) (D9). Rows come from:
+- the scan box: Enter adds one; a paste with line breaks, commas, semicolons or tabs adds each;
+- **CSV**: one Lab ID per line, or a header row with a Lab ID column (`Lab ID`, `LabID`, `Lab_ID`, `Sample ID`, `Sample`; case-insensitive) and optional `Vial` and `Kind` columns; blank lines skipped; at most 200 rows; parsed in the browser (`sequence_logic.parseCsv`), checked again by the server;
+- **LabVision by date**: `GET /api/labvision/samples?date=` (§15) lists that day's samples with a D2887 test; ones already on this rack or already run (a final run of that Lab ID in the hub) are shown greyed with why.
+
+New rows go to the end, or below the row whose **+** was pressed (a dashed "new rows go here" line, until "back to the end"). Drafts are saved on the server as the person edits (debounced), so a refresh or another browser shows the same draft; one draft per GC.
+
+**Vials in a draft** (`sequence_logic.assignVials`, mirrored in Python `sequence_rules.assign_vials`, pinned together by one shared case file): a row with a typed vial keeps it (`vial_pinned`). Every other row gets the lowest free vial in run order, skipping pinned vials and the GC's reserved `blank_vial`, `qc_vial` and `cal_vial`. Two rows on one vial is a **clash** unless both are the same reusable kind on that kind's saved vial (Blank on `blank_vial`, QC on `qc_vial`, CAL on `cal_vial`: re-injecting from one vial). A vial above `tray_size` is an error. Clearing a typed vial unpins it.
+
+**Vials freeze at start.** Once a sequence leaves `draft`, every run's vial is fixed: reordering or removing runs never moves a vial (the tubes are already in the tray). A run inserted later gets the vial typed for it, else the lowest vial no run of the sequence has used and not reserved; reusable kinds take their saved vial.
+
+**Data file names** come from the run id, never the position: `<INST>_R<run id, 6 digits>`, e.g. `GC2_R000417` (unique for ever; phase 0 confirms length and characters).
+
+**Checks** (`POST /api/sequences/check`, session, no side effects; run again on start): every name follows §4's rules (refused with the reason); no clashes; method in the GC's inventory; ≤ 200 runs; notes (not errors) for a Lab ID that appears twice and for one already run in the hub ("ran on GC-1 yesterday · run again?").
+
+**Lifecycle:**
+- `draft` → **Start** (admin): the checks again, then refused with 409 and a reason if the gate would hold the first run for anything but `waiting-qc` (control off, agent offline, bridge not ok, GC busy, another sequence starting/running/paused on this GC, QC only with a sample first). Otherwise → `starting`, and the hub sends a `wake` request.
+- `starting` → `running` when the agent's first `/next` for it arrives; back to `draft` with "the GC PC didn't answer" if none comes within 2 minutes (nothing runs late).
+- `running` ↔ `paused` by a person (admin) or by the hub (§10). Pause takes effect before the next vial; the run in progress finishes.
+- → `finished` when no run is `waiting`, `starting` or `running` and every run is settled (§10); → `cancelled` by a person (typed GC name). Both final.
+- **Discard** deletes a draft.
+- While running or paused, a person (admin) can insert runs, remove waiting runs and reorder waiting runs; these change the hub's list only (the agent asks for each vial anyway). **Abort** (stop the run in progress) is separate, needs the typed GC name, and uses the `abort` op.
+- **One active sequence per GC** (`starting`, `running` or `paused`). A finished or cancelled sequence stays for the record; "Put back in the queue" copies runs into the active one, or into the draft.
+
+## 8. Run ↔ result link
+
+- The agent knows each run's data file. When the scanner queues a CDF whose stem equals a recent run's data file stem, or which lies inside `<data file>.D`, the upload carries `X-GC-Run: <run_id>`.
+- `pipeline.submit` stores the run id with the sample; `sequence_runs.sample_id` is set in the same transaction (only for a run of the token's own instrument).
+- No header (export landed elsewhere, or a manual run): the hub links a sample to a run of its instrument whose `name` equals the CDF's Lab ID and whose `started_at`–`ended_at` contains the injection time (± 2 min). No match: the sample is not linked (a manual run).
+- Where ChemStation writes the ANDI export is a phase 0 finding (§21).
+
+## 9. QC verdict
+
+**Which samples.** A sample is judged when its first final revision commits (the Worker's `on_final`), and it is either linked to a run of kind `qc`, or not linked to any run and its Lab ID equals (case-insensitive) a QC sample name in LEM's `qc_targets` for the instrument's LEM machine (so a QC run started by hand at the PC is judged too).
+
+**Limits.** From LEM's `effective_specs` for `instruments.lem_machine_uid`. `lem_machines.py` gains `qc_specs(url, uid)` with its own parser (the existing `normalise` keeps only uid/title/status/closed), same fetch rules (8 s deadline, `User-Agent: gc-hub/<version>`, 1 MB, no proxy). An entry is valid when `test_name` and `sample_id` are non-empty strings and `expected`, `low`, `high`, `correction` are finite numbers with `low ≤ high`. The last good answer per machine is kept in `settings_kv` with `fetched_at` (survives a restart). Limits older than **24 h** are not used.
+
+**The tests a QC sample needs** are exactly LEM's `qc_targets` entries for that sample. Each must have one valid `effective_specs` entry; if any is missing or invalid, or the sample has no targets at all, the outcome is **no verdict** ("LEM's limits for AF26 are incomplete"), never a pass.
+
+**Values come from the revision's own result row** (the stored `sample_results` revision, through the same column names as the results CSV), not from the export ledger: a sample that was never exported is still judged.
+
+**Pairing tests with result columns.** `cs_settings.qc_columns` maps each LEM test name to one of the hub's 31 result columns. Default by the test name's ending: `IBP` → `2887 IBP`, `10% Recovery` → `2887 T10`, `50% Recovery` → `2887 T50`, `90% Recovery` → `2887 T90`, `FBP` → `2887 FBP` (LEM's own GC mapping uses the 2887 columns). **The pairing check** (`qc_gate.pairing_check`) takes LEM's `last_qc_value` and `last_qc_at` per test, finds the hub's sample for that injection on this GC, and compares the paired column both raw and with `correction` added (within 0.005). Per test: `matches` (and which form matched, recorded: this answers open question 5), `differs` (both values, and the column that does match if one does) or `unknown` (no such run in the hub yet). It needs at least one test and every target test.
+
+**Judging** (`qc_gate.judge`, pure): for every target test, value = the paired column of the revision, plus `correction` if the pairing matched in the corrected form (until known, plus `correction`); pass when `low ≤ value ≤ high`. Any cut outside, or a paired cell empty, is a **fail**.
+
+**Recorded** in `qc_verdicts` (outcome, cuts, the limits used and their source and age). The gate uses the verdict of the **first** final revision of a run. A later revision (reprocess) is judged and shown, but does not change the gate or QC only by itself.
+
+**A fail** commits, **in one transaction**: the verdict, QC only on (§11), the sequence's hold, and the review note "ran before a failed QC (<time>)" on each sample that ran before it. Then (after the commit) the urgent alert (§12). **Samples that ran before it** = this GC's samples, other than blanks, CAL and QC samples, injected after the latest of: the GC's last passing QC verdict's injection, the end of the GC's last QC only, and 24 hours before the failed QC; and before the failed QC's injection.
+
+**No verdict** (limits missing, too old or incomplete) is recorded as `no-verdict`, holds (§10) and alerts. It is re-judged when fresh limits arrive: the LEM fetch runs every 60 s while any run of an active sequence has a `no-verdict`, and on success re-judges it in place (the first verdict becomes pass or fail).
+
+## 10. The gate
+
+`gate.decide(facts) -> (decision, reason, run)`, pure, one place, called for every `/next`. "Settled" means a run is `ended` (with its verdict, if it is a `qc` run), `removed` or `skipped`, or has a `resolution` (below). In order, the first that applies wins:
+
+| # | Condition | Answer |
+|---|---|---|
+| 1 | The sequence is `cancelled` or `finished` | `stop` |
+| 2 | Hub control off for this GC (switch off, or checklist items 1–3, 5 or 8 failing), unless a trial window is open (§14) and the next waiting run is a `blank` on `blank_vial` | `hold` `control-off` (with the item) |
+| 3 | The sequence is `paused` | `hold` `paused` |
+| 4 | A run of this sequence is `starting` or `running` | `hold` `run-in-progress` |
+| 5 | A run of this sequence is `failed`, `refused` or `unknown` with no `resolution` | `hold` `needs-a-person` (the hub has already paused it, so 3 normally answers first) |
+| 6 | A `qc` run of this sequence has ended without a first verdict, or its first verdict is `no-verdict` | `hold` `waiting-qc` / `no-limits`; after `verdict_minutes` with no verdict, alert "QC result is late" |
+| 7 | The next waiting run is a `sample` and QC only is on, or the GC's latest first verdict since QC only last ended is a fail | `hold` `qc-only` |
+| 8 | No waiting run | `hold` `nothing-to-run` (and the sequence becomes `finished` when every run is settled) |
+| 9 | Otherwise | `go` with the first waiting run (by position), marked `starting` |
+
+A `failed`, `refused` or `unknown` report, a run problem event (`stuck`, `error`, `no-injection`), an `external-run` event or a `restarted` ask **pauses** the sequence (with the reason) and alerts.
+
+**Every hold has a way out** (admin, on the run page):
+- **Resume** a paused sequence (after the cause is cleared).
+- **Resolve a run** that is `failed`, `refused` or `unknown`: *retry* (the run goes back to `waiting` at the front, same vial, a new data file name), *skip* (`skipped`, the sequence goes on without it) or, for `unknown`, *it ran* (`ended`; its result links when the CDF arrives).
+- **Resolve a QC run with no verdict:** *re-run QC* (a new `qc` run at the front; the old one is settled as "no result") or *treat as failed* (QC only starts as for a fail). A QC run is never passed by hand.
+- **QC only** ends only as in §11.
+
+## 11. QC only
+
+- **Starts** on any failed QC verdict of the GC (automatic, `by` = "QC check", in the verdict's transaction), or by a person (admin, with a reason). Recorded on the instrument and as an `instrument_events` row.
+- **While on**, the gate holds `sample` runs (§10 row 7). The run page shows the QC-only banner (the failed cuts against LEM's limits), the samples that ran before the failed QC, and the "Get <GC> back to green" card.
+- **Where QC-only runs go:** at the front of the active sequence's waiting runs. With no active sequence, the first QC-only action creates one (`qc_only_carrier = 1`, no customer samples) and starts it the normal way (`starting` → `running`).
+- **Calibrate** (optional, repeatable): **Run calibration** inserts a Blank (if "Blank first" is ticked) and a CAL run on `cal_vial` with `cal_name`, `added_in_qc_only = 1`. Each CAL run is listed with its time and peak state; **Open** goes to `/calibration?instrument=<id>&sample=<sample_id>` (the existing page, which gains this preselect), where the person assigns peaks and saves (the existing `pipeline.on_calibration_saved` path). The list shows which run's assignments are the GC's calibration now, who saved them and when.
+- **QC batch:** **Run <QC> × N** (1–10) inserts N `qc` runs with one new `batch_id`. Each shows pass, fail or no verdict and its cuts, and which calibration and correction factors its result used.
+- **Ends** only by a person (admin): **End QC only and resume** or **End QC only, stay paused**. Allowed only when the newest batch (the `batch_id` of the most recently started `qc` run since QC only began) has every run passed and none waiting, starting or running. Logged with the name; sets `qc_only_ended_at`.
+- **Samples before the failed QC:** listed; **Put back in the queue** inserts copies of them after the runs added in QC only (or chosen ones).
+- A person can also **add a blank or test run** at the front.
+
+## 12. Alerts
+
+**Channel:** ntfy (`alerts.py`). Settings → Alerts (admin): server URL (default `https://ntfy.sh`), topic (generated: 24 random URL-safe characters, shown with a subscribe link and QR code), optional access token, a toggle per event, **Send test**.
+
+| Event | Priority | Text (example) |
+|---|---|---|
+| QC failed | urgent | "GC-2: QC failed, sequence held" / "AF26 90% read 329.1 (limits 331.5–338.3). Held before vial 13; nothing else injected. GC-2 is QC only." |
+| Sequence paused (run problem, refused/failed/unknown run) | urgent | "GC-2: sequence paused" / "Stuck in NOTREADY for 12 min at vial 14." |
+| QC result late / can't judge QC | urgent | "GC-2: no QC result after 20 min" / "GC-2: can't judge QC, LEM's limits are unavailable" |
+| Agent or ChemStation offline while a sequence is active | urgent | "GC-2: the GC PC stopped answering" |
+| Someone used the PC / agent restarted mid-sequence | high | "GC-2: sequence paused, a run was started at the PC" |
+| Sequence started / finished | default | "GC-2: sequence finished, 40 runs" |
+| QC only ended | default | "GC-2: QC only ended by Ryan" |
+
+- No customer names or Lab IDs, ever: `alerts.compose` builds text only from the instrument name, numbers, cut names, vial numbers and fixed words (tested with inputs that carry a Lab ID and a customer).
+- Click opens `<hub URL>/instruments/<id>/run`.
+- Every alert also goes to the hub's notification panel (`NotificationStore.add`).
+- **Delivery:** `alert_outbox`, sent by a hub thread (started in `hub.start`, beside `Maintenance`): stdlib HTTP POST, 8 s deadline, `User-Agent: gc-hub/<version>`, retries at 30 s, 2 min, 10 min, 30 min, then failed with one hub notification. Never blocks the Worker, a request or the gate.
+
+## 13. ETA and the rack
+
+**ETA** (`eta.estimate`, pure): the time left in the current run plus, for each waiting run, the cycle time for its method on this GC. Cycle time is the median start-to-start gap of the last 20 runs of this GC and method that started one after another in a sequence. With fewer than 5 such runs, the median gap between consecutive injection times of that GC's samples on the same day, at most 90 min (the hub's history); with none, 20 min. While held for `qc-only`, `paused` or `needs-a-person`, the run page shows "on hold" and the time it was due; held for `waiting-qc`, the estimate continues. Recomputed on every status event, sent over `/api/live`.
+
+**Rack** (layout C): the tray is `tray_size` vials (default 100) in rows of 10. Vial states, derived from runs: empty; loaded and waiting; blank (dashed ring); QC (thick ring); CAL; injecting now (filled, pulsing); done; ran before a failed QC (amber); failed QC (red); waiting in QC only (dashed amber); two runs on one vial (red, builder only). Hovering a run row lights its vial. The timeline is one block per run in order, with "now", the next QC and the finish time.
+
+## 14. Run setup page
+
+`/instruments/<id>/run-setup` (session to view; admin to change). One checklist, in order; each item says what it needs and who does it. Derived from live facts where possible (like `setup_state.py`); ticked by a person only where no fact can prove it.
+
+| # | Item | Done when | Who |
+|---|---|---|---|
+| 1 | **Bridge on** | `cs_settings.bridge_enabled` and the agent reports a `chemstation` block | admin here (sent to the agent as `cs_config`) |
+| 2 | **ChemStation found** | the block's `bridge` is `ok`; shows the service name and whether ChemStation's instrument name matches | automatic |
+| 3 | **Status reads right** (gate A) | ACQSTATUS$ and `_MethFile$` read, and the timeline holds at least one run start and end | automatic |
+| 4 | **Tray and vials** | tray size, Blank / QC / CAL vials, CAL name and default method saved | admin |
+| 5 | **QC check matches LEM** | the LEM machine is set, LEM names a QC sample with targets, and no target test `differs` with at least one `matches` per target test ever recorded | automatic (columns changed here by admin) |
+| 6 | **Alerts** | ntfy topic set and a test sent | admin (global setting, shown here) |
+| 7 | **A week of runs watched** (gate B) | a person ticks it after comparing the timeline with ChemStation's logbook; the page shows how many days and runs the timeline holds | admin tick, name logged |
+| 8 | **Allowed at the PC** | the agent reports local consent on | the person at the PC (tray: Allow remote control) |
+| 9 | **Each control tried once, with someone at the PC** (gate C) | a person ticks it after a **supervised trial**: an admin opens a 60-minute window (typed GC name, "someone is at the PC") in which the gate answers for a trial sequence of blank-vial runs only; the page lists `load-method`, `run-vial`, pause before next and `abort`, each with its last try | admin tick, name logged |
+| 10 | **Remote control on** | `cs_control_enabled` | admin; the switch is disabled until 1–9 are done |
+
+- The trial needs items 1–8; it allows only `blank` runs on `blank_vial`, ends by itself after 60 minutes or when someone ends it, and is logged (`cs_trial`).
+- Items 7 and 9 stay ticked until someone unticks them. Items 1–3, 5 and 8 are re-derived every time: a GC whose ChemStation disappears, whose pairing **differs**, or whose PC consent is turned off loses control at once (the gate holds `control-off`, naming the item). An `unknown` pairing (e.g. LEM moved to a new QC standard) does not revoke control once every target test has matched before.
+- The instrument page links here ("Run setup · 6 of 10"); the sidebar's setup item counts it for an instrument whose bridge is on.
+
+## 15. Endpoints
+
+**Agent ↔ hub** (extends contract §1: bearer token, JSON, `{"error"}`). Every path below starts with `/api/agent/chemstation/`, and that prefix becomes an **open** route class in `web_auth.route_class` (token-checked by the handler, never session-gated) and a non-activity prefix in `app._NON_ACTIVITY_PATHS`, so path ids do not need exact entries.
+
+| Method and path | Purpose |
+|---|---|
+| `POST /api/agent/heartbeat` (extended) | Request adds optional `chemstation`: `{bridge: ok|disabled|no-chemstation|dde-error|cp-busy-stuck, service, cp_status, acq_status, acq_status_since, method_on, sequence_on, method, data_file, sample, inst_name, control_enabled, run: {id, state}|null, polled_at}`. Response adds `cs_config` (§4) and `cs_sequence: {id}|null` (the active sequence, `starting`/`running`/`paused`). |
+| `POST …/events` | `{"events": [{seq, at, kind, from, to, method, data_file, detail}]}`, ≤ 500; kinds: `state`, `pre-run`, `post-run`, `method-loaded`, `cs-closed`, `stuck`, `error`, `no-injection`, `external-run`. Answer `{"acked_seq"}`. |
+| `POST …/inventory` | `{"methods": [names]}`. |
+| `GET …/control?wait=25` | Long-poll: `{"request": {id, op, args, issued_by, issued_at, expires_at}}` or 204 after 25 s. Ops: `wake`, `load-method`, `abort`. A request not accepted within 2 min expires; `abort` supersedes any undelivered request. |
+| `POST …/control/<request_id>` | `{"state": accepted|done|refused|failed, detail, error, status_after}`; 409 = cancelled or expired, do not run. |
+| `POST …/sequences/<id>/next` | `{restarted, status}` → `{decision: go|hold|stop, reason, run}` (§5, §10). A sequence of another instrument is 404. |
+| `POST …/runs/<run_id>` | `{state: started|running|ended|failed|refused|unknown, at, data_file, error, status_after}`; repeated reports are idempotent. |
+| `POST /api/ingest` (extended) | Optional header `X-GC-Run: <run_id>`. |
+
+**Hub, read (session):** `GET /api/instruments/<id>/chemstation` (status, age, live, time in state), `…/chemstation/timeline`, `…/chemstation/requests[/<id>]`, `GET /api/instruments/<id>/sequences?state=&limit=`, `GET /api/sequences/<id>` (runs, verdicts, gate answer, ETA), `GET /api/instruments/<id>/qc` (QC only, latest verdicts, pairing check, limits age), `GET /api/instruments/<id>/run-setup`, `GET /api/labvision/samples?date=YYYY-MM-DD`, `POST /api/sequences/check` (validation only, no side effects).
+
+**Hub, change (admin password in the JSON body, cross-site guard, 64 KiB):**
+- under `/api/admin/instruments/<id>/`: `chemstation/settings` (`cs_settings`, `control_enabled`), `run-setup/tick` (`{item, done}`), `run-setup/trial` (`{confirm, end?}`), `draft` (save: `{runs, method}`), `draft/discard`, `draft/start`, `chemstation/abort` (`{confirm}`), `qc-only/start` (`{reason}`), `qc-only/end` (`{resume}`), `qc-only/run-calibration` (`{blank_first}`), `qc-only/run-qc` (`{count}`), `qc-only/requeue` (`{sample_ids}`);
+- under `/api/admin/sequences/<id>/`: `pause`, `resume`, `cancel` (`{confirm}`), `runs` (`{insert|remove|move}`), `runs/<run_id>/resolve` (`{action: retry|skip|ran|rerun-qc|treat-as-failed}`);
+- `POST /api/admin/alerts/settings`, `POST /api/admin/alerts/test`.
+
+Answers: the changed object (200), or 409 `{error, reason}` for a refusal, 400 for a bad argument. Nothing here waits on the GC: draft/start answers once the sequence is `starting`; the page follows it through `/api/live`.
+
+**Route fates:** every new route goes in `tests/test_route_fates.py` with its auth class. These calls are not long work (no job), so not in `LONG_WORK`; the agent prefix is asserted open-by-prefix and token-checked by a test that calls each agent route without a token (401) and with another instrument's token (403/404).
+
+**LabVision** (`labvision.py`, like `lem_machines.py`: server-side, read-only, 8 s deadline, 60 s cache): `GET <labvision_url>/api/samples?start=D&end=D&test=<each D2887 test name>`; `labvision_url` defaults to `https://labvision.asaplabs.net` (admin setting). Whether that endpoint needs a sign-in is open (§21); if it does, an admin-entered read-only key, stored like the QBench secret.
+
+`/api/live` gains `chemstation` (per instrument: state, time in state, active sequence id, gate reason, ETA, QC only) and the `sequence`, `qc` event kinds.
+
+## 16. Pages
+
+All extend `_layout.html` (tokens, both themes, the version badge, a way home, the mobile rules) and build agent strings with `textContent` only.
+
+- **Run page** `/instruments/<id>/run` (layout C): the top bar (GC, state pill, QC-only pill, the running run, ETA, Pause after this run / Resume / Cancel / Abort), the tray, the timeline, the run list (scrollable, with verdicts and the resolve actions on runs that need a person), and in QC only the banner and the "Get <GC> back to green" card (§11). A GC with no active sequence shows its live state and **New sequence** (or its saved draft).
+- **Sequence builder** (a sheet over the run page): run order and the scan box in one panel; Upload CSV; From LabVision (a drawer with a date picker); vial cells (pin by typing); **+** to insert below, **×** to remove, drag to reorder; the tray beside; the duration and "done ~… if started now"; **Check & start**; Discard.
+- **Run setup** `/instruments/<id>/run-setup` (§14).
+- **Settings → Alerts** (§12).
+- **Instruments page:** each GC card gains its run state and a link to its run page; the instrument detail page links Run and Run setup.
+- **Calibration page:** accepts `&sample=<id>` to open that run.
+
+Pure logic in node-tested modules: `sequence_logic.js` (vials, clashes, CSV, paste splitting, insert point, duration), `run_view.js` (vial states, timeline blocks, ETA text, gate reason wording), `run_setup_logic.js` (checklist wording).
+
+## 17. Safety and permissions
+
+- **Three switches** before anything moves: the hub's `cs_control_enabled` (only after the checklist, §14; or the trial window), the PC's **Allow remote control**, and the admin password on the call. Turning off any one stops control at once.
+- **Fail closed:** the agent starts a vial only on a well-formed `go` (§5); every other answer, error or silence starts nothing. The gate holds while any earlier run is unsettled (§10 rows 4–6).
+- **Allowlist only.** The agent builds every command string from an op name and validated arguments; no code path from a hub payload to command text (a test walks `ops.py` and the runner to prove it).
+- **A QC is never passed by hand**, and an incomplete or missing set of limits is never a pass (§9).
+- **Typed confirm** (the GC's name) for abort, cancel and the trial.
+- **Audit:** every request, refusal, outcome, sequence change, run resolution, QC verdict, QC-only start/end, checklist tick and trial is an `instrument_events` row with the signed-in name; the agent logs every command string it sent.
+- **Read-only to LEM and LabCore.** The hub never writes to either.
+- **Kinds are trusted to the person who sets them** (a customer sample marked `test` would run in QC only); the kind is shown on the run list and in the audit.
+
+## 18. When things go wrong
+
+| Situation | What happens |
+|---|---|
+| A QC fails | §9: held before the next vial, QC only, samples since the last good QC noted, urgent alert. |
+| QC result does not arrive | Held; at `verdict_minutes`, urgent alert; a person re-runs QC or treats it as failed (§10). |
+| LEM unreachable or incomplete | Limits ≤ 24 h old and complete are used; otherwise `no-verdict` → held, urgent alert, re-judged when limits return. |
+| Stuck, ERROR, no injection | Paused, urgent alert; the run waits for a person (§10). |
+| A vial start is refused (a real fault) | Paused, urgent alert; a person resolves the run. |
+| Someone starts a run at the PC | Paused, alert. |
+| The agent restarts mid-sequence | Paused, alert; a run that was in flight is `unknown` until a person resolves it. |
+| A run report is lost on the network | The agent's outbox resends it before it asks again; meanwhile the gate holds (`run-in-progress`). |
+| The agent or network goes silent (no heartbeat for 90 s) while a sequence is active | Urgent alert. The agent, unable to get a `go`, starts nothing. |
+| The hub restarts | All state is in SQLite; the agent keeps asking `/next` and gets answers again when it is back. |
+| ChemStation closed | `bridge` = `no-chemstation`; the gate holds `control-off` ("ChemStation not found"); alert if a sequence was active. |
+| A control request is not picked up | Expires after 2 min; the page says so; nothing runs late. |
+| ntfy unreachable | Retries (§12); after the last, a hub notification. |
+| Rolled back to v8.3.0 mid-sequence | The old hub answers 401 to `/next`, which is not a `go`: the GC stops after the current run. |
+
+## 19. Testing
+
+TDD throughout: a failing test first, then the code. Each lane gets a blind critic review (a fresh agent with the code, not the conclusions) before it merges, and an integration critic reviews the seams.
+
+- **Fake ChemStation:** `tests/fakes/fake_chemstation.py`, an in-memory state machine (ACQSTATUS$, `_MethodOn`, run timing, cooldown NOTREADY, ERROR, stuck, no-injection, a run started outside the agent) behind the `Transport` interface; a Windows CI leg runs a real DDEML server with the same behaviour against `dde.py`.
+- **Ops:** every argument rule, interlock (wait vs refuse), exact command string and post-check, including timeouts; no command text from a hub payload.
+- **Runner:** against the fake and a fake hub: only a well-formed `go` starts a vial (every other answer, status and body tried); not-ready waits; reports survive a dropped connection; restart mid-run; external run; every run problem; abort jumps the queue; self-update waits for a run in flight.
+- **Hub pure logic:** `gate.decide` (every row of §10, in order, plus the lost-report case), `qc_gate.judge` (pass, each cut out, empty cell, correction, no limits, old limits, missing target test, an invalid entry dropped, today's stale-RED machine record), `pairing_check`, `assign_vials` (Python and JS on one shared case file, plus frozen vials after start), `eta.estimate`, `alerts.compose` (no Lab ID or customer), the QC-only state machine (start in the verdict's transaction, batches, end rules), "samples before the failed QC" bounds.
+- **Protocol:** the new agent routes in the style of the ingest tests (auth by prefix, another instrument's token, size caps, unknown ids, expiry, cancel races, repeated reports, a disabled instrument).
+- **Store:** migration v4 → v5, and v8.3.0's store starting on v5; purge of a sample with a verdict and a linked run.
+- **Pages:** node tests for `sequence_logic`, `run_view`, `run_setup_logic`; Selenium smoke for the run page, builder, QC-only card and run setup in both themes at 1366×768, 1440×900 and 390 px (AA, no sideways scroll, nothing under the version badge).
+- Run suites in their own worktree with `-p no:cacheprovider`; gate every push on pytest's own exit status.
+
+## 20. Rollout
+
+1. Tag v9.0.0 (MAJOR: new behaviour and pages; schema v5, additive). The agent package ships with it; agents update themselves.
+2. On GC-2: run `python -m gc_agent.chemstation.probe` with ChemStation idle and read the report (phase 0). Record the answers to §21 in this spec.
+3. Run setup items 1–6 on GC-2; watch a week (item 7).
+4. Turn on Allow remote control at the PC (item 8). With someone at the PC and a blank vial, run the trial (item 9) and tick it. Turn on remote control (item 10).
+5. GC-1 joins once its PC runs the agent (the GC-PC cutover in DEPLOY.md) and the same checklist passes.
+
+Rolling back to v8.3.0 is safe for the store (additive) and for a running GC (§18, last row).
+
+## 21. Open questions (phase 0 and Ryan)
+
+1. Does this ChemStation build serve DDE, and what is GC-2's `_DDEOnline` name?
+2. Which variable sets the vial for `RunMethod` on this ALS? How does ChemStation show a vial that was not found?
+3. Which command is behind Run Control's Abort?
+4. Where does the ANDI CDF export land relative to the `.D` folder, and what file name does it get? Are names like `GC2_R000417` allowed?
+5. Does LEM's `last_qc_value` include `correction`? (The pairing check records which form matched.)
+6. Does LabCore's `/api/samples` need a sign-in? Which test names are "D2887" in LabVision?
+7. Does the GC-1 PC run the same ChemStation revision?
+8. Does ChemStation report NOTREADY (not STANDBY) while the oven cools, as §4's wait rule assumes?
+
+## 22. Later
+
+- **Camera** (D16): an optional camera on the GC PC (tray or autosampler view). The agent would send a still at each run start and on a run problem, and on request; the run page would show the latest beside the tray. Off by default; a separate agent setting; stored under the data folder with a retention limit.
+- **Method snapshots and diffs** (bridge spec phase 1; deferred from v9.0.0 as nothing asked for them now): hash the method folder on a SaveMethod hook, show what changed (the Sept 16 split-ratio case).
+- Method settings in snapshots once phase 0 finds where they live in the method folder.

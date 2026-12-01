@@ -73,3 +73,6 @@ distill_results*.csv
 
 # Claude Code agent worktrees
 .claude/
+
+# brainstorming mockups (local only)
+.superpowers/
