@@ -1,0 +1,198 @@
+{
+ "machines": [
+  {
+   "machine_uid": "bf8e64b59f12",
+   "title": "Agilent GC 1",
+   "status": "RED",
+   "closed_reason": "",
+   "qc_targets": [
+    {
+     "sample": "AF26",
+     "test": "ASTM D2887/D86 - Distillation in Petroleum Products, 10% Recovery"
+    },
+    {
+     "sample": "AF26",
+     "test": "ASTM D2887/D86 - Distillation in Petroleum Products, 50% Recovery"
+    },
+    {
+     "sample": "AF26",
+     "test": "ASTM D2887/D86 - Distillation in Petroleum Products, 90% Recovery"
+    },
+    {
+     "sample": "AF26",
+     "test": "ASTM D2887/D86 - Distillation in Petroleum Products, FBP"
+    },
+    {
+     "sample": "AF26",
+     "test": "ASTM D2887/D86 - Distillation in Petroleum Products, IBP"
+    }
+   ],
+   "effective_specs": [
+    {
+     "correction": 0.0,
+     "expected": 187.63,
+     "high": 190.21,
+     "last_qc_at": "2026-11-30T18:02:53.362652",
+     "last_qc_in_spec": true,
+     "last_qc_superseded_by": "",
+     "last_qc_value": 187.94,
+     "low": 185.05,
+     "sample_id": "AF26",
+     "test_name": "ASTM D2887/D86 - Distillation in Petroleum Products, 10% Recovery",
+     "units": "C"
+    },
+    {
+     "correction": 0.0,
+     "expected": 251.37,
+     "high": 253.45,
+     "last_qc_at": "2026-11-30T18:02:53.362652",
+     "last_qc_in_spec": true,
+     "last_qc_superseded_by": "",
+     "last_qc_value": 251.1,
+     "low": 249.29,
+     "sample_id": "AF26",
+     "test_name": "ASTM D2887/D86 - Distillation in Petroleum Products, 50% Recovery",
+     "units": "C"
+    },
+    {
+     "correction": 0.0,
+     "expected": 334.9,
+     "high": 338.32,
+     "last_qc_at": "2026-11-30T18:02:53.362652",
+     "last_qc_in_spec": true,
+     "last_qc_superseded_by": "",
+     "last_qc_value": 335.76,
+     "low": 331.48,
+     "sample_id": "AF26",
+     "test_name": "ASTM D2887/D86 - Distillation in Petroleum Products, 90% Recovery",
+     "units": "C"
+    },
+    {
+     "correction": 0.0,
+     "expected": 363.58,
+     "high": 368.2,
+     "last_qc_at": "2026-11-30T18:02:53.362652",
+     "last_qc_in_spec": true,
+     "last_qc_superseded_by": "",
+     "last_qc_value": 362.24,
+     "low": 358.96,
+     "sample_id": "AF26",
+     "test_name": "ASTM D2887/D86 - Distillation in Petroleum Products, FBP",
+     "units": "C"
+    },
+    {
+     "correction": 0.0,
+     "expected": 155.01,
+     "high": 161.87,
+     "last_qc_at": "2026-11-30T18:02:53.362652",
+     "last_qc_in_spec": true,
+     "last_qc_superseded_by": "",
+     "last_qc_value": 150.51,
+     "low": 148.15,
+     "sample_id": "AF26",
+     "test_name": "ASTM D2887/D86 - Distillation in Petroleum Products, IBP",
+     "units": "C"
+    }
+   ],
+   "qc_specs": []
+  },
+  {
+   "machine_uid": "3afa991a66e9",
+   "title": "Agilent GC 2",
+   "status": "RED",
+   "closed_reason": "",
+   "qc_targets": [
+    {
+     "sample": "AF26",
+     "test": "ASTM D2887/D86 - Distillation in Petroleum Products, IBP"
+    },
+    {
+     "sample": "AF26",
+     "test": "ASTM D2887/D86 - Distillation in Petroleum Products, 10% Recovery"
+    },
+    {
+     "sample": "AF26",
+     "test": "ASTM D2887/D86 - Distillation in Petroleum Products, 50% Recovery"
+    },
+    {
+     "sample": "AF26",
+     "test": "ASTM D2887/D86 - Distillation in Petroleum Products, 90% Recovery"
+    },
+    {
+     "sample": "AF26",
+     "test": "ASTM D2887/D86 - Distillation in Petroleum Products, FBP"
+    }
+   ],
+   "effective_specs": [
+    {
+     "correction": 0.0,
+     "expected": 187.63,
+     "high": 190.21,
+     "last_qc_at": "2026-12-01T09:58:27.294201",
+     "last_qc_in_spec": true,
+     "last_qc_superseded_by": "",
+     "last_qc_value": 187.77,
+     "low": 185.05,
+     "sample_id": "AF26",
+     "test_name": "ASTM D2887/D86 - Distillation in Petroleum Products, 10% Recovery",
+     "units": "C"
+    },
+    {
+     "correction": 0.0,
+     "expected": 251.37,
+     "high": 253.45,
+     "last_qc_at": "2026-12-01T09:58:27.294201",
+     "last_qc_in_spec": true,
+     "last_qc_superseded_by": "",
+     "last_qc_value": 251.76,
+     "low": 249.29,
+     "sample_id": "AF26",
+     "test_name": "ASTM D2887/D86 - Distillation in Petroleum Products, 50% Recovery",
+     "units": "C"
+    },
+    {
+     "correction": 0.0,
+     "expected": 334.9,
+     "high": 338.32,
+     "last_qc_at": "2026-12-01T09:58:27.294201",
+     "last_qc_in_spec": true,
+     "last_qc_superseded_by": "",
+     "last_qc_value": 335.62,
+     "low": 331.48,
+     "sample_id": "AF26",
+     "test_name": "ASTM D2887/D86 - Distillation in Petroleum Products, 90% Recovery",
+     "units": "C"
+    },
+    {
+     "correction": 0.0,
+     "expected": 363.58,
+     "high": 368.2,
+     "last_qc_at": "2026-12-01T09:58:27.294201",
+     "last_qc_in_spec": true,
+     "last_qc_superseded_by": "",
+     "last_qc_value": 364.82,
+     "low": 358.96,
+     "sample_id": "AF26",
+     "test_name": "ASTM D2887/D86 - Distillation in Petroleum Products, FBP",
+     "units": "C"
+    },
+    {
+     "correction": 0.0,
+     "expected": 155.01,
+     "high": 161.87,
+     "last_qc_at": "2026-12-01T09:58:27.294201",
+     "last_qc_in_spec": true,
+     "last_qc_superseded_by": "",
+     "last_qc_value": 155.22,
+     "low": 148.15,
+     "sample_id": "AF26",
+     "test_name": "ASTM D2887/D86 - Distillation in Petroleum Products, IBP",
+     "units": "C"
+    }
+   ],
+   "qc_specs": []
+  }
+ ],
+ "stale": false,
+ "labcore_online": true
+}
