@@ -1,0 +1,105 @@
+"""Spec §12: ntfy settings (the token never shown), enqueue (outbox + the
+notification panel, dedupe, events turned off), no Lab IDs in the text."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from lane_h_helpers import cshub  # noqa: F401
+
+import alerts
+import cs_status
+import store
+
+
+def _row(db, aid):
+    with store.connection(db) as conn:
+        return dict(conn.execute("SELECT * FROM alert_outbox WHERE id=?", (aid,)).fetchone())
+
+
+@pytest.fixture()
+def notes(monkeypatch):
+    seen = []
+    monkeypatch.setattr(alerts, "_notify", lambda level, msg: seen.append((level, msg)))
+    return seen
+
+
+def test_defaults(cshub):
+    assert alerts.settings(db=cshub.db) == {
+        "server": "https://ntfy.sh", "topic": None, "has_token": False,
+        "events": {e: True for e in alerts.EVENT_NAMES}, "test_sent_at": None,
+        "subscribe_url": None}
+
+
+def test_save_generates_a_topic_and_never_shows_the_token(cshub):
+    s = alerts.save_settings({"topic": "generate", "token": "tk_secret_123", "password": "x",
+                              "events": {"sequence-started": False}}, by="t", db=cshub.db)
+    assert len(s["topic"]) == 24 and s["has_token"] is True
+    assert "tk_secret_123" not in json.dumps(s) and "token" not in s
+    assert s["subscribe_url"] == f"https://ntfy.sh/{s['topic']}"
+    assert s["events"]["sequence-started"] is False and s["events"]["qc-failed"] is True
+    assert alerts.save_settings({"token": None}, by="t", db=cshub.db)["has_token"] is True
+    assert alerts.save_settings({"token": ""}, by="t", db=cshub.db)["has_token"] is False
+    assert alerts.save_settings({"topic": ""}, by="t", db=cshub.db)["topic"] is None
+
+
+@pytest.mark.parametrize("body", [
+    {"server": "http://127.0.0.1:8080"}, {"server": "ntfy.sh"}, {"server": "https://ntfy.sh/x"},
+    {"topic": "has space"}, {"token": "a b"}, {"events": {"nope": True}},
+    {"events": {"qc-late": "yes"}}, {"colour": 1}, "x"])
+def test_bad_settings_are_400(cshub, body):
+    with pytest.raises(cs_status.BadRequest):
+        alerts.save_settings(body, by="t", db=cshub.db)
+
+
+def test_enqueue_fills_the_outbox_and_the_panel(cshub, notes):
+    aid = alerts.enqueue("gc2", "qc-late", {"instrument": "GC-2", "minutes": 20}, db=cshub.db)
+    row = _row(cshub.db, aid)
+    assert row["state"] == "pending" and row["priority"] == "urgent" and row["event"] == "qc-late"
+    assert row["click"] == "https://gc.asaplabs.net/instruments/gc2/run"
+    assert notes and notes[0][0] == "warning" and row["title"] in notes[0][1]
+
+
+def test_dedupe_sends_once(cshub, notes):
+    first = alerts.enqueue("gc2", "qc-late", {"instrument": "GC-2"}, dedupe_key="qc-late:9",
+                           db=cshub.db)
+    assert first is not None
+    assert alerts.enqueue("gc2", "qc-late", {"instrument": "GC-2"}, dedupe_key="qc-late:9",
+                          db=cshub.db) is None
+    with store.connection(cshub.db) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM alert_outbox").fetchone()[0] == 1
+    assert len(notes) == 1
+
+
+def test_an_event_turned_off_is_recorded_not_sent(cshub, notes):
+    alerts.save_settings({"events": {"sequence-started": False}}, by="t", db=cshub.db)
+    aid = alerts.enqueue("gc2", "sequence-started", {"instrument": "GC-2", "runs": 4}, db=cshub.db)
+    row = _row(cshub.db, aid)
+    assert row["state"] == "failed" and "turned off" in row["error"]
+    assert notes and notes[0][0] == "info"
+
+
+def test_no_lab_id_or_customer_reaches_the_outbox(cshub, notes):
+    aid = alerts.enqueue("gc2", "qc-failed", {
+        "instrument": "GC-2", "cut": "90%", "value": 329.1, "low": 331.5, "high": 338.3,
+        "vial": 13, "lab_id": "26-1183", "customer": "Acme Fuels", "name": "26-1183"},
+        db=cshub.db)
+    row = _row(cshub.db, aid)
+    text = row["title"] + row["body"] + "".join(m for _l, m in notes)
+    assert "26-1183" not in text and "Acme" not in text
+
+
+def test_cs_status_alert_reaches_the_outbox(cshub, notes):
+    aid = cs_status.alert("gc2", "qc-late", {"instrument": "GC-2"}, db=cshub.db)
+    assert aid is not None and _row(cshub.db, aid)["event"] == "qc-late"
+
+
+def test_ready_needs_a_topic_and_a_test(cshub):
+    assert alerts.ready(db=cshub.db) is False
+    alerts.save_settings({"topic": "labtopic123"}, by="t", db=cshub.db)
+    assert alerts.ready(db=cshub.db) is False
+    alerts._save(dict(alerts._load(cshub.db), test_sent_at=store.now_iso()), cshub.db)
+    assert alerts.ready(db=cshub.db) is True
+    alerts.save_settings({"topic": "othertopic"}, by="t", db=cshub.db)   # a new topic needs a new test
+    assert alerts.ready(db=cshub.db) is False
