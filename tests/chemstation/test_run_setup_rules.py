@@ -348,3 +348,12 @@ def test_trial_allowed_needs_items_1_to_8_only():
     assert rsr.trial_allowed(rows) is True
     rows[3]["done"] = False
     assert rsr.trial_allowed(rows) is False
+
+
+@pytest.mark.parametrize("age", [float("nan"), float("inf"), float("-inf"), -1, -0.5, True, "20",
+                                 10 ** 400])
+def test_item1_a_block_age_that_is_not_a_sane_time_is_no_fresh_block(age):
+    f = facts(block_age_s=age)
+    assert not_done(f) == {1, 2, 3, 8, 10}
+    assert by_item(rsr.items(f))[1]["done"] is False
+    assert rsr.control_gate(rsr.items(f), True)[0] is False

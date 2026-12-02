@@ -120,8 +120,9 @@ def items(f: Mapping) -> list[dict]:
     g = f.get
     block = g("block") if isinstance(g("block"), Mapping) else None
     age = g("block_age_s")
-    fresh = (block is not None and isinstance(age, (int, float)) and not isinstance(age, bool)
-             and age <= BLOCK_MAX_AGE_S)
+    sane = (isinstance(age, (int, float)) and not isinstance(age, bool)
+            and age == age and 0 <= age < 10 ** 9)          # not NaN, inf, negative or absurd
+    fresh = block is not None and sane and age <= BLOCK_MAX_AGE_S
     out: list[dict] = []
 
     # 1 Bridge on
@@ -131,7 +132,7 @@ def items(f: Mapping) -> list[dict]:
     elif block is None:
         detail = "Waiting for the GC PC's agent to report ChemStation's status."
     elif not fresh:
-        minutes = int(age // 60) if isinstance(age, (int, float)) and not isinstance(age, bool) else None
+        minutes = int(age // 60) if sane else None
         detail = (f"The GC PC's last ChemStation report is {minutes} min old." if minutes is not None
                   else "The GC PC's last ChemStation report has no time.")
     elif block.get("bridge") == "disabled":
