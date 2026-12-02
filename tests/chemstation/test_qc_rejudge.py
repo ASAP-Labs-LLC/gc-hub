@@ -70,3 +70,32 @@ def test_only_active_sequences(cshub, no_lem):
     cshub.seed_limits()
     qc_check.reset_cache()
     assert qc_check.rejudge_pending(db=cshub.db) == 0
+
+
+def test_a_judgement_that_failed_midway_is_retried(cshub, no_lem, monkeypatch):
+    """Lane H review: on_final failed inside its transaction (rolled back,
+    nothing recorded); the ticker's re-judge pass judges the linked QC again."""
+    cshub.ready()
+    seq_id, (qc, _s) = make_sequence(cshub.db, [{"name": "AF26", "kind": "qc", "vial": 2},
+                                                {"name": "26-1185", "kind": "sample", "vial": 13}])
+    cs_store.runs.update(qc, state="ended", attempt=1, data_file="GC2_R000777",
+                         ended_at=store.now_iso(), db=cshub.db)
+    seen = []
+    monkeypatch.setattr(cs_status, "alert", lambda iid, event, facts, **k: seen.append(event))
+
+    def boom(*a, **k):
+        raise RuntimeError("mid-way")
+    real = qc_check.samples_before_fail
+    monkeypatch.setattr(qc_check, "samples_before_fail", boom)
+    sid = cshub.final_sample("gc2", "AF26", "2026-12-01 10:00:00", qc_row(fail="90% Recovery"))
+    cs_store.runs.update(qc, sample_id=sid, db=cshub.db)
+    with pytest.raises(RuntimeError):
+        qc_check.on_final(sid, db=cshub.db)
+    assert cs_store.verdicts.first_for_sample(sid, db=cshub.db) is None and seen == []
+    monkeypatch.setattr(qc_check, "samples_before_fail", real)
+    assert qc_check.rejudge_pending(db=cshub.db) == 1
+    assert cs_store.verdicts.first_for_sample(sid, db=cshub.db)["outcome"] == "fail"
+    assert cs_store.cs_instrument.get("gc2", db=cshub.db)["qc_only"] is not None
+    assert cs_store.sequences.get(seq_id, db=cshub.db)["pause_reason"] == "qc-failed"
+    assert "qc-failed" in seen
+    assert qc_check.rejudge_pending(db=cshub.db) == 0                 # judged once

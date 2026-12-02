@@ -454,9 +454,24 @@ def _rejudge(db, now: datetime, v: dict) -> bool:
     return True
 
 
+def _missed(db) -> list:
+    """Final samples linked to a ``qc`` run of an active sequence whose current
+    revision has no verdict (a judgement that failed midway rolled back)."""
+    active = ", ".join("?" for _ in cs_store.ACTIVE)
+    with store.connection(db) as conn:
+        return [r[0] for r in conn.execute(
+            "SELECT DISTINCT x.id FROM sequence_runs r "
+            "JOIN sequences q ON q.id = r.sequence_id JOIN samples x ON x.id = r.sample_id "
+            f"WHERE r.kind='qc' AND q.state IN ({active}) AND x.status='final' "
+            "AND x.current_revision IS NOT NULL AND NOT EXISTS (SELECT 1 FROM qc_verdicts v "
+            "WHERE v.sample_id = x.id AND v.revision = x.current_revision) ORDER BY x.id",
+            tuple(cs_store.ACTIVE))]
+
+
 def rejudge_pending(*, db=None, now=None) -> int:
-    """Re-judge, in place, every first ``no-verdict`` of a run in an active
-    sequence (the ticker calls it every 60 s); how many changed."""
+    """The ticker's QC pass (every 60 s); how many verdicts changed or were
+    added: re-judge, in place, every first ``no-verdict`` of a run in an
+    active sequence, and judge a linked QC whose judgement failed midway."""
     db = _db(db)
     now = utc_now(now)
     n = 0
@@ -466,7 +481,14 @@ def rejudge_pending(*, db=None, now=None) -> int:
                 n += 1
         except Exception:  # noqa: BLE001 - one bad verdict never stops the others
             log.exception("qc_check: re-judging verdict %s failed", v.get("id"))
+    for sid in _missed(db):
+        try:
+            if on_final(sid, db=db, now=now) is not None:
+                n += 1
+        except Exception:  # noqa: BLE001
+            log.exception("qc_check: judging sample %s again failed", sid)
     return n
+
 
 # ── QC-only actions (spec §11) ──────────────────────────────────────────────
 
