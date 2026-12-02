@@ -144,7 +144,8 @@ Tests, new: `tests/fakes/fake_chemstation.py`, `tests/fixtures/chemstation/*.jso
             paused_by TEXT,
             pause_reason TEXT,
             qc_only_carrier INTEGER NOT NULL DEFAULT 0,
-            first_ask_at TEXT)""",
+            first_ask_at TEXT,
+            lease_expires_at TEXT)""",
         "CREATE INDEX sequences_inst ON sequences(instrument_id, state, id)",
         "CREATE UNIQUE INDEX sequences_one_active ON sequences(instrument_id) "
         "WHERE state IN ('starting', 'running', 'paused')",
@@ -170,6 +171,8 @@ Tests, new: `tests/fakes/fake_chemstation.py`, `tests/fixtures/chemstation/*.jso
             resolution TEXT,
             resolved_by TEXT,
             note TEXT,
+            leased_at TEXT,
+            offline INTEGER NOT NULL DEFAULT 0,
             updated_at TEXT)""",
         "CREATE INDEX sequence_runs_seq ON sequence_runs(sequence_id, position)",
         "CREATE UNIQUE INDEX sequence_runs_file ON sequence_runs(data_file) WHERE data_file IS NOT NULL",
@@ -213,6 +216,7 @@ Tests, new: `tests/fakes/fake_chemstation.py`, `tests/fixtures/chemstation/*.jso
 
 - `attempt`: 0 until the run is first sent; each `go` for it increments it. `data_file` is set by the `go` (§3 `sequence_rules.data_file_name`). A retry clears neither: the next `go` makes a new attempt and a new name.
 - `first_ask_at`: when the agent's first `/next` for the sequence arrived (`starting` → `running`).
+- `leased_at`: when the run was first put in a lease (spec D17); its `data_file` (attempt + 1) is set then and kept while it stays leased and unstarted. `offline`: 1 when the agent reported it run while the hub was unreachable. `sequences.lease_expires_at`: the newest lease's end (issue + 12 h).
 - `dedupe_key`: an alert that must be sent at most once (e.g. `qc-late:<run_id>`). `INSERT OR IGNORE`.
 - `REQUIRED_COLUMNS` gains every new table and column. `store.SCHEMA_VERSION` becomes 5.
 - `store.EVENT_KINDS` gains, in this order: `"cs_settings_saved", "cs_control_changed", "cs_request", "cs_setup_ticked", "cs_trial", "sequence_started", "sequence_paused", "sequence_resumed", "sequence_cancelled", "sequence_finished", "sequence_edited", "run_resolved", "qc_verdict", "qc_failed", "qc_only_started", "qc_only_ended"`.
@@ -353,6 +357,11 @@ def settled(r: RunFact) -> bool
 def all_settled(runs) -> bool
 def next_waiting(runs) -> RunFact | None          # state waiting, lowest position
 def decide(f: GateFacts) -> Decision               # spec §10 rows 1-9, first match wins
+MAX_LEASE = 50
+def lease(f: GateFacts, go_run_id: int) -> tuple[int, ...]   # spec D17 / §10 "The lease"
+    # the waiting runs after go_run (position order) the gate would pass once earlier ones end
+    # normally, stopping AFTER the first qc run; () when go_run is qc, when f.trial_open, and it
+    # stops BEFORE a sample when f.qc_only or f.latest_first_verdict == "fail"; at most MAX_LEASE
 ```
 
 Row details: row 2 lets the trial through only when `next_waiting` is a `blank` with `vial == blank_vial`. Row 5 looks at `failed|refused|unknown` with `resolution is None`. Row 6 looks at `qc` runs with `state == "ended"`, `resolution is None` and `verdict in (None, "no-verdict")`: `None` → `waiting-qc` (late when `now - ended_at > verdict_minutes`), `no-verdict` → `no-limits`. Row 7 applies when the next waiting run is a `sample` and (`qc_only` or `latest_first_verdict == "fail"`). Row 8 holds `nothing-to-run`; the caller finishes the sequence when `all_settled`.
@@ -450,7 +459,8 @@ def items(f: Mapping) -> list[dict]
     # each {"item", "title", "done": bool, "detail": str, "who": str, "blocked_by": int|None, "action": str|None}
     # f keys: bridge_enabled, block (agent chemstation dict|None), block_age_s, inst_name, cs_inst_name,
     #   timeline_starts, timeline_ends, timeline_days, settings_complete, lem_uid, qc_name, targets,
-    #   pairing (list from pairing_check, with "ever_matched": {test: bool}), alerts_ready,
+    #   pairing (the list pairing_check returns, or [] when LEM has no answer),
+    #   ever_matched ({test_name: bool}, from qc_check.PAIRING_KEY), alerts_ready,
     #   ticks ({item: {done_by, done_at}}), consent (bool|None), trial (dict|None), tries (dict op->last),
     #   control_enabled
     # rules exactly per spec §14 table; 5: lem_uid and qc_name and targets and no "differs" and
@@ -579,13 +589,15 @@ The hub validates it (`cs_status.clean_block`: unknown keys dropped, strings cap
 
 **Control** `GET /api/agent/chemstation/control?wait=25` → 200 `{"request": {"id", "op", "args", "issued_by", "issued_at", "expires_at"}}` or 204 after `wait` (1–25) seconds. Ops: `wake` (args `{}`), `load-method` (`{"method"}`), `abort` (`{}`). `POST /api/agent/chemstation/control/<id>` with `{"state": "accepted|done|refused|failed", "detail", "error", "status_after"}` → 200 `{"ok": true}`, or 409 `{"error", "state"}` when the request is cancelled or expired ("do not run"), 404 for another instrument's id.
 
-**Next** `POST /api/agent/chemstation/sequences/<seq_id>/next` with `{"restarted": bool, "status": <chemstation block>}` → 200 `{"decision": "go|hold|stop", "reason": str, "run": null | {"id", "vial", "name", "kind", "method", "data_file", "instrument_name"}, "item": int|null}`. 404 for a sequence of another instrument or unknown. `run` is non-null only with `go`. **The agent treats everything except a 200 `go` with a run whose fields pass `rules.py` as "start nothing".**
+**Next** `POST /api/agent/chemstation/sequences/<seq_id>/next` with `{"restarted": bool, "status": <chemstation block>}` → 200 `{"decision": "go|hold|stop", "reason": str, "run": null | {"id", "vial", "name", "kind", "method", "data_file", "instrument_name"}, "item": int|null, "lease": [<run>, ...], "lease_expires_at": "UTC iso"|null}`. 404 for a sequence of another instrument or unknown. `run` is non-null only with `go`; `lease` is `[]` unless `go` (same run shape, `gate.lease` order, each with its `data_file` already assigned). **The agent treats everything except a 200 `go` with a run whose fields pass `rules.py` as "start nothing".**
 
-**Run report** `POST /api/agent/chemstation/runs/<run_id>` with `{"state": "started|running|ended|failed|refused|unknown", "at": "local iso", "data_file": str, "error": str|null, "status_after": <block>|null}` → 200 `{"ok": true, "run_state": str}`. Idempotent (a repeat of the last state is 200). A report whose `data_file` differs from the run's current one is 409 `{"error": "stale attempt"}` (the agent drops it from its outbox). States map onto the run's state: `started`→`starting` (keeps), `running`→`running`, `ended`→`ended`, `failed|refused|unknown` → same name.
+**Run report** `POST /api/agent/chemstation/runs/<run_id>` with `{"state": "started|running|ended|failed|refused|unknown", "at": "local iso", "data_file": str, "error": str|null, "status_after": <block>|null, "offline": bool}` → 200 `{"ok": true, "run_state": str}`. Idempotent (a repeat of the last state is 200). A report whose `data_file` differs from the run's current one is 409 `{"error": "stale attempt"}` (the agent drops it from its outbox). States map onto the run's state: `started`→`starting` (keeps), `running`→`running`, `ended`→`ended`, `failed|refused|unknown` → same name. A report for a `waiting` run that is leased (`leased_at` set) and whose `data_file` matches is accepted (the agent ran it from its lease while the hub was unreachable); `offline: true` sets `sequence_runs.offline`.
 
 **Ingest** `POST /api/ingest` may carry `X-GC-Run: <run_id>` (decimal). The hub links only a run of the token's instrument, and only when the run's `data_file` stem matches the uploaded file's stem or its parent `.D` folder name, else ignores the header.
 
-**Agent-side guarantees** (lane A tests them): it never asks `/next` while it has a run starting or in flight; it sends every queued outbox item, in order, before it asks `/next` again; it sends nothing to ChemStation unless `chemstation.enabled` and `chemstation.control_enabled` are true in `agent.json` (the probe and the poller only read).
+**Offline lease (spec D17; lane A):** the agent keeps the newest lease in `ledger.db`. It starts the lease's next run only when the hub is unreachable: for 2 minutes since the previous run ended, every `/next` try (hub address and LAN address) failed with a network error, a timeout, any 5xx, or Cloudflare's block page. Any other answer from the hub (any 2xx, any 4xx incl. 401/404) voids the lease (a `go` replaces it). The lease also ends at `lease_expires_at`, on an agent restart, when local consent is off, and at the first run problem or refused/failed start. Nothing is started after the lease's `qc` run. Reports made offline carry `offline: true` and wait in the outbox. The PC sends no alerts (alerts stay hub-only).
+
+**Agent-side guarantees** (lane A tests them): it never asks `/next` while it has a run starting or in flight; it sends every queued outbox item, in order, before it asks `/next` again (offline, the items wait and go first when the hub answers); it sends nothing to ChemStation unless `chemstation.enabled` and `chemstation.control_enabled` are true in `agent.json` (the probe and the poller only read).
 
 ## 6. Contracts: hub services (lane H owns; lane U calls the routes)
 
@@ -598,6 +610,11 @@ def discard_draft(iid, *, by: str, db=None) -> None
 def check(iid, *, runs: list[dict], method: str | None, db=None) -> dict                    # sequence_rules.check_runs + context
 def start(iid, *, by: str, db=None, now: datetime | None = None) -> dict                    # draft -> starting, wake request
 def next_for_agent(iid, seq_id, *, restarted: bool, status: dict | None, db=None, now=None) -> tuple[int, dict]
+    # a go also computes gate.lease, assigns data files to newly leased runs (leased_at), sets
+    # sequences.lease_expires_at, and returns the lease, all in the go's transaction
+def lease_view(seq: dict, run_rows: list[dict], *, agent_live: bool, now) -> dict | None
+    # {"through_run_id", "through_vial", "run_ids", "expires_at"} when the agent is not live and the
+    # lease has not expired, else None; edit_runs refuses remove/move of those runs (Refused "leased")
 def report_run(iid, run_id, report: dict, *, db=None, now=None) -> tuple[int, dict]
 def pause(seq_id, *, by: str, reason: str, db=None, conn=None) -> dict
 def resume(seq_id, *, by: str, db=None) -> dict
@@ -609,6 +626,12 @@ def view(seq_id, *, db=None, now=None) -> dict    # {"sequence", "runs" (with ve
 def tick(*, db=None, now=None) -> dict            # starting>2 min -> draft; qc-late alerts; agent-offline alerts; trial expiry; request expiry
 
 # qc_check.py
+PAIRING_KEY = "cs_pairing:{iid}"
+    # settings_kv JSON {test_name: {"at": iso, "form": "raw"|"corrected", "column": str}}: every LEM
+    # target test that has EVER matched on this GC, and how. Written by pairing() whenever a test
+    # matches (never removed by a later "unknown"; a "differs" does not remove it either, but
+    # run_setup item 5 fails while any test differs). judge() takes forms from it
+    # ({test: rec["form"]}); a test never matched -> "corrected" (spec §9).
 def limits(iid, *, db=None, now=None, fetch=None) -> qc_gate.QcSpecs | None   # LEM fetch, last good in settings_kv "lem_qc:<uid>"
 def on_final(sample_id: int, *, db=None, now=None) -> dict | None   # judge if it is a QC (spec §9 "Which samples")
 def rejudge_pending(*, db=None, now=None) -> int
@@ -715,6 +738,7 @@ The integration critic gets the merged branch and this section, and answers each
 2. Can a hub payload reach a DDE command string? (`ops.py` is the only builder; the AST test)
 3. Is every hold in §10 reachable and does each have a way out on the run page?
 4. Does a lost run report hold the gate (`run-in-progress`) until the outbox delivers it?
+4b. With the hub unreachable, can the agent start anything after the lease's QC, or start a lease at all after any hub answer (hold, 401, 404)? Do offline reports arrive in order and get accepted?
 5. Do the verdict, QC only, pause and review notes commit together, and the alert only after?
 6. Are Lab IDs and customer names absent from every ntfy body? (`alerts_text` test with hostile facts plus a grep of the outbox in the e2e test)
 7. Do v8.3.0's store and agent run against v5 and the new heartbeat answer? (frozen-store test, agent compat test)

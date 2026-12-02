@@ -1,6 +1,6 @@
 # ChemStation bridge, hub-built sequences, QC gate and QC only
 
-**Status:** design approved by Ryan, 2026-12-01; rev 2 after a blind spec review (same day). Not built.
+**Status:** design approved by Ryan, 2026-12-01; rev 2 after a blind spec review (same day); rev 3 adds running on while the hub is unreachable (D17, same day). Not built.
 **Builds on:** the Claude Doc "GC Hub ChemStation Bridge Spec"
 (https://claude.ai/artifact/UUdmrEoe63rQeiHnAJytXr, rev 16): the DDE bridge in
 the agent, its allowlist, the three switches and the request lifecycle. This
@@ -59,8 +59,11 @@ Ryan's, 2026-12-01, in the brainstorming session (mockups in
 | D14 | Each GC has its own PC and agent; a sequence runs on that GC's agent only. Every agent connects out to gc.asaplabs.net (Cloudflare tunnel to ASAPSV1); nothing listens on a GC PC. |
 | D15 | A **run setup page** per GC (§14). |
 | D16 | Later, not now: an optional camera on the GC PC sending pictures to the hub (§22). |
+| D17 | **When the hub can't be reached, the GC runs on up to and including the next QC, then waits** for the hub to judge that QC. Every `go` carries a **lease**: the approved runs after it, up to and including the next `qc` run. Results and reports are kept on the PC and sent when the hub is back. No customer sample ever starts after a QC nobody has judged. Alerts stay hub-only (D7): the PC sends none. |
 
 **Rev 2 changes** (after the blind review): the queue lives only in the hub and the agent asks for each vial by name (no queue copy on the PC, no `start-queue`/`queue-update` ops); the gate holds while any earlier run is unsettled; a QC check needs every LEM test present; verdict and QC only commit together; every hold has a way out (§10); vials and file names freeze at start; the run setup checklist gains a supervised trial (it was circular); method snapshots are deferred (§22).
+
+**Rev 3 change** (Ryan, after rev 2): D17. The agent may run the runs of its last lease while the hub is unreachable (§5 "When the hub can't be reached"); every other rule of rev 2 stands, and an answer from the hub (any answer) still ends the lease.
 
 ## 2. What it does
 
@@ -145,13 +148,20 @@ The runner keeps no queue. It knows only the run it is starting or watching (kep
 3. `run-vial`. Post-check: ACQSTATUS$ leaves STANDBY within 60 s, else report `failed` ("did not start").
 4. Report `started`, then `running` when ACQSTATUS$ reaches RUN, then `ended` when it is back in STANDBY with `_MethodOn` 0 (with the data file and the last status block). Each report goes through the outbox and is delivered before the runner asks `/next` again.
 
-**Restart.** A restarted agent that had a run in flight reports it `unknown` (with what the status shows now) and asks with `restarted: true`; the hub pauses the sequence and alerts (§18).
+**Restart.** A restarted agent that had a run in flight reports it `unknown` (with what the status shows now) and asks with `restarted: true`; the hub pauses the sequence and alerts (§18). A restart also drops the lease (below).
+
+**When the hub can't be reached** (D17). Every `go` carries a `lease`: the runs the hub has already approved to follow it, in order, up to and including the next `qc` run (§10 `gate.lease`). The agent keeps the newest lease in `ledger.db`. It uses the lease only when the hub is **unreachable**: for 2 minutes after the previous run ended, every try at `/next` (hub address and LAN address) failed with a network error, a timeout, a 5xx, or Cloudflare's block page. Then it starts the lease's next run exactly as if the hub had said `go` (same interlocks, same post-checks), marks the reports `offline: true`, and queues them in the outbox. After the lease's `qc` run it starts nothing more and keeps asking.
+- **Any answer from the hub ends the lease.** A `go` replaces it with a new one; `hold`, `stop` and every 2xx/4xx answer (a 401 from a rolled-back hub included) void it. So a pause, a QC-only hold or a cancel takes effect at the next answer.
+- **The lease also ends** after 12 hours, when the agent restarts, when local consent is turned off, and at the first run problem (`stuck`, `error`, `no-injection`, `external-run`) or refused/failed start.
+- **When the hub is back**, the outbox delivers every report in order before the next `/next`; the hub records the runs as run while it was unreachable (`offline`), links their CDFs as usual (the scanner queues them meanwhile, as today), and judges the `qc` run when its CDF arrives.
 
 **Events** the poller raises (sent through the outbox to `/events`):
 - `external-run`: ACQSTATUS$ left STANDBY while the runner had no run starting or in flight (someone used the PC);
 - `stuck`: a run the runner started sits in PRERUN, INJECTING or NOTREADY longer than `stuck_minutes` (default 10), or the GC is idle and not ready that long after the previous run ended, or SYSTEM is BUSY that long;
 - `error`: ACQSTATUS$ ERROR or BREAK;
 - `no-injection`: a started run went back to STANDBY without reaching RUN, or ended with no new data file (how ChemStation shows a missing vial is confirmed in phase 0).
+
+Events raised while the hub is unreachable wait in the outbox like the run reports.
 
 ## 6. Data model (hub, schema v5)
 
@@ -168,8 +178,8 @@ One additive migration (schema v5). v8.3.0 still starts on a v5 database.
 | `cs_timeline` | `instrument_id, agent_seq, at, kind, from_state, to_state, method, data_file, detail`; 180 days, pruned by `hub.Maintenance`. |
 | `cs_inventory` | `instrument_id, name, seen_at`: method names on the PC; replaced per upload. |
 | `cs_requests` | Control requests: `id (csr_…), instrument_id, op, args, state, issued_by, issued_at, expires_at, delivered_at, accepted_at, finished_at, detail, error, status_after`. |
-| `sequences` | `id, instrument_id, state, method, created_by, created_at, started_at, ended_at, paused_at, paused_by, pause_reason, qc_only_carrier`. States: `draft`, `starting`, `running`, `paused`, `finished`, `cancelled`. |
-| `sequence_runs` | `id, sequence_id, position, vial, vial_pinned, name, kind (sample/test/qc/blank/cal), data_file, state, batch_id, added_in_qc_only, started_at, ended_at, sample_id, resolution, note`. States: `waiting`, `starting`, `running`, `ended`, `failed`, `refused`, `unknown`, `removed`, `skipped`. |
+| `sequences` | `id, instrument_id, state, method, created_by, created_at, started_at, ended_at, paused_at, paused_by, pause_reason, qc_only_carrier, lease_expires_at`. States: `draft`, `starting`, `running`, `paused`, `finished`, `cancelled`. |
+| `sequence_runs` | `id, sequence_id, position, vial, vial_pinned, name, kind (sample/test/qc/blank/cal), data_file, state, batch_id, added_in_qc_only, started_at, ended_at, sample_id, resolution, note, leased_at, offline`. States: `waiting`, `starting`, `running`, `ended`, `failed`, `refused`, `unknown`, `removed`, `skipped`. |
 | `qc_verdicts` | `id, sample_id, revision, instrument_id, run_id, at, outcome (pass/fail/no-verdict), reason, cuts JSON, limits JSON (source, fetched_at), first` (1 for the verdict the gate uses). |
 | `alert_outbox` | `id, at, instrument_id, event, title, body, priority, click, state, tries, next_try_at, sent_at, error`. |
 
@@ -252,6 +262,10 @@ New rows go to the end, or below the row whose **+** was pressed (a dashed "new 
 
 A `failed`, `refused` or `unknown` report, a run problem event (`stuck`, `error`, `no-injection`), an `external-run` event or a `restarted` ask **pauses** the sequence (with the reason) and alerts.
 
+**The lease** (`gate.lease(facts, go_run) -> run ids`, pure; D17): after a `go` for run R, the waiting runs that follow R in position order, each included only if the gate would let it through once the runs before it end normally, stopping after the first `qc` run. Empty when R is a `qc` run, while a trial window is open, or when the next run is a `sample` and QC only is on (or the latest first verdict is a fail). At most 50 runs. The hub gives each leased run its data file name at once (`leased_at` set), keeps it if a later lease includes the run again, and sets `sequences.lease_expires_at` (12 h).
+
+While the agent is silent (no heartbeat for 90 s) and holds an unexpired lease, the run page says which runs the GC may still start on its own ("may run on its own up to vial 14, the AF26"). A leased run can't be removed or moved then (409: "the GC may already be running it; wait until it checks in"); a pause is accepted and takes effect at its next answer.
+
 **Every hold has a way out** (admin, on the run page):
 - **Resume** a paused sequence (after the cause is cleared).
 - **Resolve a run** that is `failed`, `refused` or `unknown`: *retry* (the run goes back to `waiting` at the front, same vial, a new data file name), *skip* (`skipped`, the sequence goes on without it) or, for `unknown`, *it ran* (`ended`; its result links when the CDF arrives).
@@ -326,8 +340,8 @@ A `failed`, `refused` or `unknown` report, a run problem event (`stuck`, `error`
 | `POST …/inventory` | `{"methods": [names]}`. |
 | `GET …/control?wait=25` | Long-poll: `{"request": {id, op, args, issued_by, issued_at, expires_at}}` or 204 after 25 s. Ops: `wake`, `load-method`, `abort`. A request not accepted within 2 min expires; `abort` supersedes any undelivered request. |
 | `POST …/control/<request_id>` | `{"state": accepted|done|refused|failed, detail, error, status_after}`; 409 = cancelled or expired, do not run. |
-| `POST …/sequences/<id>/next` | `{restarted, status}` → `{decision: go|hold|stop, reason, run}` (§5, §10). A sequence of another instrument is 404. |
-| `POST …/runs/<run_id>` | `{state: started|running|ended|failed|refused|unknown, at, data_file, error, status_after}`; repeated reports are idempotent. |
+| `POST …/sequences/<id>/next` | `{restarted, status}` → `{decision: go|hold|stop, reason, run, lease}` (§5, §10); `lease` is a list of runs in the same shape as `run` (empty unless `go`). A sequence of another instrument is 404. |
+| `POST …/runs/<run_id>` | `{state: started|running|ended|failed|refused|unknown, at, data_file, error, status_after, offline}`; repeated reports are idempotent. A report for a leased run is accepted even though the hub never said `go` for it (its `data_file` must match). |
 | `POST /api/ingest` (extended) | Optional header `X-GC-Run: <run_id>`. |
 
 **Hub, read (session):** `GET /api/instruments/<id>/chemstation` (status, age, live, time in state), `…/chemstation/timeline`, `…/chemstation/requests[/<id>]`, `GET /api/instruments/<id>/sequences?state=&limit=`, `GET /api/sequences/<id>` (runs, verdicts, gate answer, ETA), `GET /api/instruments/<id>/qc` (QC only, latest verdicts, pairing check, limits age), `GET /api/instruments/<id>/run-setup`, `GET /api/labvision/samples?date=YYYY-MM-DD`, `POST /api/sequences/check` (validation only, no side effects).
@@ -361,7 +375,7 @@ Pure logic in node-tested modules: `sequence_logic.js` (vials, clashes, CSV, pas
 ## 17. Safety and permissions
 
 - **Three switches** before anything moves: the hub's `cs_control_enabled` (only after the checklist, §14; or the trial window), the PC's **Allow remote control**, and the admin password on the call. Turning off any one stops control at once.
-- **Fail closed:** the agent starts a vial only on a well-formed `go` (§5); every other answer, error or silence starts nothing. The gate holds while any earlier run is unsettled (§10 rows 4–6).
+- **Fail closed:** the agent starts a vial only on a well-formed `go` (§5), or from the lease of its last `go` while the hub is unreachable (D17), which never reaches past the next QC; every other answer, error or silence starts nothing. The gate holds while any earlier run is unsettled (§10 rows 4–6).
 - **Allowlist only.** The agent builds every command string from an op name and validated arguments; no code path from a hub payload to command text (a test walks `ops.py` and the runner to prove it).
 - **A QC is never passed by hand**, and an incomplete or missing set of limits is never a pass (§9).
 - **Typed confirm** (the GC's name) for abort, cancel and the trial.
@@ -381,12 +395,13 @@ Pure logic in node-tested modules: `sequence_logic.js` (vials, clashes, CSV, pas
 | Someone starts a run at the PC | Paused, alert. |
 | The agent restarts mid-sequence | Paused, alert; a run that was in flight is `unknown` until a person resolves it. |
 | A run report is lost on the network | The agent's outbox resends it before it asks again; meanwhile the gate holds (`run-in-progress`). |
-| The agent or network goes silent (no heartbeat for 90 s) while a sequence is active | Urgent alert. The agent, unable to get a `go`, starts nothing. |
-| The hub restarts | All state is in SQLite; the agent keeps asking `/next` and gets answers again when it is back. |
+| The agent or network goes silent (no heartbeat for 90 s) while a sequence is active | Urgent alert, naming how far the GC may run on its own (its lease). The agent runs its lease (D17) and then starts nothing. |
+| The hub is down or unreachable | The GC runs its lease up to and including the next QC, keeps every result and report on the PC, then waits. No alert can go out (D7). When the hub is back the reports arrive in order, the QC is judged, and a default-priority alert says how many runs ran while it was unreachable. |
+| The hub restarts | All state is in SQLite; the agent keeps asking `/next` (running its lease if the restart takes over 2 minutes) and gets answers again when it is back. |
 | ChemStation closed | `bridge` = `no-chemstation`; the gate holds `control-off` ("ChemStation not found"); alert if a sequence was active. |
 | A control request is not picked up | Expires after 2 min; the page says so; nothing runs late. |
 | ntfy unreachable | Retries (§12); after the last, a hub notification. |
-| Rolled back to v8.3.0 mid-sequence | The old hub answers 401 to `/next`, which is not a `go`: the GC stops after the current run. |
+| Rolled back to v8.3.0 mid-sequence | The old hub answers 401 to `/next`: an answer, not silence, so it voids the lease, and the GC stops after the current run. |
 
 ## 19. Testing
 
@@ -394,8 +409,8 @@ TDD throughout: a failing test first, then the code. Each lane gets a blind crit
 
 - **Fake ChemStation:** `tests/fakes/fake_chemstation.py`, an in-memory state machine (ACQSTATUS$, `_MethodOn`, run timing, cooldown NOTREADY, ERROR, stuck, no-injection, a run started outside the agent) behind the `Transport` interface; a Windows CI leg runs a real DDEML server with the same behaviour against `dde.py`.
 - **Ops:** every argument rule, interlock (wait vs refuse), exact command string and post-check, including timeouts; no command text from a hub payload.
-- **Runner:** against the fake and a fake hub: only a well-formed `go` starts a vial (every other answer, status and body tried); not-ready waits; reports survive a dropped connection; restart mid-run; external run; every run problem; abort jumps the queue; self-update waits for a run in flight.
-- **Hub pure logic:** `gate.decide` (every row of §10, in order, plus the lost-report case), `qc_gate.judge` (pass, each cut out, empty cell, correction, no limits, old limits, missing target test, an invalid entry dropped, today's stale-RED machine record), `pairing_check`, `assign_vials` (Python and JS on one shared case file, plus frozen vials after start), `eta.estimate`, `alerts.compose` (no Lab ID or customer), the QC-only state machine (start in the verdict's transaction, batches, end rules), "samples before the failed QC" bounds.
+- **Runner:** against the fake and a fake hub: only a well-formed `go` starts a vial (every other answer, status and body tried); with the hub unreachable the lease runs up to and including its QC and nothing after it; any hub answer (hold, 401, 404) voids the lease; a restart, consent off, a run problem or 12 hours end it; offline reports are delivered in order when the hub is back; not-ready waits; reports survive a dropped connection; restart mid-run; external run; every run problem; abort jumps the queue; self-update waits for a run in flight.
+- **Hub pure logic:** `gate.decide` (every row of §10, in order, plus the lost-report case), `gate.lease` (stops after the first QC, empty after a QC go, in a trial, before a sample in QC only, capped at 50), `qc_gate.judge` (pass, each cut out, empty cell, correction, no limits, old limits, missing target test, an invalid entry dropped, today's stale-RED machine record), `pairing_check`, `assign_vials` (Python and JS on one shared case file, plus frozen vials after start), `eta.estimate`, `alerts.compose` (no Lab ID or customer), the QC-only state machine (start in the verdict's transaction, batches, end rules), "samples before the failed QC" bounds.
 - **Protocol:** the new agent routes in the style of the ingest tests (auth by prefix, another instrument's token, size caps, unknown ids, expiry, cancel races, repeated reports, a disabled instrument).
 - **Store:** migration v4 → v5, and v8.3.0's store starting on v5; purge of a sample with a verdict and a linked run.
 - **Pages:** node tests for `sequence_logic`, `run_view`, `run_setup_logic`; Selenium smoke for the run page, builder, QC-only card and run setup in both themes at 1366×768, 1440×900 and 390 px (AA, no sideways scroll, nothing under the version badge).
