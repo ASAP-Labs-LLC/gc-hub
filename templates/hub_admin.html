@@ -10,7 +10,7 @@
     #ih-job, #purge-job, btn-*-stop, unlock-form). Page code: hub_admin.js,
     purge.js, diagnostics.js, admin_page.js (the sub-nav and Server). -#}
 {% block title %}Admin{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/admin.css') }}?v=2">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/admin.css') }}?v=3">{% endblock %}
 {% block topbar %}
   <h1>Admin</h1>
   <span class="spacer"></span>
@@ -270,6 +270,27 @@
         <p class="caption">Restarting installs a staged update when there is one. Everyone is disconnected for a
           moment; pages reconnect by themselves. Pause, resume and stop are on the tray; the hub also restarts
           itself at 3 AM when idle.</p>
+        {#- v9.0 lane V: Roll back (spec D18); the updater on ASAPSV1 does the switch -#}
+        <div class="adm-actions" id="rollback-box" data-testid="admin-rollback">
+          <button type="button" class="btn" id="btn-rollback" data-testid="rollback-button" disabled>Roll back…</button>
+          <span id="rollback-msg" class="msg" role="status"></span>
+        </div>
+        <div class="restart-confirm" id="rollback-confirm" hidden data-testid="rollback-confirm">
+          <p id="rollback-text"></p>
+          <ul id="rollback-facts"></ul>
+          <p id="rollback-busy-text" hidden></p>
+          <ul id="rollback-busy"></ul>
+          <label class="field" id="rollback-type"><span id="rollback-type-label">Type the version to confirm</span>
+            <input id="rollback-typed" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"
+                   data-testid="rollback-typed"></label>
+          <div class="adm-actions">
+            <button type="button" class="btn btn-danger" id="btn-rollback-go" disabled>Roll back</button>
+            <button type="button" class="btn btn-ghost" id="btn-rollback-cancel">Cancel</button>
+          </div>
+        </div>
+        <p class="caption">Roll back puts the previous version back when a new one misbehaves. The updater on
+          ASAPSV1 does it and checks the hub starts; the version you leave is held, so it won't install itself
+          again.</p>
       </div>
     </div>
   </section>
@@ -302,4 +323,6 @@
 <script src="{{ url_for('static', filename='js/admin_page.js') }}?v=2"></script>
 <script src="{{ url_for('static', filename='js/restart.js') }}?v=4"></script>
 <script src="{{ url_for('static', filename='js/admin_restart.js') }}?v=1"></script>
+<script src="{{ url_for('static', filename='js/rollback.js') }}?v=1"></script>
+<script src="{{ url_for('static', filename='js/admin_rollback.js') }}?v=1"></script>
 {% endblock %}
