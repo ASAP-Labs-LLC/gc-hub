@@ -370,3 +370,83 @@ def test_add_runs_to_a_running_sequence_keeps_vials(hub):
     _, v = get(port, f"/api/sequences/{demo.seq['gc2']}")
     added = [r for r in v["runs"] if r["name"] == "26-1300"]
     assert len(added) == 1 and added[0]["vial"] == 38 and added[0]["position"] == 41
+
+
+def _item(drv, n, script):
+    return _js(drv, "const li = document.querySelector('li[data-item=\"' + arguments[0] + '\"]'); " + script, n)
+
+
+def test_run_setup_page_checklist_settings_ticks_trial_switch(hub):
+    import re
+    drv, port, demo, pw = hub
+    _open(drv, port, "/instruments/gc2/run-setup")
+    assert _wait(lambda: _js(drv, "return document.querySelectorAll('[data-testid=setup-item]').length;") == 10)
+    assert re.match(r"^\d+ of 10 done · next: \S", _text(drv, "setup-summary"))
+    assert re.match(r"^\d+ of 10$", _text(drv, "setup-count"))
+    assert _text(drv, "control-pill") == "Remote control locked"
+    titles = _js(drv, "return Array.from(document.querySelectorAll('[data-testid=setup-item] h3')).map(h => h.textContent);")
+    assert [t.split(" · ")[0] for t in titles] == [str(n) for n in range(1, 11)]
+    assert titles[6] == "7 · A week of runs watched"              # the hub's own title (run_setup_rules)
+    # exactly one item is "current", and it is the first one not done and not blocked
+    states = _js(drv, "return Array.from(document.querySelectorAll('[data-testid=setup-item]')).map(li => li.dataset.state);")
+    assert states.count("current") == 1
+    assert states.index("current") == next(i for i, s in enumerate(states) if s not in ("done", "blocked"))
+    # item 4: the GC's saved settings, the methods the GC PC reported
+    assert _js(drv, "return document.getElementById('rs-cal_name').value;") == "D2887 Cal Std"
+    assert _js(drv, "return document.getElementById('rs-default_method').value;") == "SIMDISB.M"
+    assert _js(drv, "return document.getElementById('rs-cs_inst_name').value;") == ""
+    assert _js(drv, "return document.getElementById('rs-cs_inst_name').closest('label').textContent;").startswith("ChemStation's name for this GC")
+    assert _js(drv, "return !!document.querySelector('[data-testid=use-cs-name]');") is False     # GC-2's names agree
+    assert _js(drv, "return Array.from(document.getElementById('rs-default_method').options)"
+                    ".map(o => o.value).filter(Boolean);") == ["D7096.M", "SIMDISB.M"]
+    # item 10: locked until 1-9; the trial (item 9) needs 1-8
+    assert _js(drv, "return document.querySelector('[data-testid=control-switch]').disabled;") is True
+    assert _text(drv, "control-text").startswith("Off · locked until ")
+    assert _js(drv, "return document.querySelector('[data-testid=start-trial]').disabled;") is True
+    assert _text(drv, "trial-why").startswith("needs ")
+    # item 6 points at Settings → Alerts
+    assert _item(drv, 6, "return li.querySelector('a').getAttribute('href');") == "/settings#alerts"
+
+    # a bad setting is refused in its item (the QC vial on the Blank's), nothing saved
+    _js(drv, "document.getElementById('rs-qc_vial').value = '1';")
+    click_when_ready(drv, "[data-testid=save-tray]")
+    _unlock(drv, pw)
+    assert _wait(lambda: _item(drv, 4, "const m = li.querySelector('.rs-msg'); return m && m.classList.contains('err');"), timeout=30)
+    assert get(port, "/api/instruments/gc2/run-setup")[1]["settings"]["qc_vial"] == 2
+    # a good one is saved (one unlock), then put back
+    _js(drv, "document.getElementById('rs-qc_vial').value = '3';")
+    click_when_ready(drv, "[data-testid=save-tray]")
+    assert _wait(lambda: get(port, "/api/instruments/gc2/run-setup")[1]["settings"]["qc_vial"] == 3, timeout=30)
+    assert _wait(lambda: _js(drv, "return document.getElementById('rs-qc_vial').value;") == "3")
+    _js(drv, "document.getElementById('rs-qc_vial').value = '2';")
+    click_when_ready(drv, "[data-testid=save-tray]")
+    assert _wait(lambda: get(port, "/api/instruments/gc2/run-setup")[1]["settings"]["qc_vial"] == 2, timeout=30)
+    assert not _js(drv, "return document.getElementById('admin-dialog').open;")
+
+    # item 7: a person's tick, then untick
+    click_when_ready(drv, "[data-testid=tick-7]")
+    assert _wait(lambda: _item(drv, 7, "return li.dataset.state;") == "done", timeout=30)
+    assert _text(drv, "tick-7") == "Untick"
+    click_when_ready(drv, "[data-testid=tick-7]")
+    assert _wait(lambda: _item(drv, 7, "return li.dataset.state;") != "done", timeout=30)
+    # the timeline, on demand
+    _js(drv, "const d = document.querySelector('[data-testid=timeline-details]'); d.open = true; d.dispatchEvent(new Event('toggle'));")
+    assert _wait(lambda: len(_item(drv, 7, "return li.querySelector('.rs-timeline').textContent;")) > 0)
+    _shot(drv, "run-setup.png")
+    assert _page_errors(drv) == []
+
+
+def test_run_setup_uses_chemstation_s_name(hub):
+    """Item 2 on GC-3, whose ChemStation calls it "GC 3": the button saves that name
+    as cs_settings.cs_inst_name (what the hub sends as a go's instrument_name)."""
+    drv, port, demo, pw = hub
+    _open(drv, port, "/instruments/gc3/run-setup")
+    assert _wait(lambda: _js(drv, "return document.querySelectorAll('[data-testid=setup-item]').length;") == 10)
+    assert _wait(lambda: _text(drv, "use-cs-name") == "Use 'GC 3'")
+    assert "ChemStation calls this GC 'GC 3'; the hub sends 'GC-3'" in _item(drv, 2, "return li.textContent;")
+    click_when_ready(drv, "[data-testid=use-cs-name]")
+    _unlock(drv, pw)
+    assert _wait(lambda: get(port, "/api/instruments/gc3/run-setup")[1]["settings"]["cs_inst_name"] == "GC 3", timeout=30)
+    assert _wait(lambda: _js(drv, "return document.getElementById('rs-cs_inst_name').value;") == "GC 3")
+    assert _wait(lambda: not _js(drv, "return !!document.querySelector('[data-testid=use-cs-name]');"), timeout=30)
+    assert _page_errors(drv) == []
