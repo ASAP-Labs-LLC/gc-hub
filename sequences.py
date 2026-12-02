@@ -32,6 +32,7 @@ PROBLEM_STATES = ("failed", "refused", "unknown")
 IN_FLIGHT = ("starting", "running")
 NAME_MAX = 100
 METHOD_MAX = 64
+LEASE_HOURS = 12
 
 
 def _db(db):
@@ -296,10 +297,13 @@ def view(seq_id: int, *, db=None, now=None) -> dict:
             runs_out.append(dict(r, verdict=_verdict_view(v)))
         gate_out = _gate_view(conn, inst["id"], seq, run_rows, now)
         estimate = _eta(conn, inst, seq, run_rows, gate_out, now)
+        agent_live = _agent_live(conn, inst["id"], now)
+        lease = lease_view(seq, run_rows, agent_live=agent_live, now=now)
     s = inst["settings"]
     return {"sequence": dict(seq, instrument_name=_name(inst)), "runs": runs_out, "gate": gate_out,
             "eta": estimate, "rack": {"tray_size": s["tray_size"], "blank_vial": s["blank_vial"],
-                                      "qc_vial": s["qc_vial"], "cal_vial": s["cal_vial"]}}
+                                      "qc_vial": s["qc_vial"], "cal_vial": s["cal_vial"]},
+            "agent_live": agent_live, "lease": lease}
 
 # ── start ───────────────────────────────────────────────────────────────────
 
@@ -483,6 +487,59 @@ def _assignment(inst: dict, seq: dict, r: dict, now: datetime) -> tuple:
     return _payload(inst, r, method, data_file), fields
 
 
+def _with_lease(conn, inst: dict, seq: dict, go_run_id: int, facts, now: datetime,
+                answer: dict) -> dict:
+    """D17: ``gate.lease`` after the go, each run given its data file (kept
+    while it stays leased and unstarted); runs that dropped out lose
+    ``leased_at`` (Contract note 22); ``lease_expires_at`` = now + 12 h."""
+    leased = []
+    for rid in gate.lease(facts, go_run_id):
+        r = cs_store.runs.get(rid, db=conn)
+        if r is None or r["state"] != "waiting":
+            break
+        p, fields = _assignment(inst, seq, r, now)
+        if _payload_problem(p, inst["settings"]):
+            break
+        if fields:
+            fields["leased_at"] = iso(now)
+            cs_store.runs.update(rid, db=conn, **fields)
+        leased.append(p)
+    keep = {p["id"] for p in leased}
+    for r in cs_store.runs.list_for(seq["id"], db=conn):
+        if r["state"] == "waiting" and r.get("leased_at") and r["id"] not in keep:
+            cs_store.runs.update(r["id"], leased_at=None, db=conn)
+    expires = iso(now + timedelta(hours=LEASE_HOURS)) if leased else None
+    cs_store.sequences.update(seq["id"], lease_expires_at=expires, db=conn)
+    answer["lease"], answer["lease_expires_at"] = leased, expires
+    return answer
+
+
+def _void_lease(conn, seq_id: int) -> None:
+    """Any answer but a go voids the agent's lease; the hub mirrors it."""
+    for r in cs_store.runs.list_for(seq_id, db=conn):
+        if r["state"] == "waiting" and r.get("leased_at"):
+            cs_store.runs.update(r["id"], leased_at=None, db=conn)
+    seq = cs_store.sequences.get(seq_id, db=conn)
+    if seq is not None and seq.get("lease_expires_at"):
+        cs_store.sequences.update(seq_id, lease_expires_at=None, db=conn)
+
+
+def lease_view(seq: dict, run_rows: list, *, agent_live: bool, now: datetime) -> Optional[dict]:
+    """The runs the GC may still start on its own: only while the agent is
+    silent and its lease has not expired (spec §10 "The lease")."""
+    if agent_live or seq.get("state") not in cs_store.ACTIVE:
+        return None
+    expires = parse_iso(seq.get("lease_expires_at"))
+    if expires is None or expires <= now:
+        return None
+    leased = sorted((r for r in run_rows if r["state"] == "waiting" and r.get("leased_at")),
+                    key=lambda r: r["position"])
+    if not leased:
+        return None
+    return {"through_run_id": leased[-1]["id"], "through_vial": leased[-1]["vial"],
+            "run_ids": [r["id"] for r in leased], "expires_at": seq["lease_expires_at"]}
+
+
 def _go(conn, inst: dict, seq: dict, run_id: int, facts, now: datetime, after: list) -> dict:
     run = cs_store.runs.get(run_id, db=conn)
     payload, fields = _assignment(inst, seq, run, now)
@@ -497,7 +554,7 @@ def _go(conn, inst: dict, seq: dict, run_id: int, facts, now: datetime, after: l
     fields.update(state="starting", started_at=iso(now), ended_at=None, state_detail=None,
                   method=payload["method"])
     cs_store.runs.update(run["id"], db=conn, **fields)
-    return _answer("go", "go", run=payload)
+    return _with_lease(conn, inst, seq, run["id"], facts, now, _answer("go", "go", run=payload))
 
 
 def _lost_go(run_rows: list, block: Optional[dict], now: datetime) -> Optional[dict]:
@@ -518,7 +575,8 @@ def _go_again(conn, inst: dict, seq: dict, run: dict, facts, now: datetime) -> d
     log.warning("sequences: re-sending the go for run %s of %s (the first answer was lost)",
                 run["id"], inst["id"])
     method = run.get("method") or seq.get("method") or inst["settings"].get("default_method")
-    return _answer("go", "go", run=_payload(inst, run, method, run["data_file"]))
+    return _with_lease(conn, inst, seq, run["id"], facts, now,
+                       _answer("go", "go", run=_payload(inst, run, method, run["data_file"])))
 
 
 def _next_in(conn, inst: dict, seq: dict, restarted: bool, block: Optional[dict],
@@ -571,6 +629,8 @@ def next_for_agent(iid: str, seq_id: int, *, restarted: bool, status: Optional[d
                 return 404, {"error": "unknown sequence"}
             inst = _inst(iid, conn)
             answer = _next_in(conn, inst, seq, bool(restarted), block, now, after)
+            if answer["decision"] != "go":
+                _void_lease(conn, seq_id)
     if block is not None:
         cs_status.record_block(iid, block, db=db, now=now)
     for event, facts, key in after:
