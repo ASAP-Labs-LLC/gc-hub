@@ -160,10 +160,10 @@ def test_parse_csv_bad_rows_are_left_out_with_their_line():
     out = sequence_rules.parse_csv(text)
     assert out["rows"] == _rows(("26-1001", 3, "sample"), ("26-1006", 6, "blank"))
     assert out["errors"] == [
-        "Line 3: no Lab ID.",
-        "Line 4: the vial must be a whole number.",
-        "Line 5: the kind must be one of sample, test, qc, blank, cal.",
-        "Line 6: the vial must be a whole number.",
+        "Row 3: no Lab ID.",
+        "Row 4: the vial must be a whole number.",
+        "Row 5: the kind must be one of sample, test, qc, blank, cal.",
+        "Row 6: the vial must be a whole number.",
     ]
 
 
@@ -185,9 +185,10 @@ def test_parse_csv_not_text():
     assert sequence_rules.parse_csv(None) == {"rows": [], "errors": ["The file is not text."]}
 
 
-def test_parse_csv_unreadable():
+def test_parse_csv_a_huge_cell_refuses_the_file():
     out = sequence_rules.parse_csv('Lab ID\n"' + "x" * 200000 + '"\n')
-    assert out["rows"] == [] and out["errors"][0].startswith("The file could not be read as CSV")
+    assert out == {"rows": [], "errors": [
+        "Row 2: a cell is longer than 1000 characters. Nothing was added."]}
 
 
 INVENTORY = {"D2887.M", "SIMDIS.M"}
@@ -340,3 +341,41 @@ def test_check_runs_reports_a_reserved_vial_as_an_error():
     assert out["ok"] is False
     assert [e["row"] for e in out["errors"]] == [0]
     assert "kept for another kind" in out["errors"][0]["message"]
+
+
+# The shared CSV cases (master §3.9); tests/js/sequence_logic.test.js runs them too.
+CSV_CASES = json.loads((FIXTURES / "csv_cases.json").read_text(encoding="utf-8"))
+
+
+def test_csv_case_file_shape():
+    assert set(CSV_CASES) == {"parse_csv", "split_paste"}
+    for cases in CSV_CASES.values():
+        assert len({c["name"] for c in cases}) == len(cases)
+        for case in cases:
+            assert set(case) == {"name", "input", "expect"}
+
+
+@pytest.mark.parametrize("case", CSV_CASES["parse_csv"], ids=[c["name"] for c in CSV_CASES["parse_csv"]])
+def test_parse_csv_shared_case(case):
+    assert sequence_rules.parse_csv(case["input"]) == case["expect"]
+
+
+@pytest.mark.parametrize("case", CSV_CASES["split_paste"], ids=[c["name"] for c in CSV_CASES["split_paste"]])
+def test_split_paste_shared_case(case):
+    assert sequence_rules.split_paste(case["input"]) == case["expect"]
+
+
+def test_parse_csv_refuses_a_text_over_a_million_characters():
+    out = sequence_rules.parse_csv("A\n" * 500_001)
+    assert out == {"rows": [], "errors": ["The file is too large (more than 1,000,000 characters)."]}
+    assert sequence_rules.parse_csv("A" * 1_000_000)["errors"][0].startswith("Row 1: a cell is longer")
+
+
+def test_parse_csv_field_size_limit_is_raised_at_import():
+    import csv
+    assert csv.field_size_limit() >= 1_000_001
+
+
+def test_parse_csv_never_raises_on_odd_input():
+    for text in ("\x00", '"', '"\n"', "\r", "a,b\r\r\n", "﻿", None, 5):
+        assert set(sequence_rules.parse_csv(text)) == {"rows", "errors"}

@@ -145,10 +145,14 @@ def data_file_name(instrument_id: str, run_id: int, attempt: int) -> str:
 
 
 _PASTE_SPLIT = re.compile(r"[\r\n,;\t]")
-HEADER_NAMES = ("lab id", "labid", "lab_id", "sample id", "sample")
 LAB_ID_NAMES = ("lab id", "labid", "lab_id", "sample id")
+HEADER_NAMES = LAB_ID_NAMES + ("sample",)
 COLUMN_NAMES = LAB_ID_NAMES + ("vial", "kind")
 _VIAL_TEXT = re.compile(r"[0-9]{1,4}")
+MAX_CELL = 1000
+MAX_TEXT = 1_000_000
+csv.field_size_limit(max(csv.field_size_limit(), MAX_TEXT + 1))
+_TRIM = " \t"          # only spaces and tabs are trimmed (JS mirror: no String.trim)
 
 
 def _cell_at(cells: list[str], col: int | None) -> str:
@@ -156,47 +160,59 @@ def _cell_at(cells: list[str], col: int | None) -> str:
 
 
 def split_paste(text: str) -> list[str]:
-    """A scan box paste as names: split on CR, LF, comma, semicolon and tab;
-    each trimmed; empties dropped; order kept."""
+    """A scan box paste as names: a leading BOM dropped, split on CR, LF,
+    comma, semicolon and tab; each trimmed of spaces and tabs; empties
+    dropped; order kept. Not text: ``[]``."""
     if not isinstance(text, str):
         return []
-    return [part.strip() for part in _PASTE_SPLIT.split(text) if part.strip()]
+    if text.startswith("\ufeff"):
+        text = text[1:]
+    return [part for part in (p.strip(_TRIM) for p in _PASTE_SPLIT.split(text)) if part]
 
 
 def parse_csv(text: str) -> dict:
     """``{"rows": [{"name", "vial", "kind"}], "errors": [str]}`` from a CSV upload.
 
-    Quotes per RFC 4180 (Python's ``csv``, comma-separated; a leading BOM is
-    dropped). Records whose cells are all blank are skipped. The first
-    non-blank record is a header when it (cells trimmed and lower-cased)
-    has a cell in ``LAB_ID_NAMES``, or a ``sample`` cell beside another cell in
-    ``COLUMN_NAMES``: that cell's column holds the names,
-    and optional ``vial`` and ``kind`` columns are read. Without a header the
-    first cell of each record is the name. More than ``MAX_RUNS`` data rows:
-    no rows and one error. A row with no name, a vial that is not a whole
-    number, or a kind not in ``RUN_KINDS`` is left out with an error naming
-    its line (the record's number in the file, the header and blank lines
-    counted). Names are not checked here (``check_runs`` does that).
+    Pinned by ``tests/fixtures/chemstation/csv_cases.json``. Records per
+    Python's ``csv.reader`` (excel dialect: RFC 4180 quotes, comma-separated);
+    a leading BOM is dropped; only spaces and tabs are trimmed; records whose
+    cells are all blank are skipped. A text over ``MAX_TEXT`` characters, or a
+    cell over ``MAX_CELL``, refuses the file. The first non-blank record is a
+    header when one of its cells (lower-cased) is in ``LAB_ID_NAMES``, or
+    ``sample`` is one and another cell is in ``COLUMN_NAMES``: that cell's
+    column holds the names, and optional ``vial`` and ``kind`` columns are
+    read. Without a header the first cell of each record is the name. More
+    than ``MAX_RUNS`` data rows: no rows and one error. A row with no name, a
+    vial not matching ``[0-9]{1,4}`` (checked first), or a kind not in
+    ``RUN_KINDS`` is left out with one ``Row n: ...`` error (n is the
+    record's number in the file, header and blank records counted). Names are
+    not checked here (``check_runs`` does that).
     """
     if not isinstance(text, str):
         return {"rows": [], "errors": ["The file is not text."]}
-    if text.startswith("﻿"):
+    if len(text) > MAX_TEXT:
+        return {"rows": [], "errors": ["The file is too large (more than 1,000,000 characters)."]}
+    if text.startswith("\ufeff"):
         text = text[1:]
     try:
         records = list(csv.reader(io.StringIO(text, newline="")))
     except csv.Error as exc:
         return {"rows": [], "errors": [f"The file could not be read as CSV ({exc})."]}
-    numbered = [(n, [cell.strip() for cell in record])
-                for n, record in enumerate(records, start=1)
-                if any(cell.strip() for cell in record)]
+    for n, record in enumerate(records, start=1):
+        if any(len(cell) > MAX_CELL for cell in record):
+            return {"rows": [], "errors": [
+                f"Row {n}: a cell is longer than {MAX_CELL} characters. Nothing was added."]}
+    numbered = [(n, [cell.strip(_TRIM) for cell in record])
+                for n, record in enumerate(records, start=1)]
+    numbered = [(n, cells) for n, cells in numbered if any(cells)]
     name_col, vial_col, kind_col = 0, None, None
     if numbered:
         first = [cell.lower() for cell in numbered[0][1]]
         header = next((i for i, cell in enumerate(first) if cell in LAB_ID_NAMES), None)
         if header is None and "sample" in first:
-            others = [c for i, c in enumerate(first) if i != first.index("sample")]
-            if any(c in COLUMN_NAMES for c in others):
-                header = first.index("sample")
+            at = first.index("sample")
+            if any(cell in COLUMN_NAMES for i, cell in enumerate(first) if i != at):
+                header = at
         if header is not None:
             name_col = header
             vial_col = first.index("vial") if "vial" in first else None
@@ -211,14 +227,14 @@ def parse_csv(text: str) -> dict:
     for n, cells in numbered:
         name = _cell_at(cells, name_col)
         if not name:
-            errors.append(f"Line {n}: no Lab ID.")
+            errors.append(f"Row {n}: no Lab ID.")
             continue
         vial_text, kind = _cell_at(cells, vial_col), _cell_at(cells, kind_col).lower()
         if vial_text and not _VIAL_TEXT.fullmatch(vial_text):
-            errors.append(f"Line {n}: the vial must be a whole number.")
+            errors.append(f"Row {n}: the vial must be a whole number.")
             continue
         if kind and kind not in RUN_KINDS:
-            errors.append(f"Line {n}: the kind must be one of {', '.join(RUN_KINDS)}.")
+            errors.append(f"Row {n}: the kind must be one of {', '.join(RUN_KINDS)}.")
             continue
         rows.append({"name": name, "vial": int(vial_text) if vial_text else None,
                      "kind": kind or None})
