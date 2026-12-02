@@ -20,6 +20,10 @@ Design notes:
   - v6.0.0: when attach_pdf_to_sample() returns False, ``last_failure()``
     (per thread) is one plain line saying why, for the report queue; the
     full detail (and any traceback) is logged.
+  - v8.4.0: a ``Session`` carries ONE Chrome across an upload run, so QBench
+    sees one sign-in per run, not one per report (three reports in a row
+    locked the account). A browser that died is replaced once and reused by
+    the check that follows and by the reports after it.
 """
 from __future__ import annotations
 
@@ -517,6 +521,65 @@ def _api_lookup(
 
 
 # ---------------------------------------------------------------------------
+# One browser for a whole upload run (v8.4.0)
+# ---------------------------------------------------------------------------
+
+def _driver_alive(driver) -> bool:
+    """Whether the browser still answers (quit by cancel_upload, or crashed)."""
+    try:
+        driver.window_handles
+        return True
+    except Exception:
+        return False
+
+
+class Session:
+    """One Chrome, and so one QBench sign-in, for a whole upload run.
+
+    ``attach_pdf_to_sample(..., session=s)`` uses ``s``'s browser and leaves it
+    open for the next report, still signed in (QBench's cookies live as long
+    as the browser; each new browser has a fresh profile and must sign in
+    again). A browser that died is replaced on its next use. Close the session
+    (or use ``with``) when the run ends."""
+
+    def __init__(self, headless: bool = True):
+        self.headless = headless
+        self.driver = None
+        self.browsers = 0       # browsers started this run (the log says so)
+        self.logins = 0         # sign-ins this run
+
+    def browser(self):
+        d = self.driver
+        if d is not None and not _driver_alive(d):
+            logger.info("[QBench] the run's browser is gone; starting another")
+            self.drop()
+            d = None
+        if d is None:
+            d = self.driver = _make_driver(headless=self.headless)
+            self.browsers += 1
+        return d
+
+    def drop(self) -> None:
+        d, self.driver = self.driver, None
+        if d is not None:
+            try:
+                d.quit()
+            except Exception:
+                pass
+
+    def close(self) -> None:
+        if self.browsers:
+            logger.info("[QBench] run done: %d browser(s), %d sign-in(s)", self.browsers, self.logins)
+        self.drop()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.close()
+
+
+# ---------------------------------------------------------------------------
 # Public helpers
 # ---------------------------------------------------------------------------
 
@@ -576,14 +639,21 @@ def _verify_attachment_fresh(
     username: Optional[str] = None,
     password: Optional[str] = None,
     cb: Optional[Callable[[str], None]] = None,
+    session: Optional["Session"] = None,
 ) -> bool:
     """Open a fresh browser to verify the attachment exists on QBench.
 
     Used as a fallback when the original browser session died mid-upload.
+    With a ``session`` (v8.4.0) the fresh browser is the run's next one: kept
+    open (signed in) for the reports after this, never a browser of its own.
     """
     drv = None
     try:
-        drv = _make_driver(headless=headless)
+        if session is not None:
+            session.drop()                       # the one that died
+            drv = session.browser()
+        else:
+            drv = _make_driver(headless=headless)
         drv.get(f"{sample_url}#attachments")
         time.sleep(3)
 
@@ -597,6 +667,8 @@ def _verify_attachment_fresh(
                 pass
         if need_login and username and password:
             _login(drv, username, password, cb)
+            if session is not None:
+                session.logins += 1
             drv.get(f"{sample_url}#attachments")
             time.sleep(4)
 
@@ -610,7 +682,7 @@ def _verify_attachment_fresh(
         logger.warning("[QBench] Verify (fresh) failed: %s", exc)
         return False
     finally:
-        if drv:
+        if drv and session is None:
             try:
                 drv.quit()
             except Exception:
@@ -632,6 +704,7 @@ def attach_pdf_to_sample(
     client_secret: Optional[str] = None,
     progress_callback: Optional[Callable[[str], None]] = None,
     step_callback:     Optional[Callable[[int], None]] = None,
+    session: Optional[Session] = None,
 ) -> bool:
     """Attach *pdf_path* to the QBench sample identified by *lab_id*.
 
@@ -646,6 +719,8 @@ def attach_pdf_to_sample(
     username/password  : credentials; falls back to CREDENTIALS_FILE.
     progress_callback  : called with each status string → drives dialog log.
     step_callback      : called with step index (0-based) → drives progress bar.
+    session            : the run's ``Session`` (one browser, one sign-in for
+                         every report); without one, a browser for this call.
 
     Returns False with ``last_failure()`` saying why (one line); raises
     ``LoginFailedError`` when QBench refuses the sign-in.
@@ -704,12 +779,15 @@ def attach_pdf_to_sample(
             return _fail(f"Can't read the saved QBench sign-in file {credentials_file()}: "
                          f"{_exc_text(exc)}", cb)
 
-    # Step 3 ── Start browser ──────────────────────────────────────────
-    _step("Starting Chrome…")
+    # Step 3 ── Start browser (the run's, when it has one) ───────────
+    own_session = session is None
+    if own_session:
+        session = Session(headless=headless)
+    _step("Starting Chrome…" if session.driver is None else "Using the open Chrome…")
     driver = None
     sample_url = f"{QBENCH_BASE}/sample?id={sample_id}"
     try:
-        driver = _make_driver(headless=headless)
+        driver = session.browser()
         with _driver_lock:
             _active_driver = driver
 
@@ -733,6 +811,7 @@ def attach_pdf_to_sample(
         if _need_login:
             _step("Logging in…")
             _login(driver, username, password, cb)
+            session.logins += 1
             driver.get(f"{sample_url}#attachments")
             time.sleep(4)
         else:
@@ -877,7 +956,8 @@ def attach_pdf_to_sample(
         #    file actually landed on QBench before reporting failure. ──
         if sample_id is not None and driver is not None and not _cancelled.is_set():
             _step("Verifying upload despite browser error...")
-            _ok = _verify_attachment_fresh(sample_url, pdf_path.name, headless, username, password, cb)
+            _ok = _verify_attachment_fresh(sample_url, pdf_path.name, headless, username, password, cb,
+                                           session=session)
             if _ok:
                 _step(f"Verified: '{pdf_path.name}' IS on QBench despite the error")
                 _set_failure("")
@@ -891,7 +971,8 @@ def attach_pdf_to_sample(
 
         if sample_id is not None and driver is not None:
             _step("Verifying upload despite error...")
-            _ok = _verify_attachment_fresh(sample_url, pdf_path.name, headless, username, password, cb)
+            _ok = _verify_attachment_fresh(sample_url, pdf_path.name, headless, username, password, cb,
+                                           session=session)
             if _ok:
                 _step(f"Verified: '{pdf_path.name}' IS on QBench despite the error")
                 _set_failure("")
@@ -901,10 +982,7 @@ def attach_pdf_to_sample(
     finally:
         with _driver_lock:
             _active_driver = None
-        if driver:
-            try:
-                driver.quit()
-                logger.info("[QBench] Browser closed")
-            except Exception:
-                pass
+        if own_session:
+            session.close()                      # a one-off call: its browser goes
+            logger.info("[QBench] Browser closed")
         logger.info("[QBench] Done with %s", lab_id)
