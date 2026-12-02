@@ -247,6 +247,13 @@ module.exports = (t) => {
     t.eq(SL.builderTray(rsv, rsvA, S, ctx)[1].state, 'clash');
     t.eq(SL.canStart(rsv, rsvA, 'SIMDISB.M', null), { ok: false, why: 'Fix the vials marked in red first.' });
 
+    // the server's check messages are shown as given (check_runs: "Put a QC before the first sample.")
+    const qcFirst = { ok: false, errors: [{ row: 0, message: 'Put a QC before the first sample.' }] };
+    const qfRows = [{ typed: '26-1', kind: 'sample', vial: null }];
+    const qfV = SL.assignVials(qfRows, S);
+    t.eq(SL.canStart(qfRows, qfV, 'SIMDISB.M', qcFirst), { ok: false, why: 'Row 1: Put a QC before the first sample.' });
+    t.eq(SL.rowNotes(qfRows, qfV, S, qcFirst)[0], { text: 'Put a QC before the first sample.', bad: true });
+
     // ── the count line ────────────────────────────────────────────────────
     t.eq(SL.countText(rows, S), '7 runs · 3 vials pinned by hand');
     t.eq(SL.countText([{ typed: 'Blank', kind: 'blank', vial: 1 }, { typed: 'a', kind: 'sample', vial: 9 }], S),

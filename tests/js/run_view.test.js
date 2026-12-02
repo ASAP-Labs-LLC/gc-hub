@@ -469,5 +469,7 @@ module.exports = (t) => {
     t.eq(RV.refusalText({ error: 'x', reason: 'qc-skip' }), "A QC run can't be skipped: re-run it, or treat it as failed.");
     t.eq(/skip/i.test(RV.gateSentence({ reason: 'needs-a-person', run_id: 30 }, { gcName: 'GC-2', runs: [run(30, 30, 'qc', 'failed', 2)] }).text), false);
     t.eq(RV.gateSentence({ reason: 'needs-a-person', run_id: 30 }, { gcName: 'GC-2', runs: [run(30, 30, 'qc', 'failed', 2)] }).text.endsWith('Retry it, re-run the QC, or treat it as failed.'), true);
+    t.eq(RV.gateSentence({ reason: 'needs-a-person', run_id: 31 }, { gcName: 'GC-2', runs: [run(31, 31, 'qc', 'unknown', 2)] }).text.endsWith('Retry it, re-run the QC, treat it as failed, or say it ran.'), true);
+    t.eq(RV.refusalText({ error: 'x', reason: 'qc-first' }), 'Keep a QC before the samples: this would leave a sample with no QC before it.');
     // J6 and J7 add their blocks above this line
 };
