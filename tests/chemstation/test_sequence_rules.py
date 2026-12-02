@@ -132,8 +132,8 @@ def test_parse_csv_no_header_reads_only_the_first_cell():
 
 @pytest.mark.parametrize("header", ["Lab ID", "LabID", "lab_id", "SAMPLE ID", " Sample "])
 def test_parse_csv_header_variants(header):
-    out = sequence_rules.parse_csv(f"Vial,{header},Kind\n7,26-1001,sample\n"
-                                   ",AF26,QC\n")
+    out = sequence_rules.parse_csv(f"Customer,{header},Vial,Kind\nAcme,26-1001,7,sample\n"
+                                   "Acme,AF26,,QC\n")
     assert out == {"rows": _rows(("26-1001", 7, "sample"), ("AF26", None, "qc")), "errors": []}
 
 
@@ -286,8 +286,8 @@ def test_check_runs_matches_lab_ids_case_insensitively():
     ]
 
 
-def test_parse_csv_header_needs_a_column_name_first():
-    # "sample" in a later cell does not make the first line a header (coordinator ruling)
+def test_parse_csv_sample_alone_or_beside_a_value_is_not_a_header():
+    # "sample" is a header only beside another column name (coordinator ruling)
     out = sequence_rules.parse_csv("26-1183,sample\n26-1184,qc\n")
     assert out == {"rows": _rows(("26-1183", None, None), ("26-1184", None, None)), "errors": []}
 
@@ -302,3 +302,13 @@ def test_parse_csv_header_with_a_known_first_cell_and_a_lab_id_cell():
 def test_parse_csv_known_first_cell_without_a_lab_id_name_is_data():
     out = sequence_rules.parse_csv("Vial,Kind\n3,sample\n")
     assert out == {"rows": _rows(("Vial", None, None), ("3", None, None)), "errors": []}
+
+
+def test_parse_csv_a_lone_sample_line_is_data():
+    out = sequence_rules.parse_csv("Sample\n26-1183\n")
+    assert out == {"rows": _rows(("Sample", None, None), ("26-1183", None, None)), "errors": []}
+
+
+def test_parse_csv_lab_id_name_anywhere_makes_a_header():
+    out = sequence_rules.parse_csv("Customer,Lab ID,Vial,Kind\nAcme,26-1183,4,qc\n")
+    assert out == {"rows": _rows(("26-1183", 4, "qc")), "errors": []}
