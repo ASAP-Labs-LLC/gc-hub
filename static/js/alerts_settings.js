@@ -7,8 +7,8 @@
    and /api/admin/alerts/test. The form edits the SAVED server
    (saved_server); when the hub's NTFY_URL wins (server_source), a line says
    where alerts go for now. The QR code is drawn with createElementNS from
-   qrcode-generator (jsDelivr, like Plotly from its CDN); without it, the link
-   alone and a line saying why. Pure parts are module.exports for
+   the vendored qrcode-generator 1.4.4 (static/js/vendor, MIT; no CDN); if it
+   ever fails, the link alone and a line saying why. Pure parts are module.exports for
    tests/js/alerts_settings.test.js. Every string is set with textContent. */
 (function (root) {
     'use strict';

@@ -135,7 +135,7 @@
           <div><b>Subscribe on each phone</b>
             <p class="caption">Install the ntfy app, then scan this code or open <a class="link" id="al-link" data-testid="alerts-link" target="_blank" rel="noopener noreferrer"></a>.
               Anyone with the topic sees these alerts; they never name a customer or a Lab ID.</p>
-            <p class="caption" id="al-qr-note" hidden>QR code unavailable (no internet on this computer): open the link on the phone instead.</p></div>
+            <p class="caption" id="al-qr-note" hidden>QR code unavailable: open the link on the phone instead.</p></div>
         </div>
         <fieldset class="al-events" data-testid="alerts-events"><legend>Send these</legend><div id="al-event-list"></div></fieldset>
         <div class="row"><span class="spacer"></span><span class="msg" id="alerts-msg" data-testid="alerts-msg" role="status"></span>
@@ -162,6 +162,7 @@
 <script src="{{ url_for('static', filename='js/qbench_api.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/settings_logic.js') }}?v=4"></script>
 <script src="{{ url_for('static', filename='js/settings_page.js') }}?v=3"></script>
-<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+{#- qrcode-generator 1.4.4 (MIT, Kazuhiko Arase), vendored: no CDN (tests/test_vendor_qrcode.py) -#}
+<script src="{{ url_for('static', filename='js/vendor/qrcode-generator-1.4.4.js') }}"></script>
 <script src="{{ url_for('static', filename='js/alerts_settings.js') }}?v=1"></script>
 {% endblock %}

@@ -104,9 +104,9 @@ def _run_ready(drv):
 
 
 # what the browser logs as an error when a test asks for it: a refused start or
-# setting (a 4xx), LabVision unreachable on a test hub, the QR library's CDN offline,
-# and the Calibration page's own 409 for GC-3, which has no calibration CDF (it says so)
-EXPECTED_REFUSALS = ("cdn.jsdelivr.net", "/api/labvision/", "/draft/start", "/chemstation/settings",
+# setting (a 4xx), LabVision unreachable on a test hub, and the Calibration page's
+# own 409 for GC-3, which has no calibration CDF (it says so)
+EXPECTED_REFUSALS = ("/api/labvision/", "/draft/start", "/chemstation/settings",
                      "/api/instruments/gc3/calibration - ")
 
 
@@ -537,7 +537,9 @@ def test_settings_alerts_section(tmp_path):
             assert get(port, "/api/alerts/settings")[1]["topic"] == topic
             assert _text(drv, "alerts-link") == get(port, "/api/alerts/settings")[1]["subscribe_url"]
             assert _text(drv, "alerts-link").endswith("/" + topic)
-            assert _js(drv, "return !!document.querySelector('#al-qr svg path') || !document.getElementById('al-qr-note').hidden;")
+            # the vendored qrcode-generator draws it, internet or not (lane U review)
+            assert _wait(lambda: _js(drv, "return !!document.querySelector('#al-qr svg path') && "
+                                          "document.getElementById('al-qr-note').hidden;"))
             # one event off: only that changes
             _js(drv, "document.querySelector('#al-event-list input[data-event=\"sequence-started\"]').click();")
             click_when_ready(drv, "[data-testid=save-alerts]")
