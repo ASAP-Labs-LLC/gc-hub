@@ -103,3 +103,43 @@ def test_ready_needs_a_topic_and_a_test(cshub):
     assert alerts.ready(db=cshub.db) is True
     alerts.save_settings({"topic": "othertopic"}, by="t", db=cshub.db)   # a new topic needs a new test
     assert alerts.ready(db=cshub.db) is False
+
+
+def test_the_server_must_be_https(cshub):
+    """Lane H review: the topic is a secret, so it never travels in clear."""
+    with pytest.raises(cs_status.BadRequest) as exc:
+        alerts.save_settings({"server": "http://ntfy.example"}, by="t", db=cshub.db)
+    assert "https" in str(exc.value)
+    assert alerts.save_settings({"server": "https://ntfy.example:8443"}, by="t",
+                                db=cshub.db)["server"] == "https://ntfy.example:8443"
+    alerts._save(dict(alerts._load(cshub.db), server="http://ntfy.example"), cshub.db)
+    assert alerts.settings(db=cshub.db)["server"] == alerts.DEFAULT_SERVER     # a stored http one
+
+
+@pytest.mark.parametrize("change", [{"server": "https://ntfy.example"}, {"token": "tk_2"},
+                                    {"token": ""}, {"topic": "othertopic"}])
+def test_changing_where_alerts_go_needs_a_new_test(cshub, change):
+    alerts.save_settings({"topic": "labtopic123", "token": "tk_1"}, by="t", db=cshub.db)
+    alerts._save(dict(alerts._load(cshub.db), test_sent_at=store.now_iso()), cshub.db)
+    assert alerts.ready(db=cshub.db) is True
+    out = alerts.save_settings(change, by="t", db=cshub.db)
+    assert out["test_sent_at"] is None and alerts.ready(db=cshub.db) is False
+
+
+def test_an_unchanged_save_keeps_the_test(cshub):
+    alerts.save_settings({"topic": "labtopic123", "token": "tk_1"}, by="t", db=cshub.db)
+    alerts._save(dict(alerts._load(cshub.db), test_sent_at=store.now_iso()), cshub.db)
+    alerts.save_settings({"topic": "labtopic123", "token": None, "server": "https://ntfy.sh",
+                          "events": {"qc-late": True}}, by="t", db=cshub.db)
+    assert alerts.ready(db=cshub.db) is True
+
+
+def test_ntfy_url_overrides_the_server(cshub, monkeypatch):
+    """NTFY_URL (like LEM_URL) wins, so tests never reach ntfy.sh."""
+    import os
+    assert os.environ.get("NTFY_URL", "").startswith("http://127.0.0.1")   # conftest points it away
+    assert alerts.target_server(alerts._load(cshub.db)) == os.environ["NTFY_URL"]
+    monkeypatch.setenv("NTFY_URL", "http://127.0.0.1:9")
+    assert alerts.target_server(alerts._load(cshub.db)) == "http://127.0.0.1:9"
+    monkeypatch.setenv("NTFY_URL", "not a url")
+    assert alerts.target_server(alerts._load(cshub.db)) == alerts.DEFAULT_SERVER

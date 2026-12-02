@@ -60,8 +60,25 @@ def ntfy():
 
 
 def _configure(db, server, *, token=None):
-    """Straight into settings_kv: save_settings refuses a loopback server."""
-    alerts._save(dict(alerts._load(db), server=server, topic=TOPIC, token=token), db)
+    """A topic, plus where to post: an https server is saved; a local stub
+    (http://127.0.0.1) goes in NTFY_URL, which wins (save_settings and _load
+    only keep https servers)."""
+    if server.startswith("https://"):
+        alerts._save(dict(alerts._load(db), server=server, topic=TOPIC, token=token), db)
+    else:
+        _ENV.setenv("NTFY_URL", server)
+        alerts._save(dict(alerts._load(db), topic=TOPIC, token=token), db)
+
+
+_ENV = None
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch):
+    global _ENV
+    _ENV = monkeypatch
+    yield
+    _ENV = None
 
 
 def _row(db, aid):

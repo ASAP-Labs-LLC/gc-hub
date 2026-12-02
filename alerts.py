@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import os
 import re
 import secrets
 import threading
@@ -33,6 +34,9 @@ log = logging.getLogger("alerts")
 
 KEY = "alerts_ntfy"
 DEFAULT_SERVER = "https://ntfy.sh"
+ENV_VAR = "NTFY_URL"          # wins over the saved server (tests point it at a stub or a closed port)
+HTTPS_TEXT = ("The ntfy server must be an https:// address (https://host or https://host:port, "
+              "no path), and not this machine: the topic is a secret.")
 TOPIC_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 TOKEN_RE = re.compile(r"[\x21-\x7e]{1,200}")
 EVENT_NAMES = tuple(e for e in alerts_text.EVENTS if e != "test")
@@ -57,12 +61,24 @@ def _load(db) -> dict:
     topic = val.get("topic")
     token = val.get("token")
     server = val.get("server")
-    return {"server": server if lem_machines.valid_url(server) else DEFAULT_SERVER,
+    return {"server": server if _https(server) else DEFAULT_SERVER,
             "topic": topic if isinstance(topic, str) and TOPIC_RE.fullmatch(topic) else None,
             "token": token if isinstance(token, str) and TOKEN_RE.fullmatch(token) else None,
             "events": {e: bool(events.get(e, True)) for e in EVENT_NAMES},
             "test_sent_at": val.get("test_sent_at") if isinstance(val.get("test_sent_at"), str)
             else None}
+
+
+def _https(value: Any) -> bool:
+    return (isinstance(value, str) and value.startswith("https://")
+            and lem_machines.valid_setting_url(value))
+
+
+def target_server(conf: dict, env=None) -> str:
+    """Where alerts are posted: ``NTFY_URL`` (environment) when it is a bare
+    http(s)://host[:port], else the saved server."""
+    value = (os.environ if env is None else env).get(ENV_VAR)
+    return value if value and lem_machines.valid_url(value) else conf["server"]
 
 
 def _save(conf: dict, db) -> None:
@@ -94,15 +110,15 @@ def save_settings(body: Any, *, by: str, db=None) -> dict:
         raise BadRequest(f"unknown alert settings: {', '.join(sorted(unknown))}")
     db = _db(db)
     conf = _load(db)
+    before = (conf["server"], conf["topic"], conf["token"])
     if "server" in body:
         s = body["server"]
         if s in (None, ""):
             conf["server"] = DEFAULT_SERVER
-        elif isinstance(s, str) and lem_machines.valid_setting_url(s.rstrip("/")):
+        elif isinstance(s, str) and _https(s.rstrip("/")):
             conf["server"] = s.rstrip("/")
         else:
-            raise BadRequest("server must be https://host or https://host:port (no path), "
-                             "and not this machine")
+            raise BadRequest(HTTPS_TEXT)
     if "topic" in body:
         t = body["topic"]
         if t in (None, ""):
@@ -110,8 +126,7 @@ def save_settings(body: Any, *, by: str, db=None) -> dict:
         elif t == "generate":
             conf["topic"], conf["test_sent_at"] = secrets.token_urlsafe(18), None
         elif isinstance(t, str) and TOPIC_RE.fullmatch(t):
-            if t != conf["topic"]:
-                conf["topic"], conf["test_sent_at"] = t, None
+            conf["topic"] = t
         else:
             raise BadRequest('topic must be 1-64 letters, digits, _ or -, or "generate"')
     if "token" in body:
@@ -128,6 +143,8 @@ def save_settings(body: Any, *, by: str, db=None) -> dict:
                                            for k, v in ev.items()):
             raise BadRequest("events must map known alert events to true or false")
         conf["events"].update(ev)
+    if (conf["server"], conf["topic"], conf["token"]) != before:
+        conf["test_sent_at"] = None          # alerts go somewhere new: run setup item 6 again
     _save(conf, db)
     log.warning("alert settings changed by %s (topic %s, token %s)", by,
                 "set" if conf["topic"] else "none", "set" if conf["token"] else "none")
@@ -233,7 +250,7 @@ class Sender:
                 cs_store.outbox.failed(a["id"], error=NOT_SET_UP, db=self.db)
                 continue
             try:
-                self.post(conf["server"], conf["topic"], conf["token"], a)
+                self.post(target_server(conf), conf["topic"], conf["token"], a)
             except Exception as exc:  # noqa: BLE001 - every failure is retried
                 self._failed_try(a, exc, now)
                 continue
@@ -294,7 +311,7 @@ def send_test(*, by: str, db=None) -> dict:
         raise Refused("no-topic", "Set a topic first (Generate makes one).")
     title, body, priority = alerts_text.compose("test", {})
     try:
-        post_ntfy(conf["server"], conf["topic"], conf["token"],
+        post_ntfy(target_server(conf), conf["topic"], conf["token"],
                   {"title": title, "body": body, "priority": priority, "click": _click(None, db)})
     except Exception as exc:  # noqa: BLE001
         log.warning("alerts: test by %s failed: %s", by, _reason(exc))

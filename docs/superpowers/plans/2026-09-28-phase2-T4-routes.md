@@ -242,7 +242,7 @@ routes also need the admin password in the body, as before. `—` = removed.
 | `/api/admin/sequences/<int:seq_id>/cancel` | POST | new | session | v9 `sequences_api` (admin) → `sequences.cancel`: `{confirm: <GC name>}` |
 | `/api/admin/sequences/<int:seq_id>/runs` | POST | new | session | v9 `sequences_api` (admin) → `sequences.edit_runs`: one of `{insert: {rows, after?, front?}}`, `{remove: [ids]}`, `{move: [ids]}`; vials frozen; 409 `leased`, `reserved` (another kind's saved vial), `qc-first` (an insert, remove or move leaving a sample it added, moved or took the QC from with no QC before it), `front` (only a blank or a test goes at the front) |
 | `/api/admin/sequences/<int:seq_id>/runs/<int:run_id>/resolve` | POST | new | session | v9 `sequences_api` (admin) → `sequences.resolve_run`: `{action: retry\|skip\|ran\|rerun-qc\|treat-as-failed}`; a QC is never passed by hand, and never skipped (409 `qc-skip`) |
-| `/api/admin/alerts/settings` | POST | new | session | v9 `sequences_api` (admin) → `alerts.save_settings`: `{server?, topic? ("generate"), token?, events?}`; the token is never returned |
+| `/api/admin/alerts/settings` | POST | new | session | v9 `sequences_api` (admin) → `alerts.save_settings`: `{server? (https only), topic? ("generate"), token?, events?}`; the token is never returned; a new server, topic or token needs a new test (`NTFY_URL` overrides the server) |
 | `/api/alerts/settings` | GET | new | session | v9 `sequences_api` → `alerts.settings`: `{server, topic, has_token, events, test_sent_at, subscribe_url}` |
 | `/api/admin/alerts/test` | POST | new | session | v9 `sequences_api` (admin) → `alerts.send_test`: one ntfy publish now → `{ok, sent_at?\|error?}`; 409 `no-topic` |
 <!-- route-fates:end -->
