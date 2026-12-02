@@ -257,7 +257,7 @@ New rows go to the end, or below the row whose **+** was pressed (a dashed "new 
 | 4 | A run of this sequence is `starting` or `running` | `hold` `run-in-progress` |
 | 5 | A run of this sequence is `failed`, `refused` or `unknown` with no `resolution` | `hold` `needs-a-person` (the hub has already paused it, so 3 normally answers first) |
 | 6 | A `qc` run of this sequence has ended without a first verdict, or its first verdict is `no-verdict` | `hold` `waiting-qc` / `no-limits`; after `verdict_minutes` with no verdict, alert "QC result is late" |
-| 7 | The next waiting run is a `sample` and QC only is on, or the GC's latest first verdict since QC only last ended is a fail | `hold` `qc-only` |
+| 7 | The next waiting run is a `sample` and QC only is on, or the GC's latest first verdict since QC only last ended is a fail, or the nearest `qc` run before it failed or was treated as failed (unjudged, re-run or skipped: `waiting-qc`) | `hold` `qc-only` |
 | 8 | No waiting run | `hold` `nothing-to-run` (and the sequence becomes `finished` when every run is settled) |
 | 9 | Otherwise | `go` with the first waiting run (by position), marked `starting` |
 
@@ -271,7 +271,7 @@ While the agent is silent (no heartbeat for 90 s) and holds an unexpired lease, 
 
 **Every hold has a way out** (admin, on the run page):
 - **Resume** a paused sequence (after the cause is cleared).
-- **Resolve a run** that is `failed`, `refused` or `unknown`: *retry* (the run goes back to `waiting` at the front, same vial, a new data file name), *skip* (`skipped`, the sequence goes on without it) or, for `unknown`, *it ran* (`ended`; its result links when the CDF arrives).
+- **Resolve a run** that is `failed`, `refused` or `unknown`: *retry* (the run goes back to `waiting` at the front, same vial, a new data file name), *skip* (`skipped`, the sequence goes on without it; never a `qc` run) or, for `unknown`, *it ran* (`ended`; its result links when the CDF arrives).
 - **Resolve a QC run with no verdict:** *re-run QC* (a new `qc` run at the front; the old one is settled as "no result") or *treat as failed* (QC only starts as for a fail). A QC run is never passed by hand.
 - **QC only** ends only as in §11.
 
