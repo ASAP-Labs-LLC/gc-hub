@@ -260,6 +260,8 @@ New rows go to the end, or below the row whose **+** was pressed (a dashed "new 
 | 8 | No waiting run | `hold` `nothing-to-run` (and the sequence becomes `finished` when every run is settled) |
 | 9 | Otherwise | `go` with the first waiting run (by position), marked `starting` |
 
+**A lost `go`.** If the answer carrying a `go` never reaches the agent, the run stays `starting` and row 4 would hold for ever. The agent asks `/next` only with nothing starting or in flight and every report delivered, so an ask (not `restarted`) whose status shows no run in flight, more than 15 s after the `go`, means the answer was lost: the hub answers `go` again for that same run, with the same attempt and data file, and a fresh lease.
+
 A `failed`, `refused` or `unknown` report, a run problem event (`stuck`, `error`, `no-injection`), an `external-run` event or a `restarted` ask **pauses** the sequence (with the reason) and alerts.
 
 **The lease** (`gate.lease(facts, go_run) -> run ids`, pure; D17): after a `go` for run R, the waiting runs that follow R in position order, each included only if the gate would let it through once the runs before it end normally, stopping after the first `qc` run. Empty when R is a `qc` run, while a trial window is open, or when the next run is a `sample` and QC only is on (or the latest first verdict is a fail). At most 50 runs. The hub gives each leased run its data file name at once (`leased_at` set), keeps it if a later lease includes the run again, and sets `sequences.lease_expires_at` (12 h).
