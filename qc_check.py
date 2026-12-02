@@ -17,12 +17,15 @@ from __future__ import annotations
 import json
 import logging
 import re
+import secrets
 import threading
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any, Optional
 
 import admin_auth
+import cs_rules
 import cs_settings
 import cs_status
 import cs_store
@@ -464,3 +467,259 @@ def rejudge_pending(*, db=None, now=None) -> int:
         except Exception:  # noqa: BLE001 - one bad verdict never stops the others
             log.exception("qc_check: re-judging verdict %s failed", v.get("id"))
     return n
+
+# ── QC-only actions (spec §11) ──────────────────────────────────────────────
+
+def _on_inst(conn, iid: str) -> dict:
+    inst = cs_store.cs_instrument.get(iid, db=conn)
+    if inst is None:
+        raise NotFound(f"unknown instrument {iid!r}")
+    if inst.get("qc_only") is None:
+        raise Refused("not-on", f"QC only is not on for {inst.get('name') or iid}.")
+    return inst
+
+
+def _qc_only_target(conn, inst: dict, by: str, now: datetime) -> tuple:
+    """The active sequence, or a new QC-only carrier started the normal way."""
+    seq = cs_store.sequences.active_for(inst["id"], db=conn)
+    if seq is not None:
+        return seq, False
+    seq_id = cs_store.sequences.create(inst["id"], state="starting", by=by,
+                                       method=inst["settings"].get("default_method"), carrier=True,
+                                       at=iso(now), db=conn)
+    cs_store.sequences.update(seq_id, started_at=iso(now), db=conn)
+    store.instrument_events.add(conn, inst["id"], "sequence_started", by=by,
+                                detail={"sequence_id": seq_id, "carrier": True})
+    return cs_store.sequences.get(seq_id, db=conn), True
+
+
+def _qc_only_insert(iid: str, *, by: str, db, build, detail: dict) -> dict:
+    """Insert ``build(conn, inst)``'s rows at the QC-only place (Contract
+    note 13) of the active sequence or a new carrier, in one transaction."""
+    db = _db(db)
+    now = utc_now()
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            inst = _on_inst(conn, iid)
+            plan = build(conn, inst)
+            seq, created = _qc_only_target(conn, inst, by, now)
+            rows_now = cs_store.runs.list_for(seq["id"], db=conn)
+            ids = sequences.insert_rows(conn, seq, inst, plan["rows"],
+                                        position=sequences.qc_only_position(rows_now),
+                                        added_in_qc_only=plan["qc_only_runs"],
+                                        reuse_same_name=plan["reuse"])
+            store.instrument_events.add(conn, iid, "sequence_edited", by=by,
+                                        detail=dict(detail, sequence_id=seq["id"], inserted=ids))
+    if created:
+        sequences.wake_agent(iid, by, db)
+    live.publish("sequence", {"instrument_id": iid})
+    live.publish("qc", {"instrument_id": iid})
+    return sequences.view(seq["id"], db=db, now=now)
+
+
+def run_calibration(iid: str, *, blank_first: Any, by: str, db=None) -> dict:
+    """A Blank (if ``blank_first``) and a CAL run on ``cal_vial`` named ``cal_name``."""
+    if not isinstance(blank_first, bool):
+        raise BadRequest("blank_first must be true or false")
+
+    def build(conn, inst):
+        cal = inst["settings"].get("cal_name")
+        if not cal:
+            raise Refused("no-cal-name", "Set the CAL name on the run setup page first.")
+        rows = ([{"name": "Blank", "kind": "blank", "vial": None}] if blank_first else [])
+        rows.append({"name": cal, "kind": "cal", "vial": None})
+        return {"rows": rows, "qc_only_runs": True, "reuse": False}
+    return _qc_only_insert(iid, by=by, db=db, build=build,
+                           detail={"qc_only": "calibration", "blank_first": blank_first})
+
+
+def run_qc(iid: str, *, count: Any, by: str, db=None) -> dict:
+    """``count`` (1-10) QC runs of LEM's QC sample, one new ``batch_id``."""
+    if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= 10:
+        raise BadRequest("count must be a whole number from 1 to 10")
+    batch = secrets.token_hex(6)
+
+    def build(conn, inst):
+        specs = limits(iid, db=conn, fetch=False)
+        if specs is None or not specs.targets:
+            raise Refused("no-qc-name", "LEM names no QC sample for this GC yet; check its LEM "
+                                        "machine on the instrument page.")
+        name = specs.names.get(next(iter(specs.targets)))
+        return {"rows": [{"name": name, "kind": "qc", "vial": None, "batch_id": batch}
+                         for _ in range(count)], "qc_only_runs": True, "reuse": False}
+    return _qc_only_insert(iid, by=by, db=db, build=build,
+                           detail={"qc_only": "qc-batch", "count": count, "batch_id": batch})
+
+
+def _latest_fail(conn, iid: str) -> Optional[dict]:
+    return next((v for v in cs_store.verdicts.list_for(iid, limit=50, db=conn)
+                 if v.get("first") and v["outcome"] == "fail"), None)
+
+
+def requeue(iid: str, *, sample_ids: Any, by: str, db=None) -> dict:
+    """"Put back in the queue": copies of the samples that ran before the
+    failed QC (or the chosen ones) after the QC-only runs; each reuses its
+    original vial when no other name holds it."""
+    if sample_ids is not None and (not isinstance(sample_ids, list) or not all(
+            isinstance(i, int) and not isinstance(i, bool) for i in sample_ids)):
+        raise BadRequest("sample_ids must be a list of sample ids, or null for all")
+
+    def build(conn, inst):
+        failed = _latest_fail(conn, iid)
+        if failed is None:
+            raise Refused("no-failed-qc", "There is no failed QC to put samples back from.")
+        before = samples_before_fail(iid, failed, db=conn)
+        if sample_ids is not None:
+            known = {x["sample_id"] for x in before}
+            if not set(sample_ids) <= known:
+                raise BadRequest("only samples that ran before the failed QC can be put back")
+            before = [x for x in before if x["sample_id"] in set(sample_ids)]
+        rows = []
+        for x in before:
+            if not cs_rules.valid_sample_name(x["lab_id"]):
+                continue
+            run = cs_store.runs.by_sample(x["sample_id"], db=conn)
+            rows.append({"name": x["lab_id"], "kind": "sample", "vial": run["vial"] if run else None,
+                         "note": f"put back after a failed QC (sample {x['sample_id']})"})
+        if not rows:
+            raise Refused("nothing", "No sample that ran before the failed QC can be put back.")
+        return {"rows": rows, "qc_only_runs": False, "reuse": True}
+    return _qc_only_insert(iid, by=by, db=db, build=build, detail={"qc_only": "requeue"})
+
+
+def _newest_batch(conn, iid: str, since: Optional[str]) -> list:
+    """The runs of the batch of the most recently started QC run since QC only
+    began (that run alone when it has no batch), "no result" reruns left out."""
+    start = parse_iso(since)
+    qc_runs = []
+    for s in cs_store.sequences.list_for(iid, states=None, limit=20, db=conn):
+        qc_runs += [r for r in cs_store.runs.list_for(s["id"], db=conn)
+                    if r["kind"] == "qc" and r["state"] != "removed"
+                    and r.get("resolution") != "rerun-qc"]
+    started = [r for r in qc_runs if parse_iso(r.get("started_at")) is not None
+               and (start is None or parse_iso(r["started_at"]) >= start)]
+    if not started:
+        return []
+    newest = max(started, key=lambda r: parse_iso(r["started_at"]))
+    if newest.get("batch_id") is None:
+        return [newest]
+    return [r for r in qc_runs if r.get("batch_id") == newest["batch_id"]]
+
+
+def end_qc_only(iid: str, *, by: str, resume: Any, db=None) -> dict:
+    """Only a person ends QC only, and only when the newest batch has every
+    run passed and none waiting or in flight (spec §11); ``resume`` resumes
+    the paused sequence."""
+    if not isinstance(resume, bool):
+        raise BadRequest("resume must be true or false")
+    db = _db(db)
+    now = utc_now()
+    resumed = None
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            inst = _on_inst(conn, iid)
+            name = inst.get("name") or iid
+            batch = _newest_batch(conn, iid, inst["qc_only"]["since"])
+            if not batch:
+                raise Refused("no-batch", f"Run a QC batch on {name} first: QC only ends only when "
+                                          f"every QC in the newest batch passed.")
+            bad = [r for r in batch if r["state"] != "ended" or (
+                (cs_store.verdicts.first_for_run(r["id"], db=conn) or {}).get("outcome") != "pass")]
+            if bad:
+                raise Refused("batch-not-passed", f"{len(bad)} QC run(s) in the newest batch have "
+                                                  f"not passed yet.")
+            cs_store.cs_instrument.end_qc_only(iid, at=iso(now), db=conn)
+            store.instrument_events.add(conn, iid, "qc_only_ended", by=by, detail={
+                "resume": resume, "batch_id": batch[0].get("batch_id")})
+            seq = cs_store.sequences.active_for(iid, db=conn)
+            if resume and seq is not None and seq["state"] == "paused":
+                cs_store.sequences.update(seq["id"], state="running" if seq.get("first_ask_at")
+                                          else "starting", paused_at=None, paused_by=None,
+                                          pause_reason=None, db=conn)
+                store.instrument_events.add(conn, iid, "sequence_resumed", by=by,
+                                            detail={"sequence_id": seq["id"], "after": "qc-only"})
+                resumed = seq["id"]
+    live.publish("qc", {"instrument_id": iid})
+    live.publish("sequence", {"instrument_id": iid})
+    cs_status.note_live(iid, qc_only=False)
+    person = by.rsplit(" (", 1)[0] if by.endswith(")") else by
+    cs_status.alert(iid, "qc-only-ended", {"instrument": name, "person": person}, db=db, now=now)
+    if resumed is not None:
+        sequences.wake_agent(iid, by, db)
+    return view(iid, db=db, now=now)
+
+
+# ── the QC view (GET /api/instruments/<id>/qc) ──────────────────────────────
+
+def _brief(v: Optional[dict]) -> Optional[dict]:
+    if not v:
+        return None
+    return {"id": v["id"], "sample_id": v["sample_id"], "revision": v["revision"],
+            "run_id": v.get("run_id"), "qc_name": v["qc_name"], "injection_dt": v["injection_dt"],
+            "outcome": v["outcome"], "reason": v.get("reason"), "cuts": v.get("cuts"),
+            "first": bool(v.get("first")), "at": v.get("at")}
+
+
+def _batch_view(conn, iid: str, since: Optional[str]) -> list:
+    out = []
+    for r in _newest_batch(conn, iid, since):
+        rev = store.get_revision(r["sample_id"], db=conn) if r.get("sample_id") else None
+        cal = _results_of(rev.get("calibration_used")) if rev else None
+        out.append({"run_id": r["id"], "state": r["state"], "vial": r["vial"],
+                    "batch_id": r.get("batch_id"),
+                    "verdict": _brief(cs_store.verdicts.first_for_run(r["id"], db=conn)),
+                    "calibration": Path(str(cal["cdf"])).name if cal and cal.get("cdf") else None,
+                    "corrections": _results_of(rev.get("corrections_used")) if rev else None})
+    return out
+
+
+def _cal_runs(conn, iid: str, since: Optional[str]) -> list:
+    start = parse_iso(since)
+    out = []
+    for s in cs_store.sequences.list_for(iid, states=None, limit=20, db=conn):
+        for r in cs_store.runs.list_for(s["id"], db=conn):
+            began = parse_iso(r.get("started_at"))
+            if r["kind"] != "cal" or not r.get("added_in_qc_only") or r["state"] == "removed":
+                continue
+            if began is not None and start is not None and began < start:
+                continue
+            sid = r.get("sample_id")
+            out.append({"run_id": r["id"], "state": r["state"], "started_at": r.get("started_at"),
+                        "sample_id": sid, "open_url": (f"/calibration?instrument={iid}&sample={sid}"
+                                                       if sid else None)})
+    return out
+
+
+def view(iid: str, *, db=None, now=None) -> dict:
+    db = _db(db)
+    now = utc_now(now)
+    inst = cs_store.cs_instrument.get(iid, db=db)
+    if inst is None:
+        raise NotFound(f"unknown instrument {iid!r}")
+    specs = limits(iid, db=db, now=now)
+    pairs = pairing(iid, db=db, now=now)
+    qc_cf = next(iter(specs.targets), None) if specs is not None and specs.targets else None
+    tests = list(specs.targets[qc_cf]) if qc_cf else []
+    on = inst.get("qc_only")
+    with store.connection(db) as conn:
+        failed = _latest_fail(conn, iid) if on else None
+        before = samples_before_fail(iid, failed, db=conn) if failed else []
+        batch = _batch_view(conn, iid, on["since"]) if on else []
+        cal_runs = _cal_runs(conn, iid, on["since"]) if on else []
+    saved = store.instrument_events.latest_by_kind(iid, db=db).get("calibration_saved")
+    row = store.instruments.get(iid, db=db) or {}
+    return {
+        "instrument_id": iid, "instrument_name": inst.get("name") or iid, "qc_only": on,
+        "qc_only_ended_at": inst.get("qc_only_ended_at"),
+        "verdicts": [_brief(v) for v in cs_store.verdicts.list_for(iid, limit=20, db=db)],
+        "failed": _brief(failed), "samples_before_fail": before, "pairing": pairs,
+        "ever_matched": ever_matched(iid, tests, db=db),
+        "limits": None if specs is None else {
+            "uid": specs.uid, "fetched_at": iso(specs.fetched_at),
+            "age_minutes": round((now - specs.fetched_at).total_seconds() / 60, 1),
+            "qc_name": specs.names.get(qc_cf) if qc_cf else None, "tests": tests},
+        "batch": batch, "cal_runs": cal_runs,
+        "calibration": {"cdf": Path(str(row["calibration_cdf"])).name
+                        if row.get("calibration_cdf") else None,
+                        "saved_by": (saved or {}).get("by"), "saved_at": (saved or {}).get("at")},
+    }
