@@ -73,10 +73,17 @@ def test_every_table_referencing_samples_is_handled(tmp_path):
     assert found == purge.KNOWN_REFERENCES, (
         "a table referencing samples (or a table that does) is not handled by purge.py: "
         f"{sorted(found ^ purge.KNOWN_REFERENCES)}")
-    assert {t for t, _c, _p in found} == set(purge.OWNER_COLUMNS)
-    # the instrument's history (schema v4) references instruments, not samples
-    assert "instrument_events" not in purge.OWNER_COLUMNS
-    assert not any(t == "instrument_events" for t, _c, _p in found)
+    assert {t for t, _c, _p in found} == set(purge.OWNER_COLUMNS) | set(purge.UNLINK_COLUMNS)
+    assert not set(purge.OWNER_COLUMNS) & set(purge.UNLINK_COLUMNS)
+    # schema v5: a QC verdict goes with its sample; a sequence run stays, unlinked
+    assert purge.OWNER_COLUMNS["qc_verdicts"] == "sample_id"
+    assert purge.UNLINK_COLUMNS == {"sequence_runs": "sample_id"}
+    # the instrument's history (schema v4) and the v5 instrument-keyed tables
+    # reference instruments, not samples: never purged
+    for t in ("instrument_events", "cs_checklist", "cs_timeline", "cs_inventory", "cs_requests",
+              "sequences", "alert_outbox"):
+        assert t not in purge.OWNER_COLUMNS and t not in purge.UNLINK_COLUMNS, t
+        assert not any(r[0] == t for r in found), t
 
 
 def test_a_new_referencing_table_is_found_and_refused(h):
@@ -549,3 +556,74 @@ def test_a_purge_publishes_live_events(h):
     out = live.poll(start)
     assert "gc1" in out["instruments"]
     assert set(out["samples"]) >= gc1
+
+
+# ── schema v5: a QC verdict goes with its sample; a sequence run is unlinked ─
+
+def _v5_rows(h) -> dict:
+    """gc1's ``final`` and gc2's ``g2_final`` each get a finished sequence with
+    one QC run linked to the sample, and a first verdict. Raw SQL: the purge
+    must handle the rows whatever wrote them."""
+    now = store.now_iso()
+    out = {}
+    with store.connection(h.db) as conn:
+        with store.write_txn(conn):
+            for key, inst in (("final", "gc1"), ("g2_final", "gc2")):
+                sid = h.ids[key]
+                rev = conn.execute("SELECT current_revision FROM samples WHERE id=?",
+                                   (sid,)).fetchone()[0]
+                seq = conn.execute("INSERT INTO sequences(instrument_id, state, created_at) "
+                                   "VALUES (?, 'finished', ?)", (inst, now)).lastrowid
+                run = conn.execute(
+                    "INSERT INTO sequence_runs(sequence_id, position, name, kind, state, "
+                    "sample_id, data_file) VALUES (?, 1, 'AF26', 'qc', 'ended', ?, ?)",
+                    (seq, sid, f"{inst.upper()}_R{seq:06d}")).lastrowid
+                ver = conn.execute(
+                    "INSERT INTO qc_verdicts(sample_id, revision, instrument_id, run_id, qc_name, "
+                    "injection_dt, at, outcome, first) VALUES (?, ?, ?, ?, 'AF26', "
+                    "'2026-09-25 14:23:00', ?, 'pass', 1)", (sid, rev, inst, run, now)).lastrowid
+                out[key] = {"sample": sid, "seq": seq, "run": run, "verdict": ver}
+    return out
+
+
+def test_purge_removes_qc_verdicts_and_unlinks_sequence_runs(h):
+    rows = _v5_rows(h)
+    pv = h.preview()
+    assert pv["ok"], pv["problems"]
+    assert pv["tables"]["qc_verdicts"] == 1 and pv["unlinked"] == {"sequence_runs": 1}
+    summary = h.run()
+    assert summary["tables"]["qc_verdicts"] == 1 and summary["unlinked"] == {"sequence_runs": 1}
+    with store.connection(h.db) as conn:
+        # gc1: the verdict went with its sample; the run stays on the record, unlinked
+        assert conn.execute("SELECT COUNT(*) FROM qc_verdicts WHERE id=?",
+                            (rows["final"]["verdict"],)).fetchone()[0] == 0
+        run = conn.execute("SELECT sample_id, state, name, data_file FROM sequence_runs "
+                           "WHERE id=?", (rows["final"]["run"],)).fetchone()
+        assert tuple(run) == (None, "ended", "AF26", f"GC1_R{rows['final']['seq']:06d}")
+        assert conn.execute("SELECT COUNT(*) FROM sequences WHERE id=?",
+                            (rows["final"]["seq"],)).fetchone()[0] == 1
+        # gc2: untouched
+        assert conn.execute("SELECT sample_id FROM sequence_runs WHERE id=?",
+                            (rows["g2_final"]["run"],)).fetchone()[0] == rows["g2_final"]["sample"]
+        assert conn.execute("SELECT COUNT(*) FROM qc_verdicts WHERE id=?",
+                            (rows["g2_final"]["verdict"],)).fetchone()[0] == 1
+    assert store.samples.get(rows["final"]["sample"], db=h.db) is None
+    _fk_and_integrity(h.db)
+
+
+def test_a_crash_inside_the_transaction_keeps_the_run_linked_and_the_verdict(h):
+    rows = _v5_rows(h)
+
+    def boom(conn):
+        # the unlink and every delete have run in this transaction by now
+        assert conn.execute("SELECT sample_id FROM sequence_runs WHERE id=?",
+                            (rows["final"]["run"],)).fetchone()[0] is None
+        raise RuntimeError("power cut")
+
+    with pytest.raises(RuntimeError, match="power cut"):
+        h.run(_before_commit=boom)
+    with store.connection(h.db) as conn:
+        assert conn.execute("SELECT sample_id FROM sequence_runs WHERE id=?",
+                            (rows["final"]["run"],)).fetchone()[0] == rows["final"]["sample"]
+        assert conn.execute("SELECT COUNT(*) FROM qc_verdicts").fetchone()[0] == 2
+    _fk_and_integrity(h.db)
