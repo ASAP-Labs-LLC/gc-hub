@@ -5,7 +5,9 @@ ChemStation connected) and refused through the outbox when that fails.
 Otherwise the executor POSTs ``accepted`` and runs the op only on HTTP 200;
 409 (cancelled or expired), any other status or a network error means it
 does not run. The final done/refused/failed report goes through the
-outbox. abort first cancels a held go; its post-check (idle within
+outbox. abort first cancels a held go, before anything (phase 0, consent,
+no ChemStation, the hub not confirming) can refuse the abort itself; its
+post-check (idle within
 ops.ABORT_CHECK_S) is evaluated by step() on later reads. wake needs no
 consent: it only makes the runner ask the hub."""
 from __future__ import annotations
@@ -68,26 +70,28 @@ class Executor:
             if self.request_heartbeat is not None:
                 self.request_heartbeat()
             return self._final(rid, "done", detail="asking the hub for the next vial")
-        if not ops.supported(op):
-            return self._final(rid, "refused", error=ops.PHASE0)
         if op == "load-method":
             if set(args) != {"method"} or not rules.valid_method(args["method"]):
                 return self._final(rid, "refused", error="bad arguments")
         elif args:
             return self._final(rid, "refused", error="bad arguments")
+        cancelled = op == "abort" and self.runner.cancel_pending(by)
+        note = "cancelled the vial waiting to start" if cancelled else None
+        if not ops.supported(op):
+            return self._final(rid, "refused", detail=note, error=ops.PHASE0)
         consent = bool(self.consent_fn())
         if not consent:
-            return self._final(rid, "refused", error=ops.CONSENT_OFF)
+            return self._final(rid, "refused", detail=note, error=ops.CONSENT_OFF)
         t = self.transport_fn()
         if t is None:
-            return self._final(rid, "refused", error="ChemStation is not connected")
+            return self._final(rid, "refused", detail=note, error="ChemStation is not connected")
         if op == "load-method" and self.runner.busy():
             return self._final(rid, "refused", error="a run is starting or in flight")
         if not self._accept(rid):
             return "not-accepted"
         if op == "load-method":
             return self._load(rid, t, args["method"], self.consent_fn)
-        return self._abort(rid, t, by, self.consent_fn)
+        return self._abort(rid, t, by, self.consent_fn, cancelled)
 
     def step(self, st):
         """abort's post-check on the latest read."""
@@ -141,8 +145,7 @@ class Executor:
             return self._final(rid, "failed", error="ChemStation did not answer: %s" % exc)
         return self._final(rid, "done", detail="loaded %s" % method)
 
-    def _abort(self, rid, t, by, consent):
-        cancelled = self.runner.cancel_pending(by)
+    def _abort(self, rid, t, by, consent, cancelled):
         try:
             st = read_status(t)
         except DdeError as exc:

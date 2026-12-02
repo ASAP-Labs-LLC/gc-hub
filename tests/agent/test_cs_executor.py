@@ -168,3 +168,35 @@ def test_malformed_requests_are_ignored(kit, ex, hub, bad):
 def test_unknown_ops_are_refused(kit, ex, hub, cs, op):
     assert ex.handle(dict(req("wake"), op=op)) == "refused"
     assert states(kit, hub) == [(RID, "refused")] and cs.executed == []
+
+
+# ── review fix 4: an abort cancels a held go before anything can refuse it ─
+def _held_go(kit, hub, cs):
+    cs.force = ("NOTREADY", 0)
+    kit.runner.set_sequence(5)
+    hub.cs_next_script = [(200, go())]
+    kit.step()
+    assert kit.runner.holds_go()
+
+
+def test_abort_in_phase0_still_cancels_a_held_go(kit, ex, hub, cs, monkeypatch):
+    monkeypatch.setattr(ops, "VIAL_VARIABLE", "TESTVIAL")
+    monkeypatch.setattr(ops, "ABORT_COMMAND", None)
+    _held_go(kit, hub, cs)
+    assert ex.handle(req("abort")) == "refused"
+    states(kit, hub)
+    report = hub.cs_control_reports[-1][1]
+    assert report["error"] == ops.PHASE0
+    assert report["detail"] == "cancelled the vial waiting to start"
+    assert kit.runs.in_flight() is None
+    assert hub.cs_run_reports[-1][1]["error"] == "aborted before it started (Ryan)"
+    cs.force = None
+    kit.step(3, dt=5)
+    assert [c for c in cs.executed_commands() if c.startswith("RunMethod")] == []
+
+
+def test_abort_with_consent_off_still_cancels_a_held_go(kit, ex, hub, cs, phase0_done):
+    _held_go(kit, hub, cs)
+    kit.consent = False
+    assert ex.handle(req("abort")) == "refused"
+    assert kit.runs.in_flight() is None and cs.executed == []
