@@ -97,7 +97,7 @@ module.exports = (t) => {
     t.eq(SL.parseCsv('26-1183\n26-1184,extra\n\n  \n26-1185\n'),
         { rows: [{ name: '26-1183', vial: null, kind: null }, { name: '26-1184', vial: null, kind: null },
                  { name: '26-1185', vial: null, kind: null }], errors: [] });
-    // a header row: the Lab ID column by name (any of five spellings), optional Vial and Kind
+    // a header row: the Lab ID column by name (four unambiguous spellings), optional Vial and Kind
     t.eq(SL.parseCsv('Customer,Lab ID,Vial,Kind\nAcme,26-1183,,\nAcme,26-1184,20,sample\nX,AF26,,QC\n'),
         { rows: [{ name: '26-1183', vial: null, kind: null }, { name: '26-1184', vial: 20, kind: 'sample' },
                  { name: 'AF26', vial: null, kind: 'qc' }], errors: [] });
@@ -113,7 +113,7 @@ module.exports = (t) => {
         errors: ['Line 2: no Lab ID.', 'Line 3: vial "0" is not a whole number from 1 up.',
                  'Line 4: vial "x7" is not a whole number from 1 up.',
                  'Line 5: kind "standard" is not one of sample, test, qc, blank, cal.'] });
-    // more than 200 rows: every row comes back, with an error the builder refuses on
+    // more than 200 data lines: no rows come back, only the error the builder refuses on
     const big = SL.parseCsv(Array.from({ length: 201 }, (_, i) => 'S' + i).join('\n'));
     t.eq(big.rows.length, 0);
     t.eq(big.errors, ['The file has 201 rows; a sequence holds at most 200.']);
@@ -268,7 +268,7 @@ module.exports = (t) => {
         rows: [{ name: '26-5', vial: 4, kind: 'sample' }],
         errors: ['Line 2: vial "x" is not a whole number from 1 up.',
                  'Line 3: kind "bogus" is not one of sample, test, qc, blank, cal.'] });
-    // header rule: the FIRST cell must be a known column name, and some cell a Lab ID name
+    // header rule: some cell is an unambiguous Lab ID name, or "Sample" beside another column name
     t.eq(SL.parseCsv('26-1183,sample\n26-1184,qc\n').rows,
         [{ name: '26-1183', vial: null, kind: null }, { name: '26-1184', vial: null, kind: null }]);
     t.eq(SL.parseCsv('Sample,Vial\n26-1,5\n').rows, [{ name: '26-1', vial: 5, kind: null }]);
