@@ -1009,6 +1009,11 @@ checklist is done, run sequences on it one vial at a time. Nothing controls a
 GC after the upgrade: control is off on every GC until its checklist (Run
 setup page) is finished, and the PC's own **Allow remote control** is off.
 
+**In v9.0.0 remote control can't be switched on at all.** Checklist step 9
+(each control tried once) waits for the phase 0 check at each GC PC (below),
+and a v9.0.x update turns on **Run vial** and **Abort**. Until then the hub
+reads each GC, keeps the timeline and checks every QC, but starts no vial.
+
 **Before the upgrade:** copy the new updater to ASAPSV1 once, as
 [Roll back from the browser (v9.0.0)](#roll-back-from-the-browser-v900)
 says. Without it the hub still upgrades and runs; only the Roll back button
@@ -1017,10 +1022,10 @@ stays greyed out.
 **On the upgrade:** the database is migrated to schema v5 (new tables and
 columns, nothing existing changed) after a copy to
 `data\backups\pre-migrate-4-<time>.db`. The agents update themselves within
-the hour. Rolling back to v8.3.0 (the Roll back button, or
+the hour. Rolling back to v8.4.0 (the Roll back button, or
 `updater.py rollback --app gc`) is safe for the database. A GC mid-sequence
 stops after its current run, because the old hub never says "go" (and its
-answer ends the GC's lease, below). After a rollback, v8.3.0's **Purge**
+answer ends the GC's lease, below). After a rollback, v8.4.0's **Purge**
 refuses the v5 database (it finds tables it doesn't know that refer to
 samples); upgrade again before purging.
 
