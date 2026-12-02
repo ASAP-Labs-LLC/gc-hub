@@ -99,3 +99,12 @@ def test_put_back_into_a_carrier_without_a_qc_is_refused(cshub):
     qc_check.run_qc("gc2", count=1, by="Ryan", db=cshub.db)
     out = qc_check.requeue("gc2", sample_ids=[before], by="Ryan", db=cshub.db)
     assert [r["name"] for r in out["runs"] if r["state"] == "waiting"] == ["CAL D2887", "AF26", "26-1183"]
+
+
+def test_check_qc_first_needs_only_the_two_lists():
+    """Lane H re-review: an added sample is never in the 'before' list, so it is
+    always checked; the redundant ``added=`` parameter is gone (an inserted
+    sample without a QC before it stays refused:
+    test_a_sample_inserted_before_every_qc_is_refused)."""
+    import inspect
+    assert list(inspect.signature(sequences.check_qc_first).parameters) == ["before", "after"]

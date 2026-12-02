@@ -556,8 +556,7 @@ def _qc_only_insert(iid: str, *, by: str, db, build, detail: dict) -> dict:
                                         added_in_qc_only=plan["qc_only_runs"],
                                         reuse_same_name=plan["reuse"])
             try:                                             # plan §3.9 (rolls back)
-                sequences.check_qc_first(rows_now, cs_store.runs.list_for(seq["id"], db=conn),
-                                         added=ids)
+                sequences.check_qc_first(rows_now, cs_store.runs.list_for(seq["id"], db=conn))
             except Refused as exc:
                 if exc.reason == "qc-first" and plan.get("qc_first_text"):
                     raise Refused("qc-first", plan["qc_first_text"]) from None

@@ -963,18 +963,18 @@ def _waiting_order(rows: list) -> list:
             if r["state"] == "waiting"]
 
 
-def check_qc_first(before: list, after: list, added=()) -> None:
+def check_qc_first(before: list, after: list) -> None:
     """Refuse (``qc-first``, the caller's transaction rolls back) when the edit
     from ``before`` to ``after`` leaves a waiting sample with no QC before it
-    that the edit added (``added``) or moved, or that lost its QC through it.
-    A sample already without one, and untouched, never blocks an unrelated edit."""
+    that the edit added or moved, or that lost its QC through it. An added
+    sample is never in ``before``, so it is always checked. A sample already
+    without one, and untouched, never blocks an unrelated edit."""
     old_order, new_order = _waiting_order(before), _waiting_order(after)
     old_index = {rid: i for i, rid in enumerate(old_order)}
     moved = {rid for i, rid in enumerate(new_order)
              if rid in old_index and old_index[rid] != i and len(old_order) == len(new_order)}
     lacking_before = samples_without_qc(before)
-    touched = set(added) | moved
-    if any(rid in touched or rid not in lacking_before for rid in samples_without_qc(after)):
+    if any(rid in moved or rid not in lacking_before for rid in samples_without_qc(after)):
         raise Refused("qc-first", QC_FIRST_TEXT)
 
 
@@ -1002,8 +1002,7 @@ def edit_runs(seq_id: int, op: Any, *, by: str, db=None) -> dict:
                 detail = _remove(conn, rows, arg, leased)
             else:
                 detail = _move(conn, seq_id, rows, arg, leased)
-            check_qc_first(rows, cs_store.runs.list_for(seq_id, db=conn),   # rolls back
-                           added=detail.get("inserted", ()))
+            check_qc_first(rows, cs_store.runs.list_for(seq_id, db=conn))   # rolls back
             store.instrument_events.add(conn, inst["id"], "sequence_edited", by=by,
                                         detail=dict(detail, sequence_id=seq_id))
     _published(seq["instrument_id"])
