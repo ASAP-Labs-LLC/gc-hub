@@ -130,6 +130,7 @@ def data_file_name(instrument_id: str, run_id: int, attempt: int) -> str:
 
 _PASTE_SPLIT = re.compile(r"[\r\n,;\t]")
 HEADER_NAMES = ("lab id", "labid", "lab_id", "sample id", "sample")
+COLUMN_NAMES = HEADER_NAMES + ("vial", "kind")
 _VIAL_TEXT = re.compile(r"[0-9]{1,4}")
 
 
@@ -150,8 +151,9 @@ def parse_csv(text: str) -> dict:
 
     Quotes per RFC 4180 (Python's ``csv``, comma-separated; a leading BOM is
     dropped). Records whose cells are all blank are skipped. The first
-    non-blank record is a header when one of its cells, trimmed and
-    lower-cased, is in ``HEADER_NAMES``: that cell's column holds the names,
+    non-blank record is a header when its first cell, trimmed and lower-cased,
+    is in ``COLUMN_NAMES`` and one of its cells is in ``HEADER_NAMES``: that
+    cell's column holds the names,
     and optional ``vial`` and ``kind`` columns are read. Without a header the
     first cell of each record is the name. More than ``MAX_RUNS`` data rows:
     no rows and one error. A row with no name, a vial that is not a whole
@@ -173,7 +175,9 @@ def parse_csv(text: str) -> dict:
     name_col, vial_col, kind_col = 0, None, None
     if numbered:
         first = [cell.lower() for cell in numbered[0][1]]
-        header = next((i for i, cell in enumerate(first) if cell in HEADER_NAMES), None)
+        header = None
+        if first[0] in COLUMN_NAMES:
+            header = next((i for i, cell in enumerate(first) if cell in HEADER_NAMES), None)
         if header is not None:
             name_col = header
             vial_col = first.index("vial") if "vial" in first else None
