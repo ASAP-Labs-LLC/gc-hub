@@ -300,3 +300,89 @@ def view(seq_id: int, *, db=None, now=None) -> dict:
     return {"sequence": dict(seq, instrument_name=_name(inst)), "runs": runs_out, "gate": gate_out,
             "eta": estimate, "rack": {"tray_size": s["tray_size"], "blank_vial": s["blank_vial"],
                                       "qc_vial": s["qc_vial"], "cal_vial": s["cal_vial"]}}
+
+# ── start ───────────────────────────────────────────────────────────────────
+
+HOLD_TEXT = {
+    "control-off": "Remote control is off for {name}{item}.",
+    "qc-only": "{name} is in QC only: a customer sample can't run next.",
+    "paused": "The sequence on {name} is paused.",
+    "run-in-progress": "A run is in progress on {name}.",
+    "needs-a-person": "A run on {name} needs a person.",
+    "no-limits": "LEM's limits for the QC are missing.",
+    "nothing-to-run": "There is nothing to run.",
+}
+
+
+def _hold_message(d, name: str) -> str:
+    item = f" (run setup item {d.item})" if d.item else ""
+    return HOLD_TEXT.get(d.reason, "{name} can't start now.").format(name=name, item=item)
+
+
+def _start_refusal(conn, inst: dict, seq: dict, run_rows: list, now: datetime) -> None:
+    """Raise ``Refused`` when the sequence must not start now (spec §7)."""
+    iid, name = inst["id"], _name(inst)
+    if not _agent_live(conn, iid, now):
+        raise Refused("agent-offline", f"{name}'s PC hasn't checked in for over 90 seconds; "
+                                       f"start the sequence when its agent is running.")
+    block, _seen = cs_store.agent_cs.get(iid, db=conn)
+    if not block or block.get("bridge") != "ok":
+        raise Refused("bridge", f"ChemStation isn't answering on {name} "
+                                f"({(block or {}).get('bridge') or 'no status yet'}).")
+    if block.get("method_on") == 1 or block.get("sequence_on") == 1:
+        raise Refused("gc-busy", f"{name} is busy: a run or a ChemStation sequence is in progress.")
+    d = gate.decide(gate_facts(iid, dict(seq, state="running"), run_rows, db=conn, now=now))
+    if d.decision != "go" and d.reason != "waiting-qc":
+        raise Refused(d.reason, _hold_message(d, name))
+
+
+def wake_agent(iid: str, by: str, db) -> None:
+    try:
+        cs_control.issue(iid, "wake", {}, by=by, db=db)
+    except Exception:  # noqa: BLE001 - the agent also finds it in its next heartbeat
+        log.exception("sequences: wake request for %s failed", iid)
+
+
+def _finish_text(v: dict) -> Optional[str]:
+    finish = parse_iso((v.get("eta") or {}).get("finish_at"))
+    return finish.astimezone().strftime("%H:%M") if finish else None
+
+
+def start(iid: str, *, by: str, db=None, now=None) -> dict:
+    """The draft becomes ``starting`` and the agent gets a ``wake``; the
+    agent's first ``/next`` makes it ``running`` (2 minutes, else back to the
+    draft: ``tick``). Refused (409) as ``_start_refusal`` says."""
+    db = _db(db)
+    now = utc_now(now)
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            inst = _inst(iid, conn)
+            draft = cs_store.sequences.draft_for(iid, db=conn)
+            if draft is None:
+                raise Refused("no-draft", f"{_name(inst)} has no draft to start.")
+            if cs_store.sequences.active_for(iid, db=conn) is not None:
+                raise Refused("busy", f"Another sequence is already starting, running or paused "
+                                      f"on {_name(inst)}.")
+            run_rows = cs_store.runs.list_for(draft["id"], db=conn)
+            rows = [{"name": r["name"], "kind": r["kind"],
+                     "vial": r["vial"] if r["vial_pinned"] else None} for r in run_rows]
+            checked = _check(conn, inst, rows, draft.get("method"))
+            if not checked["ok"]:
+                raise Refused("check", checked["errors"][0]["message"])
+            _start_refusal(conn, inst, draft, run_rows, now)
+            for r, v in zip(run_rows, checked["vials"]):
+                cs_store.runs.update(r["id"], vial=v["vial"], vial_pinned=1 if v["pinned"] else 0,
+                                     method=checked["method"], db=conn)
+            cs_store.sequences.update(draft["id"], state="starting", started_at=iso(now),
+                                      method=checked["method"], pause_reason=None,
+                                      first_ask_at=None, db=conn)
+            store.instrument_events.add(conn, iid, "sequence_started", by=by, detail={
+                "sequence_id": draft["id"], "runs": len(run_rows)})
+    log.info("sequence %s on %s started by %s (%d runs)", draft["id"], iid, by, len(run_rows))
+    wake_agent(iid, by, db)
+    v = view(draft["id"], db=db, now=now)
+    cs_status.alert(iid, "sequence-started", {"instrument": _name(inst), "runs": len(run_rows),
+                                              "finish": _finish_text(v)}, db=db, now=now)
+    cs_status.note_live(iid, sequence_id=draft["id"], gate_reason=(v["gate"] or {}).get("reason"))
+    _published(iid)
+    return v
