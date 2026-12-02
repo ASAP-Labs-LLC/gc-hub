@@ -177,6 +177,12 @@
         if (!item || item.action !== 'use-cs-name') return null;
         const name = block && typeof block.inst_name === 'string' ? block.inst_name.trim() : '';
         if (!name) return null;
+        // the agent's sample-name rule: letters, digits, space, _ - . ; 1-40; no edge spaces
+        if (!/^[A-Za-z0-9_.-](?:[A-Za-z0-9 _.-]{0,38}[A-Za-z0-9_.-])?$/.test(name)) {
+            return { name, label: null,
+                     text: "ChemStation's name for this GC ('" + name + "') can't be sent as is. " +
+                           'Change it in ChemStation to use only letters, digits, spaces and _ - . (up to 40).' };
+        }
         const sent = (settings && typeof settings.cs_inst_name === 'string' && settings.cs_inst_name) || gcName || '';
         return { name, label: "Use '" + name + "'",
                  text: "ChemStation calls this GC '" + name + "'; the hub sends '" + sent + "', so the GC PC would refuse every vial. " +

@@ -58,6 +58,14 @@ module.exports = (t) => {
     t.eq(RS.csNameView(it2, { inst_name: 'GC 2' }, { cs_inst_name: 'GC2' }, 'GC-2').text.startsWith("ChemStation calls this GC 'GC 2'; the hub sends 'GC2',"), true);
     t.eq(RS.csNameView(Object.assign({}, it2, { action: null }), { inst_name: 'GC 2' }, {}, 'GC-2'), null);
     t.eq(RS.csNameView(it2, null, {}, 'GC-2'), null);
+    // review fix: a reported name the sample-name rule refuses is not offered; say to change it in ChemStation
+    for (const bad of ['GC#2', 'GC:2', 'x'.repeat(41), 'GC/2', "GC'2", 'Gäs 2']) {
+        const v = RS.csNameView(it2, { inst_name: bad }, {}, 'GC-2');
+        t.eq([v.name, v.label], [bad, null]);
+        t.eq(v.text, "ChemStation's name for this GC ('" + bad + "') can't be sent as is. Change it in ChemStation to use only letters, digits, spaces and _ - . (up to 40).");
+    }
+    t.eq(RS.csNameView(it2, { inst_name: 'x'.repeat(40) }, {}, 'GC-2').label, "Use '" + 'x'.repeat(40) + "'");
+    t.eq(RS.csNameView(it2, { inst_name: 'GC_2-b.1' }, {}, 'GC-2').label, "Use 'GC_2-b.1'");
     t.eq(RS.csNameView(it2, { inst_name: '' }, {}, 'GC-2'), null);
     // lane H's answer: trial null or {until, by}; trial_allowed, control_enabled and the cs_settings
     const withS = RS.fromChecklist({ items: [], trial: null, trial_allowed: true, control_enabled: true,
