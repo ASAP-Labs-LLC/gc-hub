@@ -266,6 +266,20 @@ module.exports = (t) => {
     t.eq(SL.parseCsv(Array.from({ length: 201 }, (_, i) => 'S' + i).join('\n')),
         { rows: [], errors: ['The file has 201 rows; a sequence holds at most 200.'] });
 
+    // hubClock: a naive time keeps its digits; a Z or +-hh:mm stamp is an instant, shown local.
+    // The zone is forced away from UTC so a shift would fail here.
+    const tzWas = process.env.TZ;
+    process.env.TZ = 'Pacific/Auckland';
+    try {
+        t.eq(SL.hubClock('2026-12-01 13:05:00'), '1:05 pm');
+        t.eq(SL.hubClock('2026-12-01T13:05:00Z'), SL.clock12(Date.parse('2026-12-01T13:05:00Z')));
+        t.eq(SL.hubClock('2026-12-01T13:05:00Z'), '2:05 am');            // NZDT is UTC+13
+        t.eq(SL.hubClock('2026-12-01T13:05:00+02:00'), '12:05 am');
+        t.eq(SL.hubClock('2026-12-01T13:05:00.250-05:00'), '7:05 am');
+    } finally {
+        if (tzWas === undefined) delete process.env.TZ; else process.env.TZ = tzWas;
+    }
+
     // ── the shared case file (lane P): Python and JS agree on every case ──
     if (!fs.existsSync(CASES)) {
         throw new Error('tests/fixtures/chemstation/assign_vials_cases.json is missing: merge lane P first');

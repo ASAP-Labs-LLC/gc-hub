@@ -216,7 +216,12 @@
 
     /** "10:41 am" from a naive hub-local time's own digits (never through Date). */
     function hubClock(text) {
-        const m = /^\d{4}-\d{2}-\d{2}[ T](\d{2}):(\d{2})/.exec(String(text === null || text === undefined ? '' : text));
+        const str = String(text === null || text === undefined ? '' : text).trim();
+        // a stamp that names its zone (Z or +-hh:mm) is an instant: shown in local time
+        if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?\s*(Z|[+-]\d{2}:?\d{2})$/i.test(str)) {
+            return clock12(Date.parse(str.replace(' ', 'T').replace(/\s+/g, '')));
+        }
+        const m = /^\d{4}-\d{2}-\d{2}[ T](\d{2}):(\d{2})/.exec(str);
         return m ? ampm(parseInt(m[1], 10), parseInt(m[2], 10)) : '';
     }
 
