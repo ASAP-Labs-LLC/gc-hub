@@ -17,6 +17,7 @@
     const MAX_RUNS = 200;
     const DEFAULT_CYCLE_MIN = 20;                 // eta.DEFAULT_CYCLE_MIN
     const SETTINGS_DEFAULTS = { tray_size: 100, blank_vial: 1, qc_vial: 2, cal_vial: 100 };
+    const HEADER_NAMES = ['lab id', 'labid', 'lab_id', 'sample id', 'sample'];
 
     function isVial(v) { return typeof v === 'number' && Number.isInteger(v); }
 
@@ -107,9 +108,96 @@
         });
     }
 
+    /** sequence_rules.split_paste: one name per line, comma, semicolon or tab. */
+    function splitPaste(text) {
+        return String(text === null || text === undefined ? '' : text)
+            .split(/[\r\n,;\t]+/).map(s => s.trim()).filter(Boolean);
+    }
+
+    /** RFC 4180 records: [{cells, line}] (line = the 1-based line it starts on). */
+    function csvRecords(text) {
+        const src = String(text === null || text === undefined ? '' : text).replace(/^﻿/, '');
+        const records = [];
+        let cells = [];
+        let field = '';
+        let quoted = false;
+        let line = 1;
+        let start = 1;
+        let i = 0;
+        while (i < src.length) {
+            const c = src[i];
+            if (quoted) {
+                if (c === '"') {
+                    if (src[i + 1] === '"') { field += '"'; i += 2; continue; }
+                    quoted = false; i += 1; continue;
+                }
+                if (c === '\n') line += 1;
+                field += c; i += 1; continue;
+            }
+            if (c === '"' && field === '') { quoted = true; i += 1; continue; }
+            if (c === ',') { cells.push(field); field = ''; i += 1; continue; }
+            if (c === '\r' || c === '\n') {
+                cells.push(field);
+                records.push({ cells, line: start });
+                cells = []; field = '';
+                if (c === '\r' && src[i + 1] === '\n') i += 1;
+                i += 1; line += 1; start = line;
+                continue;
+            }
+            field += c; i += 1;
+        }
+        if (field !== '' || cells.length) { cells.push(field); records.push({ cells, line: start }); }
+        return records;
+    }
+
+    /** sequence_rules.parse_csv: {rows: [{name, vial, kind}], errors: [str]}. */
+    function parseCsv(text) {
+        const recs = csvRecords(text).filter(r => r.cells.some(c => c.trim() !== ''));
+        const rows = [];
+        const errors = [];
+        let nameAt = 0;
+        let vialAt = -1;
+        let kindAt = -1;
+        let body = recs;
+        if (recs.length) {
+            const head = recs[0].cells.map(c => c.trim().toLowerCase());
+            const at = head.findIndex(c => HEADER_NAMES.includes(c));
+            if (at >= 0) {
+                nameAt = at;
+                vialAt = head.indexOf('vial');
+                kindAt = head.indexOf('kind');
+                body = recs.slice(1);
+            }
+        }
+        for (const r of body) {
+            const cell = (k) => (k >= 0 && k < r.cells.length ? r.cells[k].trim() : '');
+            const name = cell(nameAt);
+            if (!name) { errors.push('Line ' + r.line + ': no Lab ID.'); continue; }
+            let vial = null;
+            const vt = cell(vialAt);
+            if (vt) {
+                if (/^\d+$/.test(vt) && parseInt(vt, 10) >= 1) vial = parseInt(vt, 10);
+                else errors.push('Line ' + r.line + ': vial "' + vt + '" is not a whole number from 1 up.');
+            }
+            let kind = null;
+            const kt = cell(kindAt);
+            if (kt) {
+                if (RUN_KINDS.includes(kt.toLowerCase())) kind = kt.toLowerCase();
+                else errors.push('Line ' + r.line + ': kind "' + kt + '" is not one of ' + RUN_KINDS.join(', ') + '.');
+            }
+            rows.push({ name, vial, kind });
+        }
+        if (!rows.length && !errors.length) errors.push('The file has no Lab IDs.');
+        if (rows.length > MAX_RUNS) {
+            errors.push('The file has ' + rows.length + ' rows; a sequence holds at most ' + MAX_RUNS + '.');
+        }
+        return { rows, errors };
+    }
+
     const api = {
         RUN_KINDS, REUSABLE, MAX_RUNS, DEFAULT_CYCLE_MIN, SETTINGS_DEFAULTS,
         isVial, withDefaults, assignVials, vialForInsert, insertVials,
+        splitPaste, parseCsv,
     };
     root.GCSequenceLogic = api;
     if (typeof module !== 'undefined' && module.exports) module.exports = api;

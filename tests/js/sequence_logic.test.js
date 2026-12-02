@@ -78,6 +78,41 @@ module.exports = (t) => {
         [V(4, false), V(1, false), V(5, false), V(6, true)]);
     t.eq(SL.insertVials([row('sample', 4), row('sample', 4)], [1, 2], S), [V(4, true), V(4, true, 'clash')]);
 
+    // ── splitPaste: line breaks, commas, semicolons, tabs; trimmed; order kept ──
+    t.eq(SL.splitPaste('26-1183\n26-1184\r\n 26-1185 ,26-1186;26-1187\t26-1188\n\n'),
+        ['26-1183', '26-1184', '26-1185', '26-1186', '26-1187', '26-1188']);
+    t.eq(SL.splitPaste(''), []);
+    t.eq(SL.splitPaste(null), []);
+    t.eq(SL.splitPaste(' , ;\n'), []);
+
+    // ── parseCsv: no header, one Lab ID per line (first cell) ──────────────
+    t.eq(SL.parseCsv('26-1183\n26-1184,extra\n\n  \n26-1185\n'),
+        { rows: [{ name: '26-1183', vial: null, kind: null }, { name: '26-1184', vial: null, kind: null },
+                 { name: '26-1185', vial: null, kind: null }], errors: [] });
+    // a header row: the Lab ID column by name (any of five spellings), optional Vial and Kind
+    t.eq(SL.parseCsv('Customer,Lab ID,Vial,Kind\nAcme,26-1183,,\nAcme,26-1184,20,sample\nX,AF26,,QC\n'),
+        { rows: [{ name: '26-1183', vial: null, kind: null }, { name: '26-1184', vial: 20, kind: 'sample' },
+                 { name: 'AF26', vial: null, kind: 'qc' }], errors: [] });
+    for (const h of ['lab id', 'LabID', 'LAB_ID', ' Sample ID ', 'sample']) {
+        t.eq(SL.parseCsv(h + '\n26-1\n').rows, [{ name: '26-1', vial: null, kind: null }]);
+    }
+    // RFC 4180 quotes: commas and line breaks inside quotes, "" for a quote; a BOM is dropped
+    t.eq(SL.parseCsv('﻿Lab ID,Note\n"26-1183","a, b"\n"26-""9""","line\nbreak"\n').rows,
+        [{ name: '26-1183', vial: null, kind: null }, { name: '26-"9"', vial: null, kind: null }]);
+    // errors name the line; a line with no Lab ID is dropped, a bad cell becomes null
+    t.eq(SL.parseCsv('Lab ID,Vial,Kind\n,4,\n26-1,0,\n26-2,x7,\n26-3,,standard\n'), {
+        rows: [{ name: '26-1', vial: null, kind: null }, { name: '26-2', vial: null, kind: null },
+               { name: '26-3', vial: null, kind: null }],
+        errors: ['Line 2: no Lab ID.', 'Line 3: vial "0" is not a whole number from 1 up.',
+                 'Line 4: vial "x7" is not a whole number from 1 up.',
+                 'Line 5: kind "standard" is not one of sample, test, qc, blank, cal.'] });
+    // more than 200 rows: every row comes back, with an error the builder refuses on
+    const big = SL.parseCsv(Array.from({ length: 201 }, (_, i) => 'S' + i).join('\n'));
+    t.eq(big.rows.length, 201);
+    t.eq(big.errors, ['The file has 201 rows; a sequence holds at most 200.']);
+    t.eq(SL.parseCsv(''), { rows: [], errors: ['The file has no Lab IDs.'] });
+    t.eq(SL.parseCsv('Lab ID\n'), { rows: [], errors: ['The file has no Lab IDs.'] });
+
     // ── the shared case file (lane P): Python and JS agree on every case ──
     if (!fs.existsSync(CASES)) {
         throw new Error('tests/fixtures/chemstation/assign_vials_cases.json is missing: merge lane P first');
