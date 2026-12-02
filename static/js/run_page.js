@@ -246,15 +246,40 @@
         $('tl-caption').textContent = RV.timelineCaption(blocks, v.eta, now());
     }
 
+    // a redraw waits only while a run is dragged or a text field in the list is being
+    // edited; a focused button (Remove, a grip) is redrawn and its focus put back
     function listBusy() {
         const a = document.activeElement;
-        return !!(a && a !== document.body && $('run-rows').contains(a));
+        return dragId !== null || !!(a && $('run-rows').contains(a) && a.matches('input, textarea, select'));
+    }
+
+    /** What has the keyboard in the list: {run, sel, index} or null. */
+    function focusKey() {
+        const a = document.activeElement;
+        const tbody = $('run-rows');
+        if (!a || !tbody.contains(a)) return null;
+        const tr = a.closest('tr[data-run]');
+        const sel = a.classList.contains('grip') ? '.grip' : (a.dataset.action ? '[data-action="' + a.dataset.action + '"]' : 'button');
+        return { run: tr ? tr.dataset.run : null, sel, index: tr ? Array.prototype.indexOf.call(tbody.children, tr) : -1 };
+    }
+
+    /** Back to the same control of the same run; a run that is gone: the same control
+        of the run now in its place (or the one before), else the list itself. */
+    function restoreFocus(k) {
+        const tbody = $('run-rows');
+        const usable = (el) => el && !el.disabled ? el : null;
+        const inRow = (tr) => tr ? (usable(tr.querySelector(k.sel)) || usable(tr.querySelector('button'))) : null;
+        const same = k.run === null ? null : tbody.querySelector('tr[data-run="' + k.run + '"]');
+        const el = (same && inRow(same)) || inRow(tbody.children[k.index]) || inRow(tbody.children[k.index - 1]);
+        if (el) { el.focus({ preventScroll: true }); el.scrollIntoView({ block: 'nearest' }); return; }
+        $('list-scroll').focus({ preventScroll: true });
     }
 
     function renderList() {
         const v = st.view;
         if (listBusy()) { pendingList = true; return; }
         pendingList = false;
+        const keep = focusKey();
         const s = seqState();
         const onHold = !!(v.eta && v.eta.on_hold);
         const starts = RV.plannedStarts(v.runs, { nowMs: now(), cycleMin: cycle(), onHold, qcOnly: qcOnly() });
@@ -263,6 +288,7 @@
         $('list-count').textContent = RV.progressText(v.runs);
         $('add-runs').hidden = !RV.isActive(s);
         $('run-rows').replaceChildren(...v.runs.filter(r => r.state !== 'removed').map(r => runRow(r, ctx, actx)));
+        if (keep) restoreFocus(keep);
         if (!listScrolled) {
             const cur = $('run-rows').querySelector('tr.now');
             const box = $('list-scroll');
@@ -525,6 +551,7 @@
     rows.addEventListener('dragend', () => {
         dragId = null;
         rows.querySelectorAll('tr.dragging, tr.drop-above').forEach(x => x.classList.remove('dragging', 'drop-above'));
+        if (pendingList && st.view) renderList();            // a redraw held during the drag
     });
 
     $('qc-minus').addEventListener('click', () => { qcCount = Math.max(1, qcCount - 1); renderCount(); });

@@ -88,3 +88,57 @@ def test_add_runs_never_takes_a_removed_runs_vial(hub):
     added = [r for r in _seq(port, demo)["runs"] if r["name"] == "26-1301"]
     assert len(added) == 1 and added[0]["vial"] == expect
     assert [e for e in _page_errors(drv)] == []
+
+
+def _waiting(port, demo, kind="sample"):
+    return [r["id"] for r in sorted(_seq(port, demo)["runs"], key=lambda r: r["position"])
+            if r["state"] == "waiting" and r["kind"] == kind]
+
+
+def _active(drv):
+    return _js(drv, "const a = document.activeElement; const tr = a && a.closest('tr[data-run]');"
+                    "return a ? [tr ? +tr.dataset.run : null, a.dataset.action || (a.classList.contains('grip') ? 'grip' : a.tagName)] : null;")
+
+
+DRAG_JS = """
+const src = document.querySelector('#run-rows .grip[data-move="' + arguments[0] + '"]');
+const dst = document.querySelector('#run-rows tr[data-run="' + arguments[1] + '"] td:nth-child(4)');
+const dt = new DataTransfer();
+const fire = (el, type) => el.dispatchEvent(new DragEvent(type, {bubbles: true, cancelable: true, dataTransfer: dt}));
+fire(src, 'dragstart'); fire(dst, 'dragenter'); fire(dst, 'dragover'); fire(dst, 'drop'); fire(src, 'dragend');
+"""
+
+
+def test_run_list_arrow_keys_drag_and_remove_redraw_with_focus_kept(hub):
+    """The list's own edits: the list redraws as soon as the hub has the change,
+    while the focus stays on the moved run's grip (or, for a removed run, moves
+    to the next run's Remove); nothing waits for the focus to leave the list."""
+    from selenium.webdriver.common.keys import Keys
+    drv, port, demo, pw = hub
+    _open(drv, port, "/instruments/gc2/run")
+    assert _run_ready(drv)
+    a, b, c = _waiting(port, demo)[3:6]
+    # arrow keys: a goes below b
+    drv.find_element("css selector", f'#run-rows .grip[data-move="{a}"]').send_keys(Keys.ARROW_DOWN)
+    _unlock(drv, pw)
+    assert _wait(lambda: _server_order(port, demo).index(a) > _server_order(port, demo).index(b), timeout=30)
+    assert _wait(lambda: _order(drv).index(a) > _order(drv).index(b), timeout=10)
+    assert _active(drv) == [a, "grip"]
+    # and back up, with the keyboard still on its grip
+    drv.switch_to.active_element.send_keys(Keys.ARROW_UP)
+    assert _wait(lambda: _order(drv).index(a) < _order(drv).index(b), timeout=30)
+    assert _server_order(port, demo).index(a) < _server_order(port, demo).index(b)
+    assert _active(drv) == [a, "grip"]
+    # drag: c onto a's row puts c where a was
+    _js(drv, DRAG_JS, c, a)
+    assert _wait(lambda: _order(drv).index(c) < _order(drv).index(a), timeout=30)
+    assert _server_order(port, demo).index(c) == _server_order(port, demo).index(a) - 1
+    assert not _js(drv, "return !!document.querySelector('#run-rows tr.dragging, #run-rows tr.drop-above');")
+    # Remove: the row goes at once; the keyboard lands on the next run's Remove
+    nxt = _order(drv)[_order(drv).index(c) + 1]
+    click_when_ready(drv, f'#run-rows tr[data-run="{c}"] [data-action=remove]')
+    click_when_ready(drv, "[data-testid=confirm-ok]")
+    assert _wait(lambda: c not in _order(drv), timeout=30)
+    assert next(r for r in _seq(port, demo)["runs"] if r["id"] == c)["state"] == "removed"
+    assert _wait(lambda: _active(drv) == [nxt, "remove"])
+    assert _page_errors(drv) == []
