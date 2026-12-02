@@ -1155,3 +1155,10 @@ def test_inventory_replace_without_seen_at_raises_and_keeps_the_list(db):
     with pytest.raises(ValueError):
         cs_store.inventory.replace("gc2", ["B.M"], seen_at=None, db=db)
     assert cs_store.inventory.names("gc2", db=db) == {"A.M"}
+
+
+def test_inventory_replace_refuses_a_bare_string(db):
+    cs_store.inventory.replace("gc2", ["A.M"], seen_at=T0, db=db)
+    with pytest.raises(ValueError):
+        cs_store.inventory.replace("gc2", "SIMDISB.M", seen_at=T1, db=db)   # not its letters
+    assert cs_store.inventory.names("gc2", db=db) == {"A.M"}

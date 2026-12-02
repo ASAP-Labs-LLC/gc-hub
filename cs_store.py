@@ -824,6 +824,8 @@ class inventory:  # noqa: N801
         seen = _utc(seen_at)
         if seen is None:
             raise ValueError("seen_at is required")
+        if isinstance(names, (str, bytes)):
+            raise ValueError("names must be a list of method names, not one string")
         listed = list(names)
         if not all(isinstance(n, str) and n for n in listed):
             raise ValueError("method names must be non-empty text")
