@@ -201,7 +201,7 @@
 
     function render() {
         const a = assigned();
-        const notes = SL.rowNotes(rows, a, o.settings, draftMode() ? check : null, ctx());
+        const notes = SL.rowNotes(rows, a, o.settings, check, ctx());
         const body = [];
         rows.forEach((r, i) => {
             if (at !== null && i === at) body.push(markerRow(true));
@@ -351,20 +351,45 @@
     }
 
     function scheduleCheck(ms) {
-        if (!draftMode()) return;
+        if (!draftMode() && !rows.length) return;
         clearTimeout(checkTimer);
         checkTimer = setTimeout(runCheck, ms === undefined ? 500 : ms);
     }
 
+    /** What /api/sequences/check is asked: the draft's rows; for "Add runs", the
+        sequence's runs (o.existing, their own vials) with the new ones in their
+        place (offset), each new row on the vial it will get. */
+    function checkPayload() {
+        if (draftMode()) return { body: SL.checkBody(o.iid, rows, method, ctx()), offset: 0 };
+        const ex = o.existing || [];
+        const firstWaiting = ex.findIndex(r => r.state === 'waiting');
+        const at = $('b-place').value === 'front' && firstWaiting >= 0 ? firstWaiting : ex.length;
+        const a = assigned();
+        const fresh = rows.map((r, i) => ({ name: SL.nameFor(r, ctx()), kind: r.kind, vial: a[i] && SL.isVial(a[i].vial) ? a[i].vial : null }));
+        const old = ex.map(r => ({ name: r.name, kind: r.kind, vial: SL.isVial(r.vial) ? r.vial : null }));
+        return { body: { instrument_id: o.iid, method: o.method || null, runs: old.slice(0, at).concat(fresh, old.slice(at)) }, offset: at };
+    }
+
+    /** "Add runs": only what the check says about the new rows (renumbered from 0). */
+    function newRowsOnly(res, offset) {
+        const n = rows.length;
+        const pick = (list) => (Array.isArray(list) ? list : [])
+            .filter(e => e && Number.isInteger(e.row) && e.row >= offset && e.row < offset + n)
+            .map(e => ({ row: e.row - offset, message: e.message }));
+        const errors = pick(res.errors);
+        return { ok: !errors.length, errors, notes: pick(res.notes) };
+    }
+
     async function runCheck() {
         const mine = ++checkSeq;
+        const ask = checkPayload();
         try {
             const r = await fetch('/api/sequences/check', {
                 method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-                body: JSON.stringify(SL.checkBody(o.iid, rows, method, ctx())) });
+                body: JSON.stringify(ask.body) });
             const res = await window.GCSession.readJson(r);
             if (mine !== checkSeq || !o) return;
-            check = res.status === 200 && res.body ? res.body : null;
+            check = res.status === 200 && res.body ? (draftMode() ? res.body : newRowsOnly(res.body, ask.offset)) : null;
             if (!check && res.body && res.body.error) problems = [String(res.body.error)];
         } catch (_e) {
             if (mine !== checkSeq) return;
@@ -404,6 +429,17 @@
         if (a.some(x => x.problem)) { problems = ['Fix the vials marked in red first.']; render(); return; }
         const blank = rows.findIndex(r => (r.kind === 'sample' || r.kind === 'test') && !String(r.typed || '').trim());
         if (blank >= 0) { problems = ['Row ' + (blank + 1) + ' has no name.']; render(); return; }
+        const noQc = SL.canStart(rows, a, o.method || 'method', null, ctx());
+        if (!noQc.ok) { problems = [noQc.why]; render(); return; }
+        // the hub's check first: a problem shows on its row and nothing is sent
+        clearTimeout(checkTimer);
+        await runCheck();
+        if (check && check.errors.length) {
+            const e = check.errors[0];
+            problems = ['Row ' + (e.row + 1) + ': ' + e.message];
+            render();
+            return;
+        }
         const r = await S.adminPost('/api/admin/sequences/' + o.seqId + '/runs',
             { insert: { rows: SL.draftRuns(rows, ctx()), front: $('b-place').value === 'front' } }, { quiet: true });
         if (!r || r.status === 403) return;
@@ -612,6 +648,7 @@
     tbody.addEventListener('dragend', () => { dragFrom = null; render(); });
 
     $('b-method').addEventListener('change', () => { method = $('b-method').value || null; changed(); });
+    $('b-place').addEventListener('change', () => scheduleCheck(0));      // the new rows' place changes what the check sees
     $('b-clear').addEventListener('click', () => { rows = rows.filter(r => r.kind !== 'sample'); at = null; changed(); });
     $('b-save').addEventListener('click', () => saveDraft());
     $('b-start').addEventListener('click', () => (draftMode() ? startSequence() : addToSequence()));

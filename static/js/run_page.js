@@ -512,6 +512,10 @@
         window.GCBuilder.open({
             mode: mode === 'add' ? 'add' : 'draft', iid: IID, gcName: NAME, draftId: st.draftId,
             seqId: st.view && st.view.sequence ? st.view.sequence.id : null,
+            method: st.view && st.view.sequence ? st.view.sequence.method || null : null,
+            // "Add runs" checks the new rows in their place among these (/api/sequences/check)
+            existing: st.view ? st.view.runs.filter(r => r.state !== 'removed')
+                .map(r => ({ name: r.name, kind: r.kind, vial: r.vial, state: r.state })) : [],
             // every run's vial, removed ones included: Remove leaves the tube in the tray
             used: st.view ? st.view.runs.filter(r => Number.isInteger(r.vial)).map(r => r.vial) : [],
             settings: s, qcName: st.qc ? st.qc.qcName : null, calName: s.cal_name || null,

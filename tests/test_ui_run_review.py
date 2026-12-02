@@ -413,3 +413,33 @@ def test_run_setup_and_the_builder_say_when_the_hub_cant_be_reached(hub):
     click_when_ready(drv, "[data-testid=confirm-ok]")
     assert _wait(lambda: not _js(drv, "return document.getElementById('builder').open;"))
     assert [e for e in _page_errors(drv) if "Failed to fetch" not in e] == []
+
+
+def test_add_runs_checks_with_the_hub_before_it_sends(hub):
+    """"Add runs" asks /api/sequences/check (the sequence's runs and the new ones in
+    their place) first: a problem shows on its row and nothing is sent."""
+    from selenium.webdriver.common.keys import Keys
+    drv, port, demo, pw = hub
+    before = len(_seq(port, demo)["runs"])
+    _open(drv, port, "/instruments/gc2/run")
+    assert _run_ready(drv)
+    _js(drv, "window.__sent = 0; const f0 = window.fetch; window.fetch = function (u, o) {"
+             " if (o && o.method === 'POST' && /\\/api\\/admin\\/sequences\\/\\d+\\/runs$/.test(String(u))) window.__sent++;"
+             " return f0(u, o); };")
+    click_when_ready(drv, "[data-testid=add-runs]")
+    assert _wait(lambda: _js(drv, "return document.getElementById('builder').open;"))
+    drv.find_element("id", "b-scan").send_keys("bad'name", Keys.ENTER)
+    assert _wait(lambda: _brows(drv) and _brows(drv)[0][1] == "bad'name")
+    click_when_ready(drv, "[data-testid=builder-start]")
+    assert _wait(lambda: (_text(drv, "builder-problems") or "").startswith("Row 1: "), timeout=15)
+    assert _js(drv, "return document.querySelector('#b-rows tr[data-i=\"0\"] .b-note').classList.contains('bad');")
+    assert _js(drv, "return window.__sent;") == 0
+    assert len(_seq(port, demo)["runs"]) == before
+    # fixed: it goes
+    click_when_ready(drv, '#b-rows [data-del="0"]')
+    drv.find_element("id", "b-scan").send_keys("26-1400", Keys.ENTER)
+    click_when_ready(drv, "[data-testid=builder-start]")
+    _unlock(drv, pw)
+    assert _wait(lambda: not _js(drv, "return document.getElementById('builder').open;"), timeout=30)
+    assert [r["name"] for r in _seq(port, demo)["runs"]].count("26-1400") == 1
+    assert _page_errors(drv) == []
