@@ -635,12 +635,14 @@ def next_for_agent(iid: str, seq_id: int, *, restarted: bool, status: Optional[d
             if seq is None or seq["instrument_id"] != iid:
                 return 404, {"error": "unknown sequence"}
             inst = _inst(iid, conn)
+            if block is not None:      # the ask's own status counts for the gate (control_ok)
+                cs_store.agent_cs.record(iid, block, iso(now), db=conn)
             _offline_note(conn, inst, seq, after)
             answer = _next_in(conn, inst, seq, bool(restarted), block, now, after)
             if answer["decision"] != "go":
                 _void_lease(conn, seq_id)
     if block is not None:
-        cs_status.record_block(iid, block, db=db, now=now)
+        cs_status.block_recorded(iid, block)
     for event, facts, key in after:
         cs_status.alert(iid, event, facts, dedupe_key=key, db=db, now=now)
     cs_status.note_live(iid, sequence_id=seq_id, gate_reason=answer["reason"])

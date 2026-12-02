@@ -175,6 +175,12 @@ def record_block(iid: str, block: Optional[dict], *, db=None, now=None) -> None:
         return
     now = utc_now(now)
     cs_store.agent_cs.record(iid, block, iso(now), db=_db(db))
+    block_recorded(iid, block)
+
+
+def block_recorded(iid: str, block: dict) -> None:
+    """After a block was stored (by ``record_block``, or inside ``/next``'s
+    transaction): the live summary and the live event."""
     note_live(iid, state=_state_of(block), since=local_text(block.get("acq_status_since")))
     live.publish("instrument", {"instrument_id": iid})
 

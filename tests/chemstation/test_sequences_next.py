@@ -155,3 +155,18 @@ def test_the_status_block_is_recorded(cshub):
     seq_id, _ = make_sequence(cshub.db, ROWS)
     _ask(cshub, seq_id, status=dict(OK_BLOCK, acq_status="PRERUN"))
     assert cs_store.agent_cs.get("gc2", db=cshub.db)[0]["acq_status"] == "PRERUN"
+
+
+@pytest.mark.parametrize("block,item", [(dict(OK_BLOCK, bridge="no-chemstation"), 2),
+                                        (dict(OK_BLOCK, control_enabled=False), 8)])
+def test_the_asks_own_status_counts_before_the_gate(cshub, block, item):
+    """Lane H review: /next records the agent's status block inside its
+    transaction before the gate's facts, so a status saying ChemStation is gone
+    or consent is off at the PC answers hold control-off, never go."""
+    cshub.ready()
+    seq_id, (blank, _qc, _s) = make_sequence(cshub.db, ROWS)
+    body = _ask(cshub, seq_id, status=block)[1]
+    assert (body["decision"], body["reason"], body["item"], body["run"]) == \
+        ("hold", "control-off", item, None)
+    assert cs_store.runs.get(blank, db=cshub.db)["state"] == "waiting"
+    assert cs_store.agent_cs.get("gc2", db=cshub.db)[0] == cs_status.clean_block(block)
