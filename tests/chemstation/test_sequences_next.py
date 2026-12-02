@@ -170,3 +170,33 @@ def test_the_asks_own_status_counts_before_the_gate(cshub, block, item):
         ("hold", "control-off", item, None)
     assert cs_store.runs.get(blank, db=cshub.db)["state"] == "waiting"
     assert cs_store.agent_cs.get("gc2", db=cshub.db)[0] == cs_status.clean_block(block)
+
+
+def test_two_asks_that_interleave_inside_the_gate_never_both_go(cshub, monkeypatch):
+    """Lane H review: a barrier inside gate_facts makes the two asks meet
+    there, so only the transaction (BEGIN IMMEDIATE) keeps the second from
+    deciding on the same facts; without it both would answer go."""
+    cshub.ready()
+    seq_id, _ = make_sequence(cshub.db, ROWS)
+    barrier = threading.Barrier(2)
+    real = sequences.gate_facts
+
+    def meet(*a, **k):
+        try:
+            barrier.wait(timeout=2)
+        except threading.BrokenBarrierError:
+            pass
+        return real(*a, **k)
+    monkeypatch.setattr(sequences, "gate_facts", meet)
+    out = []
+
+    def ask():
+        out.append(_ask(cshub, seq_id)[1]["decision"])
+    threads = [threading.Thread(target=ask) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(30)
+    assert sorted(out) == ["go", "hold"]
+    starting = [r for r in cs_store.runs.list_for(seq_id, db=cshub.db) if r["state"] == "starting"]
+    assert len(starting) == 1 and starting[0]["attempt"] == 1
