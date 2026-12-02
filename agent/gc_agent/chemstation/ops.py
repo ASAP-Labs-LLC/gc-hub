@@ -228,11 +228,13 @@ def _same_vial(raw, vial):
         return False
 
 
-def run_vial(t, name, vial, data_file, consent, expected_inst, busy_for_s=0.0, read=read_status):
+def run_vial(t, name, vial, data_file, consent, expected_inst, busy_for_s=0.0, read=read_status,
+             before_run=None):
     """run-vial: set the sample name and the vial (CPWAIT, each read back:
     a value ChemStation did not take refuses the run with nothing started),
     then start the run (CPNOWAIT). Every argument is validated before
-    anything is sent.
+    anything is sent. *before_run* (the runner writes the phase "sending")
+    is called right before the run command.
     Raises NotReady (idle but not ready: keep waiting), Refused (a fault,
     consent off, phase 0), BadArgument, or Failed. Returns the status read
     before. The post-check (run_started within RUN_START_CHECK_S) is the
@@ -268,6 +270,8 @@ def run_vial(t, name, vial, data_file, consent, expected_inst, busy_for_s=0.0, r
     if not _same_vial(got_vial, vial):
         raise Refused("ChemStation did not take the vial (it shows %r, not %d);"
                       " nothing was started" % (got_vial[:20], vial))
+    if before_run is not None:
+        before_run()
     try:
         _send(t, TOPIC_CPNOWAIT, run_cmd, False, NOWAIT_TIMEOUT_S, consent)
     except DdeError as exc:

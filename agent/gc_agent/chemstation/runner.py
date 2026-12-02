@@ -35,7 +35,7 @@ LEASE_MAX = 50
 LEASE_HOURS = 12
 LEASE_WAIT_S = 120
 LEASE_KEY = "cs_lease"
-OWNS = ("sent", "started", "running")
+OWNS = ("sending", "sent", "started", "running")
 HOLDS = ("go", "loading")
 _UTC_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]00:?00)?")
 
@@ -381,7 +381,7 @@ class Runner:
             return self._finish(r, "failed", "ChemStation went to %s during the run" % acq)
         if r["aborted_by"] and is_idle(st):
             return self._finish(r, "failed", "aborted (%s)" % r["aborted_by"])
-        if ph == "sent":
+        if ph in ("sending", "sent"):
             if acq in ("RUN", "POSTRUN"):
                 return self._phase(r, "running", report="running")
             if ops.run_started(st):
@@ -458,7 +458,8 @@ class Runner:
                 self._phase(r, "loading")
                 ops.load_method(t, r["method"], self.consent_fn)
             ops.run_vial(t, r["name"], r["vial"], r["data_file"], self.consent_fn, r["inst_name"],
-                         busy_for_s=self.busy_for_fn())
+                         busy_for_s=self.busy_for_fn(),
+                         before_run=lambda: self._phase(r, "sending"))
         except ops.NotReady:
             self._phase(r, "go")
             return None

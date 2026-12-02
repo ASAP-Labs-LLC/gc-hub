@@ -212,7 +212,7 @@ class Outbox:
             db.executemany("DELETE FROM cs_outbox WHERE id=?", [(b[0],) for b in batch])
 
 
-IN_FLIGHT = ("go", "loading", "sent", "started", "running")
+IN_FLIGHT = ("go", "loading", "sending", "sent", "started", "running")
 DONE = ("ended", "failed", "refused", "unknown")
 KEEP_DAYS = 30
 _RUN_COLS = ("id", "run_id", "seq_id", "data_file", "name", "vial", "method", "kind",
@@ -221,8 +221,10 @@ _RUN_COLS = ("id", "run_id", "seq_id", "data_file", "name", "vial", "method", "k
 
 class RunStore:
     """cs_runs: every run this agent held a go for or started. Phases:
-    go (held, waiting for ready), loading, sent (run command sent), started
-    (left STANDBY), running (RUN), then ended|failed|refused|unknown."""
+    go (held, waiting for ready), loading, sending (written right before the
+    run command, so a crash after it is never taken for a run started at the
+    PC), sent (run command sent), started (left STANDBY), running (RUN), then
+    ended|failed|refused|unknown."""
 
     def __init__(self, ledger, clock=time.time):
         self.ledger = ledger
