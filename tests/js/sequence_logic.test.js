@@ -98,10 +98,10 @@ module.exports = (t) => {
         { rows: [{ name: '26-1183', vial: null, kind: null }, { name: '26-1184', vial: null, kind: null },
                  { name: '26-1185', vial: null, kind: null }], errors: [] });
     // a header row: the Lab ID column by name (any of five spellings), optional Vial and Kind
-    t.eq(SL.parseCsv('Lab ID,Customer,Vial,Kind\n26-1183,Acme,,\n26-1184,Acme,20,sample\nAF26,X,,QC\n'),
+    t.eq(SL.parseCsv('Customer,Lab ID,Vial,Kind\nAcme,26-1183,,\nAcme,26-1184,20,sample\nX,AF26,,QC\n'),
         { rows: [{ name: '26-1183', vial: null, kind: null }, { name: '26-1184', vial: 20, kind: 'sample' },
                  { name: 'AF26', vial: null, kind: 'qc' }], errors: [] });
-    for (const h of ['lab id', 'LabID', 'LAB_ID', ' Sample ID ', 'sample']) {
+    for (const h of ['lab id', 'LabID', 'LAB_ID', ' Sample ID ']) {
         t.eq(SL.parseCsv(h + '\n26-1\n').rows, [{ name: '26-1', vial: null, kind: null }]);
     }
     // RFC 4180 quotes: commas and line breaks inside quotes, "" for a quote; a BOM is dropped
@@ -274,6 +274,12 @@ module.exports = (t) => {
     t.eq(SL.parseCsv('Sample,Vial\n26-1,5\n').rows, [{ name: '26-1', vial: 5, kind: null }]);
     t.eq(SL.parseCsv('Vial,Lab ID\n5,26-1\n').rows, [{ name: '26-1', vial: 5, kind: null }]);
     t.eq(SL.parseCsv('Vial,Kind\n5,qc\n').rows.length, 2);   // no Lab-ID column: not a header
+    // header rule: an unambiguous Lab ID name, or "Sample" with another column name on the line
+    t.eq(SL.parseCsv('Sample\n26-1\n').rows, [{ name: 'Sample', vial: null, kind: null }, { name: '26-1', vial: null, kind: null }]);
+    t.eq(SL.parseCsv('Customer,Lab ID\nAcme,26-1\n').rows, [{ name: '26-1', vial: null, kind: null }]);
+    t.eq(SL.parseCsv('26-1183,sample\n').rows, [{ name: '26-1183', vial: null, kind: null }]);
+    t.eq(SL.parseCsv('Sample,Kind\n26-1,qc\n').rows, [{ name: '26-1', vial: null, kind: 'qc' }]);
+    t.eq(SL.parseCsv('Customer,Sample,Vial\nAcme,26-1,5\n').rows, [{ name: '26-1', vial: 5, kind: null }]);
     // over 200 rows: no rows, only the error
     t.eq(SL.parseCsv(Array.from({ length: 201 }, (_, i) => 'S' + i).join('\n')),
         { rows: [], errors: ['The file has 201 rows; a sequence holds at most 200.'] });

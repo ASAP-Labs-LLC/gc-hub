@@ -18,6 +18,7 @@
     const DEFAULT_CYCLE_MIN = 20;                 // eta.DEFAULT_CYCLE_MIN
     const SETTINGS_DEFAULTS = { tray_size: 100, blank_vial: 1, qc_vial: 2, cal_vial: 100 };
     const HEADER_NAMES = ['lab id', 'labid', 'lab_id', 'sample id', 'sample'];
+    const LAB_ID_NAMES = ['lab id', 'labid', 'lab_id', 'sample id'];
     const COLUMN_NAMES = HEADER_NAMES.concat(['vial', 'kind']);
 
     function isVial(v) { return typeof v === 'number' && Number.isInteger(v); }
@@ -162,8 +163,13 @@
         let body = recs;
         if (recs.length) {
             const head = recs[0].cells.map(c => c.trim().toLowerCase());
-            // a header: the first cell is a known column name AND some cell names the Lab ID
-            const at = COLUMN_NAMES.includes(head[0]) ? head.findIndex(c => HEADER_NAMES.includes(c)) : -1;
+            // a header: some cell is an unambiguous Lab ID name, or some cell is "sample"
+            // and another cell of the line is a column name ("26-1183,sample" is data)
+            let at = head.findIndex(c => LAB_ID_NAMES.includes(c));
+            if (at < 0) {
+                const sm = head.indexOf('sample');
+                if (sm >= 0 && head.some((c, k) => k !== sm && COLUMN_NAMES.includes(c))) at = sm;
+            }
             if (at >= 0) {
                 nameAt = at;
                 vialAt = head.indexOf('vial');
