@@ -34,6 +34,11 @@ module.exports = (t) => {
     t.eq(RS.lowerFirst('Watch a week of runs'), 'watch a week of runs');
     t.eq(RS.lowerFirst('QC check matches LEM'), 'QC check matches LEM');
     t.eq(RS.lowerFirst('Alerts'), 'alerts');
+    t.eq(RS.lowerFirst('ChemStation found'), 'ChemStation found');     // a mixed-case word stays
+    t.eq(RS.lowerFirst('LabVision checked'), 'LabVision checked');
+    t.eq(RS.lowerFirst('Try each control once'), 'try each control once');
+    t.eq(RS.lowerFirst('A'), 'a');
+    t.eq(RS.lowerFirst(''), '');
     // a typed confirm: the GC's display name, trimmed, any case (the routes' rule)
     t.eq(RS.typedMatches('  gc-2 ', 'GC-2'), true);
     t.eq(RS.typedMatches('GC 2', 'GC-2'), false);
@@ -97,6 +102,8 @@ module.exports = (t) => {
     t.eq(RS.whoText(cl.items[1], NOW, NOW - 4000), 'checked just now');
     t.eq(RS.whoText(cl.items[1], NOW, NOW - 64000), 'checked 1 min ago');
     t.eq(RS.whoText(cl.items[7], NOW, NOW), 'the person at the PC');
+    t.eq(RS.whoText(cl.items[1], NOW), 'checked just now');            // no read time: never throws
+    t.eq(RS.whoText(cl.items[1], NOW, NaN), 'checked just now');
 
     // ── the trial: needs 1–8; open shows its countdown ────────────────────
     t.eq(RS.trialView(cl, NOW), { open: false, canStart: false, text: 'No trial running.', why: 'needs 7 and 8' });

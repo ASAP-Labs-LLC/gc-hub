@@ -36,8 +36,10 @@
     /** "Watch a week …" -> "watch a week …"; an acronym ("QC check …") stays. */
     function lowerFirst(title) {
         const s = String(title || '');
-        if (s.length > 1 && s[1] !== s[1].toUpperCase()) return s[0].toLowerCase() + s.slice(1);
-        return s;
+        const word = s.split(/\s/)[0];
+        // an acronym ("QC") or a mixed-case name ("ChemStation") keeps its capital
+        if (/[A-Z]/.test(word.slice(1))) return s;
+        return s ? s[0].toLowerCase() + s.slice(1) : s;
     }
 
     /** A typed confirm against the GC's display name (trimmed, any case). */
@@ -112,7 +114,10 @@
             const when = item.done_at ? U.clockTime(item.done_at, nowMs) : '';
             return 'ticked by ' + U.actorName(item.done_by) + (when ? ' · ' + when : '');
         }
-        if (item.who === 'automatic') return 'checked ' + (U.relTime(new Date(checkedAtMs).toISOString(), nowMs) || 'just now');
+        if (item.who === 'automatic') {
+            const rel = Number.isFinite(checkedAtMs) ? U.relTime(new Date(checkedAtMs).toISOString(), nowMs) : '';
+            return 'checked ' + (rel || 'just now');
+        }
         return item.who;
     }
 
