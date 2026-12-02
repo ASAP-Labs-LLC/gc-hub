@@ -278,5 +278,113 @@ class Runner:
         return True
 
     def _watch(self, r, st, now):
-        """This task only keeps the run it was given; Task A20 starts it."""
+        ph = r["phase"]
+        if ph in HOLDS:
+            return self._start(r, st, now)
+        if st is None:
+            return None
+        acq = st.get("acq_status")
+        if ph == "sent":
+            if acq in ("RUN", "POSTRUN"):
+                return self._phase(r, "running", report="running")
+            if ops.run_started(st):
+                return self._phase(r, "started")
+            return None
+        if ph == "started":
+            if acq in ("RUN", "POSTRUN"):
+                return self._phase(r, "running", report="running")
+            return None
+        if is_idle(st):
+            return self._finish(r, "ended")
+        return None
+
+    # ── starting a held go ────────────────────────────────────────────────
+    def _start(self, r, st, now):
+        if not ops.supported("run-vial"):
+            return self._finish(r, "refused", ops.PHASE0)
+        waited = now - r["created_ts"]
+        limit = self.stuck_minutes * 60
+        if st is None:
+            if waited >= limit:
+                return self._give_up(r, now, None, "ChemStation did not answer")
+            return None
+        consent = bool(self.consent_fn())
+        verdict, reason = ops.interlock(st, consent, expected_inst=r["inst_name"],
+                                        busy_for_s=self.busy_for_fn())
+        if verdict == ops.REFUSE:
+            return self._finish(r, "refused", reason)
+        if verdict == ops.WAIT:
+            if waited >= limit:
+                return self._give_up(r, now, st.get("acq_status"), reason)
+            return None
+        t = self.transport_fn()
+        if t is None:
+            return None
+        try:
+            if (st.get("method") or "").casefold() != r["method"].casefold():
+                self._phase(r, "loading")
+                ops.load_method(t, r["method"], consent)
+            ops.run_vial(t, r["name"], r["vial"], r["data_file"], consent, r["inst_name"],
+                         busy_for_s=self.busy_for_fn())
+        except ops.NotReady:
+            self._phase(r, "go")
+            return None
+        except (ops.Refused, ops.BadArgument) as exc:
+            return self._finish(r, "refused", exc.reason)
+        except ops.Failed as exc:
+            return self._finish(r, "failed", exc.reason)
+        except DdeError as exc:
+            log.warning("ChemStation did not answer while starting run %d: %s", r["run_id"], exc)
+            return None
+        return self._phase(r, "sent", report="started")
+
+    def _give_up(self, r, now, acq, reason):
+        mins = self.stuck_minutes
+        self._event(now, "stuck", to=acq, method=r["method"], data_file=r["data_file"],
+                    detail="vial %d waited %d min to start: %s" % (r["vial"], mins, reason))
+        return self._finish(r, "refused", "not ready for %d min: %s" % (mins, reason))
+
+    def cancel_pending(self, by):
+        """An abort while a go is held: report it refused, send nothing."""
+        r = self.runs.in_flight()
+        if r is None or r["phase"] not in HOLDS:
+            return False
+        self._finish(r, "refused", "aborted before it started (%s)" % by)
+        return True
+
+    def note_abort(self, by):
+        """An abort was sent for this agent's own run: report it failed once idle."""
+        r = self.runs.in_flight()
+        if r is not None and r["phase"] in OWNS:
+            self.runs.mark_aborted(r["data_file"], by)
+
+    # ── reports ───────────────────────────────────────────────────────────
+    def _body(self, r, state, error):
+        return {"state": state, "at": util.local_iso(self.clock()), "data_file": r["data_file"],
+                "error": error, "status_after": self.block_fn(), "offline": bool(r["offline"])}
+
+    def _event(self, now, kind, **kw):
+        self.outbox.add_events([event(now, kind, **kw)])
+
+    def _phase(self, r, phase, report=None):
+        body = self._body(r, report, None) if report else None
+        with self.ledger.txn() as db:
+            self.runs.set_phase(r["data_file"], phase, db=db)
+            if body is not None:
+                self.outbox.add_run_report(r["run_id"], body, db=db)
+        if report:
+            log.info("run %d (%s): %s", r["run_id"], r["data_file"], report)
+        return None
+
+    def _finish(self, r, state, error=None):
+        body = self._body(r, state, error)
+        with self.ledger.txn() as db:
+            self.runs.set_phase(r["data_file"], state, db=db)
+            self.outbox.add_run_report(r["run_id"], body, db=db)
+        log.log(logging.INFO if state == "ended" else logging.WARNING, "run %d (%s): %s%s",
+                r["run_id"], r["data_file"], state, (" (%s)" % error) if error else "")
+        self.next_ask = 0.0
+        self.backoff = 0
+        self._silent_since = None
+        self._acq = self._acq_since = self._stuck_raised = None
         return None
