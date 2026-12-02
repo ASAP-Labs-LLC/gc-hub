@@ -13,7 +13,7 @@ from gc_agent.chemstation.transport import DdeError, DdeNoServer, Transport
 def test_imports_anywhere_and_is_a_transport():
     assert issubclass(dde.DdeTransport, Transport)
     assert dde.XTYP_REQUEST == 0x20B0 and dde.XTYP_EXECUTE == 0x4050
-    assert dde.CF_TEXT == 1 and dde.EXECUTE_ENCODING == "cp1252"
+    assert dde.CF_TEXT == 1 and dde.EXECUTE_ENCODING == "utf-16-le"
     assert dde.errname(0x400A) == "DMLERR_NO_CONV_ESTABLISHED (0x400a)"
 
 
@@ -54,3 +54,11 @@ def test_another_thread_is_refused():
     th.join()
     t.close()
     assert errors and "thread" in str(errors[0])
+
+
+# ── review fix 9: execute data is UTF-16-LE with a double NUL ─────────────
+def test_execute_data_is_utf16le_with_a_double_nul():
+    assert dde.EXECUTE_ENCODING == "utf-16-le"
+    assert dde.execute_data("AB") == b"A\x00B\x00\x00\x00"
+    cmd = 'RunMethod _DataPath$,, "GC2_R000417"'
+    assert dde.execute_data(cmd) == cmd.encode("utf-16-le") + b"\x00\x00"

@@ -1,5 +1,6 @@
 """DDEML client over ctypes (spec §4): one DDE instance, one conversation
-per topic (SYSTEM, CPWAIT, CPNOWAIT), CF_TEXT, decoded cp1252.
+per topic (SYSTEM, CPWAIT, CPNOWAIT); request data is CF_TEXT, decoded
+cp1252.
 
 Windows only: user32 is bound inside ``_load_api()``, which runs when a
 DdeTransport is created, so this module imports anywhere. DDEML ties an
@@ -9,9 +10,9 @@ messages for DDEML's hidden windows are dispatched before each transaction
 (a server's terminate, a late ack), since the bridge thread has no message
 loop of its own.
 
-Phase 0 (verify on GC-2): commands are sent as cp1252 bytes plus NUL on a
-Unicode instance; if ChemStation ignores them, set EXECUTE_ENCODING to
-"utf-16-le" in a v9.0.x patch."""
+Commands go to the Unicode (DdeInitializeW) instance as UTF-16-LE text with
+a double-NUL terminator (``execute_data``), which is what a Unicode DDEML
+client hands a server; phase 0 confirms ChemStation runs them (GC-2)."""
 from __future__ import annotations
 
 import logging
@@ -43,12 +44,19 @@ DMLERR_NAMES = {
     0x400C: "POSTMSG_FAILED", 0x400D: "REENTRANCY", 0x400E: "SERVER_DIED",
     0x400F: "SYS_ERROR", 0x4010: "UNADVACKTIMEOUT", 0x4011: "UNFOUND_QUEUE_ID",
 }
-EXECUTE_ENCODING = "cp1252"
+# XTYP_EXECUTE data on the Unicode (DdeInitializeW) instance: UTF-16-LE plus
+# a two-byte NUL. Phase 0 confirms ChemStation runs commands sent this way.
+EXECUTE_ENCODING = "utf-16-le"
 REQUEST_TIMEOUT_MS = 5000
 MAX_DATA = 64 * 1024
 
 _api = None
 _api_lock = threading.Lock()
+
+
+def execute_data(command):
+    """The bytes an XTYP_EXECUTE carries for *command*."""
+    return command.encode(EXECUTE_ENCODING) + b"\0\0"
 
 
 def errname(code):
@@ -206,8 +214,7 @@ class DdeTransport(Transport):
         self._own_thread()
         self._pump()
         conv = self._conv(topic)
-        nul = b"\0\0" if EXECUTE_ENCODING.startswith("utf-16") else b"\0"
-        data = command.encode(EXECUTE_ENCODING) + nul
+        data = execute_data(command)
         buf = self._ctypes.create_string_buffer(data, len(data))
         result = self._wt.DWORD(0)
         h = self._u.DdeClientTransaction(buf, len(data), conv, None, CF_TEXT, XTYP_EXECUTE,
