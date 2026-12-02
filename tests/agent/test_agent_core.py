@@ -11,7 +11,7 @@ from gc_agent.core import Agent
 from gc_agent.mirror import CSV_HEADER
 
 HB_KEYS = {"version", "package_sha256", "state", "queue_size", "rejected_count", "last_file",
-           "last_error", "host", "agent_time", "results_seq"}
+           "last_error", "host", "agent_time", "results_seq", "chemstation"}
 STATES = {"sending", "idle", "paused", "hub-unreachable", "auth-error", "config-error"}
 
 
@@ -55,6 +55,7 @@ def test_heartbeat_payload_has_exactly_the_contract_keys(tmp_path, hub, clock):
     assert hb["version"] == "dev" and hb["package_sha256"] == ""
     assert len(hb["agent_time"]) == 19 and hb["agent_time"][10] == "T"
     assert hb["host"]
+    assert hb["chemstation"]["bridge"] == "disabled" and hb["chemstation"]["run"] is None
 
 
 def test_sends_file_and_mirrors_after_heartbeat(tmp_path, hub, clock):

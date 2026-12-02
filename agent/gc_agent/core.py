@@ -4,6 +4,10 @@ mirror → self-update, plus the state the tray and the hub see.
 ``tick()`` does whatever is due and returns an exit code when the agent
 should stop (0 quit, 3 restart) or None. ``run()`` loops over it. The tray
 talks to the loop only through ``request()`` and ``snapshot()``.
+
+When agent.json chemstation.enabled is on, a bridge thread and a control
+thread run beside the loop (spec §4); the self-update waits while a run is
+held or in flight.
 """
 from __future__ import annotations
 
@@ -23,6 +27,9 @@ from .ledger import Ledger
 from .mirror import Mirror, MirrorError, MirrorFetchError
 from .scanner import Scanner
 from .sender import Sender
+from .chemstation.bridge import Bridge, disabled_block
+from .chemstation.control import ControlPoller
+from .chemstation.outbox import RunStore
 
 log = logging.getLogger("gc_agent.core")
 
@@ -59,7 +66,8 @@ def read_version(directory):
 
 
 class Agent:
-    def __init__(self, root, running_dir, clock=time.time, hostname=None):
+    def __init__(self, root, running_dir, clock=time.time, hostname=None,
+                 cs_transport_factory=None, cs_threads=True):
         self.root = Path(root)
         self.running_dir = Path(running_dir)
         self.clock = clock
@@ -98,6 +106,16 @@ class Agent:
         self._next_hb = now
         self._next_update = now          # checked at start
         self._last_update_check = None
+        # the ChemStation bridge (spec §4): on when agent.json chemstation.enabled
+        self.cs_transport_factory = cs_transport_factory
+        self.cs_threads = cs_threads
+        self.bridge = None
+        self.control = None
+        self._control_stop = None
+        self._bridge_cfg = None
+        self.cs_error = None
+        self._hb_now = threading.Event()
+        self.sender.run_for = RunStore(self.ledger, clock=clock).run_for_cdf
         self._load_config(initial=True)
         self._read_revert_note()
 
@@ -184,7 +202,8 @@ class Agent:
         cf = CLOUDFLARE_BLOCKED if self._cloudflare_blocked() else None
         for e in (self._revert_note, self.cfg_error, self.watch_error, cf, self.scan_error,
                   self.scanner.behind, self.sender.last_error,
-                  self.hb_error, ("mirror: " + self.mirror_error) if self.mirror_error else None):
+                  self.hb_error, ("mirror: " + self.mirror_error) if self.mirror_error else None,
+                  self.cs_error):
             if e:
                 return e
         return None
@@ -197,11 +216,14 @@ class Agent:
 
     def snapshot(self):
         c = self.ledger.counts()
+        consent = self._consent()
         return {"version": self.version, "state": self.state(), "queued": c["queued"],
                 "rejected": c["rejected"], "last_sent": self.last_file(),
                 "mirror_seq": self.ledger.results_seq(), "last_error": self.last_error(),
                 "hub_url": self.cfg["hub_url"] if self.cfg else "",
-                "log": str(self.log_path), "paused": self.paused}
+                "log": str(self.log_path), "paused": self.paused,
+                "chemstation_enabled": self.bridge is not None, "control_enabled": consent,
+                "chemstation": self._cs_block(consent)}
 
     # ── actions from the tray / commands from the hub ────────────────────
     def request(self, action):
@@ -229,6 +251,16 @@ class Agent:
                     self.mirror_error = None
                 except (MirrorError, OSError) as exc:
                     self.mirror_error = str(exc)
+        elif action in ("allow-remote-control", "deny-remote-control"):     # tray only
+            on = action == "allow-remote-control"
+            try:
+                config.set_chemstation_key(self.cfg_path, "control_enabled", on)
+                self._cfg_sig = self._sig()
+                if self.cfg is not None and isinstance(self.cfg.get("chemstation"), dict):
+                    self.cfg["chemstation"] = dict(self.cfg["chemstation"], control_enabled=on)
+                log.warning("remote control %s at this PC", "allowed" if on else "turned off")
+            except (config.ConfigError, OSError) as exc:
+                log.error("cannot save chemstation.control_enabled: %s", exc)
         else:
             log.warning("ignoring unknown %s %r", source, action)
             return
@@ -282,7 +314,8 @@ class Agent:
                    "queue_size": c["queued"], "rejected_count": c["rejected"],
                    "last_file": self.last_file(), "last_error": self.last_error(),
                    "host": self.host, "agent_time": util.local_iso(),
-                   "results_seq": self.ledger.results_seq()}
+                   "results_seq": self.ledger.results_seq(),
+                   "chemstation": self._cs_block()}
         self._last_reported_state = state
         try:
             r = self.client.heartbeat(payload)
@@ -308,6 +341,7 @@ class Agent:
             self._do(cmd, "hub command")
         elif cmd is not None:
             log.warning("ignoring unknown hub command %r", cmd)
+        self._handle_cs_answer(r.json)
         hub_sha = r.json.get("agent_package_sha256")
         if (isinstance(hub_sha, str) and hub_sha and hub_sha.lower() != self.package_sha.lower()
                 and self.updates_enabled):
@@ -330,6 +364,102 @@ class Agent:
                 log.error("mirror: %s", exc)
             self.mirror_error = str(exc)
 
+    # ── the ChemStation bridge ────────────────────────────────────────────
+    def _consent(self):
+        """chemstation.control_enabled, read fresh from agent.json (the tray's
+        Allow remote control). Anything unreadable is False."""
+        try:
+            return bool(config.chemstation(config.read_raw(self.cfg_path))["control_enabled"])
+        except (config.ConfigError, OSError):
+            return False
+
+    def _cs_cfg(self):
+        if self.cfg is None:
+            return None
+        try:
+            cs = config.chemstation(self.cfg)
+        except config.ConfigError as exc:
+            msg = "%s (the ChemStation bridge is off)" % exc
+            if msg != self.cs_error:
+                log.error("%s", msg)
+            self.cs_error = msg
+            return None
+        self.cs_error = None
+        return cs
+
+    def _sync_bridge(self):
+        cs = self._cs_cfg()
+        want = bool(cs and cs["enabled"])
+        if want and self.bridge is None:
+            self._start_bridge(cs)
+        elif not want and self.bridge is not None:
+            self._stop_bridge()
+        elif want and cs != self._bridge_cfg:
+            self.bridge.configure(cs)
+            self._bridge_cfg = cs
+
+    def _start_bridge(self, cs):
+        self.bridge = Bridge(self.ledger, client_fn=lambda: self.client, cs_cfg=cs,
+                             consent_fn=self._consent, transport_factory=self.cs_transport_factory,
+                             clock=self.clock, hook_log_path=self.root / "cs_events.log",
+                             request_heartbeat=self.request_heartbeat)
+        self._bridge_cfg = cs
+        self.control = ControlPoller(lambda: self.client, self.bridge.submit)
+        if self.cs_threads:
+            self.bridge.start()
+            self._control_stop = threading.Event()
+            self.control.start(self._control_stop)
+        log.info("ChemStation bridge on (instrument %d)", cs["instrument"])
+
+    def _stop_bridge(self):
+        if self.bridge is None:
+            return
+        if self._control_stop is not None:
+            self._control_stop.set()
+        if self.cs_threads:
+            self.bridge.stop()
+        else:
+            self.bridge.close()
+        self.bridge = None
+        self.control = None
+        self._control_stop = None
+        self._bridge_cfg = None
+        log.info("ChemStation bridge off")
+
+    def _cs_block(self, consent=None):
+        if self.bridge is not None:
+            return self.bridge.snapshot()
+        return disabled_block(self._consent() if consent is None else consent)
+
+    def _cs_busy(self):
+        return self.bridge is not None and self.bridge.busy()
+
+    def request_heartbeat(self):
+        """Heartbeat at the next tick (a wake: learn cs_sequence now). Any thread."""
+        self._hb_now.set()
+
+    def _handle_cs_answer(self, j):
+        cs_config = j.get("cs_config")
+        if isinstance(cs_config, dict) and self.cfg is not None:
+            try:
+                if config.apply_cs_config(self.cfg_path, cs_config):
+                    self.cfg["chemstation"] = config.chemstation(config.read_raw(self.cfg_path))
+                    self._cfg_sig = self._sig()
+                    log.info("ChemStation settings from the hub: enabled=%s instrument=%s"
+                             " service=%s", cs_config.get("enabled"), cs_config.get("instrument"),
+                             cs_config.get("dde_service"))
+            except (config.ConfigError, OSError) as exc:
+                log.warning("ignoring cs_config from the hub: %s", exc)
+        seq = j.get("cs_sequence")
+        sid = seq.get("id") if isinstance(seq, dict) else None
+        if not (isinstance(sid, int) and not isinstance(sid, bool) and sid > 0):
+            sid = None
+        stuck = cs_config.get("stuck_minutes") if isinstance(cs_config, dict) else None
+        self._sync_bridge()
+        if self.bridge is not None:
+            self.bridge.set_sequence(sid)
+            self.bridge.set_stuck_minutes(stuck)
+
     def _update(self, now):
         self._next_update = now + UPDATE_EVERY
         if not self.updates_enabled or self.client is None:
@@ -350,14 +480,17 @@ class Agent:
         if self.exit_code is not None:
             return self.exit_code
         self._maybe_reload()
-        if now >= self._next_update:
+        self._sync_bridge()
+        if now >= self._next_update and not self._cs_busy():
             self._update(now)
             if self.exit_code is not None:
                 return self.exit_code
         self._scan_and_send(now)
-        if now >= self._next_hb or self.state() != self._last_reported_state:
+        if (now >= self._next_hb or self.state() != self._last_reported_state
+                or self._hb_now.is_set()):
+            self._hb_now.clear()
             self._heartbeat(now)
-        if self.exit_code is None and now >= self._next_update:
+        if self.exit_code is None and now >= self._next_update and not self._cs_busy():
             self._update(now)
         return self.exit_code
 
@@ -374,9 +507,11 @@ class Agent:
                 code = None
             if code is not None:
                 log.info("agent exiting with code %d", code)
+                self._stop_bridge()
                 return code
             wait = 1.0
             if self.cfg:
                 wait = min(1.0, effective_poll(self.cfg))
             stop_event.wait(wait)
+        self._stop_bridge()
         return self.exit_code if self.exit_code is not None else EXIT_QUIT
