@@ -361,7 +361,7 @@
                      tone: 'info', action: null };
         case 'needs-a-person':
             return { text: cap(which) + ' needs a person: ' + problemWords(run) + '. ' +
-                           (run && run.kind === 'qc' ? 'Retry it, re-run the QC, or treat it as failed.'
+                           (run && run.kind === 'qc' ? 'Retry it, re-run the QC, ' + (run.state === 'unknown' ? 'treat it as failed, or say it ran.' : 'or treat it as failed.')
                             : run && run.state === 'unknown' ? 'Retry it, skip it, or say it ran.' : 'Retry it or skip it.'),
                      tone: 'bad', action: 'resolve' };
         case 'waiting-qc':
