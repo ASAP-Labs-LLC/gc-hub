@@ -66,6 +66,8 @@ API (master plan §4)::
     verdicts.first_for_sample / first_for_run / for_sample
     verdicts.latest_first(iid, *, since_local=None) / last_pass(iid, *, before_local)
     verdicts.no_verdict_in_active() -> [verdicts]
+    # lane H: timeline.max_seq(iid) -> int (-1 none), runs.by_sample(sample_id),
+    #         verdicts.list_for(iid, *, limit=20) (newest injection first)
     requests.add(*, iid, op, args, by, at, expires_at) -> dict / get(rid)
     requests.take_next(iid, *, now) / update(rid, **fields) / expire(*, now) -> [requests]
     requests.cancel_undelivered(iid, *, except_id) -> int / list_for(iid) / last_by_op(iid)
@@ -506,6 +508,13 @@ class runs:  # noqa: N801
                              (position, now, run_id))
 
     @staticmethod
+    def by_sample(sample_id: int, *, db: store.Db = None) -> Optional[dict]:
+        """The run ``sample_id`` is linked to (the newest if two), or None."""
+        with store.connection(db) as conn:
+            return store._row(conn.execute("SELECT * FROM sequence_runs WHERE sample_id=? "
+                                           "ORDER BY id DESC LIMIT 1", (sample_id,)).fetchone())
+
+    @staticmethod
     def link_candidates(iid: str, lab_id: str, *, db: store.Db = None) -> list[dict]:
         """Runs of ``iid``'s sequences named ``lab_id`` (ASCII case-insensitive,
         SQLite NOCASE) that have started, newest start first. The caller checks
@@ -611,6 +620,13 @@ class verdicts:  # noqa: N801
                                 "AND outcome='pass' AND injection_dt < ? "
                                 "ORDER BY injection_dt DESC, id DESC LIMIT 1",
                             (iid, _local(before_local)))
+
+    @staticmethod
+    def list_for(iid: str, *, limit: int = 20, db: store.Db = None) -> list[dict]:
+        """``iid``'s verdicts, newest injection first (JSON columns decoded)."""
+        return _verdict_all(db, "SELECT * FROM qc_verdicts WHERE instrument_id=? "
+                                "ORDER BY injection_dt DESC, id DESC LIMIT ?",
+                            (iid, _limit(limit, 500)))
 
     @staticmethod
     def no_verdict_in_active(*, db: store.Db = None) -> list[dict]:
@@ -787,6 +803,15 @@ class timeline:  # noqa: N801
             r = conn.execute("SELECT MAX(agent_seq) FROM cs_timeline WHERE instrument_id=?",
                              (iid,)).fetchone()
             return int(r[0] or 0)
+
+    @staticmethod
+    def max_seq(iid: str, *, db: store.Db = None) -> int:
+        """The highest ``agent_seq`` stored for ``iid``, -1 when none (lane H:
+        only events newer than this pause or alert)."""
+        with store.connection(db) as conn:
+            r = conn.execute("SELECT MAX(agent_seq) FROM cs_timeline WHERE instrument_id=?",
+                             (iid,)).fetchone()
+        return -1 if r is None or r[0] is None else int(r[0])
 
     @staticmethod
     def list_for(iid: str, *, since: Any = None, limit: int = 500,
