@@ -722,9 +722,10 @@ class requests:  # noqa: N801
 
 # ── the ChemStation timeline ────────────────────────────────────────────────
 
-_TIMELINE_INSERT = ("INSERT OR IGNORE INTO cs_timeline(instrument_id, agent_seq, at, kind, "
+_TIMELINE_INSERT = ("INSERT INTO cs_timeline(instrument_id, agent_seq, at, kind, "
                     "from_state, to_state, method, data_file, detail, received_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(instrument_id, agent_seq) DO NOTHING")
 _TIMELINE_TEXT = (("from", "from_state"), ("to", "to_state"), ("method", "method"),
                   ("data_file", "data_file"), ("detail", "detail"))
 
@@ -744,6 +745,8 @@ class timeline:  # noqa: N801
         number >= 0; no ``at`` or ``kind``; an aware or unreadable ``at``; a
         text field that is not text) raises ``ValueError`` and nothing is stored."""
         received = _utc(received_at)
+        if received is None:
+            raise ValueError("received_at is required")
         rows = []
         for i, e in enumerate(events):
             if not isinstance(e, dict):
@@ -819,14 +822,16 @@ class inventory:  # noqa: N801
     @staticmethod
     def replace(iid: str, names: Iterable[str], *, seen_at: Any, db: store.Db = None) -> None:
         seen = _utc(seen_at)
+        if seen is None:
+            raise ValueError("seen_at is required")
         listed = list(names)
         if not all(isinstance(n, str) and n for n in listed):
             raise ValueError("method names must be non-empty text")
         with store._writing(db) as conn:
             _require_instrument(conn, iid)
             conn.execute("DELETE FROM cs_inventory WHERE instrument_id=?", (iid,))
-            conn.executemany("INSERT OR IGNORE INTO cs_inventory(instrument_id, name, seen_at) "
-                             "VALUES (?, ?, ?)", [(iid, n, seen) for n in listed])
+            conn.executemany("INSERT INTO cs_inventory(instrument_id, name, seen_at) "
+                             "VALUES (?, ?, ?) ON CONFLICT(instrument_id, name) DO NOTHING", [(iid, n, seen) for n in listed])
 
     @staticmethod
     def names(iid: str, *, db: store.Db = None) -> set[str]:

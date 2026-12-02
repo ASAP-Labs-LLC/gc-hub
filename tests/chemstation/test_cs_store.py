@@ -1127,3 +1127,31 @@ JOIN_CASES.update({
     "outbox.retry": _case_outbox_retry,
     "outbox.failed": _case_outbox_failed,
 })
+
+
+# ── review fixes: a missing stamp raises, never stores nothing ──────────────
+
+def test_timeline_add_many_without_received_at_raises_and_stores_nothing(db):
+    ev = [{"seq": 1, "at": "2026-11-01 09:00:00", "kind": "state"}]
+    with pytest.raises(ValueError):
+        cs_store.timeline.add_many("gc2", ev, received_at=None, db=db)
+    with pytest.raises(ValueError):
+        cs_store.timeline.add_many("gc2", [], received_at=None, db=db)
+    assert cs_store.timeline.list_for("gc2", db=db) == []
+
+
+def test_timeline_add_many_ignores_only_the_duplicate_seq(db):
+    ev = {"seq": 1, "at": "2026-11-01 09:00:00", "kind": "state"}
+    cs_store.timeline.add_many("gc2", [ev], received_at=T0, db=db)
+    again = dict(ev, kind="other")
+    assert cs_store.timeline.add_many("gc2", [again, dict(ev, seq=2)], received_at=T1, db=db) == 2
+    assert [(e["agent_seq"], e["kind"]) for e in cs_store.timeline.list_for("gc2", db=db)] \
+        == [(1, "state"), (2, "state")]
+    assert "OR IGNORE" not in cs_store._TIMELINE_INSERT.upper()
+
+
+def test_inventory_replace_without_seen_at_raises_and_keeps_the_list(db):
+    cs_store.inventory.replace("gc2", ["A.M"], seen_at=T0, db=db)
+    with pytest.raises(ValueError):
+        cs_store.inventory.replace("gc2", ["B.M"], seen_at=None, db=db)
+    assert cs_store.inventory.names("gc2", db=db) == {"A.M"}
