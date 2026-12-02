@@ -374,7 +374,7 @@
 
     // The upload's start only queues the work on the hub (the PDFs are built on its
     // thread), so a minute without an answer means the hub is not answering.
-    const timeouts = { start: 60000, watch: 60000, watchEvery: 5000, quietStream: 20000 };
+    const timeouts = { start: 60000, watch: 60000, watchEvery: 5000, quietStream: 20000, checkWait: 5000 };
 
     async function postJson(url, body, timeoutMs) {
         const ctl = timeoutMs && typeof AbortController === 'function' ? new AbortController() : null;
@@ -434,6 +434,7 @@
         sse: null,
         ids: [],                // queue ids sent, by upload index
         starts: 0,              // uploads started from this tab (a status asked before one is stale)
+        signIns: 0,             // passwords sent from this tab (a "waiting for it" asked before one is stale)
     };
 
     // ── the top-bar button ──────────────────────────────────────────────────
@@ -767,17 +768,31 @@
     }
 
     async function startUpload(subset) {
-        const items = Array.isArray(subset) ? subset : pendingItems();
+        let items = Array.isArray(subset) ? subset : pendingItems();
         if (!items.length || busy.upload) return;
         busy.upload = true;
         el.upload.disabled = true;
+        el.msg.textContent = up.active ? 'Adding to the running upload…' : 'Starting the upload…';
         // v8.4.0: Upload can now beat the sheet's own "is an upload running?"
         // check: let it answer first (it may attach to another tab's run, or
-        // settle one that ended), then start; any answer asked before this
-        // start is stale from here on (up.starts)
-        if (up.checking) { try { await up.checking; } catch (_e) { /* started anyway */ } }
+        // settle one that ended), for a few seconds at most; any answer asked
+        // before this start is stale from here on (up.starts)
+        if (up.checking) {
+            await Promise.race([up.checking.catch(() => {}),
+                                new Promise(res => setTimeout(res, timeouts.checkWait))]);
+            // what that check found already in the running upload is never sent twice
+            const unsent = new Set(store.unsent().map(x => x.id));
+            items = items.filter(x => unsent.has(x.id));
+            if (!items.length) {
+                busy.upload = false;
+                el.msg.textContent = 'Those reports are already in the running upload.';
+                render();
+                syncButton();
+                return;
+            }
+            el.msg.textContent = up.active ? 'Adding to the running upload…' : 'Starting the upload…';
+        }
         up.starts++;
-        el.msg.textContent = up.active ? 'Adding to the running upload…' : 'Starting the upload…';
         // the typed sign-in only while its box shows; else the hub's saved one
         const typed = !el.signin.hidden;
         let res;
@@ -928,10 +943,10 @@
             if (!up.active) { clearInterval(up.watchdog); up.watchdog = null; return; }
             if (Date.now() - (up.lastMsg || 0) < timeouts.quietStream) return;
             up.lastMsg = Date.now();
-            const starts = up.starts;
+            const starts = up.starts, signIns = up.signIns;
             const st = await uploadStatus();
             if (!st || !up.active || up.starts !== starts) return;      // v8.4.0: a newer start
-            if (st.active && st.creds_needed) needPassword();
+            if (st.active) credsWait(st.creds_needed, signIns);
             if (Array.isArray(st.items) && st.items.length) up.states = st.items.slice();
             if (!st.active) {
                 const ov = st.overall ? overallView(st.overall)
@@ -960,7 +975,7 @@
                 // the stream's opening state: the rows so far and, once the
                 // run has ended, how it ended (a late client never waits)
                 if (Array.isArray(d.items)) up.states = d.items.slice();
-                if (d.active && d.creds_needed) needPassword();          // v8.4.0
+                if (d.active) credsWait(d.creds_needed, up.signIns);     // v8.4.0
                 if (!d.active) {
                     const ov = d.overall ? overallView(d.overall)
                         : { text: 'The upload has ended.', tone: 'info', finished: true };
@@ -1032,7 +1047,7 @@
 
     async function checkUploadNow(background) {
         if (up.sse) return;
-        const starts = up.starts;
+        const starts = up.starts, signIns = up.signIns;
         let res;
         try { res = await getJson('/api/qbench-upload-status', background); } catch (_e) { return; }
         if (!res.ok) return;
@@ -1046,7 +1061,7 @@
             up.states = Array.isArray(b.items) ? b.items.slice() : up.states;
             flag(UPLOAD_KEY, '1');
             connect();
-            if (b.creds_needed) needPassword();
+            credsWait(b.creds_needed, signIns);
         } else {
             // ended (perhaps while this page was away, or the stream was lost):
             // show how, and settle the reports this tab handed over
@@ -1078,9 +1093,9 @@
     function needPassword() {
         const already = up.needCreds;
         up.needCreds = true;
+        if (already) { render(); return; }      // a closed sheet stays closed (the watchdog repeats it)
         if (!sheet || !sheet.open) openSheet();
         render();
-        if (already) return;
         toast('QBench refused the sign-in. Enter the password in the report queue.', 'err');
         (async () => {
             if (!el.reauthUser.value.trim()) {
@@ -1093,6 +1108,15 @@
         })();
     }
 
+    /** What the hub's status or snapshot says about the password wait. An
+        answer asked before this tab's last sign-in is stale; "not waiting"
+        clears the box (another tab may have answered it). */
+    function credsWait(needed, signIns) {
+        if (signIns !== up.signIns) return;
+        if (needed) needPassword();
+        else if (up.needCreds) { up.needCreds = false; render(); }
+    }
+
     async function submitCreds() {
         const username = el.reauthUser.value.trim();
         const password = el.reauthPass.value;
@@ -1101,6 +1125,7 @@
             (username ? el.reauthPass : el.reauthUser).focus();
             return;
         }
+        up.signIns++;                            // a wait asked about before this is stale
         const r = await postJson('/api/qbench-update-credentials', { username, password });
         el.reauthPass.value = '';
         if (!r.ok) { el.msg.textContent = 'Not sent: ' + (r.body.error || r.status); return; }

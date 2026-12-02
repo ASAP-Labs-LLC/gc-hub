@@ -264,6 +264,88 @@ def test_a_late_watchdog_answer_never_ends_a_newer_upload(env):
             "GCReportQueue.clear(); document.querySelector('[data-testid=report-queue-sheet]').close()")
 
 
+def test_closing_the_sheet_while_the_upload_waits_for_the_password_keeps_it_closed(env):
+    drv = open_page(env)
+    js(drv, FAKE)
+    js(drv, "window.__problem = null; GCReportQueue.timeouts.quietStream = 300; GCReportQueue.timeouts.watchEvery = 200")
+    js(drv, "GCCompare.addToQueue({sample: {sample_id: arguments[0], lab_id: '40304'},"
+            " standards: window.__h.standards, settings: window.__h.settings})", env["hub"].ids["final"])
+    js(drv, "document.getElementById('report-queue-btn').click(); document.querySelector('[data-testid=rq-upload]').click()")
+    assert wait(lambda: js(drv, "return window.__streams.length") == 1)
+    js(drv, "window.__status = {active: true, items: [], skipped: [], overall: null, creds_needed: true};"
+            "__emit({t: 'overall', status: 'credentials_needed', msg: 'Login failed'})")
+    assert wait(lambda: js(drv, "return !document.querySelector('[data-testid=rq-reauth]').hidden"))
+    js(drv, "document.querySelector('[data-testid=report-queue-sheet]').close(); window.__order = []")
+    assert wait(lambda: js(drv, "return window.__order.filter(u => u === 'status').length") >= 2)   # the watchdog asked again
+    time.sleep(0.3)
+    assert js(drv, "return document.querySelector('[data-testid=report-queue-sheet]').open") is False
+    js(drv, "GCReportQueue.timeouts.quietStream = 20000; GCReportQueue.timeouts.watchEvery = 5000; window.__status = null;"
+            "__emit({t: 'overall', status: 'cancelled', msg: ''}); GCReportQueue.clear()")
+
+
+def test_a_wait_answered_elsewhere_or_before_signing_in_never_asks_again(env):
+    drv = open_page(env)
+    js(drv, FAKE)
+    js(drv, "window.__problem = null")
+    js(drv, "GCCompare.addToQueue({sample: {sample_id: arguments[0], lab_id: '40304'},"
+            " standards: window.__h.standards, settings: window.__h.settings})", env["hub"].ids["final"])
+    js(drv, "document.getElementById('report-queue-btn').click(); document.querySelector('[data-testid=rq-upload]').click()")
+    assert wait(lambda: js(drv, "return window.__streams.length") == 1)
+    reauth_shown = "return !document.querySelector('[data-testid=rq-reauth]').hidden"
+    # another tab signed in (this stream missed credentials_updated): a snapshot says no wait
+    js(drv, "__emit({t: 'overall', status: 'credentials_needed', msg: 'Login failed'})")
+    assert wait(lambda: js(drv, reauth_shown))
+    js(drv, "__emit({t: 'snapshot', active: true, items: [], overall: null, creds_needed: false})")
+    assert wait(lambda: not js(drv, reauth_shown))
+    # a status asked before this tab signed in arrives after it: no second prompt
+    js(drv, "__emit({t: 'overall', status: 'credentials_needed', msg: 'Login failed'})")
+    assert wait(lambda: js(drv, reauth_shown))
+    js(drv, "window.__statusDelay = 900; window.__status = {active: true, items: [], skipped: [], overall: null, creds_needed: true};"
+            "GCReportQueue.timeouts.quietStream = 100; GCReportQueue.timeouts.watchEvery = 100; window.__order = []")
+    assert wait(lambda: js(drv, "return window.__order.filter(u => u === 'status').length") >= 1)
+    js(drv, "GCReportQueue.timeouts.quietStream = 20000; GCReportQueue.timeouts.watchEvery = 5000;"
+            "document.getElementById('rq-reauth-pass').value = 'pw2';"
+            "document.querySelector('[data-testid=rq-reauth-submit]').click()")
+    assert wait(lambda: not js(drv, reauth_shown))
+    time.sleep(1.5)                                           # the old answer has arrived
+    assert not js(drv, reauth_shown)
+    js(drv, "window.__status = null; window.__statusDelay = 0;"
+            "__emit({t: 'overall', status: 'cancelled', msg: ''}); GCReportQueue.clear();"
+            "document.querySelector('[data-testid=report-queue-sheet]').close()")
+
+
+def test_upload_never_resends_a_report_the_status_check_found_running(env):
+    drv = open_page(env)
+    js(drv, FAKE)
+    final = env["hub"].ids["final"]
+    js(drv, "window.__problem = null; window.__statusDelay = 800;"
+            "window.__status = {active: true, skipped: [], overall: null, creds_needed: false,"
+            " items: [{idx: 0, sample_id: arguments[0], lab_id: '40304', status: 'uploading', msg: 'Uploading'}]}", final)
+    js(drv, "GCCompare.addToQueue({sample: {sample_id: arguments[0], lab_id: '40304'},"
+            " standards: window.__h.standards, settings: window.__h.settings})", final)
+    js(drv, "document.getElementById('report-queue-btn').click(); document.querySelector('[data-testid=rq-upload]').click()")
+    assert wait(lambda: js(drv, "return window.__streams.length") >= 1)
+    time.sleep(1.0)
+    assert uploads(drv) == []                                 # it is in the running upload already
+    js(drv, "window.__status = null; window.__statusDelay = 0;"
+            "__emit({t: 'overall', status: 'done', ok: 1, fail: 0, total: 1, msg: ''}); GCReportQueue.clear();"
+            "document.querySelector('[data-testid=report-queue-sheet]').close()")
+
+
+def test_a_slow_status_check_holds_upload_a_few_seconds_at_most(env):
+    drv = open_page(env)
+    js(drv, FAKE)
+    js(drv, "window.__problem = null; window.__statusDelay = 30000; GCReportQueue.timeouts.checkWait = 1000")
+    js(drv, "GCCompare.addToQueue({sample: {sample_id: arguments[0], lab_id: '40304'},"
+            " standards: window.__h.standards, settings: window.__h.settings})", env["hub"].ids["final"])
+    js(drv, "document.getElementById('report-queue-btn').click(); document.querySelector('[data-testid=rq-upload]').click()")
+    assert js(drv, "return document.querySelector('[data-testid=rq-msg]').textContent") == "Starting the upload…"
+    assert wait(lambda: len(uploads(drv)) == 1, 5)
+    js(drv, "window.__statusDelay = 0; GCReportQueue.timeouts.checkWait = 5000;"
+            "__emit({t: 'overall', status: 'done', ok: 1, fail: 0, total: 1, msg: ''}); GCReportQueue.clear();"
+            "document.querySelector('[data-testid=report-queue-sheet]').close()")
+
+
 def test_a_failed_upload_says_why_and_is_retried_without_clearing(env):
     drv = open_page(env)
     js(drv, FAKE)
