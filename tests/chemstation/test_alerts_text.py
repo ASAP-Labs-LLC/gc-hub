@@ -2,6 +2,8 @@
 ID or customer name ever reaches a title or body."""
 from __future__ import annotations
 
+import re
+
 import pytest
 
 import alerts_text
@@ -199,3 +201,33 @@ def test_numbers_are_re_rendered():
     assert title == "The GC: no QC result after 20 min"
     _, body, _ = compose("sequence-paused", {"reason_code": "stuck", "vial": 151})
     assert body == "Stuck."
+
+
+HUGE = [10 ** 400, -10 ** 400, 10 ** 300, 1e308, 1e6, 123456789.5, 10 ** 12]
+
+
+@pytest.mark.parametrize("big", HUGE)
+@pytest.mark.parametrize("event,key", [("qc-failed", "value"), ("qc-failed", "low"),
+                                       ("qc-failed", "high"), ("qc-late", "minutes"),
+                                       ("sequence-finished", "runs"),
+                                       ("offline-runs", "runs"),
+                                       ("sequence-paused", "minutes")])
+def test_huge_numbers_never_raise_or_flood_the_text(event, key, big):
+    facts = {"instrument": "GC-2", "cut": "90%", "value": 1, "low": 1, "high": 2,
+             "reason_code": "stuck", "state": "Run", "vial": 3, key: big}
+    title, body, _ = compose(event, facts)
+    assert len(title) < 140 and len(body) < 240
+    assert not re.search(r"\d{8,}", title + " " + body)
+
+
+def test_big_numbers_are_clamped_in_words():
+    _, body, _ = compose("qc-failed", {"cut": "90%", "value": 10 ** 400, "low": 331, "high": 338})
+    assert ">999999" in body
+    _, body, _ = compose("qc-failed", {"cut": "90%", "value": -2e6, "low": 331, "high": 338})
+    assert "<-999999" in body
+    title, _, _ = compose("qc-late", {"minutes": 5_000_000})
+    assert title == "The GC: no QC result after >999999 min"
+    title, _, _ = compose("sequence-finished", {"runs": 10 ** 300})
+    assert title.endswith(">999999 runs")
+    _, body, _ = compose("qc-failed", {"cut": "90%", "value": 999999, "low": 1, "high": 2})
+    assert "999999.0" in body

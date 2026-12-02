@@ -55,20 +55,32 @@ def _cut(value) -> str | None:
     return label if label in CUT_LABELS else None
 
 
-def _number(value) -> float | None:
+BIG = 1_000_000            # |x| at or past this shows as ">999999" (never a 300-digit body)
+
+
+def _number(value):
+    """An ``int`` or finite ``float`` (never a ``bool`` or a string), else ``None``."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value) if math.isfinite(value) else None
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
+
+
+def _shown(number, spec: str) -> str:
+    if abs(number) >= BIG:
+        return ">999999" if number > 0 else "<-999999"
+    return format(float(number), spec)
 
 
 def _reading(value) -> str | None:
     number = _number(value)
-    return None if number is None else format(number, ".1f")
+    return None if number is None else _shown(number, ".1f")
 
 
 def _minutes(value) -> str | None:
     number = _number(value)
-    return None if number is None or number < 0 else format(number, ".0f")
+    return None if number is None or number < 0 else _shown(number, ".0f")
 
 
 def _count(value) -> int | None:
@@ -81,7 +93,7 @@ def _vial(value) -> str | None:
 
 
 def _runs(n: int) -> str:
-    return f"{n} run" if n == 1 else f"{n} runs"
+    return f"{n} run" if n == 1 else f"{'>999999' if n >= BIG else n} runs"
 
 
 def compose(event: str, facts: Mapping) -> tuple[str, str, str]:
