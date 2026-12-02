@@ -538,3 +538,26 @@ def test_coverage_an_unknown_qc_resolved_ran_with_a_pass_covers():
 def test_coverage_an_unknown_qc_without_ran_is_waiting_qc():
     f = facts(qc(1, "unknown", verdict="pass"), run(2))
     assert gate._coverage(f, list(f.runs), f.runs[1]) == hold("waiting-qc", run_id=1)
+
+
+# QC only holds every sample, whatever the nearest QC says.
+def test_qc_only_holds_a_sample_even_after_a_passed_qc():
+    f = facts(qc(1, verdict="pass"), run(2), qc_only=True)
+    assert gate.decide(f) == hold("qc-only")
+
+
+def test_qc_only_holds_the_sample_of_a_new_sequence_whose_opening_qc_passed():
+    f = facts(run(1, "blank", "ended"), qc(2, verdict="pass", resolution="ran"), run(3),
+              qc_only=True, latest_first_verdict="pass")
+    assert gate.decide(f) == hold("qc-only")
+
+
+def test_qc_only_still_lets_other_kinds_through_after_a_pass():
+    f = facts(qc(1, verdict="pass"), run(2, "blank"), qc_only=True)
+    assert gate.decide(f) == Decision("go", "go", run_id=2)
+
+
+def test_lease_stops_before_a_sample_in_qc_only_even_after_a_passed_qc():
+    runs = (qc(1, verdict="pass"), run(2, "blank"), run(3), run(4, "blank"))
+    assert lease_of(*runs, go=2, qc_only=True) == ()
+    assert lease_of(*runs, go=2, qc_only=False) == (3, 4)

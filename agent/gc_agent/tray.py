@@ -3,8 +3,10 @@ headless and says so in the log).
 
 Colours: green healthy, amber hub unreachable, red auth or config error,
 grey paused. Menu: status lines (version, state, queued, rejected, last
-sent, mirror seq, last error), Open hub, Open log, Settings…, Pause/Resume,
-Retry rejected, Restart, Quit.
+sent, mirror seq, the ChemStation bridge when on, last error), Open hub, Open
+log, Settings…, Pause/Resume, Allow remote control (only while the bridge is
+on; it writes agent.json chemstation.control_enabled through the agent's
+tray-only actions), Retry rejected, Restart, Quit.
 """
 from __future__ import annotations
 
@@ -28,10 +30,35 @@ _STATE_COLOUR = {
     "idle": "green", "sending": "green", "hub-unreachable": "amber",
     "auth-error": "red", "config-error": "red", "paused": "grey",
 }
+STATUS_LINES = 7
 
 
 def tray_colour(state):
     return _STATE_COLOUR.get(state, "red")
+
+
+def cs_status_line(snap):
+    """One line about the ChemStation bridge, or None while it is off."""
+    if not snap.get("chemstation_enabled"):
+        return None
+    b = snap.get("chemstation") or {}
+    parts = ["ChemStation: %s" % (b.get("bridge") or "-")]
+    if b.get("acq_status"):
+        parts.append(str(b["acq_status"]))
+    r = b.get("run")
+    if isinstance(r, dict):
+        parts.append("run %s %s" % (r.get("id"), r.get("state")))
+    parts.append("remote control %s" % ("on" if snap.get("control_enabled") else "off"))
+    return ", ".join(parts)
+
+
+def remote_control_checked(snap):
+    return bool(snap.get("control_enabled"))
+
+
+def remote_control_action(snap):
+    """The core action the Allow remote control item sends (tray only)."""
+    return "deny-remote-control" if snap.get("control_enabled") else "allow-remote-control"
 
 
 def status_lines(snap):
@@ -42,6 +69,9 @@ def status_lines(snap):
         "Last sent: %s" % (snap.get("last_sent") or "-"),
         "Mirror seq: %d" % snap.get("mirror_seq", 0),
     ]
+    cs_line = cs_status_line(snap)
+    if cs_line:
+        lines.append(cs_line)
     if snap.get("last_error"):
         err = str(snap["last_error"])
         lines.append("Error: " + (err if len(err) <= 90 else err[:87] + "..."))
@@ -90,9 +120,10 @@ def run_with_tray(agent, agent_main, root):  # pragma: no cover - needs a deskto
             pass
 
     def status_item(i):
-        return Item(lambda _item: (status_lines(agent.snapshot()) + [""] * 6)[i],
+        return Item(lambda _item: (status_lines(agent.snapshot()) + [""] * STATUS_LINES)[i],
                     lambda _icon, _item: None, enabled=False,
-                    visible=lambda _item: bool((status_lines(agent.snapshot()) + [""] * 6)[i]))
+                    visible=lambda _item: bool((status_lines(agent.snapshot())
+                                                + [""] * STATUS_LINES)[i]))
 
     def open_hub(_icon, _item):
         url = agent.snapshot().get("hub_url")
@@ -110,13 +141,19 @@ def run_with_tray(agent, agent_main, root):  # pragma: no cover - needs a deskto
     def toggle_pause(_icon, _item):
         agent.request("resume" if agent.snapshot().get("paused") else "pause")
 
+    def toggle_remote_control(_icon, _item):
+        agent.request(remote_control_action(agent.snapshot()))
+
     menu = Menu(
-        *[status_item(i) for i in range(6)],
+        *[status_item(i) for i in range(STATUS_LINES)],
         Menu.SEPARATOR,
         Item("Open hub", open_hub),
         Item("Open log", open_log),
         Item("Settings…", settings),
         Item(lambda _item: pause_label(agent.snapshot()), toggle_pause),
+        Item("Allow remote control", toggle_remote_control,
+             checked=lambda _item: remote_control_checked(agent.snapshot()),
+             visible=lambda _item: bool(agent.snapshot().get("chemstation_enabled"))),
         Item("Retry rejected", lambda _i, _t: agent.request("retry-rejected")),
         Item("Restart", lambda _i, _t: agent.request("restart")),
         Item("Quit", lambda _i, _t: agent.request("quit")),

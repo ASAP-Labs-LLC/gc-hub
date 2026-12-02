@@ -205,6 +205,8 @@ class PackageTests(unittest.TestCase):
                      "instruments_api.py", "instrument_admin.py", "standards.py",
                      "templates/instruments_home.html", "tools/parity_report.py", "agent/agent_main.py",
                      "agent/gc_agent/core.py", "agent/requirements-agent.txt",
+                     "agent/gc_agent/chemstation/bridge.py",
+                     "agent/gc_agent/chemstation/hooks/asap_hooks.mac",
                      "hub_control.py", "tray/hub_tray.pyw", "tray/gc_tray/__init__.py",
                      "tray/gc_tray/logic.py", "tray/gc_tray/ui.py", "tray/tray.example.json",
                      "tray/gc_tray/client.py", "tray/gc_tray/controller.py",
