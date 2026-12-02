@@ -158,3 +158,31 @@ def test_hostile_payloads_never_reach_chemstation(cs, phase0_done):
         with pytest.raises(ops.BadArgument):
             ops.load_method(cs, h, consent=True)
     assert cs.executed == []
+
+
+def _builds_a_string(node):
+    for n in ast.walk(node):
+        if isinstance(n, ast.JoinedStr):
+            return True
+        if (isinstance(n, ast.BinOp) and isinstance(n.op, (ast.Mod, ast.Add))
+                and any(isinstance(s, ast.Constant) and isinstance(s.value, str)
+                        for s in (n.left, n.right))):
+            return True
+        if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                and n.func.attr in ("format", "join", "replace")):
+            return True
+    return False
+
+
+@pytest.mark.parametrize("name", ["runner.py", "executor.py", "bridge.py"])
+def test_no_built_string_is_handed_to_ops(name):
+    """Part 6: the runner, executor and bridge pass ops only names,
+    attributes, subscripts and constants, never a string they built."""
+    tree = _tree(CS / name)
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
+             and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name)
+             and n.func.value.id == "ops"]
+    assert calls, name
+    for c in calls:
+        for a in list(c.args) + [k.value for k in c.keywords]:
+            assert not _builds_a_string(a), "%s:%d passes a built string to ops" % (name, c.lineno)
