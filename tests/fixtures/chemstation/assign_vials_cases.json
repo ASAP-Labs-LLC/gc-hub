@@ -1,0 +1,464 @@
+[
+ {
+  "name": "empty run list",
+  "settings": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100},
+  "rows": [],
+  "expect": []
+ },
+ {
+  "name": "plain order: samples take the lowest free vials after the reserved ones",
+  "settings": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100},
+  "rows": [
+   {"kind": "sample", "vial": null, "name": "26-1001"},
+   {"kind": "sample", "vial": null, "name": "26-1002"},
+   {"kind": "sample", "vial": null, "name": "26-1003"}
+  ],
+  "expect": [
+   {"vial": 3, "pinned": false, "problem": null},
+   {"vial": 4, "pinned": false, "problem": null},
+   {"vial": 5, "pinned": false, "problem": null}
+  ]
+ },
+ {
+  "name": "builder start: Blank and QC on their saved vials, samples after",
+  "settings": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100},
+  "rows": [
+   {"kind": "blank", "vial": null, "name": "Blank"},
+   {"kind": "qc", "vial": null, "name": "AF26"},
+   {"kind": "sample", "vial": null, "name": "26-1001"},
+   {"kind": "sample", "vial": null, "name": "26-1002"}
+  ],
+  "expect": [
+   {"vial": 1, "pinned": false, "problem": null},
+   {"vial": 2, "pinned": false, "problem": null},
+   {"vial": 3, "pinned": false, "problem": null},
+   {"vial": 4, "pinned": false, "problem": null}
+  ]
+ },
+ {
+  "name": "untyped blank, qc and cal take their saved vials",
+  "settings": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100},
+  "rows": [
+   {"kind": "blank", "vial": null, "name": "Blank"},
+   {"kind": "qc", "vial": null, "name": "AF26"},
+   {"kind": "cal", "vial": null, "name": "CAL MIX"}
+  ],
+  "expect": [
+   {"vial": 1, "pinned": false, "problem": null},
+   {"vial": 2, "pinned": false, "problem": null},
+   {"vial": 100, "pinned": false, "problem": null}
+  ]
+ },
+ {
+  "name": "a typed vial is kept and pinned; auto rows skip it",
+  "settings": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100},
+  "rows": [
+   {"kind": "sample", "vial": 4, "name": "26-1001"},
+   {"kind": "sample", "vial": null, "name": "26-1002"},
+   {"kind": "sample", "vial": null, "name": "26-1003"}
+  ],
+  "expect": [
+   {"vial": 4, "pinned": true, "problem": null},
+   {"vial": 3, "pinned": false, "problem": null},
+   {"vial": 5, "pinned": false, "problem": null}
+  ]
+ },
+ {
+  "name": "a vial typed further down is skipped by the rows above it",
+  "settings": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100},
+  "rows": [
+   {"kind": "sample", "vial": null, "name": "26-1001"},
+   {"kind": "sample", "vial": null, "name": "26-1002"},
+   {"kind": "sample", "vial": 3, "name": "26-1003"}
+  ],
+  "expect": [
+   {"vial": 4, "pinned": false, "problem": null},
+   {"vial": 5, "pinned": false, "problem": null},
+   {"vial": 3, "pinned": true, "problem": null}
+  ]
+ },
+ {
+  "name": "a test run takes an auto vial like a sample",
+  "settings": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100},
+  "rows": [
+   {"kind": "test", "vial": null, "name": "Leak check"},
+   {"kind": "sample", "vial": null, "name": "26-1001"}
+  ],
+  "expect": [
+   {"vial": 3, "pinned": false, "problem": null},
+   {"vial": 4, "pinned": false, "problem": null}
+  ]
+ },
+ {
+  "name": "re-injecting the blank from one vial is not a clash",
+  "settings": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100},
+  "rows": [
+   {"kind": "blank", "vial": null, "name": "Blank"},
+   {"kind": "sample", "vial": null, "name": "26-1001"},
+   {"kind": "blank", "vial": null, "name": "Blank"}
+  ],
+  "expect": [
+   {"vial": 1, "pinned": false, "problem": null},
+   {"vial": 3, "pinned": false, "problem": null},
+   {"vial": 1, "pinned": false, "problem": null}
+  ]
+ },
+ {
+  "name": "three QCs on the QC vial are not a clash",
+  "settings": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100},
+  "rows": [
+   {"kind": "qc", "vial": null, "name": "AF26"},
+   {"kind": "sample", "vial": null, "name": "26-1001"},
+   {"kind": "qc", "vial": null, "name": "AF26"},
+   {"kind": "sample", "vial": null, "name": "26-1002"},
+   {"kind": "qc", "vial": null, "name": "AF26"}
+  ],
+  "expect": [
+   {"vial": 2, "pinned": false, "problem": null},
+   {"vial": 3, "pinned": false, "problem": null},
+   {"vial": 2, "pinned": false, "problem": null},
+   {"vial": 4, "pinned": false, "problem": null},
+   {"vial": 2, "pinned": false, "problem": null}
+  ]
+ },
+ {
+  "name": "a blank typed onto the blank vial beside an untyped blank is not a clash",
+  "settings": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100},
+  "rows": [
+   {"kind": "blank", "vial": 1, "name": "Blank"},
+   {"kind": "blank", "vial": null, "name": "Blank"}
+  ],
+  "expect": [
+   {"vial": 1, "pinned": true, "problem": null},
+   {"vial": 1, "pinned": false, "problem": null}
+  ]
+ },
+ {
+  "name": "a QC typed onto the QC vial beside an untyped QC is not a clash",
+  "settings": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100},
+  "rows": [
+   {"kind": "qc", "vial": 2, "name": "AF26"},
+   {"kind": "qc", "vial": null, "name": "AF26"}
+  ],
+  "expect": [
+   {"vial": 2, "pinned": true, "problem": null},
+   {"vial": 2, "pinned": false, "problem": null}
+  ]
+ },
+ {
+  "name": "two blanks typed onto a vial that is not the blank vial clash",
+  "settings": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100},
+  "rows": [
+   {"kind": "blank", "vial": 5, "name": "Blank"},
+   {"kind": "blank", "vial": 5, "name": "Blank"}
+  ],
+  "expect": [
+   {"vial": 5, "pinned": true, "problem": "clash"},
+   {"vial": 5, "pinned": true, "problem": "clash"}
+  ]
+ },
+ {
+  "name": "two QCs typed onto another vial clash",
+  "settings": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100},
+  "rows": [
+   {"kind": "qc", "vial": 50, "name": "AF26"},
+   {"kind": "qc", "vial": 50, "name": "AF26"}
+  ],
+  "expect": [
+   {"vial": 50, "pinned": true, "problem": "clash"},
+   {"vial": 50, "pinned": true, "problem": "clash"}
+  ]
+ },
+ {
+  "name": "one QC typed onto another vial alone is fine",
+  "settings": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100},
+  "rows": [
+   {"kind": "qc", "vial": 50, "name": "AF26"},
+   {"kind": "sample", "vial": null, "name": "26-1001"}
+  ],
+  "expect": [
+   {"vial": 50, "pinned": true, "problem": null},
+   {"vial": 3, "pinned": false, "problem": null}
+  ]
+ },
+ {
+  "name": "a sample typed onto the QC vial with no QC run is kept",
+  "settings": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100},
+  "rows": [
+   {"kind": "sample", "vial": 2, "name": "26-1001"},
+   {"kind": "sample", "vial": null, "name": "26-1002"}
+  ],
+  "expect": [
+   {"vial": 2, "pinned": true, "problem": null},
+   {"vial": 3, "pinned": false, "problem": null}
+  ]
+ },
+ {
+  "name": "a sample typed onto the QC vial with a QC run: both clash",
+  "settings": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100},
+  "rows": [
+   {"kind": "qc", "vial": null, "name": "AF26"},
+   {"kind": "sample", "vial": 2, "name": "26-1001"}
+  ],
+  "expect": [
+   {"vial": 2, "pinned": false, "problem": "clash"},
+   {"vial": 2, "pinned": true, "problem": "clash"}
+  ]
+ },
+ {
+  "name": "a blank typed onto the QC vial with a QC run: different kinds clash",
+  "settings": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100},
+  "rows": [
+   {"kind": "qc", "vial": null, "name": "AF26"},
+   {"kind": "blank", "vial": 2, "name": "Blank"}
+  ],
+  "expect": [
+   {"vial": 2, "pinned": false, "problem": "clash"},
+   {"vial": 2, "pinned": true, "problem": "clash"}
+  ]
+ },
+ {
+  "name": "a blank and a QC both typed onto the blank vial clash",
+  "settings": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100},
+  "rows": [
+   {"kind": "blank", "vial": 1, "name": "Blank"},
+   {"kind": "qc", "vial": 1, "name": "AF26"}
+  ],
+  "expect": [
+   {"vial": 1, "pinned": true, "problem": "clash"},
+   {"vial": 1, "pinned": true, "problem": "clash"}
+  ]
+ },
+ {
+  "name": "a sample typed onto the CAL vial with a CAL run: both clash",
+  "settings": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100},
+  "rows": [
+   {"kind": "cal", "vial": null, "name": "CAL MIX"},
+   {"kind": "sample", "vial": 100, "name": "26-1001"}
+  ],
+  "expect": [
+   {"vial": 100, "pinned": false, "problem": "clash"},
+   {"vial": 100, "pinned": true, "problem": "clash"}
+  ]
+ },
+ {
+  "name": "two samples typed onto one vial both clash; other rows keep going",
+  "settings": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100},
+  "rows": [
+   {"kind": "sample", "vial": 7, "name": "26-1001"},
+   {"kind": "sample", "vial": 7, "name": "26-1002"},
+   {"kind": "sample", "vial": null, "name": "26-1003"}
+  ],
+  "expect": [
+   {"vial": 7, "pinned": true, "problem": "clash"},
+   {"vial": 7, "pinned": true, "problem": "clash"},
+   {"vial": 3, "pinned": false, "problem": null}
+  ]
+ },
+ {
+  "name": "a clash does not move the rows after it",
+  "settings": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100},
+  "rows": [
+   {"kind": "sample", "vial": 3, "name": "26-1001"},
+   {"kind": "sample", "vial": 3, "name": "26-1002"},
+   {"kind": "sample", "vial": null, "name": "26-1003"},
+   {"kind": "sample", "vial": null, "name": "26-1004"}
+  ],
+  "expect": [
+   {"vial": 3, "pinned": true, "problem": "clash"},
+   {"vial": 3, "pinned": true, "problem": "clash"},
+   {"vial": 4, "pinned": false, "problem": null},
+   {"vial": 5, "pinned": false, "problem": null}
+  ]
+ },
+ {
+  "name": "a typed vial over the tray is over-tray",
+  "settings": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100},
+  "rows": [
+   {"kind": "sample", "vial": 101, "name": "26-1001"},
+   {"kind": "sample", "vial": null, "name": "26-1002"}
+  ],
+  "expect": [
+   {"vial": 101, "pinned": true, "problem": "over-tray"},
+   {"vial": 3, "pinned": false, "problem": null}
+  ]
+ },
+ {
+  "name": "a typed vial 0 is outside the tray",
+  "settings": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100},
+  "rows": [
+   {"kind": "sample", "vial": 0, "name": "26-1001"}
+  ],
+  "expect": [
+   {"vial": 0, "pinned": true, "problem": "over-tray"}
+  ]
+ },
+ {
+  "name": "a typed vial that is not a number is outside the tray",
+  "settings": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100},
+  "rows": [
+   {"kind": "sample", "vial": "5", "name": "26-1001"},
+   {"kind": "sample", "vial": null, "name": "26-1002"}
+  ],
+  "expect": [
+   {"vial": "5", "pinned": true, "problem": "over-tray"},
+   {"vial": 3, "pinned": false, "problem": null}
+  ]
+ },
+ {
+  "name": "two rows typed onto one vial over the tray stay over-tray, not clash",
+  "settings": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100},
+  "rows": [
+   {"kind": "sample", "vial": 120, "name": "26-1001"},
+   {"kind": "sample", "vial": 120, "name": "26-1002"}
+  ],
+  "expect": [
+   {"vial": 120, "pinned": true, "problem": "over-tray"},
+   {"vial": 120, "pinned": true, "problem": "over-tray"}
+  ]
+ },
+ {
+  "name": "clearing a typed vial: the row takes the lowest free vial, unpinned",
+  "settings": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100},
+  "rows": [
+   {"kind": "sample", "vial": null, "name": "26-1001"},
+   {"kind": "sample", "vial": 9, "name": "26-1002"}
+  ],
+  "expect": [
+   {"vial": 3, "pinned": false, "problem": null},
+   {"vial": 9, "pinned": true, "problem": null}
+  ]
+ },
+ {
+  "name": "reserved vials are skipped even when their kinds are absent",
+  "settings": {"tray_size": 100, "blank_vial": 3, "qc_vial": 5, "cal_vial": 7},
+  "rows": [
+   {"kind": "sample", "vial": null, "name": "26-1001"},
+   {"kind": "sample", "vial": null, "name": "26-1002"},
+   {"kind": "sample", "vial": null, "name": "26-1003"},
+   {"kind": "sample", "vial": null, "name": "26-1004"},
+   {"kind": "sample", "vial": null, "name": "26-1005"},
+   {"kind": "sample", "vial": null, "name": "26-1006"}
+  ],
+  "expect": [
+   {"vial": 1, "pinned": false, "problem": null},
+   {"vial": 2, "pinned": false, "problem": null},
+   {"vial": 4, "pinned": false, "problem": null},
+   {"vial": 6, "pinned": false, "problem": null},
+   {"vial": 8, "pinned": false, "problem": null},
+   {"vial": 9, "pinned": false, "problem": null}
+  ]
+ },
+ {
+  "name": "a CAL vial in the middle of the tray is skipped",
+  "settings": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 4},
+  "rows": [
+   {"kind": "sample", "vial": null, "name": "26-1001"},
+   {"kind": "sample", "vial": null, "name": "26-1002"},
+   {"kind": "sample", "vial": null, "name": "26-1003"}
+  ],
+  "expect": [
+   {"vial": 3, "pinned": false, "problem": null},
+   {"vial": 5, "pinned": false, "problem": null},
+   {"vial": 6, "pinned": false, "problem": null}
+  ]
+ },
+ {
+  "name": "a tray of 10: Blank, QC, seven samples and CAL fill it exactly",
+  "settings": {"tray_size": 10, "blank_vial": 1, "qc_vial": 2, "cal_vial": 10},
+  "rows": [
+   {"kind": "blank", "vial": null, "name": "Blank"},
+   {"kind": "qc", "vial": null, "name": "AF26"},
+   {"kind": "sample", "vial": null, "name": "26-1001"},
+   {"kind": "sample", "vial": null, "name": "26-1002"},
+   {"kind": "sample", "vial": null, "name": "26-1003"},
+   {"kind": "sample", "vial": null, "name": "26-1004"},
+   {"kind": "sample", "vial": null, "name": "26-1005"},
+   {"kind": "sample", "vial": null, "name": "26-1006"},
+   {"kind": "sample", "vial": null, "name": "26-1007"},
+   {"kind": "cal", "vial": null, "name": "CAL MIX"}
+  ],
+  "expect": [
+   {"vial": 1, "pinned": false, "problem": null},
+   {"vial": 2, "pinned": false, "problem": null},
+   {"vial": 3, "pinned": false, "problem": null},
+   {"vial": 4, "pinned": false, "problem": null},
+   {"vial": 5, "pinned": false, "problem": null},
+   {"vial": 6, "pinned": false, "problem": null},
+   {"vial": 7, "pinned": false, "problem": null},
+   {"vial": 8, "pinned": false, "problem": null},
+   {"vial": 9, "pinned": false, "problem": null},
+   {"vial": 10, "pinned": false, "problem": null}
+  ]
+ },
+ {
+  "name": "running out of vials: the eighth sample on a tray of 10 gets no vial",
+  "settings": {"tray_size": 10, "blank_vial": 1, "qc_vial": 2, "cal_vial": 10},
+  "rows": [
+   {"kind": "sample", "vial": null, "name": "26-1001"},
+   {"kind": "sample", "vial": null, "name": "26-1002"},
+   {"kind": "sample", "vial": null, "name": "26-1003"},
+   {"kind": "sample", "vial": null, "name": "26-1004"},
+   {"kind": "sample", "vial": null, "name": "26-1005"},
+   {"kind": "sample", "vial": null, "name": "26-1006"},
+   {"kind": "sample", "vial": null, "name": "26-1007"},
+   {"kind": "sample", "vial": null, "name": "26-1008"}
+  ],
+  "expect": [
+   {"vial": 3, "pinned": false, "problem": null},
+   {"vial": 4, "pinned": false, "problem": null},
+   {"vial": 5, "pinned": false, "problem": null},
+   {"vial": 6, "pinned": false, "problem": null},
+   {"vial": 7, "pinned": false, "problem": null},
+   {"vial": 8, "pinned": false, "problem": null},
+   {"vial": 9, "pinned": false, "problem": null},
+   {"vial": null, "pinned": false, "problem": "no-vial"}
+  ]
+ },
+ {
+  "name": "a typed vial on a tray of 10 takes one of the free vials",
+  "settings": {"tray_size": 10, "blank_vial": 1, "qc_vial": 2, "cal_vial": 10},
+  "rows": [
+   {"kind": "sample", "vial": 3, "name": "26-1001"},
+   {"kind": "sample", "vial": null, "name": "26-1002"},
+   {"kind": "sample", "vial": null, "name": "26-1003"},
+   {"kind": "sample", "vial": null, "name": "26-1004"},
+   {"kind": "sample", "vial": null, "name": "26-1005"},
+   {"kind": "sample", "vial": null, "name": "26-1006"},
+   {"kind": "sample", "vial": null, "name": "26-1007"},
+   {"kind": "sample", "vial": null, "name": "26-1008"}
+  ],
+  "expect": [
+   {"vial": 3, "pinned": true, "problem": null},
+   {"vial": 4, "pinned": false, "problem": null},
+   {"vial": 5, "pinned": false, "problem": null},
+   {"vial": 6, "pinned": false, "problem": null},
+   {"vial": 7, "pinned": false, "problem": null},
+   {"vial": 8, "pinned": false, "problem": null},
+   {"vial": 9, "pinned": false, "problem": null},
+   {"vial": null, "pinned": false, "problem": "no-vial"}
+  ]
+ },
+ {
+  "name": "rows with no vial left do not clash with each other",
+  "settings": {"tray_size": 3, "blank_vial": 1, "qc_vial": 2, "cal_vial": 3},
+  "rows": [
+   {"kind": "sample", "vial": null, "name": "26-1001"},
+   {"kind": "sample", "vial": null, "name": "26-1002"}
+  ],
+  "expect": [
+   {"vial": null, "pinned": false, "problem": "no-vial"},
+   {"vial": null, "pinned": false, "problem": "no-vial"}
+  ]
+ },
+ {
+  "name": "a vial typed over a smaller tray is over-tray",
+  "settings": {"tray_size": 10, "blank_vial": 1, "qc_vial": 2, "cal_vial": 10},
+  "rows": [
+   {"kind": "sample", "vial": 11, "name": "26-1001"}
+  ],
+  "expect": [
+   {"vial": 11, "pinned": true, "problem": "over-tray"}
+  ]
+ }
+]
