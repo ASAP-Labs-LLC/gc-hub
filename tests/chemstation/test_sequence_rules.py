@@ -98,3 +98,93 @@ def test_data_file_name(iid, run_id, attempt, name):
 def test_data_file_name_refuses(run_id, attempt):
     with pytest.raises(ValueError):
         sequence_rules.data_file_name("gc2", run_id, attempt)
+
+
+@pytest.mark.parametrize("text,names", [
+    ("26-1001", ["26-1001"]),
+    ("26-1001\n26-1002\r\n26-1003\r26-1004", ["26-1001", "26-1002", "26-1003", "26-1004"]),
+    ("26-1001, 26-1002;26-1003\t26-1004", ["26-1001", "26-1002", "26-1003", "26-1004"]),
+    ("  26-1001  \n\n,,;\t\n 26-1002 ", ["26-1001", "26-1002"]),
+    ("Blank\nAF26 1\n26-1001", ["Blank", "AF26 1", "26-1001"]),
+    ("", []),
+    (" \n\t ", []),
+    (None, []),
+])
+def test_split_paste(text, names):
+    assert sequence_rules.split_paste(text) == names
+
+
+def _rows(*items):
+    return [{"name": n, "vial": v, "kind": k} for n, v, k in items]
+
+
+def test_parse_csv_one_lab_id_per_line():
+    out = sequence_rules.parse_csv("26-1001\n26-1002\n26-1003\n")
+    assert out == {"rows": _rows(("26-1001", None, None), ("26-1002", None, None),
+                                 ("26-1003", None, None)), "errors": []}
+
+
+def test_parse_csv_no_header_reads_only_the_first_cell():
+    out = sequence_rules.parse_csv("26-1001,5,qc\n26-1002,x,y\n")
+    assert out["rows"] == _rows(("26-1001", None, None), ("26-1002", None, None))
+    assert out["errors"] == []
+
+
+@pytest.mark.parametrize("header", ["Lab ID", "LabID", "lab_id", "SAMPLE ID", " Sample "])
+def test_parse_csv_header_variants(header):
+    out = sequence_rules.parse_csv(f"Customer,{header},Vial,Kind\nAcme,26-1001,7,sample\n"
+                                   "Acme,AF26,,QC\n")
+    assert out == {"rows": _rows(("26-1001", 7, "sample"), ("AF26", None, "qc")), "errors": []}
+
+
+def test_parse_csv_header_without_vial_or_kind():
+    out = sequence_rules.parse_csv("Lab ID\n26-1001\n26-1002\n")
+    assert out["rows"] == _rows(("26-1001", None, None), ("26-1002", None, None))
+
+
+def test_parse_csv_quoted_cells_and_bom():
+    text = '﻿"Lab ID","Note","Vial"\r\n"26-1001","a, b ""quoted""",3\r\n' \
+           '"26-1002","two\nlines",4\r\n'
+    out = sequence_rules.parse_csv(text)
+    assert out == {"rows": _rows(("26-1001", 3, None), ("26-1002", 4, None)), "errors": []}
+
+
+def test_parse_csv_blank_lines_skipped():
+    out = sequence_rules.parse_csv("\n\nLab ID,Vial\n\n26-1001,3\n , \n26-1002,\n\n")
+    assert out == {"rows": _rows(("26-1001", 3, None), ("26-1002", None, None)), "errors": []}
+
+
+def test_parse_csv_bad_rows_are_left_out_with_their_line():
+    text = "Lab ID,Vial,Kind\n26-1001,3,sample\n,4,sample\n26-1003,x,sample\n" \
+           "26-1004,5,customer\n26-1005,-1,\n26-1006,6,Blank\n"
+    out = sequence_rules.parse_csv(text)
+    assert out["rows"] == _rows(("26-1001", 3, "sample"), ("26-1006", 6, "blank"))
+    assert out["errors"] == [
+        "Line 3: no Lab ID.",
+        "Line 4: the vial must be a whole number.",
+        "Line 5: the kind must be one of sample, test, qc, blank, cal.",
+        "Line 6: the vial must be a whole number.",
+    ]
+
+
+def test_parse_csv_200_rows_is_fine_201_is_an_error():
+    ok = sequence_rules.parse_csv("Lab ID\n" + "".join(f"26-{i:04d}\n" for i in range(200)))
+    assert len(ok["rows"]) == 200 and ok["errors"] == []
+    too_many = sequence_rules.parse_csv("".join(f"26-{i:04d}\n" for i in range(201)))
+    assert too_many["rows"] == []
+    assert too_many["errors"] == [
+        "The file has 201 rows; a sequence holds at most 200 runs. Nothing was added."]
+
+
+@pytest.mark.parametrize("text", ["", "\n\n", "Lab ID\n", "Lab ID,Vial\n , \n"])
+def test_parse_csv_nothing_in_it(text):
+    assert sequence_rules.parse_csv(text) == {"rows": [], "errors": ["The file has no Lab IDs."]}
+
+
+def test_parse_csv_not_text():
+    assert sequence_rules.parse_csv(None) == {"rows": [], "errors": ["The file is not text."]}
+
+
+def test_parse_csv_unreadable():
+    out = sequence_rules.parse_csv('Lab ID\n"' + "x" * 200000 + '"\n')
+    assert out["rows"] == [] and out["errors"][0].startswith("The file could not be read as CSV")

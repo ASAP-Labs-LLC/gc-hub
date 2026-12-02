@@ -126,3 +126,79 @@ def data_file_name(instrument_id: str, run_id: int, attempt: int) -> str:
     if not cs_rules.valid_data_file(name):
         raise ValueError(f"{name!r} is not a valid data file name")
     return name
+
+
+_PASTE_SPLIT = re.compile(r"[\r\n,;\t]")
+HEADER_NAMES = ("lab id", "labid", "lab_id", "sample id", "sample")
+_VIAL_TEXT = re.compile(r"[0-9]{1,4}")
+
+
+def _cell_at(cells: list[str], col: int | None) -> str:
+    return cells[col] if col is not None and col < len(cells) else ""
+
+
+def split_paste(text: str) -> list[str]:
+    """A scan box paste as names: split on CR, LF, comma, semicolon and tab;
+    each trimmed; empties dropped; order kept."""
+    if not isinstance(text, str):
+        return []
+    return [part.strip() for part in _PASTE_SPLIT.split(text) if part.strip()]
+
+
+def parse_csv(text: str) -> dict:
+    """``{"rows": [{"name", "vial", "kind"}], "errors": [str]}`` from a CSV upload.
+
+    Quotes per RFC 4180 (Python's ``csv``, comma-separated; a leading BOM is
+    dropped). Records whose cells are all blank are skipped. The first
+    non-blank record is a header when one of its cells, trimmed and
+    lower-cased, is in ``HEADER_NAMES``: that cell's column holds the names,
+    and optional ``vial`` and ``kind`` columns are read. Without a header the
+    first cell of each record is the name. More than ``MAX_RUNS`` data rows:
+    no rows and one error. A row with no name, a vial that is not a whole
+    number, or a kind not in ``RUN_KINDS`` is left out with an error naming
+    its line (the record's number in the file, the header and blank lines
+    counted). Names are not checked here (``check_runs`` does that).
+    """
+    if not isinstance(text, str):
+        return {"rows": [], "errors": ["The file is not text."]}
+    if text.startswith("﻿"):
+        text = text[1:]
+    try:
+        records = list(csv.reader(io.StringIO(text, newline="")))
+    except csv.Error as exc:
+        return {"rows": [], "errors": [f"The file could not be read as CSV ({exc})."]}
+    numbered = [(n, [cell.strip() for cell in record])
+                for n, record in enumerate(records, start=1)
+                if any(cell.strip() for cell in record)]
+    name_col, vial_col, kind_col = 0, None, None
+    if numbered:
+        first = [cell.lower() for cell in numbered[0][1]]
+        header = next((i for i, cell in enumerate(first) if cell in HEADER_NAMES), None)
+        if header is not None:
+            name_col = header
+            vial_col = first.index("vial") if "vial" in first else None
+            kind_col = first.index("kind") if "kind" in first else None
+            numbered = numbered[1:]
+    if len(numbered) > MAX_RUNS:
+        return {"rows": [], "errors": [
+            f"The file has {len(numbered)} rows; a sequence holds at most {MAX_RUNS} runs. "
+            "Nothing was added."]}
+    rows: list[dict] = []
+    errors: list[str] = []
+    for n, cells in numbered:
+        name = _cell_at(cells, name_col)
+        if not name:
+            errors.append(f"Line {n}: no Lab ID.")
+            continue
+        vial_text, kind = _cell_at(cells, vial_col), _cell_at(cells, kind_col).lower()
+        if vial_text and not _VIAL_TEXT.fullmatch(vial_text):
+            errors.append(f"Line {n}: the vial must be a whole number.")
+            continue
+        if kind and kind not in RUN_KINDS:
+            errors.append(f"Line {n}: the kind must be one of {', '.join(RUN_KINDS)}.")
+            continue
+        rows.append({"name": name, "vial": int(vial_text) if vial_text else None,
+                     "kind": kind or None})
+    if not rows and not errors:
+        errors.append("The file has no Lab IDs.")
+    return {"rows": rows, "errors": errors}
