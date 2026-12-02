@@ -463,7 +463,9 @@ def items(f: Mapping) -> list[dict]
     #   ever_matched ({test_name: bool}, from qc_check.PAIRING_KEY), alerts_ready,
     #   ticks ({item: {done_by, done_at}}), consent (bool|None), trial (dict|None), tries (dict op->last),
     #   control_enabled
-    # rules exactly per spec §14 table; 5: lem_uid and qc_name and targets and no "differs" and
+    # rules exactly per spec §14 table, except item 2 also needs ChemStation's instrument name to
+    #   equal the hub's (casefold, trimmed): the agent refuses every vial while they differ;
+    # 5: lem_uid and qc_name and targets and no "differs" and
     #   every target test ever_matched; 7 and 9: ticked; 10: control_enabled and 1-9 done.
 def control_gate(item_list: list[dict], control_enabled: bool) -> tuple[bool, int | None]
     # (True, None) when control_enabled and every CONTROL_ITEMS item done; else (False, first failing or None)
@@ -471,6 +473,8 @@ def trial_allowed(item_list) -> bool  # items 1-8 done
 ```
 
 ## 4. Contracts: hub data access (lane S owns `cs_store.py`)
+
+**Times (coordinator ruling):** every `*_at` column is UTC ISO (`store.now_iso()` form), except `samples.injection_dt` and `qc_verdicts.injection_dt` (naive hub-local, stored with a space). A run's `started_at`/`ended_at` come from the agent's report `at` (naive GC-PC local, the same clock as the CDF's injection time), read as hub-local and converted to UTC on receipt, so a run reported late (D17) keeps its real time. Comparing a run with an injection time converts the run's UTC back to hub-local naive. The hub and the GC PCs share the lab's time zone.
 
 Namespaces as in `store.py` (classes with static methods). Every function takes `db` as `store.Db` (a path, a connection, or None for the hub's), and writes go through `store._writing(db)` so a caller inside `store.write_txn(conn)` passes `conn` and commits together. Rows come back as plain dicts with JSON columns decoded.
 
