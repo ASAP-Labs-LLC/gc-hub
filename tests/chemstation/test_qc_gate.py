@@ -124,3 +124,200 @@ def test_short_test():
     assert qc_gate.short_test(T90) == "90% Recovery"
     assert qc_gate.short_test("IBP") == "IBP"
     assert qc_gate.short_test("odd,") == "odd,"
+
+
+NOW = FETCHED + timedelta(minutes=5)
+TESTS = (IBP, T10, T50, T90, FBP)
+COLUMNS = cs_settings.qc_columns_for(cs_settings.DEFAULTS, TESTS)
+COL = {IBP: "2887 IBP", T10: "2887 T10", T50: "2887 T50", T90: "2887 T90", FBP: "2887 FBP"}
+LIMITS = {IBP: (148.15, 161.87), T10: (185.05, 190.21), T50: (249.29, 253.45),
+          T90: (331.48, 338.32), FBP: (358.96, 368.2)}
+
+
+def gc2(edit=None):
+    body = payload_with(GC2, edit) if edit else LEM
+    return qc_gate.parse_qc_specs(body, GC2, FETCHED)
+
+
+def lem_row(uid):
+    """A hub result row holding LEM's own last QC values (correction 0.0)."""
+    machine = next(m for m in LEM["machines"] if m["machine_uid"] == uid)
+    row = {"Lab ID": "AF26", "2887 T5": "", "D86 T90": 999.0}
+    for e in machine["effective_specs"]:
+        row[COL[e["test_name"]]] = e["last_qc_value"]
+    return row
+
+
+def test_default_columns_pair_every_target():
+    assert COLUMNS == COL
+
+
+@pytest.mark.parametrize("uid", [GC1, GC2])
+def test_stale_red_machine_is_judged_from_limits_and_passes(uid):
+    specs = qc_gate.parse_qc_specs(LEM, uid, FETCHED)
+    verdict = qc_gate.judge(lem_row(uid), "AF26", specs, COLUMNS, {}, NOW)
+    assert verdict.outcome == "pass"
+    assert verdict.reason == "All 5 cuts within LEM's limits."
+    assert len(verdict.cuts) == 5 and all(c["ok"] for c in verdict.cuts)
+
+
+def test_cut_record():
+    verdict = qc_gate.judge(lem_row(GC2), "AF26", gc2(), COLUMNS, {}, NOW)
+    t90 = next(c for c in verdict.cuts if c["test"] == T90)
+    assert t90 == {"test": T90, "column": "2887 T90", "raw": 335.62, "value": 335.62,
+                   "low": 331.48, "high": 338.32, "expected": 334.9, "correction": 0.0,
+                   "form": "corrected", "ok": True}
+    assert [c["test"] for c in verdict.cuts] == list(TESTS)
+
+
+@pytest.mark.parametrize("test", TESTS)
+@pytest.mark.parametrize("side", ["low", "high"])
+def test_each_cut_out_fails(test, side):
+    low, high = LIMITS[test]
+    row = lem_row(GC2)
+    row[COL[test]] = round(low - 0.01, 2) if side == "low" else round(high + 0.01, 2)
+    verdict = qc_gate.judge(row, "AF26", gc2(), COLUMNS, {}, NOW)
+    assert verdict.outcome == "fail"
+    assert [c["test"] for c in verdict.cuts if not c["ok"]] == [test]
+    shown = row[COL[test]]
+    assert verdict.reason == (f"{qc_gate.short_test(test)} read {shown:.2f}, "
+                              f"limits {low:.2f}–{high:.2f}")
+
+
+@pytest.mark.parametrize("test", TESTS)
+def test_limits_are_inclusive(test):
+    low, high = LIMITS[test]
+    for edge in (low, high):
+        row = lem_row(GC2)
+        row[COL[test]] = edge
+        assert qc_gate.judge(row, "AF26", gc2(), COLUMNS, {}, NOW).outcome == "pass"
+
+
+def test_two_cuts_out_are_both_named():
+    row = lem_row(GC2)
+    row["2887 T90"], row["2887 FBP"] = 329.1, 370.0
+    verdict = qc_gate.judge(row, "AF26", gc2(), COLUMNS, {}, NOW)
+    assert verdict.reason == ("90% Recovery read 329.10, limits 331.48–338.32; "
+                              "FBP read 370.00, limits 358.96–368.20")
+
+
+@pytest.mark.parametrize("cell", ["", "  ", None, "abc", "nan", "inf", True, float("nan")])
+def test_empty_or_unreadable_cell_fails(cell):
+    row = lem_row(GC2)
+    row["2887 T50"] = cell
+    verdict = qc_gate.judge(row, "AF26", gc2(), COLUMNS, {}, NOW)
+    assert verdict.outcome == "fail"
+    assert verdict.reason == "50% Recovery had no value"
+    cut = next(c for c in verdict.cuts if c["test"] == T50)
+    assert cut["raw"] is None and cut["value"] is None and cut["ok"] is False
+
+
+def test_missing_cell_fails():
+    row = lem_row(GC2)
+    del row["2887 IBP"]
+    assert qc_gate.judge(row, "AF26", gc2(), COLUMNS, {}, NOW).outcome == "fail"
+
+
+def test_numeric_text_cells_are_read():
+    row = {k: (str(v) if isinstance(v, float) else v) for k, v in lem_row(GC2).items()}
+    assert qc_gate.judge(row, "AF26", gc2(), COLUMNS, {}, NOW).outcome == "pass"
+
+
+def with_correction(value):
+    def edit(m):
+        for e in m["effective_specs"]:
+            if e["test_name"] == T90:
+                e["correction"] = value
+    return gc2(edit)
+
+
+def test_correction_corrected_form_is_the_default():
+    specs = with_correction(1.5)
+    row = lem_row(GC2)
+    row["2887 T90"] = 330.5                       # 330.5 + 1.5 = 332.0, inside
+    for forms in ({}, {T90: "corrected"}, {T90: None}, {T90: "odd"}):
+        verdict = qc_gate.judge(row, "AF26", specs, COLUMNS, forms, NOW)
+        assert verdict.outcome == "pass", forms
+        t90 = next(c for c in verdict.cuts if c["test"] == T90)
+        assert (t90["raw"], t90["value"], t90["form"]) == (330.5, 332.0, "corrected")
+
+
+def test_correction_raw_form_uses_the_cell_as_is():
+    row = lem_row(GC2)
+    row["2887 T90"] = 330.5
+    verdict = qc_gate.judge(row, "AF26", with_correction(1.5), COLUMNS, {T90: "raw"}, NOW)
+    assert verdict.outcome == "fail"
+    assert verdict.reason == "90% Recovery read 330.50, limits 331.48–338.32"
+
+
+def test_corrected_value_on_the_edge_is_not_lost_to_float_noise():
+    row = lem_row(GC2)
+    row["2887 T90"] = 338.22                      # 338.22 + 0.1 = 338.32000000000005 in floats
+    verdict = qc_gate.judge(row, "AF26", with_correction(0.1), COLUMNS, {}, NOW)
+    assert verdict.outcome == "pass"
+
+
+def test_no_limits():
+    verdict = qc_gate.judge(lem_row(GC2), "AF26", None, COLUMNS, {}, NOW)
+    assert (verdict.outcome, verdict.reason, verdict.cuts) == (
+        "no-verdict", "LEM's limits are not available.", ())
+
+
+def test_limits_24_hours_old_are_used_one_second_more_are_not():
+    specs = gc2()
+    at_limit = qc_gate.judge(lem_row(GC2), "AF26", specs, COLUMNS, {}, FETCHED + timedelta(hours=24))
+    assert at_limit.outcome == "pass"
+    too_old = qc_gate.judge(lem_row(GC2), "AF26", specs, COLUMNS, {},
+                            FETCHED + timedelta(hours=24, seconds=1))
+    assert (too_old.outcome, too_old.reason) == ("no-verdict",
+                                                 "LEM's limits are more than 24 hours old.")
+
+
+def test_missing_target_test_is_no_verdict():
+    def edit(m):
+        m["qc_targets"].append({"sample": "AF26", "test": T + "95% Recovery"})
+    verdict = qc_gate.judge(lem_row(GC2), "AF26", gc2(edit), COLUMNS, {}, NOW)
+    assert (verdict.outcome, verdict.reason) == (
+        "no-verdict", "LEM's limits for AF26 are incomplete (no valid limits for 95% Recovery).")
+
+
+def test_invalid_entry_dropped_is_no_verdict_never_a_pass():
+    def edit(m):
+        for e in m["effective_specs"]:
+            if e["test_name"] == T90:
+                e["low"], e["high"] = 338.32, 331.48
+    verdict = qc_gate.judge(lem_row(GC2), "AF26", gc2(edit), COLUMNS, {}, NOW)
+    assert (verdict.outcome, verdict.reason) == (
+        "no-verdict", "LEM's limits for AF26 are incomplete (no valid limits for 90% Recovery).")
+
+
+@pytest.mark.parametrize("column", [None, "Lab ID", "2887 T99"])
+def test_target_test_without_a_column_is_no_verdict(column):
+    columns = dict(COLUMNS)
+    columns[T90] = column
+    verdict = qc_gate.judge(lem_row(GC2), "AF26", gc2(), columns, {}, NOW)
+    assert (verdict.outcome, verdict.reason) == (
+        "no-verdict", "No result column is paired with 90% Recovery.")
+
+
+@pytest.mark.parametrize("name", ["af26", "AF26", " Af26 "])
+def test_qc_name_is_case_insensitive(name):
+    assert qc_gate.judge(lem_row(GC2), name, gc2(), COLUMNS, {}, NOW).outcome == "pass"
+
+
+def test_qc_name_not_a_target():
+    verdict = qc_gate.judge(lem_row(GC2), "AF27", gc2(), COLUMNS, {}, NOW)
+    assert (verdict.outcome, verdict.reason) == ("no-verdict", "LEM has no QC tests for AF27.")
+
+
+def test_no_targets_at_all():
+    def edit(m):
+        m["qc_targets"] = []
+    verdict = qc_gate.judge(lem_row(GC2), "AF26", gc2(edit), COLUMNS, {}, NOW)
+    assert (verdict.outcome, verdict.reason) == ("no-verdict",
+                                                 "LEM names no QC sample for this GC.")
+
+
+def test_no_row_fails_every_cut():
+    verdict = qc_gate.judge(None, "AF26", gc2(), COLUMNS, {}, NOW)
+    assert verdict.outcome == "fail" and not any(c["ok"] for c in verdict.cuts)

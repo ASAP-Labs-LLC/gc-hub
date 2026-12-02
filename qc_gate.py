@@ -133,3 +133,70 @@ def parse_qc_specs(payload, uid: str, fetched_at: datetime) -> QcSpecs | None:
             specs.setdefault((_key(spec.sample), spec.test_name), spec)
     return QcSpecs(uid=uid, targets={k: tuple(v) for k, v in targets.items()}, names=names,
                    specs=specs, fetched_at=fetched_at)
+
+
+def _no_verdict(reason: str) -> Verdict:
+    return Verdict(outcome="no-verdict", reason=reason, cuts=())
+
+
+def _cut_reason(cut: dict) -> str:
+    name = short_test(cut["test"])
+    if cut["value"] is None:
+        return f"{name} had no value"
+    return (f"{name} read {cut['value']:.2f}, limits {cut['low']:.2f}–{cut['high']:.2f}")
+
+
+def judge(row: Mapping[str, Any], qc_name: str, specs: QcSpecs | None,
+          columns: Mapping[str, str | None], forms: Mapping[str, str], now: datetime,
+          max_age: timedelta = timedelta(hours=24)) -> Verdict:
+    """Judge one QC result row against LEM's limits (spec §9 "Judging").
+
+    ``no-verdict`` (never a pass) when: no limits; limits older than
+    ``max_age``; LEM names no QC sample; ``qc_name`` (case-insensitive) is
+    not one of them; any of its target tests has no valid limits; any target
+    test has no paired result column. Otherwise, per target test in LEM's
+    order: ``raw`` is the paired cell as a number (empty or not a number:
+    ``None``, the cut fails with "no value"); ``form`` is ``"raw"`` only when
+    ``forms[test] == "raw"``, else ``"corrected"`` (spec §9: until the pairing
+    is known, add the correction); ``value`` is ``raw`` or ``raw +
+    correction``, rounded to 6 places; ``ok`` is ``low <= value <= high``.
+    Any cut not ok: ``fail``; else ``pass``.
+    """
+    if specs is None:
+        return _no_verdict("LEM's limits are not available.")
+    if now - specs.fetched_at > max_age:
+        hours = int(max_age.total_seconds() // 3600)
+        return _no_verdict(f"LEM's limits are more than {hours} hours old.")
+    if not specs.targets:
+        return _no_verdict("LEM names no QC sample for this GC.")
+    key = _key(qc_name)
+    tests = specs.targets.get(key)
+    if not tests:
+        return _no_verdict(f"LEM has no QC tests for {str(qc_name).strip()}.")
+    label = specs.names.get(key, str(qc_name).strip())
+    for test in tests:
+        if (key, test) not in specs.specs:
+            return _no_verdict(f"LEM's limits for {label} are incomplete "
+                               f"(no valid limits for {short_test(test)}).")
+    for test in tests:
+        if columns.get(test) not in cs_settings.RESULT_COLUMNS:
+            return _no_verdict(f"No result column is paired with {short_test(test)}.")
+    row = row if isinstance(row, Mapping) else {}
+    cuts = []
+    for test in tests:
+        spec = specs.specs[(key, test)]
+        column = columns[test]
+        raw = _cell(row.get(column))
+        form = "raw" if forms.get(test) == "raw" else "corrected"
+        value = None if raw is None else round(raw + spec.correction if form == "corrected"
+                                               else raw, 6)
+        cuts.append({"test": test, "column": column, "raw": raw, "value": value,
+                     "low": spec.low, "high": spec.high, "expected": spec.expected,
+                     "correction": spec.correction, "form": form,
+                     "ok": value is not None and spec.low <= value <= spec.high})
+    failed = [cut for cut in cuts if not cut["ok"]]
+    if failed:
+        return Verdict(outcome="fail", reason="; ".join(_cut_reason(c) for c in failed),
+                       cuts=tuple(cuts))
+    return Verdict(outcome="pass", reason=f"All {len(cuts)} cuts within LEM's limits.",
+                   cuts=tuple(cuts))
