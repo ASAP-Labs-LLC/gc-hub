@@ -130,19 +130,38 @@
         return Math.ceil(s / 60) + ' min left (ends ' + SL.clock12(end) + ')';
     }
 
-    /** Item 9's trial line and whether "Start a 60-minute trial" is allowed (items 1–8). */
-    function trialView(cl, nowMs) {
+    // phase 0 (integration review): the hub refuses item 9's tick, the trial and the switch
+    // (409) until the GC PC's status block says the vial variable and abort work
+    const PHASE0_WHY = 'Waits for the phase 0 check at the GC PC';
+    function phase0Ok(block) {
+        return !!(block && block.vial_supported === true && block.abort_supported === true);
+    }
+    const phase0Blocks = (opts) => !!opts && opts.phase0 === false;
+
+    /** A person's tick (items 7 and 9): {label, disabled, why}. Item 9's tick waits for
+        phase 0 (opts.phase0 false); unticking never waits. */
+    function tickView(item, opts) {
+        const label = item.done ? 'Untick' : (item.item === 9 ? 'Each one worked · tick it' : 'They match · tick it');
+        const wait = !item.done && item.item === 9 && phase0Blocks(opts);
+        return { label, disabled: wait, why: wait ? PHASE0_WHY : '' };
+    }
+
+    /** Item 9's trial line and whether "Start a 60-minute trial" is allowed (items 1–8,
+        and phase 0 when opts.phase0 is given). */
+    function trialView(cl, nowMs, opts) {
         const t = cl.trial;
         if (t.open) {
             const who = U.actorName(t.by);
             return { open: true, canStart: false, text: 'Trial open · ' + trialCountdown(t.until, nowMs) + (who ? ' · started by ' + who : ''), why: '' };
         }
+        if (phase0Blocks(opts)) return { open: false, canStart: false, text: 'No trial running.', why: PHASE0_WHY };
         const missing = _missing(cl.items, TRIAL_NEEDS);
         return { open: false, canStart: missing.length === 0, text: 'No trial running.', why: missing.length ? 'needs ' + listText(missing) : '' };
     }
 
-    /** Item 10's switch: locked until 1–9 are done; turning it off is always allowed. */
-    function controlView(cl, controlEnabled) {
+    /** Item 10's switch: locked until 1–9 are done (and phase 0, opts.phase0); turning it
+        off is always allowed. */
+    function controlView(cl, controlEnabled, opts) {
         if (controlEnabled) {
             // on, but a control item has gone back to not done: the server holds every go
             const held = _missing(cl.items, CONTROL_ITEMS);
@@ -151,6 +170,7 @@
             }
             return { on: true, canChange: true, text: 'On · turning it off stops control at once' };
         }
+        if (phase0Blocks(opts)) return { on: false, canChange: false, text: 'Off · waits for the phase 0 check at the GC PC' };
         const missing = _missing(cl.items, SWITCH_NEEDS);
         if (missing.length) {
             return { on: false, canChange: false, text: 'Off · locked until ' + listText(missing) + (missing.length === 1 ? ' is' : ' are') + ' done' };
@@ -210,7 +230,7 @@
     }
 
     const api = {
-        TITLES, CONTROL_ITEMS, TRIAL_NEEDS, SWITCH_NEEDS, TRY_OPS, CS_NAME_LABEL,
+        TITLES, CONTROL_ITEMS, TRIAL_NEEDS, SWITCH_NEEDS, TRY_OPS, CS_NAME_LABEL, PHASE0_WHY, phase0Ok, tickView,
         itemTitle, listText, lowerFirst, typedMatches, fromChecklist, summaryText, navText, itemStates,
         whoText, trialCountdown, trialView, controlView, tryRows, pairingRows, csNameView,
     };

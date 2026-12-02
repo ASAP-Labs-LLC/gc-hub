@@ -491,7 +491,8 @@ def test_typed_confirms_wait_for_the_gc_name(hub):
     # the 60-minute trial: the typed name and the box
     _open(drv, port, "/instruments/gc2/run-setup")
     assert _wait(lambda: _js(drv, "return document.querySelectorAll('[data-testid=setup-item]').length;") == 10)
-    _js(drv, "const cl = window.GCRunSetupPage.state.cl; cl.items.forEach(i => { if (i.item <= 8) i.done = true; });"
+    _js(drv, "const st = window.GCRunSetupPage.state; st.cl.items.forEach(i => { if (i.item <= 8) i.done = true; });"
+             "st.cs.block = Object.assign({}, st.cs.block, {vial_supported: true, abort_supported: true});"   # phase 0 passed
              "window.GCRunSetupPage.render();")
     assert _js(drv, "return document.querySelector('[data-testid=start-trial]').disabled;") is False
     click_when_ready(drv, "[data-testid=start-trial]")
@@ -589,3 +590,24 @@ def test_the_builder_can_always_be_closed_and_offers_its_copy_back(hub):
     click_when_ready(drv, "[data-testid=confirm-ok]")
     assert _wait(lambda: _gc1_draft_names(port) is None, timeout=30)
     assert [e for e in _page_errors(drv) if "Failed to fetch" not in e] == []
+
+
+def test_a_refused_run_setup_change_shows_the_hub_s_reason_in_its_item(hub):
+    """Item 10's switch, turned on when the hub won't (409): the hub's words in
+    item 10, where the person acted (integration review)."""
+    drv, port, demo, pw = hub
+    _open(drv, port, "/instruments/gc2/run-setup")
+    assert _wait(lambda: _js(drv, "return document.querySelectorAll('[data-testid=setup-item]').length;") == 10)
+    # the page believes 1-9 are done and phase 0 passed; the hub knows better
+    _js(drv, "const st = window.GCRunSetupPage.state; st.cl.items.forEach(i => { if (i.item <= 9) i.done = true; });"
+             "st.cs.block = Object.assign({}, st.cs.block, {vial_supported: true, abort_supported: true});"
+             "window.GCRunSetupPage.render();")
+    assert _js(drv, "return document.querySelector('[data-testid=control-switch]').disabled;") is False
+    _js(drv, "document.querySelector('[data-testid=control-switch]').click();")
+    click_when_ready(drv, "[data-testid=confirm-ok]")
+    _unlock(drv, pw)
+    assert _wait(lambda: _js(drv, "const m = document.querySelector(\"li[data-item='10'] .rs-msg.err\");"
+                                  "return m ? m.textContent : '';").startswith("Finish run setup items 1-9 first"),
+                 timeout=30)
+    assert get(port, "/api/instruments/gc2/run-setup")[1]["control_enabled"] is False
+    assert [e for e in _page_errors(drv) if "/chemstation/settings" not in e] == []
