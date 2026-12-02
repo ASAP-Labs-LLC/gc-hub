@@ -199,3 +199,14 @@ def test_a_go_arriving_while_starts_are_held_is_not_started_and_asked_again(kit,
     kit.step(3, dt=5)
     assert len(hub.cs_next_calls) == 2
     assert kit.runs.in_flight()["run_id"] == 417
+
+
+# ── review fix 12: only a 200 go starts a vial (a 201/202 go does not) ────
+@pytest.mark.parametrize("status", [201, 202])
+def test_a_go_with_a_2xx_other_than_200_starts_nothing(kit, hub, cs, status):
+    kit.runner.set_sequence(5)
+    hub.cs_next_script = [(status, go())]
+    kit.step()
+    assert kit.runner.last_answer == ("bad", "HTTP %d" % status)
+    kit.step(3, dt=5)
+    assert kit.runs.in_flight() is None and cs.executed == []
