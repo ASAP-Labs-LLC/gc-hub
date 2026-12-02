@@ -131,3 +131,80 @@ class Outbox:
         with self.ledger.txn() as db:
             rows = db.execute("SELECT kind, path, body FROM cs_outbox ORDER BY id").fetchall()
         return [(k, p, json.loads(b)) for k, p, b in rows]
+
+    # ── delivery ──────────────────────────────────────────────────────────
+    def deliver(self, client, max_items=600):
+        """Send queued items oldest first until none is left, one is kept for
+        a retry, or *max_items* were tried. Returns how many are still queued."""
+        if client is None:
+            return self.pending()
+        if self.backoff and self.clock() < self.backoff_until:
+            return self.pending()
+        tried = 0
+        while tried < max_items:
+            batch = self._head()
+            if not batch:
+                break
+            kind, path = batch[0][1], batch[0][2]
+            body = {"events": [b for _i, _k, _p, b in batch]} if kind == "event" else batch[0][3]
+            tried += len(batch)
+            try:
+                r = client.cs_post(path, body)
+            except NetworkError as exc:
+                self._note("unreachable")
+                self._keep(batch, "network error: %s" % exc)
+                break
+            cls = classify(r)
+            self._note(cls)
+            if cls == "delivered" or r.status in DROP_STATUSES:
+                if cls != "delivered":
+                    level = logging.WARNING if r.status == 409 else logging.ERROR
+                    log.log(level, "dropped the %s item for %s: HTTP %d %s", kind, path, r.status,
+                            r.error_text())
+                self._delete(batch)
+                self.backoff = 0
+                self.backoff_until = 0.0
+                self.last_error = None
+                continue
+            self._keep(batch, "HTTP %d: %s" % (r.status, r.error_text()))
+            break
+        return self.pending()
+
+    def _note(self, cls):
+        if self.on_try is not None:
+            try:
+                self.on_try(cls)
+            except Exception:
+                log.exception("outbox on_try failed")
+
+    def _head(self):
+        with self.ledger.txn() as db:
+            first = db.execute("SELECT id, kind, path, body FROM cs_outbox ORDER BY id LIMIT 1"
+                               ).fetchone()
+            if first is None:
+                return []
+            if first[1] != "event":
+                return [(first[0], first[1], first[2], json.loads(first[3]))]
+            rows = db.execute("SELECT id, kind, path, body FROM cs_outbox WHERE id >= ?"
+                              " ORDER BY id LIMIT ?", (first[0], EVENT_BATCH)).fetchall()
+        out = []
+        for i, k, p, b in rows:
+            if k != "event":
+                break
+            out.append((i, k, p, json.loads(b)))
+        return out
+
+    def _keep(self, batch, why):
+        with self.ledger.txn() as db:
+            db.executemany("UPDATE cs_outbox SET tries=tries+1, last_error=? WHERE id=?",
+                           [(why[:200], b[0]) for b in batch])
+        self.backoff = BACKOFF_START if not self.backoff else min(self.backoff * 2, BACKOFF_MAX)
+        self.backoff_until = self.clock() + self.backoff
+        if why != self.last_error:
+            log.warning("the hub did not take the ChemStation reports (%s); retrying in %d s",
+                        why, self.backoff)
+        self.last_error = why
+
+    def _delete(self, batch):
+        with self.ledger.txn() as db:
+            db.executemany("DELETE FROM cs_outbox WHERE id=?", [(b[0],) for b in batch])

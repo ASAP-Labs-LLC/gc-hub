@@ -66,3 +66,97 @@ def test_adding_inside_a_callers_transaction(tmp_path, clock):
         o.add_run_report(9, {"state": "ended"}, db=db)
         o.add_events([ev(1.0)], db=db)
     assert o.pending() == 2
+
+
+import pytest  # noqa: E402
+
+from gc_agent.client import HubClient  # noqa: E402
+
+
+def _client(hub):
+    return HubClient(hub.url, hub.token, timeout=5)
+
+
+def test_delivers_in_order_and_batches_events(tmp_path, clock, hub):
+    tries = []
+    o = _ob(tmp_path, clock)
+    o.on_try = tries.append
+    o.add_events([ev(1.0), ev(2.0)])
+    o.add_run_report(417, {"state": "started"})
+    o.add_events([ev(3.0)])
+    assert o.deliver(_client(hub)) == 0
+    paths = [r.path for r in hub.requests]
+    assert paths == ["/api/agent/chemstation/events", "/api/agent/chemstation/runs/417",
+                     "/api/agent/chemstation/events"]
+    assert [e["seq"] for e in hub.cs_events] == [1, 2, 3]
+    assert tries == ["delivered"] * 3
+
+
+def test_batches_are_at_most_500(tmp_path, clock, hub):
+    o = _ob(tmp_path, clock)
+    o.add_events([ev(float(i)) for i in range(1200)])
+    while o.deliver(_client(hub)):
+        pass
+    assert [len(r.json()["events"]) for r in hub.requests] == [500, 500, 200]
+
+
+@pytest.mark.parametrize("status,kept,cls", [
+    (409, False, "answered"), (400, False, "answered"), (404, False, "answered"),
+    (413, False, "answered"), (401, True, "answered"), (403, True, "answered"),
+    (429, True, "answered"), (500, True, "unreachable"), (502, True, "unreachable"),
+    (503, True, "unreachable"), (524, True, "unreachable")])
+def test_answers(tmp_path, clock, hub, status, kept, cls):
+    tries = []
+    o = _ob(tmp_path, clock)
+    o.on_try = tries.append
+    o.add_run_report(417, {"state": "ended"})
+    o.add_run_report(418, {"state": "ended"})
+    hub.cs_run_script.append((status, {"error": "stale attempt"}))
+    left = o.deliver(_client(hub))
+    assert tries[0] == cls
+    if kept:
+        assert left == 2 and o.backoff == 5 and len(hub.cs_run_reports) == 1
+    else:
+        assert left == 0 and [r for r, _b in hub.cs_run_reports] == [417, 418]
+
+
+def test_network_error_keeps_and_backs_off(tmp_path, clock, hub):
+    tries = []
+    o = _ob(tmp_path, clock)
+    o.on_try = tries.append
+    o.add_run_report(1, {"state": "ended"})
+    hub.go_down("refused")
+    c = _client(hub)
+    assert o.deliver(c) == 1 and tries == ["unreachable"] and o.backoff == 5
+    assert o.deliver(c) == 1 and tries == ["unreachable"]           # still backing off
+    clock.advance(5)
+    assert o.deliver(c) == 1 and o.backoff == 10
+    clock.advance(10)
+    hub.come_back()
+    assert o.deliver(c) == 0 and o.backoff == 0 and tries[-1] == "delivered"
+
+
+def test_cloudflare_block_is_unreachable(tmp_path, clock, hub):
+    tries = []
+    o = _ob(tmp_path, clock)
+    o.on_try = tries.append
+    o.add_run_report(1, {"state": "ended"})
+    hub.raw_script.append((403, {"cf-ray": "1-LHR", "Content-Type": "text/html"},
+                           b"<html>blocked</html>"))
+    assert o.deliver(_client(hub)) == 1 and tries == ["unreachable"]
+
+
+def test_backoff_caps_at_300(tmp_path, clock, hub):
+    o = _ob(tmp_path, clock)
+    o.add_run_report(1, {"state": "ended"})
+    hub.go_down("502")
+    for _ in range(10):
+        clock.advance(o.backoff)
+        o.deliver(_client(hub))
+    assert o.backoff == 300
+
+
+def test_no_client_sends_nothing(tmp_path, clock):
+    o = _ob(tmp_path, clock)
+    o.add_run_report(1, {"state": "ended"})
+    assert o.deliver(None) == 1
