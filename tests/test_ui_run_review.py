@@ -268,3 +268,22 @@ def test_a_qc_row_with_no_name_from_lem_says_so_and_waits(hub):
     click_when_ready(drv, "[data-testid=builder-discard]")
     click_when_ready(drv, "[data-testid=confirm-ok]")
     assert _wait(lambda: not _js(drv, "return document.getElementById('builder').open;"))
+
+
+def test_run_setup_keeps_open_details_open_across_a_redraw(hub):
+    """The 15 s redraw and a live reload keep each <details> a person opened
+    open (the timeline under item 7, "When to alert" under item 4)."""
+    drv, port, demo, _pw = hub
+    _open(drv, port, "/instruments/gc2/run-setup")
+    assert _wait(lambda: _js(drv, "return document.querySelectorAll('[data-testid=setup-item]').length;") == 10)
+    drv.find_element("css selector", "[data-testid=timeline-details] summary").click()
+    drv.find_element("css selector", "li[data-item='4'] details summary").click()
+    assert _wait(lambda: len(_js(drv, "return document.querySelector('.rs-timeline').textContent;")) > 0)
+    drv.find_element("id", "rs-heading").click()
+    _js(drv, "document.activeElement && document.activeElement.blur();")
+    _js(drv, "window.GCRunSetupPage.reload();")
+    time.sleep(1.5)
+    assert _js(drv, "return document.querySelector('[data-testid=timeline-details]').open;") is True
+    assert _js(drv, "return document.querySelector(\"li[data-item='4'] details\").open;") is True
+    assert len(_js(drv, "return document.querySelector('.rs-timeline').textContent;")) > 0
+    assert _page_errors(drv) == []

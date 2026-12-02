@@ -32,6 +32,7 @@
     const st = { cl: null, qc: null, cs: null, methods: { methods: [], result_columns: [] }, loadedAt: 0, loaded: false };
     const msgs = {};
     const DIRTY = new Set();
+    const OPEN = new Set();           // the <details> a person opened (data-key): kept open across redraws
 
     // ── load ────────────────────────────────────────────────────────────────
     async function load(background) {
@@ -145,7 +146,8 @@
                     field('cal_name', 'CAL name', s.cal_name, { wide: true, input: { maxlength: 40 } }),
                     field('cs_inst_name', RS.CS_NAME_LABEL, s.cs_inst_name, { wide: true, input: { maxlength: 40, placeholder: NAME } }),
                     h('label', { className: 'field wide' }, h('span', { text: 'Default method' }), sel)),
-                h('details', { className: 'more' }, h('summary', { text: 'When to alert' }),
+                h('details', { className: 'more', 'data-key': 'alert-times', open: OPEN.has('alert-times') ? true : null },
+                    h('summary', { text: 'When to alert' }),
                     h('div', { className: 'rs-fields' }, ...MORE_FIELDS.map(([k, label]) => field(k, label, s[k], { input: { inputmode: 'numeric' } })))),
                 h('div', { className: 'row' }, h('button', { type: 'button', className: 'btn btn-sm', 'data-testid': 'save-tray',
                                                              text: 'Save tray and vials', onclick: () => saveTray(it.item) })),
@@ -211,23 +213,36 @@
         },
     };
 
+    // the timeline under item 7: the last answer is drawn at once when the item is
+    // redrawn open (OPEN), then asked again
+    let timelineCache = null;
+    function timelineBody(r) {
+        const b = r.body;
+        const events = Array.isArray(b) ? b : ((b && (b.events || b.timeline)) || []);
+        if (r.status !== 200) return h('p', { className: 'rs-msg err', text: (b && b.error) || ('HTTP ' + r.status) });
+        if (!events.length) return h('p', { className: 'caption', text: "No runs seen yet: the timeline fills as the GC PC reports ChemStation's states." });
+        return h('table', { className: 'tbl rs-mini' },
+            h('thead', {}, h('tr', {}, ...['When', 'What', 'Method', 'Data file'].map(t => h('th', { scope: 'col', text: t })))),
+            h('tbody', {}, ...events.map(e => h('tr', {},
+                h('td', { text: SL.hubClock(e.at) || String(e.at || '') }),
+                h('td', { text: String(e.kind || '') + (e.from_state || e.to_state ? ' ' + (e.from_state || '?') + ' → ' + (e.to_state || '?') : '') }),
+                h('td', { text: e.method || '' }), h('td', { text: e.data_file || '' })))));
+    }
+
     function timelineDetails() {
         const box = h('div', { className: 'rs-timeline' });
-        const det = h('details', { className: 'more', 'data-testid': 'timeline-details' }, h('summary', { text: 'Show the timeline' }), box);
+        if (timelineCache) box.replaceChildren(timelineBody(timelineCache));
+        const det = h('details', { className: 'more', 'data-testid': 'timeline-details', 'data-key': 'timeline',
+                                   open: OPEN.has('timeline') ? true : null }, h('summary', { text: 'Show the timeline' }), box);
         det.addEventListener('toggle', async () => {
-            if (!det.open || box.childElementCount) return;
-            box.replaceChildren(h('p', { className: 'caption', text: 'Loading…' }));
-            const r = await S.getJSON(BASE + '/chemstation/timeline?limit=100');
-            const b = r.body;
-            const events = Array.isArray(b) ? b : ((b && (b.events || b.timeline)) || []);
-            if (r.status !== 200) { box.replaceChildren(h('p', { className: 'rs-msg err', text: (b && b.error) || ('HTTP ' + r.status) })); return; }
-            if (!events.length) { box.replaceChildren(h('p', { className: 'caption', text: "No runs seen yet: the timeline fills as the GC PC reports ChemStation's states." })); return; }
-            box.replaceChildren(h('table', { className: 'tbl rs-mini' },
-                h('thead', {}, h('tr', {}, ...['When', 'What', 'Method', 'Data file'].map(t => h('th', { scope: 'col', text: t })))),
-                h('tbody', {}, ...events.map(e => h('tr', {},
-                    h('td', { text: SL.hubClock(e.at) || String(e.at || '') }),
-                    h('td', { text: String(e.kind || '') + (e.from_state || e.to_state ? ' ' + (e.from_state || '?') + ' → ' + (e.to_state || '?') : '') }),
-                    h('td', { text: e.method || '' }), h('td', { text: e.data_file || '' }))))));
+            if (!det.open) return;
+            if (!timelineCache) box.replaceChildren(h('p', { className: 'caption', text: 'Loading…' }));
+            try {
+                timelineCache = await S.getJSON(BASE + '/chemstation/timeline?limit=100', true);
+            } catch (e) {
+                timelineCache = { status: 0, body: { error: "The hub can't be reached (" + ((e && e.message) || 'no answer') + ').' } };
+            }
+            box.replaceChildren(timelineBody(timelineCache));
         });
         return det;
     }
@@ -298,6 +313,12 @@
     function endTrial() { return post(ADMIN + '/run-setup/trial', { end: true }, 9, 'The trial has ended.'); }
 
     // ── wiring ──────────────────────────────────────────────────────────────
+    // toggle does not bubble: listen while it passes down
+    $('rs-list').addEventListener('toggle', (ev) => {
+        const d = ev.target;
+        if (!d || !d.dataset || !d.dataset.key) return;
+        if (d.open) OPEN.add(d.dataset.key); else OPEN.delete(d.dataset.key);
+    }, true);
     $('rs-list').addEventListener('input', (ev) => {
         const li = ev.target.closest('li[data-item]');
         if (li && ev.isTrusted) DIRTY.add(+li.dataset.item);
