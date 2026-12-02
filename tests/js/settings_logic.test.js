@@ -7,9 +7,13 @@ const S = require('../../static/js/settings_logic.js');
 module.exports = async (t) => {
     // ── the sections, in order, each with its audience ───────────────────
     t.eq(S.SECTIONS.map((s) => s.id),
-        ['browser', 'flags', 'bestfit', 'findings', 'compare', 'standards', 'qbench', 'lem', 'server']);
+        ['browser', 'flags', 'bestfit', 'findings', 'compare', 'standards', 'qbench', 'lem', 'alerts', 'server']);
     t.eq(S.SECTIONS.filter((s) => s.audience === 'admin').map((s) => s.id),
-        ['bestfit', 'findings', 'compare', 'standards', 'lem']);
+        ['bestfit', 'findings', 'compare', 'standards', 'lem', 'alerts']);
+    // v9: the builder's "From LabVision" address sits beside LEM's (lane H's admin key)
+    t.eq(S.fieldsFor('lem').map((f) => f.key), ['lem_url', 'labvision_url']);
+    t.eq(S.validateField(S.field('labvision_url'), 'https://labvision.asaplabs.net'), null);
+    t.eq(S.validateField(S.field('labvision_url'), 'labvision'), 'http(s)://host or http(s)://host:port, no path.');
     t.eq(S.section('server').audience, 'readonly');
     t.eq(S.section('nope'), null);
 

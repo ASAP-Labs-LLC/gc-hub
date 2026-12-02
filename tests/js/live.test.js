@@ -122,4 +122,16 @@ module.exports = (t) => {
     t.eq(L.agoText(now + 5_000, now), 'just now');            // a clock a little ahead
     t.eq(L.agoText(new Date(now - 42_000).toISOString(), now), '42 s ago');   // last_seen as sent
     t.eq(L.agoText('not a date', now), 'never');
+    // v9 lane U: /api/live's `chemstation` summary (cs_status.live_summary) is kept for
+    // GCLive.chemstation(); a change of it is a change; the update object is unchanged
+    const sc0 = L.applyResponse(L.initialState(), RESP({ reset: true, chemstation: { gc2: { state: 'RUN', sequence_id: 7 } } }));
+    t.eq(sc0.state.chemstation, { gc2: { state: 'RUN', sequence_id: 7 } });
+    t.eq('chemstation' in sc0.update, false);
+    t.eq(L.applyResponse(sc0.state, RESP({ chemstation: { gc2: { state: 'RUN', sequence_id: 7 } } })).update, null);
+    const sc1 = L.applyResponse(sc0.state, RESP({ chemstation: { gc2: { state: 'STANDBY', sequence_id: null } } }));
+    t.eq(sc1.update.reset, false);
+    t.eq(sc1.state.chemstation.gc2.state, 'STANDBY');
+    t.eq(L.applyResponse(sc1.state, RESP()).state.chemstation.gc2.state, 'STANDBY');      // absent: the last one stays
+    t.eq(L.applyResponse(sc1.state, RESP({ chemstation: [1] })).state.chemstation.gc2.state, 'STANDBY');
+    t.eq(L.initialState().chemstation, {});
 };

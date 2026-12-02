@@ -293,11 +293,12 @@
 
     // ── builder rows ───────────────────────────────────────────────────────
     /** The name ChemStation gets (spec §7): a sample's Lab ID, "Blank", LEM's
-        QC sample name, the GC's CAL name, a test's typed name. */
+        QC sample name ('' until LEM names one: a made-up name would never be
+        judged), the GC's CAL name, a test's typed name. */
     function nameFor(row, ctx) {
         const c = ctx || {};
         if (row.kind === 'blank') return 'Blank';
-        if (row.kind === 'qc') return c.qcName || 'QC';
+        if (row.kind === 'qc') return c.qcName || '';
         if (row.kind === 'cal') return c.calName || 'CAL';
         return String(row.typed === null || row.typed === undefined ? '' : row.typed).trim();
     }
@@ -319,7 +320,7 @@
     /** A new draft starts with a Blank and the QC sample (D9). */
     function startRows(ctx) {
         return [{ typed: 'Blank', kind: 'blank', vial: null },
-                { typed: (ctx && ctx.qcName) || 'QC', kind: 'qc', vial: null }];
+                { typed: (ctx && ctx.qcName) || '', kind: 'qc', vial: null }];
     }
 
     /** POST /api/sequences/check's body. */
@@ -387,7 +388,9 @@
 
     /** One {text, bad} per row: a vial problem, the server's error, the
         same Lab ID twice, the server's note (check: POST /api/sequences/check). */
-    function rowNotes(rows, assigned, settings, check) {
+    const NO_QC_NAME = 'LEM names no QC sample for this GC yet';
+
+    function rowNotes(rows, assigned, settings, check, ctx) {
         const s = withDefaults(settings);
         const RESERVED_WORDS = { blank: 'the Blank vial: only a Blank can go there', qc: 'the QC vial: only the QC can go there',
                                  cal: 'the CAL vial: only the CAL can go there' };
@@ -407,6 +410,7 @@
             if (a.problem === 'reserved') return { text: 'vial ' + a.vial + ' is ' + RESERVED_WORDS[owner(a.vial)], bad: true };
             if (a.problem === 'over-tray') return { text: 'no vial ' + a.vial + ' (tray has ' + s.tray_size + ')', bad: true };
             if (a.problem === 'no-vial') return { text: 'no free vial left on the tray', bad: true };
+            if (r.kind === 'qc' && ctx && !nameFor(r, ctx)) return { text: NO_QC_NAME, bad: true };
             if (errors.has(i)) return { text: errors.get(i), bad: true };
             if (r.kind === 'sample' && key(r)) {
                 const others = seen.get(key(r)).filter(n => n !== i + 1);
@@ -449,12 +453,15 @@
     }
 
     /** {ok, why}: the first thing that stops "Check & start", in the order a person fixes them. */
-    function canStart(rows, assigned, method, check) {
+    function canStart(rows, assigned, method, check, ctx) {
         if (!rows.length) return { ok: false, why: 'Add at least one run.' };
         if (rows.length > MAX_RUNS) return { ok: false, why: 'A sequence holds at most ' + MAX_RUNS + ' runs.' };
         const blank = rows.findIndex(r => (r.kind === 'sample' || r.kind === 'test') && !String(r.typed || '').trim());
         if (blank >= 0) return { ok: false, why: 'Row ' + (blank + 1) + ' has no ' + (rows[blank].kind === 'test' ? 'name.' : 'Lab ID.') };
         if (assigned.some(a => a && a.problem)) return { ok: false, why: 'Fix the vials marked in red first.' };
+        if (ctx && rows.some(r => r.kind === 'qc' && !nameFor(r, ctx))) {
+            return { ok: false, why: NO_QC_NAME + ": choose its LEM machine on the instrument page, or set the machine's QC sample in LEM." };
+        }
         if (!method) return { ok: false, why: 'Choose a method.' };
         const errs = check && Array.isArray(check.errors) ? check.errors : [];
         if (check && check.ok === false && errs.length) {

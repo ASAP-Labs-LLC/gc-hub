@@ -683,17 +683,10 @@ def tut_upload(c: Capture, ids):
     c.open_queue()
     c.shot(t, "Open the report queue and click Upload to QBench.", tid("rq-upload"))
 
+    # v8.4.0: one click uploads with the saved sign-in (the sign-in box shows
+    # only when the hub can't use it, and the capture's saved sign-in works)
     c.click(tid("rq-upload"))
-    c.wait(lambda: c.exists(tid("rq-signin")), "the QBench sign-in")
-    c.wait(lambda: c.js("return document.getElementById('rq-qb-user').value") == "lab.user", "the saved username")
-    c.wait(lambda: c.text(tid("rq-upload")).startswith("Start upload"), "Start upload")
-    c.type_into("#rq-qb-pass", "not-a-real-password")
-    c.wait(lambda: c.js("return document.getElementById('rq-qb-pass').type") == "password", "a hidden password")
-    c.reveal(tid("rq-signin"))
-    c.shot(t, "Check the QBench sign-in, type the password if asked, then click Start upload.", tid("rq-signin"))
-
-    c.click(tid("rq-upload"))
-    rows = "return [...document.querySelectorAll('[data-testid=rq-up-item]')].map(r => r.dataset.status);"
+    rows ="return [...document.querySelectorAll('[data-testid=rq-up-item]')].map(r => r.dataset.status);"
 
     # one sent, the second uploading (the stub holds it there for 3 s; the PDF
     # step before it takes as long as it takes), the third waiting: the same

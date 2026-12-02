@@ -161,14 +161,15 @@ module.exports = (t) => {
     t.eq(SL.nameFor({ typed: ' 26-1 ', kind: 'sample' }, ctx), '26-1');
     t.eq(SL.nameFor({ typed: 'x', kind: 'blank' }, ctx), 'Blank');
     t.eq(SL.nameFor({ typed: 'x', kind: 'qc' }, ctx), 'AF26');
-    t.eq(SL.nameFor({ typed: 'x', kind: 'qc' }, {}), 'QC');
+    // lane U review: never a made-up QC name ("QC" would never be judged): none until LEM names one
+    t.eq(SL.nameFor({ typed: 'x', kind: 'qc' }, {}), '');
     t.eq(SL.nameFor({ typed: 'x', kind: 'cal' }, ctx), 'D2887 Cal Std');
     t.eq(SL.nameFor({ typed: 'x', kind: 'cal' }), 'CAL');
     t.eq(SL.nameFor({ typed: 'Leak check', kind: 'test' }, ctx), 'Leak check');
     t.eq(SL.draftRuns([{ typed: ' 26-1 ', kind: 'sample', vial: null }, { typed: 'x', kind: 'blank', vial: 1 }], ctx),
         [{ name: '26-1', kind: 'sample', vial: null }, { name: 'Blank', kind: 'blank', vial: 1 }]);
     t.eq(SL.startRows(ctx), [{ typed: 'Blank', kind: 'blank', vial: null }, { typed: 'AF26', kind: 'qc', vial: null }]);
-    t.eq(SL.startRows({}), [{ typed: 'Blank', kind: 'blank', vial: null }, { typed: 'QC', kind: 'qc', vial: null }]);
+    t.eq(SL.startRows({}), [{ typed: 'Blank', kind: 'blank', vial: null }, { typed: '', kind: 'qc', vial: null }]);
     // a saved draft's runs back into builder rows: only a pinned vial is typed; removed dropped; by position
     t.eq(SL.rowsFromRuns([
         { position: 2, name: '26-1', kind: 'sample', vial: 20, vial_pinned: 1 },
@@ -275,6 +276,15 @@ module.exports = (t) => {
     t.eq(SL.canStart(ok, okV, 'SIMDISB.M', { ok: false, errors: [{ row: null, message: "the GC PC hasn't sent its method list yet" }] }),
         { ok: false, why: "the GC PC hasn't sent its method list yet" });
     t.eq(SL.canStart(ok, okV, 'SIMDISB.M', { ok: true, errors: [] }), { ok: true, why: '' });
+    // a QC row LEM names no sample for: said on the row, and Start waits (with the way out)
+    const noQc = [{ typed: 'Blank', kind: 'blank', vial: null }, { typed: '', kind: 'qc', vial: null }, { typed: '26-1', kind: 'sample', vial: null }];
+    const noQcV = SL.assignVials(noQc, S);
+    t.eq(SL.rowNotes(noQc, noQcV, S, { ok: false, errors: [{ row: 1, message: 'name rule' }] }, {})[1],
+        { text: 'LEM names no QC sample for this GC yet', bad: true });
+    t.eq(SL.rowNotes(noQc, noQcV, S, null, { qcName: 'AF26' })[1], { text: '', bad: false });
+    t.eq(SL.canStart(noQc, noQcV, 'SIMDISB.M', null, {}),
+        { ok: false, why: "LEM names no QC sample for this GC yet: choose its LEM machine on the instrument page, or set the machine's QC sample in LEM." });
+    t.eq(SL.canStart(noQc, noQcV, 'SIMDISB.M', null, { qcName: 'AF26' }), { ok: true, why: '' });
 
     // ── LabVision by date: greyed with why (on this rack: here; already run: the hub's words) ──
     inAuckland(() => {

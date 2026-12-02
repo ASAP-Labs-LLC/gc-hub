@@ -1,0 +1,20 @@
+{#- v9 lane U: the run pages' one confirm dialog (static/js/confirm_dialog.js,
+    GCConfirm.ask). A typed confirm (the GC's name) for cancel, abort and the
+    trial; a line of text (a reason, a test's name); a box to tick ("someone is
+    at the PC"); or plain OK / Cancel. Text only; no inline script. -#}
+<dialog class="sheet" id="confirm-dialog" data-testid="confirm-dialog" aria-labelledby="cf-title">
+  <form method="dialog" class="form" id="cf-form">
+    <h2 id="cf-title"></h2>
+    <p id="cf-text"></p>
+    <label class="field" id="cf-typed-wrap" hidden><span id="cf-typed-label"></span>
+      <input type="text" id="cf-typed" data-testid="confirm-typed" autocomplete="off" spellcheck="false"></label>
+    <label class="field" id="cf-input-wrap" hidden><span id="cf-input-label"></span>
+      <input type="text" id="cf-input" data-testid="confirm-input" autocomplete="off" spellcheck="false" maxlength="200"></label>
+    <label class="check" id="cf-check-wrap" hidden><input type="checkbox" id="cf-check" data-testid="confirm-check">
+      <span id="cf-check-label"></span></label>
+    <div class="actions">
+      <button type="button" class="btn" id="cf-cancel" data-testid="confirm-cancel">Cancel</button>
+      <button type="submit" class="btn btn-primary" id="cf-ok" data-testid="confirm-ok">OK</button>
+    </div>
+  </form>
+</dialog>

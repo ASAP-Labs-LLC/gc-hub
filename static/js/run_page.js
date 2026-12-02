@@ -1,0 +1,649 @@
+/* run_page.js (v9 lane U): a GC's run page (spec §13, §16; layout C).
+
+   Reads GET /api/instruments/<iid>/{sequences, qc, chemstation, run-setup}
+   and /api/sequences/<active id>; every word comes from lane J's GCRunView
+   and GCRunSetupLogic (their adapters are the only readers of field names).
+   Every change is an admin POST through GCShell.adminPost (the page's one
+   GCAdminUnlock); a refusal is shown where the person acted (the list's or
+   the card's line), in GCRunView.refusalText's words. Live: an update whose
+   `instruments` names this GC, whose `kinds` names sequence or qc, or a
+   reset, reloads in the background; times re-render every 15 s and a full
+   reload runs every 60 s as a safety net. Every string is set with
+   textContent. window.GCRunPage = {state, render, reload} for the smoke test. */
+(function () {
+    'use strict';
+    const S = window.GCShell;
+    const U = window.GCUi;
+    const SL = window.GCSequenceLogic;
+    const RV = window.GCRunView;
+    const RS = window.GCRunSetupLogic;
+    const C = window.GCConfirm;
+    const h = S.h;
+    const $ = (id) => document.getElementById(id);
+    const enc = encodeURIComponent;
+    const MAIN = $('main');
+    const IID = MAIN.dataset.instrument;
+    const BASE = '/api/instruments/' + enc(IID);
+    const ADMIN = '/api/admin/instruments/' + enc(IID);
+    const SETUP_HREF = '/instruments/' + enc(IID) + '/run-setup';
+    let NAME = MAIN.dataset.name || IID;
+
+    const st = { seqs: null, view: null, draftId: null, qc: null, cs: null, setup: null, loaded: false, problem: null };
+    let qcCount = 3;
+    let hlVial = null;
+    let hlRun = null;
+    let listScrolled = false;
+    let pendingList = false;
+    let recentAdded = false;
+    let dragId = null;
+
+    const now = () => Date.now() + (st.view ? st.view.skewMs : 0);
+    const seqState = () => (st.view && st.view.sequence ? st.view.sequence.state : null);
+    const qcOnly = () => !!(st.qc && st.qc.qcOnly);
+    function settings() {
+        return Object.assign({}, SL.SETTINGS_DEFAULTS, (st.setup && st.setup.settings) || {}, (st.view && st.view.rack) || {});
+    }
+    function cycle() { return st.view ? RV.cycleFromEta(st.view.eta, st.view.runs, now()) : SL.DEFAULT_CYCLE_MIN; }
+
+    // ── load ────────────────────────────────────────────────────────────────
+    // Everything is read into locals and put in `st` at once, so a render while a
+    // load waits (the 15 s tick, onInstruments) draws the last whole answer; an
+    // older load's answer that comes after a newer one is dropped (loadSeq).
+    let loadSeq = 0;
+    async function load(background) {
+        const bg = background === true;
+        const mine = ++loadSeq;
+        try {
+            const [seqs, qc, cs, setup] = await Promise.all([
+                S.getJSON(BASE + '/sequences', bg), S.getJSON(BASE + '/qc', bg),
+                S.getJSON(BASE + '/chemstation', bg), S.getJSON(BASE + '/run-setup', bg)]);
+            if (mine !== loadSeq) return;
+            const readAt = Date.now();
+            if (seqs.status !== 200 || !seqs.body) {
+                st.problem = (seqs.body && seqs.body.error) || ('The hub answered HTTP ' + seqs.status + '.');
+                if (st.loaded) render(); else showProblem(st.problem);
+                return;
+            }
+            const next = {
+                seqs: seqs.body, draftId: Number.isInteger(seqs.body.draft_id) ? seqs.body.draft_id : null,
+                qc: qc.status === 200 ? RV.fromQcView(qc.body) : null,
+                cs: cs.status === 200 ? RV.fromChemstation(cs.body, readAt) : null,
+                setup: setup.status === 200 ? RS.fromChecklist(setup.body, readAt) : null,
+                view: null, problem: null,
+            };
+            const active = Number.isInteger(seqs.body.active_id) ? seqs.body.active_id : null;
+            if (active !== null) {
+                const v = await S.getJSON('/api/sequences/' + active, bg);
+                if (mine !== loadSeq) return;
+                if (v.status === 200) next.view = RV.fromSequenceView(v.body, Date.now());
+                else {
+                    // keep the last view of this sequence rather than an empty page
+                    next.view = st.view && st.view.sequence && st.view.sequence.id === active ? st.view : null;
+                    next.problem = (v.body && v.body.error) || ('The hub answered HTTP ' + v.status + '.');
+                }
+            }
+            Object.assign(st, next);
+            if (st.view && st.view.instrumentName) NAME = st.view.instrumentName;
+            st.loaded = true;
+            render();
+        } catch (e) {
+            if (mine !== loadSeq) return;
+            st.problem = "The hub can't be reached (" + ((e && e.message) || 'no answer') + '). What you see may be out of date.';
+            if (st.loaded) render(); else showProblem(st.problem);
+        }
+    }
+
+    function showProblem(text) {
+        const g = $('gate-note');
+        g.hidden = false;
+        g.dataset.tone = 'bad';
+        $('gate-glyph').className = 'glyph error';
+        $('gate-text').textContent = text;
+        $('gate-way').replaceChildren(h('button', { type: 'button', className: 'btn btn-sm', text: 'Try again', onclick: () => load(false) }));
+    }
+
+    // ── render ──────────────────────────────────────────────────────────────
+    function render() {
+        document.title = NAME + ' · Run · GC Hub';
+        $('run-gc').textContent = NAME;
+        $('crumb-inst').textContent = NAME;
+        $('qc-title').textContent = 'Get ' + NAME + ' back to green';
+        $('setup-link').textContent = RS.navText(st.setup);
+        renderBar();
+        renderNotes();
+        renderBanner();
+        renderIdle();
+        renderGrid();
+        renderQcCard();
+        renderBefore();
+        if (!recentAdded) { S.addRecent({ href: location.pathname, label: NAME + ' · Run' }); recentAdded = true; }
+    }
+
+    // the top bar: the sequence's state, QC only, the run injecting, the latest QC (mockups)
+    function renderBar() {
+        const pill = RV.statePill(st.view, { qcOnly: qcOnly() });
+        const sp = $('state-pill');
+        sp.textContent = pill.text;
+        sp.className = 'pill' + (pill.tone ? ' ' + pill.tone : '');
+        $('qc-only-pill').hidden = !qcOnly();
+        const rp = st.view ? RV.runningPill(st.view.runs) : null;
+        $('running-pill').hidden = !rp;
+        $('running-pill').textContent = rp || '';
+        const qp = st.view && !qcOnly() ? RV.qcPill(st.view.runs) : null;
+        $('qc-pill').hidden = !qp;
+        $('qc-pill').textContent = qp ? qp.text : '';
+        $('qc-pill').className = 'pill' + (qp ? ' ' + qp.tone : '');
+        const eta = RV.etaText(st.view, now(), { qcOnly: qcOnly() });
+        $('eta-big').textContent = eta.big;
+        $('eta-small').textContent = eta.small;
+        renderActions();
+    }
+
+    function renderActions() {
+        const s = seqState();
+        const out = [];
+        if (st.view && (s === 'running' || s === 'starting')) {
+            out.push(h('button', { type: 'button', className: 'btn btn-sm', 'data-testid': 'pause', text: 'Pause after this run', onclick: pause }));
+        }
+        if (st.view && s === 'paused') {
+            out.push(h('button', { type: 'button', className: 'btn btn-primary btn-sm', 'data-testid': 'resume', text: 'Resume', onclick: resume }));
+        }
+        if (st.view && RV.isActive(s)) {
+            out.push(h('button', { type: 'button', className: 'btn btn-sm', 'data-testid': 'cancel', text: 'Cancel…', onclick: cancelSeq }));
+            const flying = st.view.runs.some(r => RV.IN_FLIGHT.includes(r.state));
+            const can = flying && !!(st.cs && st.cs.abortSupported);
+            out.push(h('button', { type: 'button', className: 'btn btn-sm btn-danger', 'data-testid': 'abort', text: 'Abort…', disabled: !can,
+                                   title: !flying ? 'Nothing is injecting.' : (can ? 'Stop the run injecting now'
+                                       : "Abort isn't confirmed on this ChemStation yet (phase 0)."), onclick: abortRun }));
+        }
+        if (!qcOnly()) {
+            out.push(h('button', { type: 'button', className: 'btn btn-ghost btn-sm', 'data-testid': 'start-qc-only', text: 'QC only…', onclick: startQcOnly }));
+        }
+        $('run-actions').replaceChildren(...out);
+    }
+
+    function wayOut(action) {
+        if (action === 'setup') return [h('a', { className: 'btn btn-sm', href: SETUP_HREF, text: 'Open run setup' })];
+        if (action === 'resume') return [h('button', { type: 'button', className: 'btn btn-sm', text: 'Resume', onclick: resume })];
+        if (action === 'resolve') return [h('button', { type: 'button', className: 'btn btn-sm', text: 'Show the run', onclick: showGateRun })];
+        if (action === 'qc-only') return [h('button', { type: 'button', className: 'btn btn-sm', text: 'What to do', onclick: () => $('qc-card').scrollIntoView({ block: 'start' }) })];
+        return [];
+    }
+
+    function renderNotes() {
+        const lease = st.view ? st.view.lease : null;
+        $('lease-note').hidden = !lease;
+        $('lease-text').textContent = lease ? RV.leaseText(lease, st.view.runs, NAME) : '';
+        const note = $('gate-note');
+        if (st.problem) { showProblem(st.problem); return; }          // the hub's answer failed: say so first
+        if (!st.view || !st.view.gate) { note.hidden = true; return; }
+        // a paused sequence shows who paused it and why, with Resume, whatever else holds
+        const gate = seqState() === 'paused' ? { decision: 'hold', reason: 'paused' } : st.view.gate;
+        const s = RV.gateSentence(gate, { gcName: NAME, runs: st.view.runs, sequence: st.view.sequence, nowMs: now() });
+        note.hidden = !s.text;
+        note.dataset.tone = s.tone === 'info' ? '' : s.tone;
+        $('gate-glyph').className = 'glyph ' + (s.tone === 'bad' ? 'error' : (s.tone === 'warn' ? 'held' : 'working'));
+        $('gate-text').textContent = s.text;
+        $('gate-way').replaceChildren(...wayOut(s.action));
+    }
+
+    function showGateRun() {
+        const v = st.view;
+        const id = v && v.gate && v.gate.run_id !== null && v.gate.run_id !== undefined ? v.gate.run_id
+            : ((v && v.runs.find(r => RV.NEEDS_PERSON.includes(r.state) && !r.resolution)) || {}).id;
+        const row = id === undefined ? null : $('run-rows').querySelector('tr[data-run="' + id + '"]');
+        if (!row) return;
+        row.scrollIntoView({ block: 'center' });
+        const b = row.querySelector('button[data-action]:not([disabled])');
+        if (b) b.focus();
+    }
+
+    function renderBanner() {
+        const b = RV.bannerView(st.qc, { gcName: NAME });
+        $('qc-banner').hidden = !b;
+        if (!b) return;
+        $('qcb-title').textContent = b.title;
+        $('qcb-text').textContent = b.body;
+        $('qcb-cuts').hidden = !b.cuts.length;
+        $('qcb-head').textContent = b.cutsHead;
+        $('qcb-rows').replaceChildren(...b.cuts.map(c => h('tr', { className: c.ok ? null : 'out' },
+            h('td', { text: c.test }), h('td', { text: c.value }), h('td', { text: c.limits }))));
+    }
+
+    function renderIdle() {
+        const idle = !st.view;
+        $('run-idle').hidden = !idle;
+        if (!idle) return;
+        const gs = RV.gcStateText(st.cs, now(), st.setup ? st.setup.settings : null);
+        $('idle-glyph').className = 'glyph ' + ({ error: 'error', held: 'held', final: 'final' }[gs.tone] || 'never');
+        $('idle-text').textContent = gs.text;
+        const draft = st.draftId !== null;
+        $('idle-title').textContent = draft ? 'A draft is waiting' : 'No sequence running';
+        const acts = [h('button', { type: 'button', className: 'btn btn-primary', 'data-testid': 'new-sequence',
+                                    text: draft ? 'Open the draft' : 'New sequence', onclick: openBuilder })];
+        if (draft) acts.push(h('button', { type: 'button', className: 'btn btn-ghost btn-danger', 'data-testid': 'discard-draft', text: 'Discard the draft', onclick: discardDraft }));
+        if (st.setup && !st.setup.controlEnabled) {
+            acts.push(h('span', { className: 'caption' }, 'Remote control is off for ' + NAME + ': build a sequence now, and ',
+                h('a', { className: 'link', href: SETUP_HREF, text: 'finish run setup' }), ' to start it.'));
+        }
+        $('idle-actions').replaceChildren(...acts);
+        const past = ((st.seqs && st.seqs.sequences) || []).filter(q => q.state === 'finished' || q.state === 'cancelled').slice(0, 5);
+        $('idle-history').replaceChildren(...past.map(q => h('li', { text: 'Sequence ' + q.id + ' · ' + q.state +
+            (q.ended_at ? ' ' + SL.whenText(Date.parse(q.ended_at), now()) : '') + (q.created_by ? ' · built by ' + U.actorName(q.created_by) : '') })));
+    }
+
+    function renderGrid() {
+        const v = st.view;
+        $('run-grid').hidden = !v && !qcOnly();
+        $('run-grid').classList.toggle('solo', !v);
+        $('run-left').hidden = !v;
+        $('run-list').hidden = !v;
+        if (!v) return;
+        renderTray();
+        renderTimeline();
+        renderList();
+    }
+
+    function kindClass(kind) { return kind === 'blank' || kind === 'qc' || kind === 'cal' ? ' k-' + kind : ''; }
+
+    function renderTray() {
+        const s = settings();
+        const cells = RV.vialStates(st.view.runs, s, { qcOnly: qcOnly() });
+        $('rack-cap').textContent = 'Tray · ' + s.tray_size + ' vials · ' + cells.filter(c => c.state !== 'empty').length + ' loaded';
+        $('tray').replaceChildren(...cells.map(c => h('li', {
+            className: 'vial' + kindClass(c.kind) + (hlVial === c.vial ? ' hl' : ''), 'data-vial': c.vial, 'data-state': c.state,
+            title: c.title, 'aria-label': c.title, text: String(c.vial) })));
+        if (!$('legend').childElementCount) {
+            $('legend').replaceChildren(...RV.LEGEND.map(l => h('li', {},
+                h('span', { className: 'vial' + kindClass(l.kind), 'data-state': l.state, 'aria-hidden': 'true' }), h('span', { text: l.label }))));
+        }
+        $('rack-note').textContent = 'Blank, QC and CAL use ' + NAME + "'s saved vials (" + s.blank_vial + ', ' + s.qc_vial + ', ' +
+            s.cal_vial + '). Point at a run to find its vial.';
+    }
+
+    function renderTimeline() {
+        const v = st.view;
+        const blocks = RV.timelineBlocks(v.runs, { nowMs: now(), cycleMin: cycle(), qcOnly: qcOnly(),
+                                                   onHold: !!(v.eta && v.eta.on_hold), lease: v.lease });
+        $('timeline').replaceChildren(...blocks.map(b => h('li', {
+            className: 'tl-blk' + (b.kind === 'qc' ? ' k-qc' : '') + (hlRun === b.id ? ' hl' : ''), 'data-run': b.id, 'data-state': b.state,
+            'data-leased': b.leased ? 'true' : null, title: b.title, 'aria-label': b.title, text: b.label })));
+        $('tl-caption').textContent = RV.timelineCaption(blocks, v.eta, now());
+    }
+
+    // a redraw waits only while a run is dragged or a text field in the list is being
+    // edited; a focused button (Remove, a grip) is redrawn and its focus put back
+    function listBusy() {
+        const a = document.activeElement;
+        return dragId !== null || !!(a && $('run-rows').contains(a) && a.matches('input, textarea, select'));
+    }
+
+    /** What has the keyboard in the list: {run, sel, index} or null. */
+    function focusKey() {
+        const a = document.activeElement;
+        const tbody = $('run-rows');
+        if (!a || !tbody.contains(a)) return null;
+        const tr = a.closest('tr[data-run]');
+        const sel = a.classList.contains('grip') ? '.grip' : (a.dataset.action ? '[data-action="' + a.dataset.action + '"]' : 'button');
+        return { run: tr ? tr.dataset.run : null, sel, index: tr ? Array.prototype.indexOf.call(tbody.children, tr) : -1 };
+    }
+
+    /** Back to the same control of the same run; a run that is gone: the same control
+        of the run now in its place (or the one before), else the list itself. */
+    function restoreFocus(k) {
+        const tbody = $('run-rows');
+        const usable = (el) => el && !el.disabled ? el : null;
+        const inRow = (tr) => tr ? (usable(tr.querySelector(k.sel)) || usable(tr.querySelector('button'))) : null;
+        const same = k.run === null ? null : tbody.querySelector('tr[data-run="' + k.run + '"]');
+        const el = (same && inRow(same)) || inRow(tbody.children[k.index]) || inRow(tbody.children[k.index - 1]);
+        if (el) { el.focus({ preventScroll: true }); el.scrollIntoView({ block: 'nearest' }); return; }
+        $('list-scroll').focus({ preventScroll: true });
+    }
+
+    function renderList() {
+        const v = st.view;
+        if (listBusy()) { pendingList = true; return; }
+        pendingList = false;
+        const keep = focusKey();
+        const s = seqState();
+        const onHold = !!(v.eta && v.eta.on_hold);
+        const starts = RV.plannedStarts(v.runs, { nowMs: now(), cycleMin: cycle(), onHold, qcOnly: qcOnly() });
+        // a QC's result is late after the GC's verdict_minutes (cs_settings; 20 by default)
+        const vm = Number.isFinite(+settings().verdict_minutes) && settings().verdict_minutes !== null ? +settings().verdict_minutes : 20;
+        const ctx = { nowMs: now(), starts, cycleMin: cycle(), qcOnly: qcOnly(), gate: v.gate, lease: v.lease, verdictMinutes: vm };
+        const actx = { seqState: s, gate: v.gate, lease: v.lease, nowMs: now(), verdictMinutes: vm };
+        $('list-count').textContent = RV.progressText(v.runs);
+        $('add-runs').hidden = !RV.isActive(s);
+        $('run-rows').replaceChildren(...v.runs.filter(r => r.state !== 'removed').map(r => runRow(r, ctx, actx)));
+        if (keep) restoreFocus(keep);
+        if (!listScrolled) {
+            const cur = $('run-rows').querySelector('tr.now');
+            const box = $('list-scroll');
+            if (cur) box.scrollTop = Math.max(0, cur.offsetTop - box.clientHeight / 2);
+            listScrolled = true;
+        }
+    }
+
+    function runRow(r, ctx, actx) {
+        const stt = RV.runStatus(r, ctx);
+        const mv = RV.canMove(r, actx);
+        const acts = RV.runActions(r, actx);
+        const waiting = r.state === 'waiting' && RV.isActive(actx.seqState);
+        return h('tr', { 'data-run': r.id, 'data-vial': r.vial === null || r.vial === undefined ? null : r.vial,
+                         'data-testid': 'run-row', className: RV.IN_FLIGHT.includes(r.state) ? 'now' : null },
+            h('td', {}, waiting ? h('button', { type: 'button', className: 'grip', 'data-move': r.id, draggable: mv.ok ? 'true' : null,
+                                                disabled: !mv.ok, 'aria-label': 'Move run ' + r.position + ' (arrow keys)',
+                                                title: mv.ok ? 'Drag, or use the arrow keys, to move it' : mv.why, text: '⋮⋮' }) : null),
+            h('td', { className: 'm', text: String(r.position) }),
+            h('td', { text: r.vial === null || r.vial === undefined ? '—' : String(r.vial) }),
+            h('td', { className: 'name', text: r.name }),
+            h('td', { className: 'm', text: RV.kindLabel(r.kind) }),
+            h('td', {}, h('span', { className: stt.tone ? 'st-' + stt.tone : null, text: stt.text }),
+                stt.marks.length ? h('span', { className: 'marks' }, ...stt.marks.map(m => h('span', { className: 'mark', 'data-testid': 'run-mark', text: m }))) : null),
+            h('td', {}, h('span', { className: 'row-actions' }, ...acts.map(a => h('button', {
+                type: 'button', className: 'btn btn-sm' + (a.action === 'remove' || a.action === 'treat-as-failed' ? ' btn-ghost' : ''),
+                'data-action': a.action, 'data-run': r.id, text: a.label, disabled: a.disabled ? true : null, title: a.why || null,
+                onclick: () => runAction(r, a) })))));
+    }
+
+    // ── QC only: the card and the samples before the failed QC ──────────────
+    function renderQcCard() {
+        const on = qcOnly();
+        $('qc-card').hidden = !on;
+        if (!on) return;
+        const q = st.qc;
+        const s = settings();
+        const stages = RV.stagesView(q);
+        const items = [];
+        stages.forEach((g, i) => {
+            items.push(h('li', { className: 'stg', 'data-state': g.state }, g.n + ' · ' + g.label,
+                g.note ? h('span', { className: 'note', text: ' (' + g.note + ')' }) : null));
+            if (i < stages.length - 1) items.push(h('li', { className: 'caption', 'aria-hidden': 'true', text: '→' }));
+        });
+        $('qc-stages').replaceChildren(...items);
+        const cal = RV.calRowsView(q, { iid: IID, gcName: NAME, nowMs: now() });
+        $('cal-rows').replaceChildren(...(cal.length ? cal.map(c => h('tr', { className: c.current ? 'current' : null },
+            h('td', { text: c.label }), h('td', { text: c.time }), h('td', { text: c.peaks }),
+            h('td', {}, c.href ? h('a', { className: 'link', href: c.href, text: 'Open' }) : null)))
+            : [h('tr', {}, h('td', { colspan: 4, className: 'caption', text: 'No calibration run yet. It is optional.' }))]));
+        $('cal-note').textContent = 'CAL is vial ' + s.cal_vial + (s.cal_name ? ' (' + s.cal_name + ')' : '') + ' · ~' + Math.round(cycle()) + ' min';
+        $('qc-run-label').textContent = 'Run ' + (q.qcName || 'the QC');
+        renderCount();
+        const rows = RV.batchRowsView(q, { qcName: q.qcName, nowMs: now(), cycleMin: cycle(), focusTest: RV.focusTest(q) });
+        $('batch-rows').replaceChildren(...(rows.length ? rows.map(r => h('tr', { className: r.tone === 'run' ? 'now' : null },
+            h('td', { text: r.label }), h('td', { text: r.time }), h('td', { className: r.tone ? 'st-' + r.tone : null, text: r.result })))
+            : [h('tr', {}, h('td', { colspan: 3, className: 'caption', text: 'No QC batch yet.' }))]));
+        const calNow = q.calibration && q.calibration.saved_at ? ' the calibration saved at ' + SL.clock12(Date.parse(q.calibration.saved_at)) + ' and'
+            : ' ' + NAME + "'s calibration and";
+        $('batch-note').replaceChildren('Results use' + calNow + ' ' + NAME + "'s current correction factors (",
+            h('a', { className: 'link', href: '/instruments/' + enc(IID) + '#corrections', text: 'change' }), ').');
+        const end = RV.endView(q);
+        $('end-text').textContent = end.text;
+        $('end-resume').disabled = !end.ok;
+        $('end-stay').disabled = !end.ok;
+        const active = !!st.view && RV.isActive(seqState());
+        for (const id of ['add-blank', 'add-test']) {
+            $(id).disabled = !active;
+            $(id).title = active ? 'It runs at the front, before the waiting runs.' : 'Run calibration or QC first: that starts a QC-only sequence.';
+        }
+    }
+
+    function renderCount() {
+        $('qc-count').textContent = String(qcCount);
+        $('qc-minus').disabled = qcCount <= 1;
+        $('qc-plus').disabled = qcCount >= 10;
+        $('run-qc').textContent = 'Run ' + qcCount + ' QC' + (qcCount === 1 ? '' : 's');
+    }
+
+    function renderBefore() {
+        const b = qcOnly() ? RV.beforeView(st.qc) : null;
+        $('before-card').hidden = !b;
+        if (!b) return;
+        $('before-title').textContent = b.title;
+        $('before-text').textContent = b.text;
+        $('requeue-all').hidden = !b.count;
+        $('requeue-all').textContent = b.count === 1 ? 'Put it back in the queue' : 'Put all ' + b.count + ' back in the queue';
+        $('requeue-pick').hidden = b.count < 2;
+    }
+
+    // ── changes (admin) ─────────────────────────────────────────────────────
+    function say(id) {
+        return (text) => {
+            const el = $(id);
+            el.textContent = text;
+            el.hidden = !text;
+            el.classList.toggle('err', !!text);
+        };
+    }
+    const listMsg = say('list-msg');
+    const barMsg = say('bar-msg');
+    const qcMsg = say('qc-msg');
+
+    async function post(path, body, okText, where) {
+        if (where) where('');
+        const r = await S.adminPost(path, body || {}, { quiet: true });
+        if (!r || r.status === 403) return null;
+        if (r.status === 200) {
+            if (okText) S.toast(okText);
+            reloadSoon(0);
+            return r.body || {};
+        }
+        const msg = r.status === 409 ? RV.refusalText(r.body) : ((r.body && r.body.error) || ('The hub answered HTTP ' + r.status + '.'));
+        if (where) where(msg); else S.toast(msg, 'err');
+        return null;
+    }
+
+    const seqPath = () => '/api/admin/sequences/' + st.view.sequence.id;
+    function pause() { return post(seqPath() + '/pause', {}, 'Pausing: the run in progress finishes, the next vial waits.', barMsg); }
+    function resume() { return post(seqPath() + '/resume', {}, 'Resumed.', barMsg); }
+
+    async function cancelSeq() {
+        const a = await C.ask({ title: 'Cancel this sequence?', danger: true, typed: NAME, ok: 'Cancel the sequence',
+                                text: 'Nothing more starts on ' + NAME + '. The run in progress finishes. This is logged with your name.' });
+        if (a) await post(seqPath() + '/cancel', { confirm: a.typed }, 'Sequence cancelled.', barMsg);
+    }
+
+    async function abortRun() {
+        const a = await C.ask({ title: 'Abort the run in progress?', danger: true, typed: NAME, ok: 'Abort the run',
+                                text: 'ChemStation stops the run injecting now on ' + NAME + '; its result is lost. Pause first if you only want the next vial to wait.' });
+        if (a) await post(ADMIN + '/chemstation/abort', { confirm: a.typed }, 'Abort sent to the GC PC.', barMsg);
+    }
+
+    async function startQcOnly() {
+        const a = await C.ask({ title: 'Turn on QC only?', input: 'Why', inputRequired: true, ok: 'Turn on QC only',
+                                text: 'Only blanks, CAL, QC and test runs may start on ' + NAME + '; customer samples wait until someone ends it.' });
+        if (a) await post(ADMIN + '/qc-only/start', { reason: a.input }, NAME + ' is QC only.', barMsg);
+    }
+
+    async function endQcOnly(resumeAfter) {
+        const a = await C.ask({ title: resumeAfter ? 'End QC only and resume?' : 'End QC only and stay paused?',
+                                ok: resumeAfter ? 'End and resume' : 'End, stay paused',
+                                text: (resumeAfter ? 'Customer samples start again on ' + NAME + '.' : 'Customer samples may run again once you resume.') +
+                                      ' This is logged with your name.' });
+        if (a) await post(ADMIN + '/qc-only/end', { resume: resumeAfter }, 'QC only ended.', qcMsg);
+    }
+
+    async function discardDraft() {
+        const a = await C.ask({ title: 'Discard the draft?', danger: true, ok: 'Discard', text: 'Its runs are deleted. Nothing has run.' });
+        if (a) await post(ADMIN + '/draft/discard', {}, 'Draft discarded.', barMsg);
+    }
+
+    const RESOLVED = { retry: 'Sent back to the front of the queue.', skip: 'Skipped.', ran: 'Marked as run.',
+                       'rerun-qc': 'A new QC run is at the front.', 'treat-as-failed': 'Treated as failed: QC only is on.' };
+
+    async function runAction(r, a) {
+        if (a.disabled) return;
+        if (a.action === 'remove') {
+            const ok = await C.ask({ title: 'Remove run ' + r.position + '?', ok: 'Remove',
+                                     text: r.name + ' (vial ' + r.vial + ') will not run. The vial stays in the tray; vials never move once a sequence starts.' });
+            if (ok) await post(seqPath() + '/runs', { remove: [r.id] }, 'Removed.', listMsg);
+            return;
+        }
+        if (a.confirm) {
+            const ok = await C.ask({ title: 'Treat this QC as failed?', danger: true, ok: 'Treat as failed',
+                                     text: NAME + ' becomes QC only: customer samples wait until someone ends it. A QC is never passed by hand.' });
+            if (!ok) return;
+        }
+        await post(seqPath() + '/runs/' + r.id + '/resolve', { action: a.action }, RESOLVED[a.action], listMsg);
+    }
+
+    function waitingIds() {
+        return st.view.runs.filter(r => r.state === 'waiting').sort((x, y) => x.position - y.position).map(r => r.id);
+    }
+
+    function moveTo(id, targetId) {
+        const ids = waitingIds();
+        const from = ids.indexOf(id);
+        const to = ids.indexOf(targetId);
+        if (from < 0 || to < 0 || from === to) return null;
+        ids.splice(to, 0, ids.splice(from, 1)[0]);
+        return post(seqPath() + '/runs', { move: ids }, 'Moved.', listMsg);
+    }
+
+    function openPick() {
+        const list = (st.qc && st.qc.samplesBefore) || [];
+        $('pick-list').replaceChildren(...list.map(sb => h('li', {}, h('label', {},
+            h('input', { type: 'checkbox', value: String(sb.sample_id), checked: true }),
+            h('span', { text: String(sb.lab_id || sb.sample_id) + (sb.injection_dt ? ' · injected ' + SL.hubClock(sb.injection_dt) : '') })))));
+        $('pick-dialog').showModal();
+    }
+
+    function openBuilder(mode) {
+        if (!window.GCBuilder) { S.toast('The sequence builder did not load: reload the page.', 'err'); return; }
+        const s = settings();
+        window.GCBuilder.open({
+            mode: mode === 'add' ? 'add' : 'draft', iid: IID, gcName: NAME, draftId: st.draftId,
+            seqId: st.view && st.view.sequence ? st.view.sequence.id : null,
+            method: st.view && st.view.sequence ? st.view.sequence.method || null : null,
+            // "Add runs" checks the new rows in their place among these (/api/sequences/check)
+            existing: st.view ? st.view.runs.filter(r => r.state !== 'removed')
+                .map(r => ({ name: r.name, kind: r.kind, vial: r.vial, state: r.state })) : [],
+            // every run's vial, removed ones included: Remove leaves the tube in the tray
+            used: st.view ? st.view.runs.filter(r => Number.isInteger(r.vial)).map(r => r.vial) : [],
+            settings: s, qcName: st.qc ? st.qc.qcName : null, calName: s.cal_name || null,
+            gcState: RV.gcStateText(st.cs, now(), st.setup ? st.setup.settings : null),
+            cycleMin: cycle(), onDone: () => reloadSoon(0),
+        });
+    }
+
+    // ── highlight: a run row lights its vial and its block ──────────────────
+    function highlight(vial, runId) {
+        if (vial === hlVial && runId === hlRun) return;
+        hlVial = vial;
+        hlRun = runId;
+        document.querySelectorAll('#tray .vial.hl, #timeline .tl-blk.hl').forEach(e => e.classList.remove('hl'));
+        if (vial !== null) { const v = $('tray').querySelector('[data-vial="' + vial + '"]'); if (v) v.classList.add('hl'); }
+        if (runId !== null) { const b = $('timeline').querySelector('[data-run="' + runId + '"]'); if (b) b.classList.add('hl'); }
+    }
+    function rowHover(ev) {
+        const tr = ev.target.closest('tr[data-run]');
+        if (!tr) return;
+        highlight(tr.dataset.vial ? +tr.dataset.vial : null, +tr.dataset.run);
+    }
+
+    // ── wiring ──────────────────────────────────────────────────────────────
+    const rows = $('run-rows');
+    rows.addEventListener('mouseover', rowHover);
+    rows.addEventListener('focusin', rowHover);
+    rows.addEventListener('mouseleave', () => highlight(null, null));
+    rows.addEventListener('focusout', () => { setTimeout(() => { if (pendingList && !listBusy() && st.view) renderList(); }, 0); });
+    rows.addEventListener('keydown', (ev) => {
+        const g = ev.target.closest('.grip');
+        if (!g || g.disabled || (ev.key !== 'ArrowUp' && ev.key !== 'ArrowDown')) return;
+        ev.preventDefault();
+        const id = +g.dataset.move;
+        const ids = waitingIds();
+        const j = ids.indexOf(id) + (ev.key === 'ArrowUp' ? -1 : 1);
+        if (j >= 0 && j < ids.length) moveTo(id, ids[j]);
+    });
+    rows.addEventListener('dragstart', (ev) => {
+        const g = ev.target.closest('.grip');
+        if (!g || g.disabled) { ev.preventDefault(); return; }
+        dragId = +g.dataset.move;
+        ev.dataTransfer.effectAllowed = 'move';
+        ev.dataTransfer.setData('text/plain', String(dragId));
+        g.closest('tr').classList.add('dragging');
+    });
+    rows.addEventListener('dragover', (ev) => {
+        const tr = ev.target.closest('tr[data-run]');
+        if (dragId === null || !tr || !waitingIds().includes(+tr.dataset.run)) return;
+        ev.preventDefault();
+        rows.querySelectorAll('tr.drop-above').forEach(x => x.classList.remove('drop-above'));
+        tr.classList.add('drop-above');
+    });
+    rows.addEventListener('drop', (ev) => {
+        const tr = ev.target.closest('tr[data-run]');
+        if (dragId === null || !tr) return;
+        ev.preventDefault();
+        const from = dragId;
+        dragId = null;
+        moveTo(from, +tr.dataset.run);
+    });
+    rows.addEventListener('dragend', () => {
+        dragId = null;
+        rows.querySelectorAll('tr.dragging, tr.drop-above').forEach(x => x.classList.remove('dragging', 'drop-above'));
+        if (pendingList && st.view) renderList();            // a redraw held during the drag
+    });
+
+    $('qc-minus').addEventListener('click', () => { qcCount = Math.max(1, qcCount - 1); renderCount(); });
+    $('qc-plus').addEventListener('click', () => { qcCount = Math.min(10, qcCount + 1); renderCount(); });
+    $('run-cal').addEventListener('click', () => post(ADMIN + '/qc-only/run-calibration', { blank_first: $('cal-blank').checked },
+        'Calibration run added at the front.', qcMsg));
+    $('run-qc').addEventListener('click', () => post(ADMIN + '/qc-only/run-qc', { count: qcCount },
+        qcCount + ' QC run' + (qcCount === 1 ? '' : 's') + ' added at the front.', qcMsg));
+    $('end-resume').addEventListener('click', () => endQcOnly(true));
+    $('end-stay').addEventListener('click', () => endQcOnly(false));
+    $('add-blank').addEventListener('click', () => post(seqPath() + '/runs',
+        { insert: { rows: [{ name: 'Blank', kind: 'blank', vial: null }], front: true } }, 'A blank is at the front.', qcMsg));
+    $('add-test').addEventListener('click', async () => {
+        const a = await C.ask({ title: 'Add a test run', input: 'Name (sent to ChemStation)', inputRequired: true, ok: 'Add',
+                                text: 'It runs at the front, before the waiting runs. Letters, digits, spaces, _ - . only; at most 40.' });
+        if (a) await post(seqPath() + '/runs', { insert: { rows: [{ name: a.input, kind: 'test', vial: null }], front: true } },
+            'The test run is at the front.', qcMsg);
+    });
+    $('requeue-all').addEventListener('click', () => post(ADMIN + '/qc-only/requeue', { sample_ids: null },
+        'Put back in the queue, after the QC-only runs.', qcMsg));
+    $('requeue-pick').addEventListener('click', openPick);
+    $('pick-cancel').addEventListener('click', () => $('pick-dialog').close());
+    $('pick-form').addEventListener('submit', (ev) => {
+        ev.preventDefault();
+        const ids = Array.from($('pick-list').querySelectorAll('input:checked')).map(i => +i.value);
+        $('pick-dialog').close();
+        if (ids.length) post(ADMIN + '/qc-only/requeue', { sample_ids: ids }, ids.length + ' put back in the queue.', qcMsg);
+    });
+    $('add-runs').addEventListener('click', () => openBuilder('add'));
+
+    S.onInstruments((body) => {
+        const inst = ((body && body.instruments) || []).find(i => i.id === IID);
+        if (inst && inst.name && inst.name !== NAME && !(st.view && st.view.instrumentName)) { NAME = inst.name; if (st.loaded) render(); }
+    });
+
+    let reloadTimer = null;
+    function reloadSoon(ms) {
+        clearTimeout(reloadTimer);
+        reloadTimer = setTimeout(() => load(true), ms === undefined ? 300 : ms);
+    }
+    // lane H names the GC in `instruments` for its own sequence and qc events too:
+    // another GC's change never reloads this page
+    function onLive(u) {
+        if (u.reset || (u.instruments || []).includes(IID)) reloadSoon();
+    }
+    if (window.GCLiveAdapter) window.GCLiveAdapter.subscribe(onLive);
+    // times ("N min left", countdowns) every 15 s and a reload every 60 s as a safety
+    // net; both rest while the tab is hidden, and showing it again reloads at once
+    function tick() {
+        if (document.hidden || !st.loaded) return;
+        renderBar();
+        renderNotes();
+        renderIdle();
+        if (st.view) { renderTimeline(); renderList(); }
+        renderQcCard();
+    }
+    function safetyNet() { if (!document.hidden) load(true); }
+    setInterval(tick, 15000);
+    setInterval(safetyNet, 60000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) reloadSoon(0); });
+    load(false);
+
+    window.GCRunPage = { state: st, render, reload: () => load(false), openBuilder, tick, safetyNet };
+})();

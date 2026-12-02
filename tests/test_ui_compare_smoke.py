@@ -655,14 +655,12 @@ def test_upload_to_qbench_over_the_stream(env):
     js(drv, "GCCompare.addToQueue({sample: {sample_id: arguments[0], lab_id: '40304'},"
             " standards: window.__h.standards, settings: window.__h.settings})", env["hub"].ids["final"])
     js(drv, "document.getElementById('report-queue-btn').click()")
+    # v8.4.0: one click uploads with the saved sign-in; no password box
     js(drv, "document.querySelector('[data-testid=rq-upload]').click()")
-    assert wait(lambda: js(drv, "return !document.querySelector('[data-testid=rq-signin]').hidden"))
-    assert wait(lambda: js(drv, "return document.getElementById('rq-qb-user').value") == "lab.user")
-    assert js(drv, "return document.querySelector('[data-testid=rq-upload]').textContent") == "Start upload (2)"
-    js(drv, "document.getElementById('rq-qb-pass').value = 'pw'; document.querySelector('[data-testid=rq-upload]').click()")
     assert wait(lambda: js(drv, "return window.__es && window.__es.url") == "/api/qbench-upload/stream")
+    assert js(drv, "return document.querySelector('[data-testid=rq-signin]').hidden") is True
     sent = js(drv, "return window.__posted[0]")
-    assert sent[0] == "/api/qbench-upload" and sent[1]["username"] == "lab.user" and sent[1]["password"] == "pw"
+    assert sent[0] == "/api/qbench-upload" and sent[1]["username"] == "" and sent[1]["password"] == ""
     assert [q["sample_id"] for q in sent[1]["queue"]] == [env["sid"], env["hub"].ids["final"]]
     assert all("bullets" not in q and "params" not in q for q in sent[1]["queue"])
     assert js(drv, "return document.getElementById('rq-qb-pass').value") == ""

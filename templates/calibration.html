@@ -6,7 +6,7 @@
 {% block title %}Calibration{% endblock %}
 {% block head %}
   <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/calibration.css') }}?v=1">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/calibration.css') }}?v=2">
 {% endblock %}
 {% block topbar %}
   <nav class="crumbs" aria-label="Breadcrumb">
@@ -30,6 +30,10 @@
     <button type="button" class="btn btn-sm" id="btn-reload">Reload peaks</button>
   </div>
 
+  <div class="cal-run" id="cal-run" data-testid="cal-run" role="status" hidden>
+    <span id="cal-run-text"></span>
+    <button type="button" class="btn btn-sm" id="cal-run-use" data-testid="cal-run-use" hidden>Use this run</button>
+  </div>
   <div class="cal-grid">
     <section class="card cal-chart" aria-label="Chromatogram">
       <div id="chart"></div>
@@ -60,5 +64,5 @@
 </main>
 {% endblock %}
 {% block scripts %}
-<script src="{{ url_for('static', filename='js/calibration.js') }}?v=2"></script>
+<script src="{{ url_for('static', filename='js/calibration.js') }}?v=3"></script>
 {% endblock %}

@@ -128,6 +128,16 @@ def api_cs_status(iid):
     return _ok(cs_status.status(iid, db=_db()))
 
 
+@bp.route("/api/instruments/<iid>/chemstation/methods", methods=["GET"])
+def api_cs_methods(iid):
+    """v9 lane U: the GC PC's method names (its latest inventory) and the
+    result columns a QC test can be paired with, for the builder's method
+    select and run setup items 4 and 5. Session, read-only."""
+    _instrument(iid)
+    return _ok({"instrument_id": iid, "methods": sorted(cs_store.inventory.names(iid, db=_db())),
+                "result_columns": list(cs_settings.RESULT_COLUMNS)})
+
+
 @bp.route("/api/instruments/<iid>/chemstation/timeline", methods=["GET"])
 def api_cs_timeline(iid):
     _instrument(iid)

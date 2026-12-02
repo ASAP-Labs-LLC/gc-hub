@@ -488,9 +488,7 @@ def test_the_queue_upload_cannot_start_twice_while_its_request_is_out(page):
         ], {quiet: true});
         GCReportQueue.openSheet();""", hub.ids["final"], hub.ids["rerun"])
     up = "document.querySelector('[data-testid=rq-upload]')"
-    _js(drv, f"{up}.click();")                       # shows the sign-in
-    assert wait_for(drv, lambda: _js(drv, "return !document.querySelector('[data-testid=rq-signin]').hidden"))
-    _js(drv, f"{up}.click();")                       # Start upload: the POST stays out
+    _js(drv, f"{up}.click();")                       # Upload (v8.4.0: at once): the POST stays out
     assert wait_for(drv, lambda: _js(drv, "return window.__uploads") == 1)
     assert _js(drv, f"return {up}.disabled") is True
     _js(drv, "GCReportQueue.remove(arguments[0]);", f"s{hub.ids['rerun']}")
@@ -542,10 +540,9 @@ def _hung_queue(drv, base, hub, status_seq, early=None, queued=None):
 
 def _start_hung_upload(drv, base, hub, status_seq):
     _hung_queue(drv, base, hub, status_seq)
-    _js(drv, f"{UP}.click();")
-    assert wait_for(drv, lambda: _js(drv, "return !document.querySelector('[data-testid=rq-signin]').hidden"))
-    _js(drv, f"{UP}.click();")
+    _js(drv, f"{UP}.click();")                       # v8.4.0: one click starts it
     assert wait_for(drv, lambda: _js(drv, "return window.__uploads") == 1)
+    assert _js(drv, "return document.querySelector('[data-testid=rq-signin]').hidden") is True
 
 
 def _rq_msg(drv):
