@@ -19,7 +19,7 @@
     const SETTINGS_DEFAULTS = { tray_size: 100, blank_vial: 1, qc_vial: 2, cal_vial: 100 };
     const HEADER_NAMES = ['lab id', 'labid', 'lab_id', 'sample id', 'sample'];
     const LAB_ID_NAMES = ['lab id', 'labid', 'lab_id', 'sample id'];
-    const COLUMN_NAMES = HEADER_NAMES.concat(['vial', 'kind']);
+    const COLUMN_NAMES = LAB_ID_NAMES.concat(['vial', 'kind']);     // not "sample" itself
 
     function isVial(v) { return typeof v === 'number' && Number.isInteger(v); }
 

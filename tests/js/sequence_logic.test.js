@@ -285,6 +285,7 @@ module.exports = (t) => {
     t.eq(SL.parseCsv('Lab ID,Vial,Kind\n' + lines201.join('\n')), { rows: [],
         errors: ['Line 7: kind "bogus" is not one of sample, test, qc, blank, cal.',
                  'The file has 201 rows; a sequence holds at most 200.'] });
+    t.eq(SL.parseCsv('Sample,Sample\n26-1\n').rows, [{ name: 'Sample', vial: null, kind: null }, { name: '26-1', vial: null, kind: null }]);
     // over 200 rows: no rows, only the error
     t.eq(SL.parseCsv(Array.from({ length: 201 }, (_, i) => 'S' + i).join('\n')),
         { rows: [], errors: ['The file has 201 rows; a sequence holds at most 200.'] });
