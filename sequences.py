@@ -816,6 +816,8 @@ VIAL_TEXT = {"clash": "Vial {vial} is already used by another run.",
              "reserved": "Vial {vial} is kept for another kind of run (the blank, QC or CAL vial)."}
 QC_FIRST_TEXT = "Keep a QC before the samples: this would leave a sample with no QC before it."
 QC_SKIP_TEXT = "A QC run can't be skipped: re-run it, or treat it as failed."
+FRONT_KINDS = ("blank", "test")          # plan §3.9: only these may be inserted at the front
+FRONT_TEXT = "Only a blank or a test run can go at the front of the queue."
 
 
 def _front_position(rows: list) -> int:
@@ -887,6 +889,8 @@ def _insert(conn, seq: dict, inst: dict, rows: list, arg: Any) -> dict:
             raise NotFound(f"run {after} is not in this sequence")
         position = target["position"] + 1
     elif arg.get("front") is True:
+        if any(r["kind"] not in FRONT_KINDS for r in new):
+            raise Refused("front", FRONT_TEXT)
         position = _front_position(rows)
     else:
         position = max((r["position"] for r in rows), default=0) + 1
@@ -923,18 +927,38 @@ def _move(conn, seq_id: int, rows: list, arg: Any, leased: set) -> dict:
     return {"moved": order}
 
 
-def sample_without_qc(rows: list) -> bool:
-    """Plan §3.9: a waiting ``sample`` with no ``qc`` run (any state but
-    ``removed``) before it in position order."""
-    seen_qc = False
+def samples_without_qc(rows: list) -> set:
+    """Plan §3.9: the waiting ``sample`` runs with no ``qc`` run (any state but
+    ``removed``) before them in position order."""
+    seen_qc, out = False, set()
     for r in sorted(rows, key=lambda x: (x["position"], x["id"])):
         if r["state"] == "removed":
             continue
         if r["kind"] == "qc":
             seen_qc = True
         elif r["kind"] == "sample" and r["state"] == "waiting" and not seen_qc:
-            return True
-    return False
+            out.add(r["id"])
+    return out
+
+
+def _waiting_order(rows: list) -> list:
+    return [r["id"] for r in sorted(rows, key=lambda x: (x["position"], x["id"]))
+            if r["state"] == "waiting"]
+
+
+def check_qc_first(before: list, after: list, added=()) -> None:
+    """Refuse (``qc-first``, the caller's transaction rolls back) when the edit
+    from ``before`` to ``after`` leaves a waiting sample with no QC before it
+    that the edit added (``added``) or moved, or that lost its QC through it.
+    A sample already without one, and untouched, never blocks an unrelated edit."""
+    old_order, new_order = _waiting_order(before), _waiting_order(after)
+    old_index = {rid: i for i, rid in enumerate(old_order)}
+    moved = {rid for i, rid in enumerate(new_order)
+             if rid in old_index and old_index[rid] != i and len(old_order) == len(new_order)}
+    lacking_before = samples_without_qc(before)
+    touched = set(added) | moved
+    if any(rid in touched or rid not in lacking_before for rid in samples_without_qc(after)):
+        raise Refused("qc-first", QC_FIRST_TEXT)
 
 
 def edit_runs(seq_id: int, op: Any, *, by: str, db=None) -> dict:
@@ -961,9 +985,8 @@ def edit_runs(seq_id: int, op: Any, *, by: str, db=None) -> dict:
                 detail = _remove(conn, rows, arg, leased)
             else:
                 detail = _move(conn, seq_id, rows, arg, leased)
-            if kind in ("remove", "move") and sample_without_qc(
-                    cs_store.runs.list_for(seq_id, db=conn)):
-                raise Refused("qc-first", QC_FIRST_TEXT)     # rolls the edit back
+            check_qc_first(rows, cs_store.runs.list_for(seq_id, db=conn),   # rolls back
+                           added=detail.get("inserted", ()))
             store.instrument_events.add(conn, inst["id"], "sequence_edited", by=by,
                                         detail=dict(detail, sequence_id=seq_id))
     _published(seq["instrument_id"])

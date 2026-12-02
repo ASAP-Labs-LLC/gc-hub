@@ -508,6 +508,8 @@ def _qc_only_insert(iid: str, *, by: str, db, build, detail: dict) -> dict:
                                         position=sequences.qc_only_position(rows_now),
                                         added_in_qc_only=plan["qc_only_runs"],
                                         reuse_same_name=plan["reuse"])
+            sequences.check_qc_first(rows_now, cs_store.runs.list_for(seq["id"], db=conn),
+                                     added=ids)              # plan §3.9 (rolls back)
             store.instrument_events.add(conn, iid, "sequence_edited", by=by,
                                         detail=dict(detail, sequence_id=seq["id"], inserted=ids))
     if created:

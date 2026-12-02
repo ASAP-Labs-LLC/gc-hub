@@ -105,12 +105,16 @@ def test_qc_only_routes(admin, cshub):
 def test_sequence_routes(admin, cshub):
     post, _c = admin
     cshub.ready()
-    seq_id, (r1,) = make_sequence(cshub.db, [{"name": "Blank", "kind": "blank", "vial": 1}])
+    seq_id, (r1, _qc) = make_sequence(cshub.db, [{"name": "Blank", "kind": "blank", "vial": 1},
+                                                 {"name": "AF26", "kind": "qc", "vial": 2}])
     base = f"/api/admin/sequences/{seq_id}"
     assert post(base + "/pause")[1]["sequence"]["state"] == "paused"
     assert post(base + "/resume")[1]["sequence"]["state"] == "running"
     code, body = post(base + "/runs", insert={"rows": [{"name": "26-1183", "kind": "sample"}]})
-    assert code == 200 and len(body["runs"]) == 2
+    assert code == 200 and len(body["runs"]) == 3
+    code, body = post(base + "/runs", insert={"rows": [{"name": "26-1184", "kind": "sample"}],
+                                              "front": True})
+    assert (code, body["reason"]) == (409, "front")
     assert post(base + f"/runs/{r1}/resolve", action="pass-it")[0] == 400
     assert post(base + f"/runs/{r1}/resolve", action="skip")[1]["reason"] == "action"
     assert post("/api/admin/sequences/999999/pause")[0] == 404
