@@ -101,3 +101,26 @@ def test_refused_then_accepted_end_to_end():
                             .get("state") == "accepted", timeout=10)
             proc.wait(timeout=30)
             assert proc.returncode == 0
+
+
+def test_restart_answers_409_while_a_rollback_waits():
+    """A rollback request holds the process's one restart: Restart must say
+    so (409), not answer as if it were restarting."""
+    with tempfile.TemporaryDirectory() as t:
+        with booted(Path(t), cmd=_boot_as("v9.0.0")) as (port, proc, data, _home):
+            sign_in(port, data)
+            pw = setup_admin(port, data)
+            _releases(data)
+            assert post(port, PATH, {"password": pw, "confirm": "v8.4.0"})[0] == 202
+            code, body = post(port, "/api/restart", {})
+            assert code == 409 and body.get("reason") == "rollback", (code, body)
+            assert body["error"].startswith("A rollback is waiting for the updater")
+            assert post(port, "/api/restart", {"force": True})[0] == 409
+            time.sleep(1.5)
+            assert proc.poll() is None                         # nothing restarted
+            # refused: the claim is given back and Restart answers normally again
+            _claim(data, "rollback-refused", {"why": "app is paused"})
+            assert wait_for(lambda: (get(port, PATH)[1]["outcome"] or {}).get("state")
+                            == "refused", timeout=10)
+            code, body = post(port, "/api/restart", {"dry_run": True})
+            assert code == 200 and body["mode"] == "restart"
