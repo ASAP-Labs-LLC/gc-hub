@@ -101,6 +101,33 @@ def test_the_d_folder_header_links(cshub):
     assert _linked(cshub.db, rid) == res.sample_id
 
 
+def test_the_folder_header_alone_links_case_insensitively(cshub):
+    """X-GC-Run-Folder without a usable X-GC-Run: the folder name minus .D is
+    the run's current data file (case-insensitive)."""
+    rid = _run(cshub.db, name="26-9999", start=datetime(2026, 9, 25, 9, 0),
+               end=datetime(2026, 9, 25, 9, 30))
+    cdf = cshub.hub.cdf(name="26-1183", injected=INJECTED)
+    res = cshub.hub.submit(cdf, instrument="gc2", source_name="SIGNAL01.cdf",
+                           run_folder="gc2_r000001.d")
+    assert _linked(cshub.db, rid) == res.sample_id
+
+
+def test_a_folder_header_alone_that_matches_nothing_falls_back_to_name_and_time(cshub):
+    rid = _run(cshub.db, start=datetime(2026, 9, 25, 14, 20))
+    cdf = cshub.hub.cdf(name="26-1183", injected=INJECTED)
+    res = cshub.hub.submit(cdf, instrument="gc2", source_name="SIGNAL01.cdf",
+                           run_folder="SOMETHING_ELSE.D")
+    assert _linked(cshub.db, rid) == res.sample_id
+
+
+def test_a_folder_header_alone_matching_nothing_out_of_the_window_is_not_linked(cshub):
+    rid = _run(cshub.db, start=datetime(2026, 9, 25, 9, 0), end=datetime(2026, 9, 25, 9, 30))
+    cdf = cshub.hub.cdf(name="26-1183", injected=INJECTED)
+    cshub.hub.submit(cdf, instrument="gc2", source_name="SIGNAL01.cdf",
+                     run_folder="SOMETHING_ELSE.D")
+    assert _linked(cshub.db, rid) is None
+
+
 def test_another_runs_folder_is_not_enough(cshub):
     rid = _run(cshub.db, name="26-9999", start=datetime(2026, 9, 25, 9, 0),
                end=datetime(2026, 9, 25, 9, 30))

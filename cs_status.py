@@ -452,14 +452,16 @@ def _header_run(conn, iid: str, run_id: int, source_name: Optional[str],
 
 def _folder_run(conn, iid: str, run_folder: str):
     """X-GC-Run-Folder without a usable X-GC-Run: the unlinked run of this
-    instrument whose CURRENT data file is the folder's name without ``.D``."""
+    instrument whose CURRENT data file is the folder's name without ``.D``
+    (case-insensitive), or None."""
     name = (run_folder or "").strip()
-    if not name.casefold().endswith(".d"):
+    if not name.casefold().endswith(".d") or len(name) < 3:
         return None
-    run = cs_store.runs.by_data_file(name[:-2], db=conn)
-    if run is None or run.get("sample_id") is not None or _run_instrument(conn, run) != iid:
-        return None
-    return run if _names_current_file(run, None, run_folder) else None
+    return store._row(conn.execute(
+        "SELECT r.* FROM sequence_runs r JOIN sequences s ON s.id = r.sequence_id "
+        "WHERE s.instrument_id=? AND r.sample_id IS NULL AND r.data_file IS NOT NULL "
+        "AND r.data_file = ? COLLATE NOCASE ORDER BY r.id DESC LIMIT 1",
+        (iid, name[:-2])).fetchone())
 
 
 def _name_time_run(conn, iid: str, lab_id: str, injection_dt: str):
@@ -489,15 +491,16 @@ def link_sample(conn, iid: str, sample_id: int, *, run_id: Optional[int], lab_id
                 injection_dt: str, source_name: Optional[str],
                 run_folder: Optional[str] = None) -> Optional[int]:
     """Link a just-received sample to its run inside ``pipeline.submit``'s
-    transaction (``conn``); the run id, or None (a manual run). With a header
-    (X-GC-Run, or X-GC-Run-Folder alone) only the run's current data file
-    links it; without one, the name and the current attempt's window."""
+    transaction (``conn``); the run id, or None (a manual run). With X-GC-Run
+    only the run's current data file links it; X-GC-Run-Folder alone links the
+    run whose current data file it names, else (and without a header) the
+    run's name and its current attempt's window decide."""
     if run_id is not None:
         run = _header_run(conn, iid, run_id, source_name, run_folder)
-    elif run_folder:
-        run = _folder_run(conn, iid, run_folder)
     else:
-        run = _name_time_run(conn, iid, lab_id, injection_dt)
+        run = _folder_run(conn, iid, run_folder) if run_folder else None
+        if run is None:            # a folder that names no run: the name and the window
+            run = _name_time_run(conn, iid, lab_id, injection_dt)
     if run is None:
         return None
     cs_store.runs.update(run["id"], sample_id=sample_id, db=conn)
