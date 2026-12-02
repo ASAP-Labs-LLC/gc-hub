@@ -6,7 +6,7 @@ from datetime import timedelta
 
 import pytest
 
-from lane_h_helpers import cshub, make_sequence, qc_row, utcnow  # noqa: F401
+from lane_h_helpers import cshub, lem_payload, make_sequence, qc_row, utcnow  # noqa: F401
 
 import cs_status
 import cs_store
@@ -99,3 +99,32 @@ def test_a_judgement_that_failed_midway_is_retried(cshub, no_lem, monkeypatch):
     assert cs_store.sequences.get(seq_id, db=cshub.db)["pause_reason"] == "qc-failed"
     assert "qc-failed" in seen
     assert qc_check.rejudge_pending(db=cshub.db) == 0                 # judged once
+
+
+def test_the_worker_never_fetches_lem(cshub, monkeypatch):
+    """Lane H review: the Worker's QC hook judges with the stored limits only
+    (never a LEM fetch on the Worker); the ticker's pass refreshes LEM's
+    limits and re-judges what the Worker could not."""
+    import hub
+    calls = []
+
+    def fetch(url):
+        calls.append(url)
+        return lem_payload()
+    monkeypatch.setattr(qc_check, "_default_fetch", fetch)
+    cshub.ready()                                      # stored limits, fresh
+    qc_check.reset_cache()
+    sid = cshub.final_sample("gc2", "AF26", "2026-12-01 10:00:00", qc_row())
+    hub.judge_qc(sid, cshub.db)
+    assert calls == [] and cs_store.verdicts.first_for_sample(sid, db=cshub.db)["outcome"] == "pass"
+    seq_id, (qc, _s) = make_sequence(cshub.db, [{"name": "AF26", "kind": "qc", "vial": 2},
+                                                {"name": "26-1185", "kind": "sample", "vial": 13}])
+    cshub.seed_limits(at=utcnow() - timedelta(hours=30))          # too old to judge
+    qc_check.reset_cache()
+    late = cshub.final_sample("gc2", "AF26", "2026-12-01 11:00:00", qc_row())
+    cs_store.runs.update(qc, state="ended", attempt=1, data_file="GC2_R000556", sample_id=late,
+                         ended_at=store.now_iso(), db=cshub.db)
+    hub.judge_qc(late, cshub.db)
+    assert calls == [] and cs_store.verdicts.first_for_sample(late, db=cshub.db)["outcome"] == "no-verdict"
+    assert qc_check.rejudge_pending(db=cshub.db) == 1               # the ticker fetches
+    assert calls and cs_store.verdicts.first_for_sample(late, db=cshub.db)["outcome"] == "pass"

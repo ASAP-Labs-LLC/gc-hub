@@ -398,7 +398,7 @@ def _record(db, now, inst: dict, s: dict, rev_no: int, run: Optional[dict], qc_n
             "noted": (fail or {}).get("noted", [])}
 
 
-def on_final(sample_id: int, *, db=None, now=None) -> Optional[dict]:
+def on_final(sample_id: int, *, db=None, now=None, fetch=None) -> Optional[dict]:
     """Judge a sample whose revision just became final, if it is a QC: linked
     to a ``qc`` run, or unlinked and named like a QC sample LEM lists for this
     GC (spec §9 "Which samples"). Each revision is judged once."""
@@ -416,10 +416,11 @@ def on_final(sample_id: int, *, db=None, now=None) -> Optional[dict]:
         return None
     lab = (s.get("lab_id") or "").strip()
     if run is None:
-        known = limits(iid, db=db, now=now, fetch=False) or limits(iid, db=db, now=now)
+        known = limits(iid, db=db, now=now, fetch=False) or (
+            None if fetch is False else limits(iid, db=db, now=now, fetch=fetch))
         if known is None or lab.casefold() not in known.targets:
             return None
-    specs = limits(iid, db=db, now=now)
+    specs = limits(iid, db=db, now=now, fetch=fetch)
     qc_name = (run["name"] if run else lab).strip()
     inst = cs_store.cs_instrument.get(iid, db=db)
     tests = specs.targets.get(qc_name.casefold(), ()) if specs else ()
@@ -476,12 +477,28 @@ def _missed(db) -> list:
             tuple(cs_store.ACTIVE))]
 
 
+def refresh_limits(*, db=None, now=None) -> int:
+    """Fetch LEM's limits for every GC with a LEM machine (60 s in memory, the
+    last good kept), so the Worker's judgements (stored limits only) stay
+    fresh; how many GCs have limits now."""
+    db = _db(db)
+    n = 0
+    for row in store.instruments.list(db=db):
+        if row.get("lem_machine_uid"):
+            try:
+                n += limits(row["id"], db=db, now=now) is not None
+            except Exception:  # noqa: BLE001 - LEM is never worth failing the ticker
+                log.exception("qc_check: refreshing LEM's limits for %s failed", row["id"])
+    return n
+
+
 def rejudge_pending(*, db=None, now=None) -> int:
     """The ticker's QC pass (every 60 s); how many verdicts changed or were
     added: re-judge, in place, every first ``no-verdict`` of a run in an
     active sequence, and judge a linked QC whose judgement failed midway."""
     db = _db(db)
     now = utc_now(now)
+    refresh_limits(db=db, now=now)
     n = 0
     for v in cs_store.verdicts.no_verdict_in_active(db=db):
         try:

@@ -394,10 +394,12 @@ def _share_exporter(exporter: Optional[exports.HubExporter]) -> None:
 
 def judge_qc(sample_id: int, db) -> None:
     """v9: judge a QC as soon as its result is final (``qc_check.on_final``);
-    never undoes or blocks the result (spec §9)."""
+    never undoes or blocks the result (spec §9), and never fetches LEM on the
+    Worker (the stored limits; the ChemStation ticker refreshes them and
+    re-judges what could not be judged)."""
     try:
         import qc_check
-        qc_check.on_final(sample_id, db=db)
+        qc_check.on_final(sample_id, db=db, fetch=False)
     except Exception:  # noqa: BLE001
         log.exception("hub: judging sample %s as a QC failed", sample_id)
 

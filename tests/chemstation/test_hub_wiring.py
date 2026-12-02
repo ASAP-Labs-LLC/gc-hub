@@ -24,7 +24,7 @@ def _start(h, **kw):
 
 def test_the_threads_and_the_qc_hook(h, monkeypatch):
     judged, app_hook = [], []
-    monkeypatch.setattr(qc_check, "on_final", lambda sid, db=None, now=None: judged.append(sid))
+    monkeypatch.setattr(qc_check, "on_final", lambda sid, **k: judged.append(sid))
     rt = _start(h, on_final=app_hook.append)
     try:
         assert rt.cs_ticker.is_alive() and rt.alert_sender.is_alive()
