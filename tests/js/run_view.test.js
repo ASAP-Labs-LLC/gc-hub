@@ -457,5 +457,17 @@ module.exports = (t) => {
     t.eq(RV.vialStates(G, S, {})[0].state, 'problem');
     t.eq(RV.vialStates([run(1, 1, 'qc', 'waiting', 2), run(2, 2, 'qc', 'waiting', 2)], S, {})[1].state, 'waiting');
     t.eq(RV.vialStates([run(1, 1, 'qc', 'ended', 2, { verdict: pass }), run(2, 2, 'qc', 'waiting', 2)], S, {})[1].state, 'done');
+    // a QC run can't be skipped (spec §10): retry, re-run, treat as failed (and "it ran" when unknown)
+    const qcActs = [{ action: 'retry', label: 'Retry' }, { action: 'rerun-qc', label: 'Re-run QC' },
+                    { action: 'treat-as-failed', label: 'Treat as failed', confirm: true }];
+    for (const st of ['failed', 'refused']) t.eq(RV.runActions(run(20, 20, 'qc', st, 2), actx), qcActs);
+    t.eq(RV.runActions(run(21, 21, 'qc', 'unknown', 2), actx), qcActs.concat([{ action: 'ran', label: 'It ran' }]));
+    for (const st of ['failed', 'refused', 'unknown']) {
+        t.eq(RV.runActions(run(22, 22, 'qc', st, 2), actx).some(a => a.action === 'skip'), false);
+    }
+    t.eq(RV.runActions(run(23, 23, 'sample', 'failed', 6), actx).some(a => a.action === 'skip'), true);   // others keep Skip
+    t.eq(RV.refusalText({ error: 'x', reason: 'qc-skip' }), "A QC run can't be skipped: re-run it, or treat it as failed.");
+    t.eq(/skip/i.test(RV.gateSentence({ reason: 'needs-a-person', run_id: 30 }, { gcName: 'GC-2', runs: [run(30, 30, 'qc', 'failed', 2)] }).text), false);
+    t.eq(RV.gateSentence({ reason: 'needs-a-person', run_id: 30 }, { gcName: 'GC-2', runs: [run(30, 30, 'qc', 'failed', 2)] }).text.endsWith('Retry it, re-run the QC, or treat it as failed.'), true);
     // J6 and J7 add their blocks above this line
 };

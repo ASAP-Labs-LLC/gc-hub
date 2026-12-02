@@ -361,7 +361,8 @@
                      tone: 'info', action: null };
         case 'needs-a-person':
             return { text: cap(which) + ' needs a person: ' + problemWords(run) + '. ' +
-                           (run && run.state === 'unknown' ? 'Retry it, skip it, or say it ran.' : 'Retry it or skip it.'),
+                           (run && run.kind === 'qc' ? 'Retry it, re-run the QC, or treat it as failed.'
+                            : run && run.state === 'unknown' ? 'Retry it, skip it, or say it ran.' : 'Retry it or skip it.'),
                      tone: 'bad', action: 'resolve' };
         case 'waiting-qc':
             return gate.late
@@ -433,7 +434,11 @@
         const c = ctx || {};
         if (!run || run.resolution) return [];
         if (NEEDS_PERSON.includes(run.state)) {
-            const out = [{ action: 'retry', label: 'Retry' }, { action: 'skip', label: 'Skip' }];
+            // a QC run can't be skipped: it is re-run, or treated as failed
+            const out = run.kind === 'qc'
+                ? [{ action: 'retry', label: 'Retry' }, { action: 'rerun-qc', label: 'Re-run QC' },
+                   { action: 'treat-as-failed', label: 'Treat as failed', confirm: true }]
+                : [{ action: 'retry', label: 'Retry' }, { action: 'skip', label: 'Skip' }];
             if (run.state === 'unknown') out.push({ action: 'ran', label: 'It ran' });
             return out;
         }
@@ -462,6 +467,7 @@
 
     /** A 409 {error, reason} from a run edit, in words. */
     function refusalText(body) {
+        if (body && body.reason === 'qc-skip') return "A QC run can't be skipped: re-run it, or treat it as failed.";
         if (body && body.reason === 'leased') return 'The GC may already be running this; wait until it checks in.';
         return body && body.error ? String(body.error) : 'The hub refused that.';
     }
