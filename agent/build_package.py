@@ -3,10 +3,11 @@
 
     python agent/build_package.py --version v2.3.0 --out dist/gc-agent-v2.3.0.zip
 
-The zip's root holds ``agent_main.py``, the ``gc_agent/`` package (``*.py``
-only), ``VERSION`` and ``requirements-agent.txt``. It is built from an
-allowlist, so ``agent.json`` / ``install.json`` (the only files that ever hold
-a token) and ``launcher.pyw`` / ``install.pyw`` can never get in. The bytes
+The zip's root holds ``agent_main.py``, the ``gc_agent/`` package (``*.py``,
+plus ``*.mac``: the ChemStation hook macro), ``VERSION`` and
+``requirements-agent.txt``. It is built from an allowlist, so ``agent.json``
+/ ``install.json`` (the only files that ever hold a token) and
+``launcher.pyw`` / ``install.pyw`` can never get in. The bytes
 are deterministic (sorted entries, fixed timestamps and modes), so the same
 source and version always give the same sha256, which is what the agents
 compare. Prints ``<sha256>  <zip name>``.
@@ -27,6 +28,7 @@ from pathlib import Path
 DEFAULT_AGENT_DIR = Path(__file__).resolve().parent
 _FIXED_TIME = (1980, 1, 1, 0, 0, 0)
 _ROOT_FILES = ("agent_main.py", "requirements-agent.txt")
+_DATA_SUFFIXES = (".mac",)     # the ChemStation hook macro (spec §4)
 
 
 def _entries(agent_dir):
@@ -39,11 +41,14 @@ def _entries(agent_dir):
     pkg = agent_dir / "gc_agent"
     if not (pkg / "__init__.py").is_file():
         raise FileNotFoundError("agent package source is missing %s" % (pkg / "__init__.py"))
-    for p in sorted(pkg.rglob("*.py")):
+    for p in sorted(pkg.rglob("*")):
+        if not p.is_file():
+            continue
         rel = p.relative_to(agent_dir)
         if "__pycache__" in rel.parts:
             continue
-        yield rel.as_posix(), p.read_bytes()
+        if p.suffix == ".py" or p.suffix.lower() in _DATA_SUFFIXES:
+            yield rel.as_posix(), p.read_bytes()
 
 
 def build(agent_dir, version, out_path):

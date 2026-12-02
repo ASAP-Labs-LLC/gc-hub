@@ -13,6 +13,9 @@ A 524 (Cloudflare gave up waiting for the hub) is a 5xx: retried, and the hub
 dedupes the re-upload by sha256. A Cloudflare block (``cf-mitigated``, or a
 403/503 challenge page) is never the hub's verdict on the file, so it never
 rejects or holds.
+
+A CDF of a run this agent started (its stem is the run's data file, or it sits
+in <data_file>.D) carries X-GC-Run (spec §8).
 """
 from __future__ import annotations
 
@@ -34,7 +37,8 @@ OK_STATUSES = (200, 201, 202)
 
 
 class Sender:
-    def __init__(self, ledger, client, clock=time.time, max_bytes=MAX_BYTES):
+    def __init__(self, ledger, client, clock=time.time, max_bytes=MAX_BYTES, run_for=None):
+        self.run_for = run_for       # path -> (run_id, folder) | None (spec §8, X-GC-Run)
         self.ledger = ledger
         self.client = client
         self.clock = clock
@@ -128,8 +132,15 @@ class Sender:
         if len(data) != e.size or sha != e.sha256:
             self.ledger.forget(key)
             return "dropped"
+        run = None
+        if self.run_for is not None:
+            try:
+                run = self.run_for(e.path)
+            except Exception as exc:
+                log.warning("cannot look up the run for %s: %s", e.path, exc)
+        kw = {"run_id": run[0], "run_folder": run[1]} if run else {}
         try:
-            r = self.client.ingest(e.path, data, sha, e.mtime_ns / 1e9)
+            r = self.client.ingest(e.path, data, sha, e.mtime_ns / 1e9, **kw)
         except NetworkError as exc:
             return self._backoff("network error: %s" % exc)
         return self._handle(key, sha, r)

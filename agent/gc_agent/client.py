@@ -44,6 +44,11 @@ log = logging.getLogger("gc_agent.client")
 CONNECT_TIMEOUT = 10
 DEFAULT_TIMEOUT = 30
 INGEST_TIMEOUT = 95
+NEXT_TIMEOUT = 10            # POST .../sequences/<id>/next (spec §5)
+CONTROL_WAIT_S = 25          # the long-poll's wait=, under Cloudflare's 100 s
+CONTROL_READ_TIMEOUT = 35
+CS_TIMEOUT = 15              # events, inventory, run and control reports
+CS_PREFIX = "/api/agent/chemstation/"
 USER_AGENT_PREFIX = "gc-agent/"
 CLOUDFLARE_BLOCKED = "Cloudflare blocked the agent: add the WAF skip rule in DEPLOY.md"
 _CF_ERROR_CODE = re.compile(br"^\s*error code: \d+")
@@ -72,6 +77,12 @@ def is_cloudflare_block(status, headers, body):
     ctype = (_header(headers, "content-type") or "").lower()
     head = (body or b"")[:64].lstrip()
     return "text/html" in ctype or head.startswith(b"<") or bool(_CF_ERROR_CODE.match(head))
+
+
+def unreachable(resp):
+    """The hub did not answer itself: any 5xx, or Cloudflare's block page.
+    (A NetworkError, which includes a timeout, is unreachable too.)"""
+    return resp.status >= 500 or bool(resp.cloudflare_blocked)
 
 
 class HubResponse:
@@ -174,7 +185,7 @@ class HubClient:
         except Exception as e:  # http.client.RemoteDisconnected, IncompleteRead, ...
             raise NetworkError("%s: %s" % (type(e).__name__, e))
 
-    def _request(self, method, path, body=None, headers=None, timeout=None):
+    def _request(self, method, path, body=None, headers=None, timeout=None, lan_on_unavailable=False):
         h = {"Authorization": "Bearer " + self.token, "Accept": "application/json",
              "User-Agent": self.user_agent}
         h.update(headers or {})
@@ -194,19 +205,33 @@ class HubClient:
             except NetworkError as exc2:
                 raise NetworkError("%s; LAN %s: %s" % (exc, self.lan_url, exc2))
             self.using_lan = True
+        if (lan_on_unavailable and unreachable(r) and self.lan_url
+                and self.lan_url != self.hub_url and not self.using_lan):
+            try:
+                r2 = self._once(self.lan_url, method, path, body, h, timeout)
+            except NetworkError:
+                r2 = None
+            if r2 is not None:
+                log.info("%s answered HTTP %d; the LAN address %s answered HTTP %d", self.hub_url,
+                         r.status, self.lan_url, r2.status)
+                r = r2
         if r.cloudflare_blocked and not self.cloudflare_blocked:
             log.warning("%s %s: %s (HTTP %d, cf-ray %s)", method, path, CLOUDFLARE_BLOCKED,
                         r.status, _header(r.headers, "cf-ray"))
         self.cloudflare_blocked = r.cloudflare_blocked
         return r
 
-    def ingest(self, filename, data, sha256, mtime_ts):
+    def ingest(self, filename, data, sha256, mtime_ts, run_id=None, run_folder=None):
         headers = {
             "X-GC-SHA256": sha256.lower(),
             "X-GC-Mtime": util.local_iso(mtime_ts),
             "X-GC-Filename": urllib.parse.quote(os.path.basename(filename)),
             "Content-Type": "application/octet-stream",
         }
+        if run_id is not None:
+            headers["X-GC-Run"] = "%d" % int(run_id)
+            if run_folder:
+                headers["X-GC-Run-Folder"] = urllib.parse.quote(run_folder)
         return self._request("POST", "/api/ingest", data, headers, timeout=INGEST_TIMEOUT)
 
     def heartbeat(self, payload):
@@ -223,3 +248,32 @@ class HubClient:
 
     def package_zip(self):
         return self._request("GET", "/api/agent/package.zip", timeout=INGEST_TIMEOUT)
+
+    # ── the ChemStation bridge (master §5) ────────────────────────────────
+    def cs_post(self, path, body, timeout=CS_TIMEOUT):
+        """POST JSON to a chemstation route. A 5xx or a Cloudflare block from
+        hub_url is tried once more on lan_url (spec D17: both addresses)."""
+        if not path.startswith(CS_PREFIX):
+            raise ValueError("not a chemstation route: %r" % (path,))
+        return self._request("POST", path, json.dumps(body).encode("utf-8"),
+                             {"Content-Type": "application/json"}, timeout=timeout,
+                             lan_on_unavailable=True)
+
+    def cs_events(self, events):
+        return self.cs_post(CS_PREFIX + "events", {"events": list(events)})
+
+    def cs_inventory(self, methods):
+        return self.cs_post(CS_PREFIX + "inventory", {"methods": list(methods)})
+
+    def cs_control_wait(self, wait=CONTROL_WAIT_S, timeout=CONTROL_READ_TIMEOUT):
+        w = max(1, min(CONTROL_WAIT_S, int(wait)))
+        return self._request("GET", CS_PREFIX + "control?wait=%d" % w, timeout=timeout)
+
+    def cs_control_report(self, request_id, body):
+        return self.cs_post(CS_PREFIX + "control/" + urllib.parse.quote(request_id, safe=""), body)
+
+    def cs_next(self, seq_id, body, timeout=NEXT_TIMEOUT):
+        return self.cs_post(CS_PREFIX + "sequences/%d/next" % int(seq_id), body, timeout=timeout)
+
+    def cs_run_report(self, run_id, body):
+        return self.cs_post(CS_PREFIX + "runs/%d" % int(run_id), body)

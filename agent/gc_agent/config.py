@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 from . import util
+from .chemstation import rules
 
 DEFAULTS = {
     "hub_url": "",
@@ -19,6 +20,12 @@ DEFAULTS = {
     "paused": False,
     "python": "",
 }
+
+# spec §4 Config: all off by default. The hub may set enabled/instrument/
+# dde_service (cs_config); only the person at the PC sets control_enabled.
+CS_DEFAULTS = {"enabled": False, "instrument": 1, "dde_service": None,
+               "control_enabled": False, "poll_seconds": 5}
+CS_FROM_HUB = ("enabled", "instrument", "dde_service")
 
 
 class ConfigError(Exception):
@@ -66,6 +73,14 @@ def validate(raw):
     cfg["token"] = cfg["token"].strip()
     if cfg["watch_dir"].strip():
         cfg["watch_dir"] = os.path.normpath(cfg["watch_dir"].strip())
+    cs = cfg.get("chemstation")
+    if cs is None:
+        cfg["chemstation"] = dict(CS_DEFAULTS)
+    elif isinstance(cs, dict):
+        try:
+            cfg["chemstation"] = chemstation(cfg)
+        except ConfigError:
+            pass        # kept as written: chemstation() names it and the bridge stays off
     return cfg
 
 
@@ -95,4 +110,73 @@ def set_key(path, key, value):
     """Update one key in the file, keeping everything else as written."""
     raw = read_raw(path)
     raw[key] = value
+    save(path, raw)
+
+
+def chemstation(cfg):
+    """The validated ``chemstation`` block of *cfg* (defaults filled; unknown
+    keys kept). Raises ConfigError naming every bad field. A bad block never
+    fails validate(): the agent keeps uploading and the bridge stays off."""
+    raw = cfg.get("chemstation") if isinstance(cfg, dict) else None
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ConfigError("agent.json: bad chemstation (must be an object)")
+    cs = dict(CS_DEFAULTS)
+    cs.update(raw)
+    bad = []
+    for key in ("enabled", "control_enabled"):
+        if not isinstance(cs[key], bool):
+            bad.append("chemstation.%s (must be true or false)" % key)
+    if not rules.valid_instrument_number(cs["instrument"]):
+        bad.append("chemstation.instrument (must be a whole number 1-8)")
+    if not rules.valid_dde_service(cs["dde_service"]):
+        bad.append("chemstation.dde_service (null, or up to 64 letters, digits, space, _ . -)")
+    if not _is_num(cs["poll_seconds"]) or not 1 <= cs["poll_seconds"] <= 60:
+        bad.append("chemstation.poll_seconds (must be a number 1-60)")
+    if bad:
+        raise ConfigError("agent.json: bad " + "; ".join(bad))
+    return cs
+
+
+def _same(a, b):
+    return type(a) is type(b) and a == b
+
+
+def apply_cs_config(path, cs_config):
+    """Write the hub's cs_config into agent.json: only enabled, instrument and
+    dde_service (never control_enabled or poll_seconds; other keys ignored).
+    Raises ConfigError (file untouched) unless all three are present and
+    valid. Returns True when the file changed."""
+    if not isinstance(cs_config, dict):
+        raise ConfigError("cs_config must be an object")
+    missing = [k for k in CS_FROM_HUB if k not in cs_config]
+    if missing:
+        raise ConfigError("cs_config lacks %s" % ", ".join(missing))
+    new = {k: cs_config[k] for k in CS_FROM_HUB}
+    if (not isinstance(new["enabled"], bool) or not rules.valid_instrument_number(new["instrument"])
+            or not rules.valid_dde_service(new["dde_service"])):
+        raise ConfigError("cs_config has a bad value: %r" % (new,))
+    raw = read_raw(path)
+    cur = raw.get("chemstation")
+    cur = dict(cur) if isinstance(cur, dict) else {}
+    if all(k in cur and _same(cur[k], new[k]) for k in CS_FROM_HUB) and set(CS_DEFAULTS) <= set(cur):
+        return False
+    merged = dict(CS_DEFAULTS)
+    merged.update(cur)
+    merged.update(new)
+    raw["chemstation"] = merged
+    save(path, raw)
+    return True
+
+
+def set_chemstation_key(path, key, value):
+    """Set one chemstation key (the tray's Allow remote control), keeping the rest."""
+    if key not in CS_DEFAULTS:
+        raise ConfigError("unknown chemstation key %r" % (key,))
+    raw = read_raw(path)
+    cs = raw.get("chemstation")
+    cs = dict(cs) if isinstance(cs, dict) else dict(CS_DEFAULTS)
+    cs[key] = value
+    raw["chemstation"] = cs
     save(path, raw)

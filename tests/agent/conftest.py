@@ -38,3 +38,24 @@ class FakeClock:
 @pytest.fixture
 def clock():
     return FakeClock()
+
+
+TESTS = REPO / "tests"
+if str(TESTS) not in sys.path:
+    sys.path.insert(0, str(TESTS))
+
+
+@pytest.fixture
+def cs(clock):
+    """A fake ChemStation on the test's clock (vial variable and abort command
+    are test stand-ins; ops refuses them until phase0_done)."""
+    from fakes.fake_chemstation import FakeChemStation
+    return FakeChemStation(clock)
+
+
+@pytest.fixture
+def phase0_done(monkeypatch):
+    """Pretend phase 0 confirmed the vial variable and the abort command."""
+    from gc_agent.chemstation import ops
+    monkeypatch.setattr(ops, "VIAL_VARIABLE", "TESTVIAL")
+    monkeypatch.setattr(ops, "ABORT_COMMAND", "TESTABORT")
