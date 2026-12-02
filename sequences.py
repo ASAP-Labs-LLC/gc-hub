@@ -628,6 +628,7 @@ def next_for_agent(iid: str, seq_id: int, *, restarted: bool, status: Optional[d
             if seq is None or seq["instrument_id"] != iid:
                 return 404, {"error": "unknown sequence"}
             inst = _inst(iid, conn)
+            _offline_note(conn, inst, seq, after)
             answer = _next_in(conn, inst, seq, bool(restarted), block, now, after)
             if answer["decision"] != "go":
                 _void_lease(conn, seq_id)
@@ -638,3 +639,103 @@ def next_for_agent(iid: str, seq_id: int, *, restarted: bool, status: Optional[d
     cs_status.note_live(iid, sequence_id=seq_id, gate_reason=answer["reason"])
     _published(iid)
     return 200, answer
+
+# ── run reports ─────────────────────────────────────────────────────────────
+
+REPORT_MAP = {"started": "starting", "running": "running", "ended": "ended", "failed": "failed",
+              "refused": "refused", "unknown": "unknown"}
+_RANK = {"waiting": 0, "starting": 1, "running": 2, "ended": 3, "failed": 3, "refused": 3,
+         "unknown": 3}
+
+
+def report_run(iid: str, run_id: int, report: Any, *, db=None, now=None) -> tuple:
+    """``POST /api/agent/chemstation/runs/<id>`` (contract §5): ``(status, answer)``."""
+    if not isinstance(report, dict):
+        return 400, {"error": "expected a JSON object"}
+    state = report.get("state")
+    if state not in REPORT_MAP:
+        return 400, {"error": "state must be one of " + ", ".join(REPORT_MAP)}
+    data_file = report.get("data_file")
+    if not cs_rules.valid_data_file(data_file):
+        return 400, {"error": "data_file must be the run's data file name"}
+    offline = report.get("offline") is True
+    error = report.get("error")
+    error = error[:500] if isinstance(error, str) and error else None
+    at = cs_status.agent_local_to_utc(report.get("at"))
+    raw_after = report.get("status_after")
+    after_block = cs_status.clean_block(raw_after) if raw_after is not None else None
+    db = _db(db)
+    now = utc_now(now)
+    stamp = iso(at or now)
+    after: list = []
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            run = cs_store.runs.get(run_id, db=conn)
+            seq = cs_store.sequences.get(run["sequence_id"], db=conn) if run else None
+            if run is None or seq is None or seq["instrument_id"] != iid:
+                return 404, {"error": "unknown run"}
+            cur = run["state"]
+            leased_waiting = cur == "waiting" and bool(run.get("leased_at"))
+            if (run.get("data_file") != data_file or cur in ("removed", "skipped")
+                    or (cur == "waiting" and not leased_waiting)):
+                return 409, {"error": "stale attempt"}
+            new = REPORT_MAP[state]
+            if new == cur:
+                fields = {}
+                if new == "starting" and at is not None:
+                    fields["started_at"] = stamp          # the agent's own start time
+                if offline and not run.get("offline"):
+                    fields["offline"] = 1
+                if fields:
+                    cs_store.runs.update(run_id, db=conn, **fields)
+                return 200, {"ok": True, "run_state": cur}
+            if _RANK[new] < _RANK.get(cur, 0):
+                return 200, {"ok": True, "run_state": cur}      # an older report: nothing changes
+            if _RANK.get(cur, 0) == 3:
+                return 409, {"error": f"the run already ended as {cur}", "run_state": cur}
+            fields = {"state": new}
+            if offline:
+                fields["offline"] = 1
+            if cur == "waiting" or new == "starting":
+                fields["started_at"] = stamp
+            if _RANK[new] == 3:
+                fields["ended_at"] = stamp
+            if new in PROBLEM_STATES:
+                fields["state_detail"] = error or new
+            cs_store.runs.update(run_id, db=conn, **fields)
+            inst = _inst(iid, conn)
+            if new in PROBLEM_STATES:
+                _auto_pause(conn, seq, new, now)
+                if seq["state"] in cs_store.ACTIVE:
+                    after.append(("sequence-paused", {"instrument": _name(inst), "reason_code": new,
+                                                      "vial": run["vial"]}, None))
+            elif new == "ended" and _maybe_finish(conn, seq, now):
+                after.append(("sequence-finished", {
+                    "instrument": _name(inst),
+                    "runs": _ran_count(cs_store.runs.list_for(seq["id"], db=conn))}, None))
+    if after_block is not None:
+        cs_status.record_block(iid, after_block, db=db, now=now)
+    for event, facts, key in after:
+        cs_status.alert(iid, event, facts, dedupe_key=key, db=db, now=now)
+    _published(iid)
+    return 200, {"ok": True, "run_state": new}
+
+
+OFFLINE_SLACK = timedelta(minutes=1)   # agent times are whole seconds on the lab clock
+
+
+def _offline_note(conn, inst: dict, seq: dict, after: list) -> None:
+    """Contract note 24: after reports flagged offline, one default-priority
+    alert per sequence and offline period (the lease they ran from)."""
+    expires = parse_iso(seq.get("lease_expires_at"))
+    if expires is None:
+        return
+    issued = expires - timedelta(hours=LEASE_HOURS) - OFFLINE_SLACK
+    n = 0
+    for r in cs_store.runs.list_for(seq["id"], db=conn):
+        started = parse_iso(r.get("started_at"))
+        if r.get("offline") and started is not None and started >= issued:
+            n += 1
+    if n:
+        after.append(("offline-runs", {"instrument": _name(inst), "runs": n},
+                      f"offline-runs:{seq['id']}:{seq['lease_expires_at']}"))
