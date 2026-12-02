@@ -486,10 +486,13 @@ def api_agent_heartbeat():
     if len(raw) >= admin_auth.MAX_JSON_BODY:    # a chunked body stops at the cap
         return _err("the heartbeat is too large", 413)
     try:
-        values = _heartbeat_values(json.loads(raw or b"null"))
+        body = json.loads(raw or b"null")
+        values = _heartbeat_values(body)
     except (ValueError, UnicodeDecodeError, RecursionError) as exc:
         return _err(f"bad heartbeat: {str(exc)[:200]}", 400)
     command = record_heartbeat(inst["id"], values, take_command=bool(inst.get("enabled", 1)))
+    if "chemstation" in body:
+        _record_chemstation(inst["id"], body.get("chemstation"))
     now = datetime.now()
     if values["agent_time"]:
         skew = (datetime.strptime(values["agent_time"], _AGENT_TIME)
@@ -507,8 +510,30 @@ def api_agent_heartbeat():
         pkg_sha = ""
     if command:
         log.info("delivered command %r to agent %s", command, inst["id"])
-    return jsonify({"command": command, "agent_package_sha256": pkg_sha,
-                    "server_time": now.strftime(_AGENT_TIME)})
+    answer = {"command": command, "agent_package_sha256": pkg_sha,
+              "server_time": now.strftime(_AGENT_TIME)}
+    answer.update(_chemstation_answer(inst["id"]))
+    return jsonify(answer)
+
+
+def _record_chemstation(instrument_id: str, raw) -> None:
+    """v9: store the heartbeat's chemstation block (never breaks a heartbeat)."""
+    try:
+        import cs_status
+        cs_status.record_block(instrument_id, cs_status.clean_block(raw))
+    except Exception:  # noqa: BLE001
+        log.exception("heartbeat: the chemstation block of %s was not recorded", instrument_id)
+
+
+def _chemstation_answer(instrument_id: str) -> dict:
+    """v9: ``cs_config`` and ``cs_sequence`` (both None if they can't be read:
+    the agent then starts nothing)."""
+    try:
+        import cs_status
+        return cs_status.heartbeat_answer(instrument_id)
+    except Exception:  # noqa: BLE001
+        log.exception("heartbeat: the chemstation answer for %s failed", instrument_id)
+        return {"cs_config": None, "cs_sequence": None}
 
 
 def _int_arg(name: str, default: int) -> int:
