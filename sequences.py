@@ -727,11 +727,13 @@ def report_run(iid: str, run_id: int, report: Any, *, db=None, now=None) -> tupl
                 _auto_pause(conn, seq, "ran-while-held", now, by=HUB_BY)
                 after.append(("sequence-paused", {"instrument": _name(inst), "vial": run["vial"]},
                               f"ran-while-held:{data_file}"))
-            if new in PROBLEM_STATES:
-                _auto_pause(conn, seq, new, now)
-                if seq["state"] in cs_store.ACTIVE:
-                    after.append(("sequence-paused", {"instrument": _name(inst), "reason_code": new,
-                                                      "vial": run["vial"]}, None))
+            if new in PROBLEM_STATES and _auto_pause(conn, seq, new, now):
+                # one problem, one alert: only when this report paused it (an
+                # event that already paused for the same problem has alerted)
+                paused_at = cs_store.sequences.get(seq["id"], db=conn)["paused_at"]
+                after.append(("sequence-paused", {"instrument": _name(inst), "reason_code": new,
+                                                  "vial": run["vial"]},
+                              f"cs-pause:{iid}:{seq['id']}:{paused_at}"))
             elif new == "ended" and _maybe_finish(conn, seq, now):
                 after.append(("sequence-finished", {
                     "instrument": _name(inst),
