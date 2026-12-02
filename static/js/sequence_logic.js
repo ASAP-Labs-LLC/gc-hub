@@ -35,6 +35,12 @@
         return s;
     }
 
+    /** A typed vial that is a saved blank/qc/cal vial of a kind other than `kind`. */
+    function reservedFor(vial, kind, s) {
+        const owners = Object.keys(REUSABLE).filter(k => s[REUSABLE[k]] === vial);
+        return owners.length > 0 && !owners.includes(kind);
+    }
+
     const isTyped = (r) => !!r && r.vial !== null && r.vial !== undefined;
     function inTray(v, tray) { return isVial(v) && v >= 1 && v <= tray; }
 
@@ -51,7 +57,8 @@
             const key = r ? reusableKey(r.kind) : null;
             if (isTyped(r)) {
                 // rule 1: a typed vial is kept and pinned; not a whole number in the tray -> over-tray
-                out.push({ vial: r.vial, pinned: true, problem: inTray(r.vial, tray) ? null : 'over-tray' });
+                out.push({ vial: r.vial, pinned: true,
+                          problem: !inTray(r.vial, tray) ? 'over-tray' : reservedFor(r.vial, r.kind, s) ? 'reserved' : null });
             } else if (key) {
                 // rule 2: an untyped reusable kind takes its saved vial
                 out.push({ vial: s[key], pinned: false, problem: inTray(s[key], tray) ? null : 'over-tray' });
@@ -87,6 +94,7 @@
         if (typed !== null && typed !== undefined) {
             if (!isVial(typed)) throw new Error('the vial must be a whole number');
             if (typed < 1 || typed > s.tray_size) return [typed, 'over-tray'];
+            if (reservedFor(typed, kind, s)) return [typed, 'reserved'];
             if (taken.has(typed) && !(key && s[key] === typed)) return [typed, 'clash'];
             return [typed, null];
         }
@@ -361,6 +369,9 @@
         same Lab ID twice, the server's note (check: POST /api/sequences/check). */
     function rowNotes(rows, assigned, settings, check) {
         const s = withDefaults(settings);
+        const RESERVED_WORDS = { blank: 'the Blank vial: only a Blank can go there', qc: 'the QC vial: only the QC can go there',
+                                 cal: 'the CAL vial: only the CAL can go there' };
+        const owner = (v) => Object.keys(REUSABLE).find(k => s[REUSABLE[k]] === v) || 'qc';
         const errors = _byRow(check && check.errors);
         const notes = _byRow(check && check.notes);
         const key = (r) => String(r.typed || '').trim().toLowerCase();
@@ -373,6 +384,7 @@
         return rows.map((r, i) => {
             const a = assigned[i] || {};
             if (a.problem === 'clash') return { text: 'vial ' + a.vial + ' is used twice', bad: true };
+            if (a.problem === 'reserved') return { text: 'vial ' + a.vial + ' is ' + RESERVED_WORDS[owner(a.vial)], bad: true };
             if (a.problem === 'over-tray') return { text: 'no vial ' + a.vial + ' (tray has ' + s.tray_size + ')', bad: true };
             if (a.problem === 'no-vial') return { text: 'no free vial left on the tray', bad: true };
             if (errors.has(i)) return { text: errors.get(i), bad: true };
@@ -400,7 +412,7 @@
             const idx = on.get(v) || [];
             if (!idx.length) { out.push({ vial: v, state: 'empty', title: 'Vial ' + v + ': empty' }); continue; }
             const kind = rows[idx[0]].kind;
-            const state = idx.some(i => assigned[i].problem === 'clash') ? 'clash'
+            const state = idx.some(i => assigned[i].problem === 'clash' || assigned[i].problem === 'reserved') ? 'clash'
                 : (kind === 'blank' || kind === 'qc' || kind === 'cal') ? kind : 'loaded';
             out.push({ vial: v, state, title: 'Vial ' + v + ': ' + idx.map(i => nameFor(rows[i], ctx)).join(', ') });
         }

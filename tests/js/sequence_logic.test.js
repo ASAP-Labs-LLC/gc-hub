@@ -48,7 +48,15 @@ module.exports = (t) => {
     t.eq(SL.assignVials([row('blank'), row('blank', 1)], S), [V(1, false), V(1, true)]);
     // a reusable kind typed onto another vial, and a sample on the blank's vial
     t.eq(SL.assignVials([row('qc', 9), row('qc', 9)], S), [V(9, true, 'clash'), V(9, true, 'clash')]);
-    t.eq(SL.assignVials([row('blank'), row('sample', 1)], S), [V(1, false, 'clash'), V(1, true, 'clash')]);
+    t.eq(SL.assignVials([row('blank'), row('sample', 1)], S), [V(1, false), V(1, true, 'reserved')]);
+    // reserved: a row typed onto another kind's saved vial; over-tray > reserved > clash; the rightful row is not flagged
+    t.eq(SL.assignVials([row('sample', 2), row('qc')], S), [V(2, true, 'reserved'), V(2, false)]);
+    t.eq(SL.assignVials([row('qc', 100)], S), [V(100, true, 'reserved')]);
+    t.eq(SL.assignVials([row('qc', 2)], S), [V(2, true)]);
+    t.eq(SL.assignVials([row('sample', 100)], { tray_size: 50, blank_vial: 1, qc_vial: 2, cal_vial: 100 }), [V(100, true, 'over-tray')]);
+    t.eq(SL.vialForInsert('sample', 2, new Set(), S), [2, 'reserved']);
+    t.eq(SL.vialForInsert('qc', 100, new Set(), S), [100, 'reserved']);
+    t.eq(SL.vialForInsert('sample', 150, new Set(), S), [150, 'over-tray']);
     // over-tray wins over clash: two rows typed onto one vial past the tray stay over-tray
     t.eq(SL.assignVials([row('sample', 150), row('sample', 150)], S),
         [V(150, true, 'over-tray'), V(150, true, 'over-tray')]);
@@ -228,6 +236,17 @@ module.exports = (t) => {
     t.eq(tray[6], { vial: 7, state: 'clash', title: 'Vial 7: 26-2, T' });
     t.eq(SL.builderTray([{ typed: 'x', kind: 'qc', vial: null }], [{ vial: 2, pinned: false, problem: null }], S, ctx)[1],
         { vial: 2, state: 'qc', title: 'Vial 2: AF26' });
+
+    // reserved: the vial's own words; the rightful row has none; the tray shows it red
+    const rsv = [{ typed: '26-1', kind: 'sample', vial: 2 }, { typed: 'x', kind: 'qc', vial: null },
+                 { typed: '26-2', kind: 'sample', vial: 1 }, { typed: '26-3', kind: 'test', vial: 100 }];
+    const rsvA = SL.assignVials(rsv, S);
+    t.eq(SL.rowNotes(rsv, rsvA, S, null).map(n => n.text), [
+        'vial 2 is the QC vial: only the QC can go there', '',
+        'vial 1 is the Blank vial: only a Blank can go there', 'vial 100 is the CAL vial: only the CAL can go there']);
+    t.eq(SL.rowNotes(rsv, rsvA, S, null).map(n => n.bad), [true, false, true, true]);
+    t.eq(SL.builderTray(rsv, rsvA, S, ctx)[1].state, 'clash');
+    t.eq(SL.canStart(rsv, rsvA, 'SIMDISB.M', null), { ok: false, why: 'Fix the vials marked in red first.' });
 
     // ── the count line ────────────────────────────────────────────────────
     t.eq(SL.countText(rows, S), '7 runs · 3 vials pinned by hand');
