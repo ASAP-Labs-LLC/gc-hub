@@ -1,0 +1,193 @@
+"""cs_store.py: every read and write of the schema-v5 tables and columns (v9.0,
+the ChemStation bridge; spec ``docs/superpowers/specs/2026-12-01-chemstation-
+bridge-sequences-qc-design.md`` §6, contracts in the v9 master plan §4).
+
+``store.py`` owns the schema (its ``MIGRATIONS`` step v5); this module is the
+data access for what that step added, in ``store``'s style: namespaces of
+static methods and a keyword-only ``db`` (``store.Db``: None for the hub's
+database, a path for a short-lived connection, or an open connection). Every
+write goes through ``store._writing(db)``: inside ``store.write_txn(conn)``
+pass ``db=conn`` and the write commits or rolls back with the caller's change.
+Stdlib and ``store`` only. ``cs_settings`` is imported on use (in
+``cs_instrument.get``/``set_settings``) because it imports ``distill``, and with
+it numpy and netCDF4.
+
+Conventions
+===========
+
+* **Rows are plain dicts.** JSON columns are decoded: ``agents.chemstation``,
+  ``cs_requests.args``/``detail``/``status_after`` and
+  ``qc_verdicts.cuts``/``limits`` are stored as ``json.dumps(value,
+  sort_keys=True)`` (``None`` as NULL) and read back as the value given (an
+  undecodable cell reads as ``None``). ``cs_timeline.detail`` is the agent's
+  text, stored as given. ``instruments.cs_settings`` goes in through
+  ``cs_settings.clean`` and comes out through ``cs_settings.from_row``. 0/1
+  columns read back as stored (ints), except in ``cs_instrument.get``.
+* **Two time domains, normalised on the way in**, so the SQL's string
+  comparisons hold whatever form a caller uses:
+  - *hub stamps* (UTC, ``store._ts``: ``YYYY-MM-DDTHH:MM:SS.ffffff+00:00``):
+    the ``at``, ``now``, ``seen``, ``seen_at``, ``received_at``, ``until``,
+    ``expires_at``, ``next_try_at`` and ``older_than`` arguments,
+    ``requests.last_by_op``'s ``since``, and the request and verdict stamps
+    given to ``update``. A naive time raises ``ValueError``.
+  - *instrument-clock times* (naive local, ``store.local_dt``:
+    ``YYYY-MM-DD HH:MM:SS``, the form of ``samples.injection_dt``):
+    ``cs_timeline.at``, ``qc_verdicts.injection_dt``, ``timeline.list_for``'s
+    ``since`` and ``verdicts``' ``since_local``/``before_local``. ``T`` or a
+    space may be passed; an aware time raises ``ValueError``.
+  Other ``**fields`` values (``sequences``, ``sequence_runs``) are stored as
+  given: the caller owns their domain.
+* **Refusals.** A state, op or outcome outside the tuples below, an unknown
+  column in ``**fields`` or a run row, or a malformed timeline event:
+  ``ValueError``. A write naming a row or an instrument that does not exist:
+  ``KeyError``. The schema's unique indexes (one draft and one
+  starting/running/paused sequence per instrument, one run per data file, one
+  verdict per sample revision) raise ``sqlite3.IntegrityError``; a timeline
+  seq already stored is ignored and a dedupe key already used answers None.
+
+API (master plan §4)::
+
+    cs_instrument.get(iid) -> dict | None
+        # {id, name, enabled, lem_machine_uid, settings (cs_settings.from_row),
+        #  settings_saved, control_enabled, trial_until, trial_by,
+        #  qc_only: {since, by, reason} | None, qc_only_ended_at}
+    cs_instrument.set_settings(iid, settings) / set_control(iid, on) / set_trial(iid, until, by)
+    cs_instrument.start_qc_only(iid, *, by, reason, at) -> bool     # False if already on
+    cs_instrument.end_qc_only(iid, *, at) -> bool                    # False if not on
+    agent_cs.record(iid, block, seen) / agent_cs.get(iid) -> (block, cs_seen)
+    sequences.create(iid, *, state, by, method, carrier=False, at) -> int
+    sequences.get(seq_id) / draft_for(iid) / active_for(iid) / list_for(iid, *, states, limit)
+    sequences.update(seq_id, **fields) / delete_draft(seq_id) -> bool
+    runs.list_for(seq_id) / get(run_id) / by_data_file(name) / used_vials(seq_id) -> set
+    runs.replace_all(seq_id, rows) -> [ids]                # drafts only
+    runs.insert(seq_id, rows, *, at_position) -> [ids] / move(seq_id, order) / update(run_id, **fields)
+    runs.link_candidates(iid, lab_id) -> [runs]
+    verdicts.add(*, sample_id, revision, ...) -> int / update(verdict_id, **fields)
+    verdicts.first_for_sample / first_for_run / for_sample
+    verdicts.latest_first(iid, *, since_local=None) / last_pass(iid, *, before_local)
+    verdicts.no_verdict_in_active() -> [verdicts]
+    requests.add(*, iid, op, args, by, at, expires_at) -> dict / get(rid)
+    requests.take_next(iid, *, now) / update(rid, **fields) / expire(*, now) -> [requests]
+    requests.cancel_undelivered(iid, *, except_id) -> int / list_for(iid) / last_by_op(iid)
+    timeline.add_many(iid, events, *, received_at) -> int / list_for / stats / prune
+    inventory.replace(iid, names, *, seen_at) / names(iid) -> set
+    checklist.set(iid, item, *, done, by, at, note=None) / get(iid) -> {item: tick}
+    outbox.add(...) -> int | None / due(*, now, limit=20) / sent / retry / failed
+"""
+from __future__ import annotations
+
+import json
+import secrets
+import sqlite3
+from typing import Any, Iterable, Optional, Sequence
+
+import store
+
+SEQ_STATES: tuple[str, ...] = ("draft", "starting", "running", "paused", "finished", "cancelled")
+ACTIVE: tuple[str, ...] = ("starting", "running", "paused")
+RUN_STATES: tuple[str, ...] = ("waiting", "starting", "running", "ended", "failed", "refused",
+                               "unknown", "removed", "skipped")
+REQUEST_OPS: tuple[str, ...] = ("wake", "load-method", "abort")
+REQUEST_STATES: tuple[str, ...] = ("pending", "delivered", "accepted", "done", "refused",
+                                   "failed", "expired", "cancelled")
+OUTBOX_STATES: tuple[str, ...] = ("pending", "sent", "failed")
+VERDICT_OUTCOMES: tuple[str, ...] = ("pass", "fail", "no-verdict")
+# What a run row given to runs.replace_all / runs.insert may carry (name and kind required).
+RUN_ROW_KEYS = frozenset({"name", "kind", "vial", "vial_pinned", "method", "batch_id",
+                          "added_in_qc_only", "note"})
+
+_ACTIVE_SQL = "(" + ", ".join(f"'{s}'" for s in ACTIVE) + ")"
+
+
+# ── helpers ─────────────────────────────────────────────────────────────────
+
+def _utc(value: Any) -> Optional[str]:
+    """A hub stamp in the store's canonical UTC form; None stays None."""
+    return store._ts(value)
+
+
+def _local(value: Any) -> Optional[str]:
+    """An instrument-clock time in ``samples.injection_dt``'s form; None stays None."""
+    return None if value is None else store.local_dt(value)
+
+
+def _dump(value: Any) -> Optional[str]:
+    return None if value is None else json.dumps(value, sort_keys=True)
+
+
+def _load(text: Any) -> Any:
+    if text is None:
+        return None
+    try:
+        return json.loads(text)
+    except (TypeError, ValueError):
+        return None
+
+
+def _decoded(row: Optional[dict], cols: Sequence[str]) -> Optional[dict]:
+    if row is not None:
+        for c in cols:
+            row[c] = _load(row.get(c))
+    return row
+
+
+def _check(value: Any, allowed: Sequence[str], what: str) -> None:
+    if value not in allowed:
+        raise ValueError(f"unknown {what} {value!r}")
+
+
+def _whole(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _limit(limit: Any, most: int) -> int:
+    return max(1, min(int(limit), most))
+
+
+def _require_instrument(conn: sqlite3.Connection, iid: str) -> None:
+    if conn.execute("SELECT 1 FROM instruments WHERE id=?", (iid,)).fetchone() is None:
+        raise KeyError(f"instrument {iid!r} is missing")
+
+
+def _assignments(fields: dict, allowed: frozenset, json_cols: Sequence[str],
+                 what: str) -> tuple[str, list]:
+    """``("a"=?, "b"=?, [values])`` for an UPDATE; ``ValueError`` on another column."""
+    bad = set(fields) - allowed
+    if bad:
+        raise ValueError(f"cannot update {what} columns: {sorted(bad)}")
+    cols = sorted(fields)
+    return (", ".join(f'"{c}"=?' for c in cols),
+            [_dump(fields[c]) if c in json_cols else fields[c] for c in cols])
+
+
+def _update_one(conn: sqlite3.Connection, table: str, key: Any, assignments: str, args: list,
+                what: str) -> None:
+    """UPDATE one row by ``id``; ``KeyError`` when there is no such row."""
+    n = conn.execute(f'UPDATE "{table}" SET {assignments} WHERE id=?', [*args, key]).rowcount
+    if n != 1:
+        raise KeyError(f"{what} {key!r} is missing")
+
+
+# ── agents (the v5 columns) ─────────────────────────────────────────────────
+
+class agent_cs:  # noqa: N801  (a namespace, as in store.py)
+    """The ChemStation status block each agent's heartbeat carries
+    (``agents.chemstation``) and when it came (``cs_seen``). The heartbeat's
+    own columns are ``ingest_api``'s and are never touched here."""
+
+    @staticmethod
+    def record(iid: str, block: Optional[dict], seen: Any, *, db: store.Db = None) -> None:
+        seen = _utc(seen)
+        with store._writing(db) as conn:
+            conn.execute("INSERT INTO agents(instrument_id, chemstation, cs_seen) VALUES (?, ?, ?) "
+                         "ON CONFLICT(instrument_id) DO UPDATE SET "
+                         "chemstation=excluded.chemstation, cs_seen=excluded.cs_seen",
+                         (iid, _dump(block), seen))
+
+    @staticmethod
+    def get(iid: str, *, db: store.Db = None) -> tuple[Optional[dict], Optional[str]]:
+        """``(block, cs_seen)``; ``(None, None)`` when the agent never sent one."""
+        with store.connection(db) as conn:
+            r = conn.execute("SELECT chemstation, cs_seen FROM agents WHERE instrument_id=?",
+                             (iid,)).fetchone()
+        return (None, None) if r is None else (_load(r[0]), r[1])
