@@ -718,3 +718,94 @@ class requests:  # noqa: N801
             for r in store._rows(conn.execute(sql + " ORDER BY issued_at DESC, rowid DESC", args)):
                 out.setdefault(r["op"], _decoded(r, _REQUEST_JSON))
         return out
+
+
+# ── the ChemStation timeline ────────────────────────────────────────────────
+
+_TIMELINE_INSERT = ("INSERT OR IGNORE INTO cs_timeline(instrument_id, agent_seq, at, kind, "
+                    "from_state, to_state, method, data_file, detail, received_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+_TIMELINE_TEXT = (("from", "from_state"), ("to", "to_state"), ("method", "method"),
+                  ("data_file", "data_file"), ("detail", "detail"))
+
+
+class timeline:  # noqa: N801
+    """The agent's ChemStation events, one row per ``(instrument_id, agent_seq)``."""
+
+    @staticmethod
+    def add_many(iid: str, events: Sequence[dict], *, received_at: Any,
+                 db: store.Db = None) -> int:
+        """Store the agent's events (the wire's ``seq, at, kind, from, to,
+        method, data_file, detail``; the column names ``agent_seq``,
+        ``from_state``, ``to_state`` are read too). A seq already stored for
+        ``iid`` is ignored: the first copy stays. Returns the highest seq of
+        ``events`` (each one is now stored), or for no events the instrument's
+        highest stored seq (0 if none). A malformed event (seq not a whole
+        number >= 0; no ``at`` or ``kind``; an aware or unreadable ``at``; a
+        text field that is not text) raises ``ValueError`` and nothing is stored."""
+        received = _utc(received_at)
+        rows = []
+        for i, e in enumerate(events):
+            if not isinstance(e, dict):
+                raise ValueError(f"event {i} is not an object")
+            seq = e["seq"] if "seq" in e else e.get("agent_seq")
+            if not _whole(seq) or seq < 0:
+                raise ValueError(f"event {i}: seq must be a whole number >= 0")
+            kind, at = e.get("kind"), e.get("at")
+            if not isinstance(kind, str) or not kind:
+                raise ValueError(f"event {i}: kind is required")
+            if at is None:
+                raise ValueError(f"event {i}: at is required")
+            texts = []
+            for wire, column in _TIMELINE_TEXT:
+                value = e[wire] if wire in e else e.get(column)
+                if value is not None and not isinstance(value, str):
+                    raise ValueError(f"event {i}: {wire} must be text")
+                texts.append(value)
+            rows.append((iid, seq, _local(at), kind, *texts, received))
+        with store._writing(db) as conn:
+            _require_instrument(conn, iid)
+            conn.executemany(_TIMELINE_INSERT, rows)
+            if rows:
+                return max(r[1] for r in rows)
+            r = conn.execute("SELECT MAX(agent_seq) FROM cs_timeline WHERE instrument_id=?",
+                             (iid,)).fetchone()
+            return int(r[0] or 0)
+
+    @staticmethod
+    def list_for(iid: str, *, since: Any = None, limit: int = 500,
+                 db: store.Db = None) -> list[dict]:
+        """The newest ``limit`` events at or after ``since`` (instrument clock),
+        oldest first."""
+        sql, args = "SELECT * FROM cs_timeline WHERE instrument_id=?", [iid]
+        if since is not None:
+            sql += " AND at >= ?"
+            args.append(_local(since))
+        with store.connection(db) as conn:
+            rows = store._rows(conn.execute(sql + " ORDER BY at DESC, agent_seq DESC LIMIT ?",
+                                            [*args, _limit(limit, 5000)]))
+        rows.reverse()
+        return rows
+
+    @staticmethod
+    def stats(iid: str, *, db: store.Db = None) -> dict:
+        """``{"days", "runs_started", "runs_ended", "first_at", "last_at"}``:
+        days = distinct dates of ``at``; a run start is a ``state`` event into
+        ``RUN``, a run end a ``state`` event out of ``RUN`` (ChemStation's
+        ACQSTATUS$, any case)."""
+        with store.connection(db) as conn:
+            r = conn.execute(
+                "SELECT COUNT(DISTINCT substr(at, 1, 10)), "
+                "SUM(CASE WHEN kind='state' AND upper(to_state)='RUN' THEN 1 ELSE 0 END), "
+                "SUM(CASE WHEN kind='state' AND upper(from_state)='RUN' THEN 1 ELSE 0 END), "
+                "MIN(at), MAX(at) FROM cs_timeline WHERE instrument_id=?", (iid,)).fetchone()
+        return {"days": int(r[0] or 0), "runs_started": int(r[1] or 0),
+                "runs_ended": int(r[2] or 0), "first_at": r[3], "last_at": r[4]}
+
+    @staticmethod
+    def prune(*, older_than: Any, db: store.Db = None) -> int:
+        """Delete events the hub received before ``older_than`` (UTC); returns how many."""
+        cutoff = _utc(older_than)
+        with store._writing(db) as conn:
+            return conn.execute("DELETE FROM cs_timeline WHERE received_at < ?",
+                                (cutoff,)).rowcount

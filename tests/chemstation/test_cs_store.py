@@ -859,3 +859,115 @@ JOIN_CASES.update({
     "requests.expire": _case_requests_expire,
     "requests.cancel_undelivered": _case_requests_cancel_undelivered,
 })
+
+
+# ── timeline ────────────────────────────────────────────────────────────────
+
+def _ev(seq, at="2026-12-01T09:00:00", kind="state", frm="STANDBY", to="PRERUN", **extra) -> dict:
+    return {"seq": seq, "at": at, "kind": kind, "from": frm, "to": to, **extra}
+
+
+def test_add_many_stores_events_and_ignores_a_seq_it_has(db):
+    add = cs_store.timeline.add_many
+    assert add("gc2", [], received_at=T0, db=db) == 0
+    assert add("gc2", [_ev(1), _ev(2, frm="PRERUN", to="RUN"),
+                       _ev(3, frm="RUN", to="POSTRUN", method="SIMDISB.M",
+                           data_file="GC2_R000001", detail="ok")], received_at=T0, db=db) == 3
+    assert add("gc2", [_ev(2, kind="error"), _ev(3), _ev(4, at="2026-12-01 09:05:00")],
+               received_at=T1, db=db) == 4
+    rows = cs_store.timeline.list_for("gc2", db=db)
+    assert [r["agent_seq"] for r in rows] == [1, 2, 3, 4]
+    assert (rows[1]["kind"], rows[1]["received_at"]) == ("state", T0)    # the first copy stays
+    r = rows[2]
+    assert (r["from_state"], r["to_state"], r["method"], r["data_file"], r["detail"]) == (
+        "RUN", "POSTRUN", "SIMDISB.M", "GC2_R000001", "ok")
+    assert rows[0]["at"] == "2026-12-01 09:00:00" and rows[3]["at"] == "2026-12-01 09:05:00"
+    assert add("gc2", [], received_at=T2, db=db) == 4                   # nothing new: highest stored
+    assert add("gc2", [_ev(1)], received_at=T2, db=db) == 1             # a resend: its own seq
+    assert add("gc1", [_ev(1)], received_at=T2, db=db) == 1             # seqs are per instrument
+
+
+def test_add_many_reads_the_column_names_too(db):
+    assert cs_store.timeline.add_many("gc2", [
+        {"agent_seq": 5, "at": "2026-12-01T09:00:00", "kind": "state", "from_state": "RUN",
+         "to_state": "POSTRUN"}], received_at=T0, db=db) == 5
+    r = cs_store.timeline.list_for("gc2", db=db)[0]
+    assert (r["agent_seq"], r["from_state"], r["to_state"]) == (5, "RUN", "POSTRUN")
+
+
+@pytest.mark.parametrize("bad", [
+    {"seq": "2", "at": "2026-12-01T09:00:00", "kind": "state"},
+    {"seq": True, "at": "2026-12-01T09:00:00", "kind": "state"},
+    {"seq": -1, "at": "2026-12-01T09:00:00", "kind": "state"},
+    {"seq": 2, "kind": "state"},
+    {"seq": 2, "at": "2026-12-01T09:00:00"},
+    {"seq": 2, "at": "2026-12-01T09:00:00+00:00", "kind": "state"},
+    {"seq": 2, "at": "not a time", "kind": "state"},
+    {"seq": 2, "at": "2026-12-01T09:00:00", "kind": "state", "detail": {"x": 1}},
+    "not an event",
+])
+def test_add_many_refuses_a_malformed_event_and_stores_nothing(db, bad):
+    with pytest.raises(ValueError):
+        cs_store.timeline.add_many("gc2", [_ev(1), bad], received_at=T0, db=db)
+    assert cs_store.timeline.list_for("gc2", db=db) == []
+
+
+def test_add_many_for_an_unknown_instrument(db):
+    with pytest.raises(KeyError):
+        cs_store.timeline.add_many("gc9", [_ev(1)], received_at=T0, db=db)
+
+
+def test_timeline_list_since_and_limit(db):
+    cs_store.timeline.add_many("gc2", [_ev(1, at="2026-11-28T09:00:00"),
+                                       _ev(2, at="2026-11-29T09:00:00"),
+                                       _ev(3, at="2026-11-30T09:00:00")], received_at=T0, db=db)
+    seqs = lambda **kw: [r["agent_seq"] for r in cs_store.timeline.list_for("gc2", db=db, **kw)]  # noqa: E731
+    assert seqs(since="2026-11-29T00:00:00") == [2, 3]
+    assert seqs(since="2026-11-29 09:00:00") == [2, 3]
+    assert seqs(limit=1) == [3]                                         # the newest, oldest first
+    assert seqs(limit=2) == [2, 3]
+    assert cs_store.timeline.list_for("gc1", db=db) == []
+
+
+def test_timeline_stats_count_days_and_run_starts_and_ends(db):
+    assert cs_store.timeline.stats("gc2", db=db) == {
+        "days": 0, "runs_started": 0, "runs_ended": 0, "first_at": None, "last_at": None}
+    cs_store.timeline.add_many("gc2", [
+        _ev(1, at="2026-11-29T09:00:00", frm="STANDBY", to="PRERUN"),
+        _ev(2, at="2026-11-29T09:01:00", frm="PRERUN", to="RUN"),
+        _ev(3, at="2026-11-29T09:30:00", frm="RUN", to="POSTRUN"),
+        _ev(4, at="2026-11-30T10:00:00", frm="INJECTING", to="RUN"),
+        _ev(5, at="2026-11-30T10:01:00", kind="pre-run", frm=None, to=None),
+        _ev(6, at="2026-11-30T10:02:00", kind="error", frm="RUN", to="ERROR"),
+        _ev(7, at="2026-11-30T11:00:00", frm="run", to="standby")], received_at=T0, db=db)
+    assert cs_store.timeline.stats("gc2", db=db) == {
+        "days": 2, "runs_started": 2, "runs_ended": 2,
+        "first_at": "2026-11-29 09:00:00", "last_at": "2026-11-30 11:00:00"}
+    assert cs_store.timeline.stats("gc1", db=db)["days"] == 0
+
+
+def test_prune_goes_by_when_the_hub_received_the_event(db):
+    cs_store.timeline.add_many("gc2", [_ev(1)], received_at="2026-06-01T00:00:00+00:00", db=db)
+    cs_store.timeline.add_many("gc2", [_ev(2)], received_at=T0, db=db)
+    cs_store.timeline.add_many("gc1", [_ev(1)], received_at="2026-06-01T00:00:00+00:00", db=db)
+    assert cs_store.timeline.prune(older_than="2026-06-02T00:00:00Z", db=db) == 2
+    assert [r["agent_seq"] for r in cs_store.timeline.list_for("gc2", db=db)] == [2]
+    assert cs_store.timeline.list_for("gc1", db=db) == []
+    assert cs_store.timeline.prune(older_than="2026-06-02T00:00:00Z", db=db) == 0
+    with pytest.raises(ValueError):
+        cs_store.timeline.prune(older_than="2026-06-02T00:00:00", db=db)     # naive
+
+
+def _case_timeline_add_many(db):
+    return lambda conn: cs_store.timeline.add_many("gc2", [_ev(1)], received_at=T0, db=conn)
+
+
+def _case_timeline_prune(db):
+    cs_store.timeline.add_many("gc2", [_ev(1)], received_at="2026-06-01T00:00:00+00:00", db=db)
+    return lambda conn: cs_store.timeline.prune(older_than=T0, db=conn)
+
+
+JOIN_CASES.update({
+    "timeline.add_many": _case_timeline_add_many,
+    "timeline.prune": _case_timeline_prune,
+})
