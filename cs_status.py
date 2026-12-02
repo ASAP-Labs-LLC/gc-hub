@@ -326,42 +326,40 @@ def _stored(conn, iid: str, agent_seq: int) -> Optional[tuple]:
     return (r[0], r[1]) if r else None
 
 
-def _epoch(conn, iid: str, rows: list) -> int:
-    """The seq base for this batch. A batch whose first storable event falls at
-    or below the stored maximum, where the hub holds another event (or none),
-    comes from a reinstalled agent (its ledger restarted): a new base puts it
+FUTURE_SLACK = timedelta(minutes=10)    # an agent time past the hub's clock + this is not trusted
+
+
+def _epoch(conn, iid: str, rows: list, now: datetime) -> int:
+    """The seq base for this batch. A batch whose event (the first one not
+    dated more than 10 minutes past the hub's clock) falls at or below the
+    stored maximum, where the hub holds another event (or none), comes from a
+    reinstalled agent (its ledger restarted): a new base puts the whole batch
     after everything stored, so nothing is dropped. A re-send (the same event
-    at that seq) keeps the base."""
+    at that seq) keeps the base. Only the stored rows decide, never time order."""
     base = _seq_base(conn, iid)
-    if not rows:
+    latest = store.local_dt(now.astimezone().replace(tzinfo=None, microsecond=0) + FUTURE_SLACK)
+    probe = next((r for r in rows if r["at"] <= latest), None)
+    if probe is None:
         return base
     top = cs_store.timeline.max_seq(iid, db=conn)
-    first = rows[0]
-    if base + first["agent_seq"] > top:
+    if base + probe["agent_seq"] > top:
         return base
-    if _stored(conn, iid, base + first["agent_seq"]) == (first["at"], first["kind"]):
+    if _stored(conn, iid, base + probe["agent_seq"]) == (probe["at"], probe["kind"]):
         return base
-    new = top + 1 - first["agent_seq"]
+    new = top + 1 - rows[0]["agent_seq"]
     store.settings_kv.set(SEQ_BASE_KEY.format(iid=iid), str(new), db=conn)
     log.warning("cs_status: the agent of %s restarted its event numbering at %s; "
-                "its events are stored after seq %s", iid, first["agent_seq"], top)
+                "its events are stored after seq %s", iid, rows[0]["agent_seq"], top)
     return new
-
-
-def _last_problem_at(conn, iid: str) -> Optional[str]:
-    marks = ", ".join("?" for _ in PROBLEM_KINDS)
-    r = conn.execute(f"SELECT MAX(at) FROM cs_timeline WHERE instrument_id=? AND kind IN ({marks})",
-                     (iid, *PROBLEM_KINDS)).fetchone()
-    return r[0] if r else None
 
 
 def add_events(iid: str, events: Any, *, db=None, now=None) -> int:
     """Store the agent's events and return ``acked_seq`` (in the agent's own
     numbering; an empty batch: the highest stored). Events already stored are
     ignored; a reinstalled agent's restarted numbering gets a new epoch base
-    (``_epoch``). A new ``stuck``/``error``/``no-injection``/``external-run``,
-    newer than the last problem already processed, pauses an active sequence
-    (if running) and alerts once per pause (spec §10)."""
+    (``_epoch``). A newly stored ``stuck``/``error``/``no-injection``/
+    ``external-run`` pauses an active sequence (if running) and alerts once
+    per pause (spec §10)."""
     import sequences
     rows, last = _clean_events(events)
     db = _db(db)
@@ -373,16 +371,16 @@ def add_events(iid: str, events: Any, *, db=None, now=None) -> int:
     fresh: list = []
     with store.connection(db) as conn:
         with store.write_txn(conn):
-            base = _epoch(conn, iid, rows)
-            last_problem = _last_problem_at(conn, iid)
+            base = _epoch(conn, iid, rows, now)
             for r in rows:
                 n = base + r["agent_seq"]
                 if _stored(conn, iid, n) is None:
                     fresh.append(dict(r, agent_seq=n, seq=n))
             if fresh:
                 cs_store.timeline.add_many(iid, fresh, received_at=iso(now), db=conn)
-            problems = [r for r in fresh if r["kind"] in PROBLEM_KINDS
-                        and (last_problem is None or r["at"] > last_problem)]
+            # deduplicated by the stored rows (seq and epoch) only, never by
+            # time: a future-dated event must not hide a later hard stop
+            problems = [r for r in fresh if r["kind"] in PROBLEM_KINDS]
             seq = cs_store.sequences.active_for(iid, db=conn) if problems else None
             if seq is not None:
                 inst = cs_store.cs_instrument.get(iid, db=conn)

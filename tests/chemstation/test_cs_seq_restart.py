@@ -2,8 +2,8 @@
 being heard. A batch whose seqs restart below the stored maximum, with events
 the hub does not have, starts a new numbering (an epoch base per instrument):
 every event is stored, the ack is in the agent's own numbering, and a problem
-event pauses and alerts. Problems are judged by their time: one no newer than
-the last problem already processed never pauses again."""
+event pauses and alerts. Problems are deduplicated by the stored rows only,
+never by their time."""
 from __future__ import annotations
 
 import pytest
@@ -75,16 +75,32 @@ def test_a_restart_with_the_same_clock_second_is_heard(cshub, alerts_seen):
     assert alerts_seen
 
 
-def test_an_old_problem_never_pauses_again(cshub, alerts_seen):
+def test_an_earlier_dated_problem_still_pauses(cshub, alerts_seen):
+    """Lane H re-review: problems are deduplicated by the stored rows (seq and
+    epoch) only, never by their time: one event dated in the future (a PC
+    clock once ahead, the repeated DST hour) must not hide later hard stops."""
     seq_id = _running(cshub)
-    cs_status.add_events("gc2", [_ev(10, "error", at=T1, to="ERROR")], db=cshub.db)
+    cs_status.add_events("gc2", [_ev(10, "stuck", at="2026-12-03T10:00:00", to="NOTREADY")],
+                         db=cshub.db)
+    assert cs_store.sequences.get(seq_id, db=cshub.db)["state"] == "paused"
     sequences.resume(seq_id, by="Ryan", db=cshub.db)
     n_alerts = len(alerts_seen)
-    # a reinstalled agent re-sends that same problem under a new seq
-    assert cs_status.add_events("gc2", [_ev(1, "error", at=T1, to="ERROR")], db=cshub.db) == 1
-    assert cs_store.sequences.get(seq_id, db=cshub.db)["state"] == "running"
-    assert len(alerts_seen) == n_alerts
+    cs_status.add_events("gc2", [_ev(11, "error", at="2026-12-02T10:00:00", to="ERROR")],
+                         db=cshub.db)
+    seq = cs_store.sequences.get(seq_id, db=cshub.db)
+    assert seq["state"] == "paused" and seq["pause_reason"] == "error"
+    assert len(alerts_seen) == n_alerts + 1
+
+
+def test_a_future_dated_event_never_hides_a_reinstall(cshub, alerts_seen):
+    """The epoch rule compares the stored rows, and ignores an event dated
+    more than 10 minutes past the hub's clock when it picks the one to compare."""
+    seq_id = _running(cshub)
+    cs_status.add_events("gc2", [_ev(20, at="2099-01-01T00:00:00")], db=cshub.db)
+    acked = cs_status.add_events("gc2", [_ev(1, at="2099-01-01T00:00:00"),
+                                         _ev(2, "error", at=T1, to="ERROR")], db=cshub.db)
+    assert acked == 2
+    assert cs_store.sequences.get(seq_id, db=cshub.db)["state"] == "paused"
     with store.connection(cshub.db) as conn:
-        kinds = [r[0] for r in conn.execute("SELECT kind FROM cs_timeline WHERE instrument_id='gc2' "
-                                            "AND kind='error'")]
-    assert len(kinds) == 2                                     # stored all the same
+        assert conn.execute("SELECT COUNT(*) FROM cs_timeline WHERE instrument_id='gc2' "
+                            "AND kind='error'").fetchone()[0] == 1
