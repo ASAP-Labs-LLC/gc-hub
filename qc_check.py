@@ -555,8 +555,13 @@ def _qc_only_insert(iid: str, *, by: str, db, build, detail: dict) -> dict:
                                         position=sequences.qc_only_position(rows_now),
                                         added_in_qc_only=plan["qc_only_runs"],
                                         reuse_same_name=plan["reuse"])
-            sequences.check_qc_first(rows_now, cs_store.runs.list_for(seq["id"], db=conn),
-                                     added=ids)              # plan §3.9 (rolls back)
+            try:                                             # plan §3.9 (rolls back)
+                sequences.check_qc_first(rows_now, cs_store.runs.list_for(seq["id"], db=conn),
+                                         added=ids)
+            except Refused as exc:
+                if exc.reason == "qc-first" and plan.get("qc_first_text"):
+                    raise Refused("qc-first", plan["qc_first_text"]) from None
+                raise
             store.instrument_events.add(conn, iid, "sequence_edited", by=by,
                                         detail=dict(detail, sequence_id=seq["id"], inserted=ids))
     if created:
@@ -605,6 +610,9 @@ def _latest_fail(conn, iid: str) -> Optional[dict]:
                  if v.get("first") and v["outcome"] == "fail"), None)
 
 
+REQUEUE_QC_FIRST = "Run a QC batch first: the samples go back after it."
+
+
 def requeue(iid: str, *, sample_ids: Any, by: str, db=None) -> dict:
     """"Put back in the queue": copies of the samples that ran before the
     failed QC (or the chosen ones) after the QC-only runs; each reuses its
@@ -632,7 +640,8 @@ def requeue(iid: str, *, sample_ids: Any, by: str, db=None) -> dict:
                          "note": f"put back after a failed QC (sample {x['sample_id']})"})
         if not rows:
             raise Refused("nothing", "No sample that ran before the failed QC can be put back.")
-        return {"rows": rows, "qc_only_runs": False, "reuse": True}
+        return {"rows": rows, "qc_only_runs": False, "reuse": True,
+                "qc_first_text": REQUEUE_QC_FIRST}
     return _qc_only_insert(iid, by=by, db=db, build=build, detail={"qc_only": "requeue"})
 
 

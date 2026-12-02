@@ -91,7 +91,10 @@ def test_put_back_into_a_carrier_without_a_qc_is_refused(cshub):
     assert qc_check.on_final(failed, db=cshub.db)["outcome"] == "fail"       # QC only is on
     v = qc_check.run_calibration("gc2", blank_first=False, by="Ryan", db=cshub.db)
     assert v["sequence"]["qc_only_carrier"] == 1
-    assert _reason(qc_check.requeue, "gc2", sample_ids=[before], by="Ryan", db=cshub.db) == "qc-first"
+    with pytest.raises(cs_status.Refused) as exc:
+        qc_check.requeue("gc2", sample_ids=[before], by="Ryan", db=cshub.db)
+    assert exc.value.reason == "qc-first"
+    assert exc.value.message == "Run a QC batch first: the samples go back after it."
     assert _waiting_names(cshub, v["sequence"]["id"]) == ["CAL D2887"]
     qc_check.run_qc("gc2", count=1, by="Ryan", db=cshub.db)
     out = qc_check.requeue("gc2", sample_ids=[before], by="Ryan", db=cshub.db)
