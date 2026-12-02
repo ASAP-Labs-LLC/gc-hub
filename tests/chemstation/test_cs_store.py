@@ -1187,3 +1187,31 @@ def test_outbox_add_dedupes_in_the_insert_itself(db):
     with pytest.raises(sqlite3.IntegrityError):                       # a bad row still raises
         cs_store.outbox.add(at=T0, iid="gc2", event="e", title="t", body=None,
                             priority="urgent", click=None, dedupe_key="k2", db=db)
+
+
+def test_sequence_and_run_updates_normalise_every_at_field(db):
+    from datetime import datetime, timedelta, timezone
+    seq, ids = _draft_with(db, [{"name": "B", "kind": "blank"}])
+    plus2 = timezone(timedelta(hours=2))
+    cs_store.sequences.update(seq, started_at="2026-11-01T12:00:00+02:00",
+                              ended_at=datetime(2026, 11, 1, 12, 5, tzinfo=plus2),
+                              paused_at="2026-11-01T10:00:00Z", first_ask_at=None,
+                              lease_expires_at="2026-11-01T10:06:00+00:00",
+                              updated_at="2026-11-01T10:07:00Z", db=db)
+    s = cs_store.sequences.get(seq, db=db)
+    assert (s["started_at"], s["ended_at"], s["paused_at"], s["first_ask_at"],
+            s["lease_expires_at"], s["updated_at"]) == (
+        T0, "2026-11-01T10:05:00.000000+00:00", T0, None, T0[:15] + "6:00.000000+00:00",
+        "2026-11-01T10:07:00.000000+00:00")
+    cs_store.runs.update(ids[0], started_at="2026-11-01T12:00:00+02:00",
+                         ended_at=datetime(2026, 11, 1, 10, 1, tzinfo=timezone.utc),
+                         leased_at="2026-11-01T10:02:00Z", updated_at="2026-11-01T10:03:00Z",
+                         db=db)
+    r = cs_store.runs.get(ids[0], db=db)
+    assert (r["started_at"], r["ended_at"], r["leased_at"], r["updated_at"]) == (T0, T1, T2, T3)
+    for bad in ("2026-11-01T10:00:00", datetime(2026, 11, 1, 10), "not a time"):   # never as given
+        with pytest.raises(ValueError):
+            cs_store.sequences.update(seq, started_at=bad, db=db)
+        with pytest.raises(ValueError):
+            cs_store.runs.update(ids[0], ended_at=bad, db=db)
+    assert cs_store.runs.get(ids[0], db=db)["ended_at"] == T1

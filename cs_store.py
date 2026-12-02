@@ -107,6 +107,14 @@ def _utc(value: Any) -> Optional[str]:
     return store._ts(value)
 
 
+def _stamp(fields: dict) -> None:
+    """Every ``*_at`` field in ``fields`` into the canonical UTC form, in place
+    (None stays None; a naive or unreadable time is a ``ValueError``)."""
+    for key in fields:
+        if key.endswith("_at"):
+            fields[key] = _utc(fields[key])
+
+
 def _local(value: Any) -> Optional[str]:
     """An instrument-clock time in ``samples.injection_dt``'s form; None stays None."""
     return None if value is None else store.local_dt(value)
@@ -350,6 +358,7 @@ class sequences:  # noqa: N801
             return
         if "state" in fields:
             _check(fields["state"], SEQ_STATES, "sequence state")
+        _stamp(fields)
         fields.setdefault("updated_at", store.now_iso())
         sets, args = _assignments(fields, _SEQ_FIELDS, (), "sequence")
         with store._writing(db) as conn:
@@ -439,6 +448,7 @@ class runs:  # noqa: N801
             return
         if "state" in fields:
             _check(fields["state"], RUN_STATES, "run state")
+        _stamp(fields)
         fields.setdefault("updated_at", store.now_iso())
         sets, args = _assignments(fields, _RUN_FIELDS, (), "run")
         with store._writing(db) as conn:
