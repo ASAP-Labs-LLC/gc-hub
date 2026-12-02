@@ -155,6 +155,8 @@ def view(*, now: Optional[float] = None) -> dict:
     rel = rollback_request.releases(data, now=now)
     current = version.APP_VERSION
     target, reason = rollback_request.rollback_available(rel, current, now=now)
+    if data is not None and rollback_request.stray_request(data):
+        target, reason = None, rollback_request.STRAY_REQUEST
     with _lock:
         pending = bool(_state["active"]) or (
             data is not None and rollback_request.rollback_pending(data))

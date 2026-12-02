@@ -50,6 +50,8 @@ NO_UPDATER = ("The server's updater can't roll back from here yet "
 STALE = ("The server's updater hasn't checked in for over 2 minutes (it may be "
          "installing an update, or not running). Try again in a few minutes.")
 NO_PREVIOUS = "No earlier version is installed on the server."
+STRAY_REQUEST = ("Something named rollback-requested that isn't a request is in the data "
+                 "folder; ask whoever looks after the server to remove it.")
 
 _TAG = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$", re.IGNORECASE)
 
@@ -141,7 +143,18 @@ def confirm_matches(confirm, target) -> bool:
 
 
 def rollback_pending(data_dir) -> bool:
-    return (Path(data_dir) / ROLLBACK_FILE).exists()
+    """A request is waiting: ``rollback-requested`` is a regular file. Anything
+    else at that name is not a request (:func:`stray_request`)."""
+    return (Path(data_dir) / ROLLBACK_FILE).is_file()
+
+
+def stray_request(data_dir) -> bool:
+    """Something that is not a request (a folder, a broken link) sits at
+    ``rollback-requested``: no request can be written until a person removes
+    it (the updater leaves it where it is too), so Roll back is unavailable
+    and the page says so (``STRAY_REQUEST``) instead of waiting forever."""
+    path = Path(data_dir) / ROLLBACK_FILE
+    return (path.exists() or path.is_symlink()) and not path.is_file()
 
 
 def write_rollback_request(data_dir, *, from_tag: str, to_tag: str, by: str,

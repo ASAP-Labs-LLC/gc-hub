@@ -171,6 +171,18 @@ def test_post_409_when_not_available(env, setup, reason):
     assert env["hooks"].calls == []
 
 
+def test_something_that_is_not_a_request_in_the_way_makes_roll_back_unavailable(env):
+    _releases(env["data"])
+    (env["data"] / "rollback-requested").mkdir()
+    got = _get(env)
+    assert (got["target"], got["pending"]) == (None, False)          # never "Waiting…"
+    assert got["reason"] == rollback_request.STRAY_REQUEST
+    code, body = _post(env)
+    assert (code, body["reason"], body["error"]) == (409, "not-available",
+                                                     rollback_request.STRAY_REQUEST)
+    assert (env["data"] / "rollback-requested").is_dir() and env["hooks"].calls == []
+
+
 @pytest.mark.parametrize("typed", ["v8.4.0", "8.4.0", "V8.4.0", " v8.4.0 "])
 def test_post_accepts_the_version_typed_any_of_these_ways(env, typed):
     _releases(env["data"])

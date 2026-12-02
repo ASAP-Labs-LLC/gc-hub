@@ -151,6 +151,19 @@ def test_write_request_shape(tmp_path):
     assert rr.rollback_pending(tmp_path)
 
 
+def test_only_a_regular_file_is_a_waiting_request(tmp_path):
+    """Something else at that name (a folder, say) is not a request: never
+    "waiting", and it is named so the page can say what is in the way."""
+    assert rr.stray_request(tmp_path) is False
+    (tmp_path / "rollback-requested").mkdir()
+    assert rr.rollback_pending(tmp_path) is False
+    assert rr.stray_request(tmp_path) is True
+    assert rr.write_rollback_request(tmp_path, from_tag="v9.0.0", to_tag="v8.4.0", by="a",
+                                     now=NOW) is False
+    assert rr.STRAY_REQUEST == ("Something named rollback-requested that isn't a request is in "
+                                "the data folder; ask whoever looks after the server to remove it.")
+
+
 def test_a_second_request_is_refused_while_one_waits(tmp_path):
     assert rr.write_rollback_request(tmp_path, from_tag="v9.0.0", to_tag="v8.4.0", by="a", now=NOW)
     assert rr.write_rollback_request(tmp_path, from_tag="v9.0.0", to_tag="v8.4.0", by="b",
