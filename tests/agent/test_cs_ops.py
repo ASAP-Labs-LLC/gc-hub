@@ -182,8 +182,9 @@ def test_load_method_post_check(cs):
 def test_run_vial_sends_exactly_three_commands(cs, clock, phase0_done, caplog):
     caplog.set_level(logging.INFO, logger="gc_agent.chemstation.ops")
     ops.run_vial(cs, consent=True, **RUN)
-    assert cs.executed == [("CPWAIT", '_SAMPLE$ = "40329"', True, 10),
-                           ("CPWAIT", "TESTVIAL = 13", True, 10),
+    assert ops.SET_TIMEOUT_S == 30
+    assert cs.executed == [("CPWAIT", '_SAMPLE$ = "40329"', True, 30),
+                           ("CPWAIT", "TESTVIAL = 13", True, 30),
                            ("CPNOWAIT", 'RunMethod _DataPath$,, "GC2_R000417"', False, 10)]
     for cmd in ('_SAMPLE$ = "40329"', "TESTVIAL = 13", 'RunMethod _DataPath$,, "GC2_R000417"'):
         assert cmd in caplog.text

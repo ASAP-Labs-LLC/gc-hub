@@ -35,7 +35,7 @@ _VARIABLE_RE = re.compile(r"_?[A-Za-z][A-Za-z0-9_]{0,31}")
 _ABORT_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 
 LOAD_TIMEOUT_S = 60
-SET_TIMEOUT_S = 10            # _SAMPLE$ and the vial, set with CPWAIT and read back
+SET_TIMEOUT_S = 30            # _SAMPLE$ and the vial: CPWAIT up to 30 s each, then read back
 NOWAIT_TIMEOUT_S = 10
 RUN_START_CHECK_S = 60
 ABORT_CHECK_S = 120
