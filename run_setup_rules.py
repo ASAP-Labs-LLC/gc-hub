@@ -1,0 +1,314 @@
+"""The run setup checklist (spec §14, master plan §3.8). Pure: ``items``
+derives the ten items from facts ``run_setup.py`` gathers; ``control_gate``
+is what the gate's ``control_ok``/``control_item`` come from.
+
+Each item is ``{"item", "title", "done", "detail", "who", "blocked_by",
+"action"}``. ``blocked_by`` is the item that has to be done first (``None``
+when done, or when nothing blocks it). ``action`` is what the page offers:
+``"bridge"`` (the bridge switch), ``"settings"`` (tray and vials),
+``"use-cs-name"`` (save the name ChemStation reported as ``cs_settings``
+``cs_inst_name``), ``"lem-machine"`` (the instrument page's LEM machine),
+``"qc-columns"``
+(pair LEM's tests with result columns), ``"alerts"`` (Settings → Alerts),
+``"tick"`` (tick or untick), ``"trial"`` (open the trial, then tick),
+``"control"`` (the remote control switch), or ``None``.
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping
+
+ITEMS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
+CONTROL_ITEMS = (1, 2, 3, 5, 8)      # re-derived every time; any failing -> gate control-off
+TRIAL_ITEMS = (1, 2, 3, 4, 5, 6, 7, 8)
+BLOCK_MAX_AGE_S = 300                # an older ChemStation block does not count
+TRIAL_OPS = ("load-method", "run-vial", "pause", "abort")
+TITLES = {
+    1: "Bridge on",
+    2: "ChemStation found",
+    3: "Status reads right",
+    4: "Tray and vials",
+    5: "QC check matches LEM",
+    6: "Alerts",
+    7: "A week of runs watched",
+    8: "Allowed at the PC",
+    9: "Each control tried once, with someone at the PC",
+    10: "Remote control on",
+}
+WHO = {
+    1: "Admin, on this page (sent to the GC PC)",
+    2: "Automatic",
+    3: "Automatic",
+    4: "Admin",
+    5: "Automatic (an admin pairs the columns here)",
+    6: "Admin (Settings → Alerts)",
+    7: "Admin tick, name logged",
+    8: "The person at the GC PC (tray: Allow remote control)",
+    9: "Admin tick, name logged",
+    10: "Admin; the switch unlocks when items 1–9 are done",
+}
+BRIDGE_WORDS = {
+    "no-chemstation": "ChemStation is not running on the GC PC.",
+    "dde-error": "ChemStation does not answer over DDE.",
+    "cp-busy-stuck": "ChemStation has been busy for too long.",
+}
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def _count(value) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def _text(value) -> str | None:
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _tick(ticks, item: int) -> dict | None:
+    if not isinstance(ticks, Mapping):
+        return None
+    record = ticks.get(item, ticks.get(str(item)))
+    return record if isinstance(record, Mapping) and record.get("done_at") else None
+
+
+def _ticked_by(record: Mapping) -> str:
+    who = _text(record.get("done_by")) or "someone"
+    return f" Ticked by {who} on {record.get('done_at')}."
+
+
+def _short(test: str) -> str:
+    return test.rsplit(",", 1)[-1].strip() or test
+
+
+def _num(value) -> str:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return format(value, ".2f")
+    return "no value"
+
+
+def _try_text(op: str, record) -> str:
+    if not isinstance(record, Mapping):
+        return f"{op}: not tried yet"
+    state = _text(record.get("state")) or "tried"
+    when = _text(record.get("finished_at")) or _text(record.get("at")) or _text(
+        record.get("issued_at"))
+    return f"{op}: {state}" + (f" {when}" if when else "")
+
+
+def _item(n: int, done: bool, detail: str, blocked_by: int | None, action: str | None) -> dict:
+    return {"item": n, "title": TITLES[n], "done": bool(done), "detail": detail,
+            "who": WHO[n], "blocked_by": None if done else blocked_by, "action": action}
+
+
+def items(f: Mapping) -> list[dict]:
+    """The ten checklist items (spec §14's table) from ``f``.
+
+    ``f`` keys: ``bridge_enabled``, ``block`` (the agent's ``chemstation``
+    dict or ``None``), ``block_age_s``, ``inst_name`` (the name the hub sends
+    as a run's ``instrument_name``: ``cs_settings`` ``cs_inst_name``, else the
+    instrument's display name), ``cs_inst_name`` (the name ChemStation
+    reported, ``_InstName$``: the block's ``inst_name``), ``timeline_starts``,
+    ``timeline_ends``, ``timeline_days``, ``settings_complete``, ``lem_uid``, ``qc_name``, ``targets`` (LEM's test
+    names for the QC sample), ``pairing`` (``qc_gate.pairing_check``'s list,
+    ``[]`` when LEM has no answer), ``ever_matched`` (``{test: bool}``),
+    ``alerts_ready``, ``ticks`` (``{item: {done_by, done_at}}``), ``consent``
+    (``bool | None``), ``trial`` (``{until, by}`` or ``None``), ``tries``
+    (``{op: request row}``), ``control_enabled``. Missing keys count as
+    "not known yet".
+    """
+    g = f.get
+    block = g("block") if isinstance(g("block"), Mapping) else None
+    age = g("block_age_s")
+    fresh = (block is not None and isinstance(age, (int, float)) and not isinstance(age, bool)
+             and age <= BLOCK_MAX_AGE_S)
+    out: list[dict] = []
+
+    # 1 Bridge on
+    one = g("bridge_enabled") is True and fresh and block.get("bridge") != "disabled"
+    if g("bridge_enabled") is not True:
+        detail = "Turn the bridge on here; the hub sends it to the GC PC."
+    elif block is None:
+        detail = "Waiting for the GC PC's agent to report ChemStation's status."
+    elif not fresh:
+        minutes = int(age // 60) if isinstance(age, (int, float)) and not isinstance(age, bool) else None
+        detail = (f"The GC PC's last ChemStation report is {minutes} min old." if minutes is not None
+                  else "The GC PC's last ChemStation report has no time.")
+    elif block.get("bridge") == "disabled":
+        detail = "The GC PC still reports its bridge off; it turns on when the agent next checks in."
+    else:
+        detail = "The GC PC reports ChemStation's status."
+    out.append(_item(1, one, detail, None, "bridge"))
+
+    # 2 ChemStation found
+    bridge = block.get("bridge") if block else None
+    hub_name, cs_name = _text(g("inst_name")), _text(g("cs_inst_name"))
+    names_match = (hub_name is not None and cs_name is not None
+                   and cs_name.strip().casefold() == hub_name.strip().casefold())
+    # coordinator: the agent refuses every vial while the names differ, so
+    # item 2 (a control item) needs them to match
+    two = one and bridge == "ok" and names_match
+    if not one:
+        detail = "Waits for item 1."
+    elif bridge != "ok":
+        detail = BRIDGE_WORDS.get(bridge, "ChemStation was not found.")
+    else:
+        service = _text(block.get("service"))
+        detail = f"Found ChemStation ({service})." if service else "Found ChemStation."
+        if cs_name is None:
+            detail += " It did not report an instrument name."
+        elif names_match:
+            detail += f" Its instrument name, {cs_name}, matches."
+        elif hub_name is not None:
+            detail += (f" Its instrument name is {cs_name}, but the hub sends {hub_name}: "
+                       "the GC PC will refuse vials until they match.")
+    # the page offers "Use '<name>'", which saves it as cs_settings cs_inst_name
+    offer = one and bridge == "ok" and cs_name is not None and not names_match
+    out.append(_item(2, two, detail, None if one else 1, "use-cs-name" if offer else None))
+
+    # 3 Status reads right
+    starts, ends = _count(g("timeline_starts")), _count(g("timeline_ends"))
+    acq = _text(block.get("acq_status")) if block else None
+    method = _text(block.get("method")) if block else None
+    three = two and acq is not None and method is not None and starts >= 1 and ends >= 1
+    if not two:
+        detail = "Waits for item 2."
+    elif acq is None or method is None:
+        detail = "ChemStation's ACQSTATUS$ or method did not read."
+    else:
+        detail = (f"ACQSTATUS$ reads {acq}, method {method}. The timeline holds "
+                  f"{_plural(starts, 'run start')} and {_plural(ends, 'run end')}.")
+        if starts < 1 or ends < 1:
+            detail += " Waiting for a run to start and end on the GC."
+    out.append(_item(3, three, detail, None if two else 2, None))
+
+    # 4 Tray and vials
+    four = g("settings_complete") is True
+    out.append(_item(4, four, "Saved." if four else
+                     "Save the tray size, the Blank, QC and CAL vials, the CAL name and the "
+                     "default method.", None, "settings"))
+
+    # 5 QC check matches LEM
+    targets = [t for t in (g("targets") or ()) if isinstance(t, str)]
+    pairing = [p for p in (g("pairing") or ()) if isinstance(p, Mapping)]
+    ever = g("ever_matched") if isinstance(g("ever_matched"), Mapping) else {}
+    differs = [p for p in pairing if p.get("state") == "differs"]
+    matched = [t for t in targets if ever.get(t) is True]
+    five = (bool(_text(g("lem_uid"))) and bool(_text(g("qc_name"))) and bool(targets)
+            and not differs and len(matched) == len(targets))
+    action = "qc-columns"
+    if not _text(g("lem_uid")):
+        detail, action = "Choose this GC's LEM machine on the instrument page.", "lem-machine"
+    elif not _text(g("qc_name")) or not targets:
+        detail = "LEM names no QC sample with tests for this machine."
+    elif differs:
+        parts = []
+        for p in differs:
+            test = str(p.get("test", ""))
+            line = (f"{_short(test)}: LEM's last QC was {_num(p.get('lem_value'))}, "
+                    f"the hub's {p.get('column') or 'unpaired column'} reads {_num(p.get('hub_raw'))}")
+            if p.get("matching_column"):
+                line += f"; {p['matching_column']} matches"
+            parts.append(line + ".")
+        detail = " ".join(parts)
+    elif len(matched) < len(targets):
+        detail = (f"{len(matched)} of {_plural(len(targets), 'QC test')} have matched LEM so far; "
+                  "waiting for a QC that LEM and the hub both have.")
+    else:
+        detail = f"All {_plural(len(targets), 'QC test')} match LEM."
+    out.append(_item(5, five, detail, None, action))
+
+    # 6 Alerts
+    six = g("alerts_ready") is True
+    out.append(_item(6, six, "Topic set and a test sent." if six else
+                     "Set the ntfy topic and send a test in Settings → Alerts.", None, "alerts"))
+
+    # 7 A week of runs watched
+    tick7 = _tick(g("ticks"), 7)
+    days = _count(g("timeline_days"))
+    detail = (f"The timeline holds {_plural(days, 'day')} and {_plural(starts, 'run')}; "
+              "compare it with ChemStation's logbook, then tick.")
+    if tick7:
+        detail += _ticked_by(tick7)
+    out.append(_item(7, tick7 is not None, detail, None if three else 3, "tick"))
+
+    # 8 Allowed at the PC
+    consent = g("consent")
+    eight = one and consent is True
+    if not one:
+        detail = "Waits for item 1."
+    elif consent is True:
+        detail = "Allow remote control is on at the GC PC."
+    elif consent is False:
+        detail = "Turn on Allow remote control in the agent's tray on the GC PC."
+    else:
+        detail = "The GC PC has not said whether remote control is allowed."
+    out.append(_item(8, eight, detail, None if one else 1, None))
+
+    # 9 Each control tried once
+    done_1_8 = [i["done"] for i in out]
+    first_open = next((i["item"] for i in out if not i["done"]), None)
+    tick9 = _tick(g("ticks"), 9)
+    missing = []
+    if block is None or block.get("vial_supported") is not True:
+        missing.append("the vial variable")
+    if block is None or block.get("abort_supported") is not True:
+        missing.append("the abort command")
+    parts = []
+    if missing and tick9 is None:
+        parts.append(f"Blocked by phase 0: {' and '.join(missing)} "
+                     f"{'is' if len(missing) == 1 else 'are'} not confirmed on this ChemStation yet.")
+    trial = g("trial") if isinstance(g("trial"), Mapping) else None
+    if trial:
+        parts.append(f"Trial open until {trial.get('until')}"
+                     + (f" ({_text(trial.get('by'))})" if _text(trial.get("by")) else "") + ".")
+    tries = g("tries") if isinstance(g("tries"), Mapping) else {}
+    parts.append("; ".join(_try_text(op, tries.get(op)) for op in TRIAL_OPS) + ".")
+    if tick9:
+        parts.append(_ticked_by(tick9).strip())
+    if tick9:
+        action = "tick"
+    elif all(done_1_8) and not missing:
+        action = "trial"
+    else:
+        action = None
+    out.append(_item(9, tick9 is not None, " ".join(parts), first_open, action))
+
+    # 10 Remote control on
+    first_open_9 = next((i["item"] for i in out if not i["done"]), None)
+    control = g("control_enabled") is True
+    ten = control and first_open_9 is None
+    if ten:
+        detail = "Remote control is on."
+    elif control:
+        detail = f"The switch is on, but item {first_open_9} is not done."
+        if first_open_9 in CONTROL_ITEMS:
+            detail += " The GC holds until it is."
+    elif first_open_9 is None:
+        detail = "Items 1–9 are done; an admin can turn remote control on."
+    else:
+        detail = f"Unlocks when items 1–9 are done (next: item {first_open_9})."
+    out.append(_item(10, ten, detail, first_open_9,
+                     "control" if control or first_open_9 is None else None))
+    return out
+
+
+def _done(item_list) -> dict[int, bool]:
+    return {i["item"]: bool(i["done"]) for i in item_list}
+
+
+def control_gate(item_list: list[dict], control_enabled: bool) -> tuple[bool, int | None]:
+    """``(True, None)`` when ``control_enabled`` and every ``CONTROL_ITEMS``
+    item is done; else ``(False, the first failing CONTROL_ITEMS item)``, or
+    ``(False, None)`` when only the switch is off."""
+    done = _done(item_list)
+    failing = next((n for n in CONTROL_ITEMS if not done.get(n, False)), None)
+    if control_enabled is True and failing is None:
+        return True, None
+    return False, failing
+
+
+def trial_allowed(item_list) -> bool:
+    """The supervised trial needs items 1–8 done."""
+    done = _done(item_list)
+    return all(done.get(n, False) for n in TRIAL_ITEMS)
