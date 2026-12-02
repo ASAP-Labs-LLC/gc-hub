@@ -10,19 +10,24 @@ off still gets its row, marked failed at once, so its dedupe key holds; with
 no topic the Sender marks rows failed quietly (Contract note 8)."""
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import re
 import secrets
+import threading
+import time
+import urllib.error
 import urllib.parse
-from typing import Any, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Optional
 
 import admin_auth
 import alerts_text
 import cs_store
 import lem_machines
 import store
-from cs_status import BadRequest, iso, utc_now
+from cs_status import BadRequest, Refused, iso, utc_now
 
 log = logging.getLogger("alerts")
 
@@ -160,3 +165,141 @@ def enqueue(iid: Optional[str], event: str, facts: dict, *, dedupe_key: Optional
         cs_store.outbox.failed(aid, error=TURNED_OFF, db=db)
     _notify(LEVELS.get(priority, "info"), f"{title}. {body}")
     return aid
+
+# ── delivery ────────────────────────────────────────────────────────────────
+
+RETRY = (timedelta(seconds=30), timedelta(minutes=2), timedelta(minutes=10), timedelta(minutes=30))
+TIMEOUT_SECONDS = 8
+NOT_SET_UP = "ntfy is not set up (no topic)"
+TAGS = {"urgent": "rotating_light", "high": "warning", "default": "information_source"}
+
+
+def _header_text(text: str) -> str:
+    """A header value: ASCII as is, else RFC 2047 (ntfy decodes it)."""
+    try:
+        text.encode("ascii")
+        return text
+    except UnicodeEncodeError:
+        return "=?UTF-8?B?" + base64.b64encode(text.encode("utf-8")).decode("ascii") + "?="
+
+
+def post_ntfy(server: str, topic: str, token: Optional[str], alert: dict, *,
+              timeout: float = TIMEOUT_SECONDS) -> None:
+    """One ntfy publish: POST <server>/<topic>, body = the text, headers Title,
+    Priority, Tags, Click (and the access token). Raises on any failure."""
+    headers = {"Title": _header_text(alert["title"]), "Priority": alert["priority"],
+               "Tags": TAGS.get(alert["priority"], TAGS["default"]),
+               "Content-Type": "text/plain; charset=utf-8"}
+    if alert.get("click"):
+        headers["Click"] = alert["click"]
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    lem_machines.fetch_bytes(f"{server.rstrip('/')}/{topic}", method="POST",
+                             data=alert["body"].encode("utf-8"), headers=headers,
+                             timeout=timeout, max_bytes=64 * 1024)
+
+
+def _reason(exc: BaseException) -> str:
+    """Why a publish failed, in words that never carry the URL (the topic is a secret)."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return f"ntfy answered HTTP {exc.code}"
+    if isinstance(exc, TimeoutError):
+        return f"ntfy did not answer within {TIMEOUT_SECONDS} s"
+    if isinstance(exc, lem_machines.Unreadable):
+        return "ntfy's answer could not be read"
+    return "ntfy could not be reached"
+
+
+class Sender:
+    """The hub thread that posts due ``alert_outbox`` rows (spec §12): retries
+    at 30 s, 2 min, 10 min and 30 min, then ``failed`` and one notification.
+    Never blocks the Worker, a request or the gate."""
+
+    def __init__(self, db, *, post: Optional[Callable] = None,
+                 clock: Callable[[], float] = time.time, notifier: Optional[Callable] = None):
+        self.db = db
+        self.post = post or post_ntfy
+        self.clock = clock
+        self.notifier = notifier
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+    def run_once(self, now: Optional[datetime] = None) -> int:
+        now = now or datetime.fromtimestamp(self.clock(), timezone.utc)
+        conf = _load(self.db)
+        sent = 0
+        for a in cs_store.outbox.due(now=iso(now), limit=20, db=self.db):
+            if not conf["topic"]:
+                cs_store.outbox.failed(a["id"], error=NOT_SET_UP, db=self.db)
+                continue
+            try:
+                self.post(conf["server"], conf["topic"], conf["token"], a)
+            except Exception as exc:  # noqa: BLE001 - every failure is retried
+                self._failed_try(a, exc, now)
+                continue
+            cs_store.outbox.sent(a["id"], at=iso(now), db=self.db)
+            sent += 1
+        return sent
+
+    def _failed_try(self, a: dict, exc: BaseException, now: datetime) -> None:
+        error = _reason(exc)
+        tries = int(a.get("tries") or 0)
+        if tries < len(RETRY):
+            cs_store.outbox.retry(a["id"], next_try_at=iso(now + RETRY[tries]), error=error,
+                                  db=self.db)
+            log.warning("alerts: alert %s not sent (%s); retry %d of %d", a["id"], error,
+                        tries + 1, len(RETRY))
+            return
+        cs_store.outbox.failed(a["id"], error=error, db=self.db)
+        msg = (f"A phone alert could not be sent after {tries + 1} tries ({error}): "
+               f"{a['title']}. Check Settings → Alerts.")
+        log.error("alerts: %s", msg)
+        if self.notifier is not None:
+            try:
+                self.notifier("error", msg)
+            except Exception:  # noqa: BLE001
+                log.exception("alerts: notifier failed")
+
+    def start(self, interval: float = 5.0) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop.clear()
+
+        def loop() -> None:
+            while not self._stop.is_set():
+                try:
+                    self.run_once()
+                except Exception:  # noqa: BLE001 - the loop must survive
+                    log.exception("alerts: send pass failed")
+                self._stop.wait(interval)
+
+        self._thread = threading.Thread(target=loop, name="gc-alert-sender", daemon=True)
+        self._thread.start()
+
+    def is_alive(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def stop(self, timeout: float = 10.0) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout)
+
+
+def send_test(*, by: str, db=None) -> dict:
+    """Settings → Alerts → Send test: one publish now (8 s at most), recorded
+    for run setup item 6 when it worked."""
+    db = _db(db)
+    conf = _load(db)
+    if not conf["topic"]:
+        raise Refused("no-topic", "Set a topic first (Generate makes one).")
+    title, body, priority = alerts_text.compose("test", {})
+    try:
+        post_ntfy(conf["server"], conf["topic"], conf["token"],
+                  {"title": title, "body": body, "priority": priority, "click": _click(None, db)})
+    except Exception as exc:  # noqa: BLE001
+        log.warning("alerts: test by %s failed: %s", by, _reason(exc))
+        return {"ok": False, "error": _reason(exc)}
+    conf["test_sent_at"] = store.now_iso()
+    _save(conf, db)
+    log.info("alerts: test sent by %s", by)
+    return {"ok": True, "sent_at": conf["test_sent_at"]}
