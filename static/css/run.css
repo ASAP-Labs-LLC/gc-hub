@@ -197,7 +197,9 @@ tr.drop-above td { box-shadow: inset 0 2px 0 var(--ink); }
 .b-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); padding: var(--s3) var(--s4); border-bottom: 1px solid var(--border-light); }
 .b-bar h2 { font-size: var(--fs-lg); margin: 0; }
 .b-bar .spacer { flex: 1; }
-.gc .b-bar select { height: 32px; }
+.gc .b-bar select { height: 32px; width: auto; max-width: 280px; }
+/* the GC's state takes the room that is left (cut with … ; its title has it all) */
+#b-gc-state { flex: 1 1 0; min-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .b-problems { margin: 0; padding: var(--s2) var(--s4); list-style: none; display: grid; gap: 4px; font-size: var(--fs-sm); color: var(--st-error); border-bottom: 1px solid var(--border-light); }
 .b-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--s4); padding: var(--s4); position: relative; overflow: auto; }
 .b-panel { display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--border-light); border-radius: var(--radius-md); overflow: hidden; }
@@ -236,6 +238,7 @@ tr.drop-above td { box-shadow: inset 0 2px 0 var(--ink); }
 .b-foot .spacer { flex: 1; }
 .b-side { display: grid; gap: var(--s3); align-content: start; }
 .b-side .tray { --v: 24px; }
+.b-side .legend { display: flex; flex-wrap: wrap; gap: 6px var(--s3); max-width: 300px; }
 .b-help { font-size: var(--fs-xs); color: var(--text-muted); margin: 0; max-width: 300px; line-height: 1.45; }
 .b-drawer {
     position: absolute; top: 0; right: 0; bottom: 0; width: min(380px, 100%); z-index: 5;
@@ -302,7 +305,8 @@ tr.drop-above td { box-shadow: inset 0 2px 0 var(--ink); }
     .run-grid { grid-template-columns: minmax(0, 1fr); }
     .rs-wrap { grid-template-columns: minmax(0, 1fr); gap: var(--s4); }
     .rs-intro { position: static; }
-    .b-body { grid-template-columns: minmax(0, 1fr); }
+    /* one column: each part as tall as it is, the sheet's body scrolls */
+    .b-body { grid-template-columns: minmax(0, 1fr); grid-auto-rows: max-content; }
 }
 @media (max-width: 759.98px) {
     .run-bar { padding: var(--s3); }
@@ -314,6 +318,7 @@ tr.drop-above td { box-shadow: inset 0 2px 0 var(--ink); }
     .qc-banner { padding: var(--s3); gap: var(--s3); }
     .gc dialog.sheet.builder { width: 100%; height: calc(100dvh - var(--s6)); }
     .b-body { padding: var(--s3); }
+    #b-gc-state { flex-basis: 100%; white-space: normal; }
     .rs-item { grid-template-columns: 26px minmax(0, 1fr); }
     .rs-who { grid-column: 2; text-align: left; }
     .rs-fields .wide { grid-column: auto; }

@@ -141,6 +141,62 @@
       <button type="submit" class="btn btn-primary" id="pick-ok" data-testid="pick-ok">Put back</button></div>
   </form>
 </dialog>
+<dialog class="sheet builder" id="builder" data-testid="builder" aria-labelledby="b-title">
+  <div class="b-bar">
+    <h2 id="b-title">New sequence</h2>
+    <label><span class="visually-hidden">Method</span><select id="b-method" data-testid="builder-method"></select></label>
+    <span class="caption" id="b-gc-state" data-testid="builder-gc-state"></span>
+    <span class="spacer"></span>
+    <div class="run-eta"><div class="big" id="b-dur" data-testid="builder-duration"></div><div class="sm" id="b-dur-small" data-testid="builder-done-at"></div></div>
+    <label id="b-place-wrap" hidden><span class="visually-hidden">Where the new runs go</span>
+      <select id="b-place" data-testid="builder-place"><option value="end">At the end</option><option value="front">Before the next waiting run</option></select></label>
+    <button type="button" class="btn btn-primary" id="b-start" data-testid="builder-start">Check &amp; start</button>
+    <button type="button" class="icon-btn" id="b-close" data-testid="builder-close" aria-label="Close the builder">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+  </div>
+  <ul class="b-problems" id="b-problems" data-testid="builder-problems" role="alert" hidden></ul>
+  <div class="b-body">
+    <section class="b-panel" aria-label="Run order">
+      <div class="b-tools">
+        <label class="b-scan-wrap"><span class="visually-hidden">Scan, type or paste Lab IDs</span>
+          <input type="text" class="b-scan" id="b-scan" data-testid="builder-scan" placeholder="Scan, type or paste Lab IDs, then Enter" autocomplete="off" spellcheck="false"></label>
+        <button type="button" class="btn btn-sm" id="b-csv-btn" data-testid="builder-csv">Upload CSV</button>
+        <input type="file" id="b-csv" data-testid="builder-csv-input" accept=".csv,.txt,text/csv,text/plain" hidden>
+        <button type="button" class="btn btn-sm" id="b-lv-btn" data-testid="builder-labvision">From LabVision…</button>
+      </div>
+      <div class="b-where" id="b-where" data-testid="builder-where"></div>
+      <div class="b-scroll">
+        <table class="tbl b-tbl">
+          <thead><tr><th scope="col"><span class="visually-hidden">Move</span></th><th scope="col">#</th><th scope="col">Vial</th><th scope="col">Lab ID</th>
+            <th scope="col">Kind</th><th scope="col">Note</th><th scope="col" colspan="2"><span class="visually-hidden">Row actions</span></th></tr></thead>
+          <tbody id="b-rows" data-testid="builder-rows"></tbody>
+        </table>
+      </div>
+      <div class="b-foot"><span id="b-count" data-testid="builder-count"></span><span class="spacer"></span>
+        <span id="b-saved" data-testid="builder-saved" role="status"></span>
+        <button type="button" class="btn btn-ghost btn-sm" id="b-save" data-testid="builder-save">Save draft</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="b-clear" data-testid="builder-clear">Remove all samples</button>
+        <button type="button" class="btn btn-ghost btn-sm btn-danger" id="b-discard" data-testid="builder-discard">Discard</button></div>
+    </section>
+    <aside class="b-side" aria-labelledby="b-tray-cap">
+      <h3 class="cap" id="b-tray-cap">Tray</h3>
+      <ol class="tray" id="b-tray" data-testid="builder-tray" aria-label="The tray as this sequence fills it"></ol>
+      <ul class="legend" id="b-legend"></ul>
+      <p class="b-help" id="b-help"></p>
+    </aside>
+    <aside class="b-drawer" id="b-drawer" data-testid="labvision-drawer" aria-labelledby="lv-title" hidden>
+      <div class="lv-head"><h3 id="lv-title">From LabVision</h3>
+        <input type="date" id="lv-date" data-testid="labvision-date" aria-label="The day the samples were logged">
+        <button type="button" class="icon-btn" id="lv-close" aria-label="Close LabVision">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+        <p class="caption">Samples logged that day with a D2887 test. Ones already on this rack or already run are greyed out, with why.</p></div>
+      <ul class="lv-list" id="lv-list" data-testid="labvision-list"></ul>
+      <div class="lv-foot"><label class="check"><input type="checkbox" id="lv-all"> All</label><span class="spacer"></span>
+        <button type="button" class="btn btn-sm" id="lv-cancel">Cancel</button>
+        <button type="button" class="btn btn-primary btn-sm" id="lv-add" data-testid="labvision-add">Add</button></div>
+    </aside>
+  </div>
+</dialog>
 {% include "_confirm_dialog.html" %}
 {% endblock %}
 {% block scripts %}
@@ -148,5 +204,6 @@
 <script src="{{ url_for('static', filename='js/run_setup_logic.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/run_view.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/confirm_dialog.js') }}?v=1"></script>
+<script src="{{ url_for('static', filename='js/sequence_builder.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/run_page.js') }}?v=1"></script>
 {% endblock %}

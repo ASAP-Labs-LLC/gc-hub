@@ -227,3 +227,146 @@ def test_lease_banner_and_offline_marks(hub):
     assert _js(drv, "return document.querySelector(arguments[0] + ' .grip').disabled;", sel) is True
     assert "ran while the hub was unreachable" in _js(
         drv, "return document.querySelector('#timeline [data-run=\"' + arguments[0] + '\"]').title;", ids[5])
+
+
+def _brows(drv):
+    """The builder's rows: [vial shown, name, kind]."""
+    return _js(drv, "return Array.from(document.querySelectorAll('#b-rows tr[data-i]')).map(t => "
+                    "[t.querySelector('input.vial-in').value, t.querySelector('.lab').textContent, t.querySelector('select').value]);")
+
+
+def _vial_input(drv, i):
+    return drv.find_element("css selector", f'#b-rows input.vial-in[data-v="{i}"]')
+
+
+def _type_vial(drv, i, text):
+    """Type a vial into row i the way a person's edit ends: one change event
+    (WebDriver's clear() fires its own change, which re-renders the rows)."""
+    _js(drv, "const el = document.querySelector('#b-rows input.vial-in[data-v=\"' + arguments[0] + '\"]');"
+             "el.focus(); el.value = arguments[1]; el.dispatchEvent(new Event('change', {bubbles: true}));", i, text)
+
+
+def test_builder_scan_paste_csv_pin_clash_insert_save(hub, tmp_path):
+    from selenium.webdriver import ActionChains
+    from selenium.webdriver.common.keys import Keys
+    drv, port, demo, pw = hub
+    _open(drv, port, "/instruments/gc1/run")
+    assert _run_ready(drv)
+    click_when_ready(drv, "[data-testid=new-sequence]")
+    assert _wait(lambda: _js(drv, "return document.getElementById('builder').open;"))
+    # D9: a Blank and the QC sample first (GC-1's LEM names no QC sample: "QC")
+    assert _wait(lambda: _brows(drv) == [["1", "Blank", "blank"], ["2", "QC", "qc"]])
+    assert _wait(lambda: _js(drv, "return document.getElementById('b-method').value;") == "SIMDISB.M")
+    assert _text(drv, "builder-saved") == "Not saved to the hub yet"
+
+    # the scan box: Enter adds one; commas and semicolons split; a paste with line breaks adds each
+    scan = drv.find_element("id", "b-scan")
+    scan.send_keys("26-1183", Keys.ENTER)
+    scan.send_keys("26-1184, 26-1185;26-1186", Keys.ENTER)
+    _js(drv, "const dt = new DataTransfer(); dt.setData('text/plain', '26-1187\\n26-1188\\n');"
+             "document.getElementById('b-scan').dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true}));")
+    assert _wait(lambda: [r[1] for r in _brows(drv)] ==
+                 ["Blank", "QC", "26-1183", "26-1184", "26-1185", "26-1186", "26-1187", "26-1188"])
+    assert [r[0] for r in _brows(drv)] == ["1", "2", "3", "4", "5", "6", "7", "8"]
+    assert _text(drv, "builder-count") == "8 runs · vials follow the run order"
+    assert _text(drv, "builder-done-at").startswith("8 runs · done ~") and _text(drv, "builder-done-at").endswith(" if started now")
+
+    # pin a vial by typing it; the rows after it follow the run order around it
+    _type_vial(drv, 5, "20")
+    assert _wait(lambda: [r[0] for r in _brows(drv)] == ["1", "2", "3", "4", "5", "20", "6", "7"])
+    assert "set" in _vial_input(drv, 5).get_attribute("class")
+    assert _text(drv, "builder-count") == "8 runs · 1 vial pinned by hand"
+    # pointing at the row lights its vial in the tray
+    ActionChains(drv).move_to_element(drv.find_element("css selector", '#b-rows tr[data-i="5"] .lab')).perform()
+    assert _wait(lambda: _js(drv, "return document.querySelector('#b-tray [data-vial=\"20\"]').classList.contains('hl');"))
+
+    # two rows on one vial: both red, a note on each, the tray's vial red; start refuses
+    _type_vial(drv, 7, "20")
+    assert _wait(lambda: "clash" in _vial_input(drv, 7).get_attribute("class"))
+    notes = _js(drv, "return Array.from(document.querySelectorAll('#b-rows .b-note.bad')).map(n => n.textContent);")
+    assert notes == ["vial 20 is used twice", "vial 20 is used twice"]
+    assert _js(drv, "return document.querySelector('#b-tray [data-vial=\"20\"]').dataset.state;") == "clash"
+    click_when_ready(drv, "[data-testid=builder-start]")
+    assert _wait(lambda: _text(drv, "builder-problems") == "Fix the vials marked in red first.")
+    _type_vial(drv, 7, "")                                   # clearing a typed vial unpins it
+    assert _wait(lambda: not _js(drv, "return !!document.querySelector('#b-rows input.clash');"))
+
+    # "+" on row 3: new rows go below it, the marker says so; "Back to the end"
+    click_when_ready(drv, '#b-rows [data-ins="2"]')
+    assert _wait(lambda: _text(drv, "builder-where").startswith("New Lab IDs go after row 3."))
+    assert _js(drv, "return document.querySelectorAll('#b-rows tr.marker').length;") == 1
+    drv.find_element("id", "b-scan").send_keys("26-1190", Keys.ENTER)
+    assert _wait(lambda: _brows(drv)[3][1] == "26-1190")
+    assert _text(drv, "builder-where").startswith("New Lab IDs go after row 4.")
+    click_when_ready(drv, "#b-where button")
+    assert _wait(lambda: _text(drv, "builder-where") == "New Lab IDs go to the end of the run order.")
+
+    # move a row with the keyboard (the grip): 26-1190 back above 26-1183
+    grip = drv.find_element("css selector", '#b-rows [data-grip="3"]')
+    grip.send_keys(Keys.ARROW_UP)
+    assert _wait(lambda: [r[1] for r in _brows(drv)][2:4] == ["26-1190", "26-1183"])
+
+    # a CSV with a header: Lab ID, Vial, Kind
+    csv = tmp_path / "run list.csv"
+    csv.write_text("Customer,Lab ID,Vial,Kind\nAcme,26-1201,,\nAcme,26-1202,,test\n", encoding="utf-8")
+    _js(drv, "document.getElementById('b-csv').hidden = false;")
+    drv.find_element("id", "b-csv").send_keys(str(csv))
+    assert _wait(lambda: [r[1:] for r in _brows(drv)][-2:] == [["26-1201", "sample"], ["26-1202", "test"]])
+
+    # LabVision: a drawer; unreachable on a test hub, so it says so (no dead end) and closes
+    click_when_ready(drv, "[data-testid=builder-labvision]")
+    assert _wait(lambda: not _js(drv, "return document.getElementById('b-drawer').hidden;"))
+    assert _wait(lambda: len(_text(drv, "labvision-list") or "") > 0)
+    _js(drv, "document.getElementById('lv-close').click();")
+    assert _wait(lambda: _js(drv, "return document.getElementById('b-drawer').hidden;"))
+
+    # Save draft: the one unlock; the hub holds the same rows and the pinned vial
+    click_when_ready(drv, "[data-testid=builder-save]")
+    _unlock(drv, pw)
+    assert _wait(lambda: _text(drv, "builder-saved") == "Saved to the hub", timeout=30)
+    _, seqs = get(port, "/api/instruments/gc1/sequences")
+    assert seqs["draft_id"] is not None
+    _, draft = get(port, f"/api/sequences/{seqs['draft_id']}")
+    names = [r["name"] for r in sorted(draft["runs"], key=lambda r: r["position"])]
+    assert names == [r[1] for r in _brows(drv)]
+    assert [r["vial"] for r in draft["runs"] if r["name"] == "26-1186"] == [20]
+
+    # Check & start on a test hub: the hub refuses (remote control is off) and the builder says why
+    click_when_ready(drv, "[data-testid=builder-start]")
+    assert _wait(lambda: len(_text(drv, "builder-problems") or "") > 10, timeout=30)
+    assert _js(drv, "return document.getElementById('builder').open;")
+
+    # close: the page offers the draft; reopen: the same rows; discard: gone
+    click_when_ready(drv, "[data-testid=builder-close]")
+    assert _wait(lambda: _text(drv, "new-sequence") == "Open the draft", timeout=30)
+    click_when_ready(drv, "[data-testid=new-sequence]")
+    assert _wait(lambda: [r[1] for r in _brows(drv)] == names)
+    click_when_ready(drv, "[data-testid=builder-discard]")
+    click_when_ready(drv, "[data-testid=confirm-ok]")
+    assert _wait(lambda: _text(drv, "new-sequence") == "New sequence", timeout=30)
+    assert get(port, "/api/instruments/gc1/sequences")[1]["draft_id"] is None
+    assert _page_errors(drv) == []
+
+
+def test_add_runs_to_a_running_sequence_keeps_vials(hub):
+    """While running, "Add runs…" opens the builder on the frozen tray: a new
+    sample takes the lowest vial the sequence has not used."""
+    from selenium.webdriver.common.keys import Keys
+    drv, port, demo, pw = hub
+    _open(drv, port, "/instruments/gc2/run")
+    assert _run_ready(drv)
+    click_when_ready(drv, "[data-testid=add-runs]")
+    assert _wait(lambda: _js(drv, "return document.getElementById('builder').open;"))
+    assert _js(drv, "return document.getElementById('b-title').textContent;") == "GC-2 · Add runs to the sequence"
+    assert _brows(drv) == []
+    drv.find_element("id", "b-scan").send_keys("26-1300", Keys.ENTER)
+    assert _wait(lambda: _brows(drv) == [["38", "26-1300", "sample"]])        # vials 1-37 are the sequence's
+    assert _js(drv, "return document.querySelector('#b-tray [data-vial=\"5\"]').dataset.state;") == "loaded"
+    _js(drv, "document.getElementById('b-place').value = 'end';")
+    click_when_ready(drv, "[data-testid=builder-start]")
+    _unlock(drv, pw)
+    assert _wait(lambda: not _js(drv, "return document.getElementById('builder').open;"), timeout=30)
+    assert _wait(lambda: _js(drv, "return document.querySelectorAll('#run-rows tr').length;") == 41, timeout=30)
+    _, v = get(port, f"/api/sequences/{demo.seq['gc2']}")
+    added = [r for r in v["runs"] if r["name"] == "26-1300"]
+    assert len(added) == 1 and added[0]["vial"] == 38 and added[0]["position"] == 41
