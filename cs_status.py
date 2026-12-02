@@ -415,3 +415,26 @@ def link_sample(conn, iid: str, sample_id: int, *, run_id: Optional[int], lab_id
         return None
     cs_store.runs.update(run["id"], sample_id=sample_id, db=conn)
     return run["id"]
+
+def refresh_live(*, db=None, now=None) -> None:
+    """Rebuild every instrument's live summary from the store (the ticker,
+    every 15 s; also right after a hub restart)."""
+    import sequences
+    db = _db(db)
+    now = utc_now(now)
+    for row in store.instruments.list(db=db):
+        iid = row["id"]
+        try:
+            block, _seen = cs_store.agent_cs.get(iid, db=db)
+            inst = cs_store.cs_instrument.get(iid, db=db)
+            seq = cs_store.sequences.active_for(iid, db=db)
+            fields = {"qc_only": bool(inst and inst.get("qc_only")),
+                      "sequence_id": seq["id"] if seq else None, "gate_reason": None, "eta": None}
+            if block:
+                fields.update(state=_state_of(block), since=local_text(block.get("acq_status_since")))
+            if seq is not None:
+                v = sequences.view(seq["id"], db=db, now=now)
+                fields.update(gate_reason=(v["gate"] or {}).get("reason"), eta=v["eta"])
+            note_live(iid, **fields)
+        except Exception:  # noqa: BLE001 - one GC never stops the others
+            log.exception("cs_status: live refresh for %s failed", iid)
