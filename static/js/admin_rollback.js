@@ -5,8 +5,14 @@
    confirmation is inline (like Restart): what happens, each GC running a
    sequence, any work it would cut short, and the target version typed to
    confirm. Roll back posts through GCShell.adminPost (the page's one
-   unlock), forcing only past the busy work the confirmation showed. Once the updater takes it, /healthz is watched until another
-   process answers, then the page reloads. Text only. */
+   unlock), forcing only past the busy work the confirmation showed. Once the
+   updater takes it, /healthz is watched until another process answers, then
+   the page reloads. The updater stops the hub within a second or so of the
+   202, so the "accepted" answer rarely arrives: while a rollback is waiting,
+   a poll that fails (or a 404 from an older hub without this route) means
+   the same, and goes to the watch too; if the same process answers again
+   and is no longer waiting (refused, no answer), the page shows that.
+   Text only. */
 (function () {
     'use strict';
     const $ = (id) => document.getElementById(id);
@@ -14,6 +20,7 @@
     let opened = null;          // what the open confirmation showed: {target, busy}
     let fast = null;
     let watching = false;
+    let asked = null;           // the rollback this page waits on: {pid, current, target}
 
     function msg(text, kind) {
         const m = $('rollback-msg');
@@ -51,34 +58,63 @@
         msg(v.note, v.kind);
     }
 
+    function waitingOn(s) {
+        return { pid: s.pid, current: s.current,
+            target: (s.outcome && s.outcome.to) || (asked && asked.target) || s.target };
+    }
+
     async function refresh() {
         if (watching) return;
         const s = await fetchState();
         if (watching) return;
+        if (!s && asked) { watch(); return; }          // gone mid-rollback: the updater is switching
         state = s;
+        if (s && s.pending) asked = waitingOn(s);
         render();
         const o = s && s.outcome;
-        if (o && o.state === 'accepted') { stopFast(); watch(); return; }
-        if (s && s.pending) startFast(); else stopFast();
+        if (o && o.state === 'accepted') { watch(); return; }
+        if (s && s.pending) startFast(); else { stopFast(); asked = null; }
     }
     function startFast() { if (!fast) fast = setInterval(refresh, 2000); }
     function stopFast() { if (fast) { clearInterval(fast); fast = null; } }
 
     function watch() {
+        if (watching) return;
         watching = true;
-        const oldPid = state && state.pid;
-        const oldVersion = state && state.current;
-        const target = state && state.outcome && state.outcome.to;
+        stopFast();
+        const w = asked || (state ? waitingOn(state) : { pid: null, current: null, target: null });
+        const b0 = $('btn-rollback');
+        b0.disabled = true;
+        $('rollback-confirm').hidden = true;
+        opened = null;
+        if (!(state && state.outcome && state.outcome.state === 'accepted')) {
+            msg(window.GCRollback.goneText(w.target), '');
+        }
         let tries = 0;
         const timer = setInterval(async () => {
             tries++;
             const b = await healthz();
-            if (window.serverReplaced(oldPid, b, oldVersion)) {
+            if (window.serverReplaced(w.pid, b, w.current)) {
                 clearInterval(timer);
-                const text = window.GCRollback.backText(oldVersion, target, b.version);
+                const text = window.GCRollback.backText(w.current, w.target, b.version);
                 msg(text, text.startsWith('Back up') ? 'ok' : 'err');
                 setTimeout(() => location.reload(), 1500);
-            } else if (tries > 150) {
+                return;
+            }
+            if (b) {
+                // the same process answers: has the updater decided against it?
+                const s = await fetchState();
+                const o = s && s.outcome;
+                if (s && !s.pending && !(o && o.state === 'accepted')) {
+                    clearInterval(timer);
+                    watching = false;
+                    asked = null;
+                    state = s;
+                    render();
+                    return;
+                }
+            }
+            if (tries > 150) {
                 clearInterval(timer);
                 msg('The hub did not come back within 5 minutes. Check the tray on ASAPSV1.', 'err');
             }
@@ -128,6 +164,8 @@
         }
         $('rollback-confirm').hidden = true;
         opened = null;
+        asked = { pid: state && state.pid, current: state && state.current,
+            target: (res.body && res.body.target) || (state && state.target) };
         await refresh();
     }
 

@@ -111,6 +111,13 @@
         return null;
     }
 
+    /** The hub stopped answering while a rollback waits for the updater:
+        expected (the updater stops it to switch), so the page waits. */
+    function goneText(target) {
+        return `The hub stopped answering, as it does while it rolls back to ${target || 'the previous version'}. ` +
+            'This page reconnects by itself.';
+    }
+
     /** After the updater took it: what to say once /healthz answers from
         a new process (``newVersion``). */
     function backText(oldVersion, target, newVersion) {
@@ -120,7 +127,8 @@
         return `The hub is back on ${v}. Reloading…`;
     }
 
-    const api = { confirmMatches, outcomeText, lastRollbackText, view, confirmText, busyPrompt, backText };
+    const api = { confirmMatches, outcomeText, lastRollbackText, view, confirmText, busyPrompt, goneText,
+        backText };
     root.GCRollback = api;
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

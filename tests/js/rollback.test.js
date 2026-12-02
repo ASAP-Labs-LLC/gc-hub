@@ -63,6 +63,11 @@ module.exports = (t) => {
     const purge = R.busyPrompt(S({ busy: ['a purge'], blocked: ['a purge of gc1 is running'] }));
     t.eq([purge.canForce, purge.items], [false, ['a purge of gc1 is running']]);
 
+    // the hub went quiet while a rollback waits: expected, the page waits for it
+    t.eq(R.goneText('v8.4.0'), 'The hub stopped answering, as it does while it rolls back to v8.4.0. ' +
+        'This page reconnects by itself.');
+    t.eq(R.goneText(null).includes('the previous version'), true);
+
     // once /healthz answers from a new process
     t.eq(R.backText('v9.0.0', 'v8.4.0', 'v8.4.0'), 'Back up on v8.4.0. Reloading…');
     t.eq(R.backText('v9.0.0', 'v8.4.0', 'v9.0.0'), 'The hub came back on v9.0.0: the rollback did not take. Reloading…');
