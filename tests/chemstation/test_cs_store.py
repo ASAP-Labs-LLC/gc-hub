@@ -301,3 +301,114 @@ JOIN_CASES.update({
     "cs_instrument.start_qc_only": _case_start_qc_only,
     "cs_instrument.end_qc_only": _case_end_qc_only,
 })
+
+
+# ── sequences ───────────────────────────────────────────────────────────────
+
+def _create(db, iid="gc2", state="draft", at=T0, **kw) -> int:
+    return cs_store.sequences.create(iid, state=state, by="Ryan C (10.0.0.5)", method="SIMDISB.M",
+                                     at=at, db=db, **kw)
+
+
+def test_sequence_create_get_draft_and_active(db):
+    d = _create(db)
+    a = _create(db, state="starting", at=T1, carrier=True)
+    got = cs_store.sequences.get(d, db=db)
+    assert (got["instrument_id"], got["state"], got["created_by"], got["method"]) == (
+        "gc2", "draft", "Ryan C (10.0.0.5)", "SIMDISB.M")
+    assert got["created_at"] == got["updated_at"] == T0 and got["qc_only_carrier"] == 0
+    assert got["lease_expires_at"] is None
+    assert cs_store.sequences.get(a, db=db)["qc_only_carrier"] == 1
+    assert cs_store.sequences.draft_for("gc2", db=db)["id"] == d
+    assert cs_store.sequences.active_for("gc2", db=db)["id"] == a
+    assert cs_store.sequences.draft_for("gc1", db=db) is None
+    assert cs_store.sequences.active_for("gc1", db=db) is None
+    assert cs_store.sequences.get(999, db=db) is None
+
+
+def test_sequence_create_refusals(db):
+    with pytest.raises(ValueError):
+        _create(db, state="queued")
+    with pytest.raises(KeyError):
+        _create(db, iid="gc9")
+    with pytest.raises(ValueError):
+        _create(db, at="2026-11-01T10:00:00")                  # naive
+    _create(db, state="running")
+    with pytest.raises(sqlite3.IntegrityError):
+        _create(db, state="paused")                             # one active sequence per GC
+    _create(db)
+    with pytest.raises(sqlite3.IntegrityError):
+        _create(db)                                             # one draft per GC
+
+
+def test_sequence_list_for_newest_first_and_by_state(db):
+    ids = [_create(db, state=s) for s in ("finished", "cancelled", "finished", "draft")]
+    lst = cs_store.sequences.list_for
+    assert [s["id"] for s in lst("gc2", db=db)] == ids[::-1]
+    assert [s["id"] for s in lst("gc2", states=("finished",), db=db)] == [ids[2], ids[0]]
+    assert len(lst("gc2", limit=2, db=db)) == 2
+    assert lst("gc2", states=(), db=db) == []
+    assert lst("gc1", db=db) == []
+    with pytest.raises(ValueError):
+        lst("gc2", states=("nope",), db=db)
+
+
+def test_sequence_update(db):
+    s = _create(db, state="starting")
+    cs_store.sequences.update(s, state="running", first_ask_at=T1, started_at=T1,
+                              lease_expires_at=T5, db=db)
+    got = cs_store.sequences.get(s, db=db)
+    assert (got["state"], got["first_ask_at"], got["started_at"], got["lease_expires_at"]) == (
+        "running", T1, T1, T5)
+    assert got["updated_at"] not in (None, T0)
+    cs_store.sequences.update(s, state="paused", paused_by="QC check", pause_reason="qc-failed",
+                              updated_at=T2, db=db)
+    got = cs_store.sequences.get(s, db=db)
+    assert (got["state"], got["paused_by"], got["pause_reason"], got["updated_at"]) == (
+        "paused", "QC check", "qc-failed", T2)
+    cs_store.sequences.update(s, db=db)                         # nothing to set: nothing written
+    assert cs_store.sequences.get(s, db=db) == got
+    with pytest.raises(ValueError):
+        cs_store.sequences.update(s, state="nope", db=db)
+    with pytest.raises(ValueError):
+        cs_store.sequences.update(s, instrument_id="gc1", db=db)
+    with pytest.raises(KeyError):
+        cs_store.sequences.update(999, state="running", db=db)
+
+
+def test_delete_draft_deletes_only_a_draft_and_its_runs(db):
+    d = _create(db)
+    a = _create(db, state="running")
+    with store.connection(db) as conn:
+        for seq in (d, a):
+            conn.execute("INSERT INTO sequence_runs(sequence_id, position, name, kind) "
+                         "VALUES (?, 1, 'Blank', 'blank')", (seq,))
+    assert cs_store.sequences.delete_draft(a, db=db) is False
+    assert cs_store.sequences.delete_draft(d, db=db) is True
+    assert cs_store.sequences.delete_draft(d, db=db) is False            # gone
+    assert cs_store.sequences.get(d, db=db) is None
+    assert cs_store.sequences.get(a, db=db) is not None
+    with store.connection(db) as conn:
+        assert [r[0] for r in conn.execute("SELECT sequence_id FROM sequence_runs")] == [a]
+
+
+def _case_sequences_create(db):
+    return lambda conn: cs_store.sequences.create("gc2", state="draft", by="R", method=None,
+                                                  at=T0, db=conn)
+
+
+def _case_sequences_update(db):
+    s = _create(db, state="starting")
+    return lambda conn: cs_store.sequences.update(s, state="running", db=conn)
+
+
+def _case_sequences_delete_draft(db):
+    d = _create(db)
+    return lambda conn: cs_store.sequences.delete_draft(d, db=conn)
+
+
+JOIN_CASES.update({
+    "sequences.create": _case_sequences_create,
+    "sequences.update": _case_sequences_update,
+    "sequences.delete_draft": _case_sequences_delete_draft,
+})

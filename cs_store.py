@@ -278,3 +278,90 @@ class cs_instrument:  # noqa: N801
                 return True
             _require_instrument(conn, iid)
             return False
+
+
+# ── sequences ───────────────────────────────────────────────────────────────
+
+_SEQ_FIELDS = frozenset({"state", "method", "created_by", "updated_at", "started_at", "ended_at",
+                         "paused_at", "paused_by", "pause_reason", "qc_only_carrier",
+                         "first_ask_at", "lease_expires_at"})
+
+
+class sequences:  # noqa: N801
+    """Sequences (``SEQ_STATES``). At most one ``draft`` and one ``ACTIVE``
+    sequence per instrument (partial unique indexes: ``IntegrityError``)."""
+
+    @staticmethod
+    def create(iid: str, *, state: str, by: Optional[str], method: Optional[str],
+               carrier: bool = False, at: Any, db: store.Db = None) -> int:
+        _check(state, SEQ_STATES, "sequence state")
+        at = _utc(at)
+        with store._writing(db) as conn:
+            _require_instrument(conn, iid)
+            cur = conn.execute(
+                "INSERT INTO sequences(instrument_id, state, method, created_by, created_at, "
+                "updated_at, qc_only_carrier) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (iid, state, method, by, at, at, 1 if carrier else 0))
+            return int(cur.lastrowid)
+
+    @staticmethod
+    def get(seq_id: int, *, db: store.Db = None) -> Optional[dict]:
+        with store.connection(db) as conn:
+            return store._row(conn.execute("SELECT * FROM sequences WHERE id=?",
+                                           (seq_id,)).fetchone())
+
+    @staticmethod
+    def draft_for(iid: str, *, db: store.Db = None) -> Optional[dict]:
+        with store.connection(db) as conn:
+            return store._row(conn.execute(
+                "SELECT * FROM sequences WHERE instrument_id=? AND state='draft'",
+                (iid,)).fetchone())
+
+    @staticmethod
+    def active_for(iid: str, *, db: store.Db = None) -> Optional[dict]:
+        with store.connection(db) as conn:
+            return store._row(conn.execute(
+                f"SELECT * FROM sequences WHERE instrument_id=? AND state IN {_ACTIVE_SQL} "
+                "ORDER BY id DESC LIMIT 1", (iid,)).fetchone())
+
+    @staticmethod
+    def list_for(iid: str, *, states: Optional[Sequence[str]] = None, limit: int = 20,
+                 db: store.Db = None) -> list[dict]:
+        """Newest first. ``states`` (each one of ``SEQ_STATES``) filters; None = all."""
+        sql, args = "SELECT * FROM sequences WHERE instrument_id=?", [iid]
+        if states is not None:
+            states = list(states)
+            for s in states:
+                _check(s, SEQ_STATES, "sequence state")
+            if not states:
+                return []
+            sql += f" AND state IN ({store._in(states)})"
+            args += states
+        with store.connection(db) as conn:
+            return store._rows(conn.execute(sql + " ORDER BY id DESC LIMIT ?",
+                                            [*args, _limit(limit, 500)]))
+
+    @staticmethod
+    def update(seq_id: int, *, db: store.Db = None, **fields: Any) -> None:
+        """Set columns (any but ``id``, ``instrument_id``, ``created_at``);
+        ``updated_at`` is now unless given. Nothing given: nothing written."""
+        if not fields:
+            return
+        if "state" in fields:
+            _check(fields["state"], SEQ_STATES, "sequence state")
+        fields.setdefault("updated_at", store.now_iso())
+        sets, args = _assignments(fields, _SEQ_FIELDS, (), "sequence")
+        with store._writing(db) as conn:
+            _update_one(conn, "sequences", seq_id, sets, args, "sequence")
+
+    @staticmethod
+    def delete_draft(seq_id: int, *, db: store.Db = None) -> bool:
+        """Delete a ``draft`` and its runs; ``False`` (nothing deleted) for any
+        other state or an unknown id."""
+        with store._writing(db) as conn:
+            r = conn.execute("SELECT state FROM sequences WHERE id=?", (seq_id,)).fetchone()
+            if r is None or r[0] != "draft":
+                return False
+            conn.execute("DELETE FROM sequence_runs WHERE sequence_id=?", (seq_id,))
+            conn.execute("DELETE FROM sequences WHERE id=?", (seq_id,))
+            return True
