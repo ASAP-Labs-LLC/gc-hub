@@ -1,0 +1,133 @@
+// run_setup_logic.js (v9.0.0 lane J): the run setup page's wording (spec §14):
+// "6 of 10 done · next: …", each item's state and who, the trial's countdown,
+// the remote-control switch, the trial's tries and the QC pairing rows.
+const RS = require('../../static/js/run_setup_logic.js');
+const U = require('../../static/js/ui_logic.js');
+
+const at = (d, h, m) => new Date(2026, 11, d, h, m).getTime();
+const iso = (ms) => new Date(ms).toISOString();
+
+function item(n, done, extra) {
+    return Object.assign({ item: n, title: RS.TITLES[n], done, detail: 'd' + n, who: 'admin', blocked_by: null, action: null }, extra || {});
+}
+const NOW = at(1, 14, 28);
+const BODY = {
+    items: [item(1, true, { who: 'admin here', done_by: 'Ryan C (10.0.0.5)', done_at: iso(at(1, 14, 10)) }),
+            item(2, true, { who: 'automatic' }), item(3, true, { who: 'automatic' }), item(4, true),
+            item(5, true, { who: 'automatic' }), item(6, true), item(7, false), item(8, false, { who: 'the person at the PC' }),
+            item(9, false, { blocked_by: 8 }), item(10, false, { blocked_by: 9 })],
+    done: 6, total: 10,
+    trial: { open: false, until: null, by: null, tries: {} },
+};
+
+module.exports = (t) => {
+    // ── titles and small words ────────────────────────────────────────────
+    t.eq(RS.TITLES[7], 'Watch a week of runs');
+    t.eq(RS.itemTitle(5), 'QC check matches LEM');
+    t.eq(RS.itemTitle(42), 'Item 42');
+    t.eq(RS.CONTROL_ITEMS, [1, 2, 3, 5, 8]);
+    t.eq(RS.listText([7]), '7');
+    t.eq(RS.listText([7, 8]), '7 and 8');
+    t.eq(RS.listText([7, 8, 9]), '7, 8 and 9');
+    t.eq(RS.listText(['90%', 'FBP']), '90% and FBP');
+    t.eq(RS.listText([]), '');
+    t.eq(RS.lowerFirst('Watch a week of runs'), 'watch a week of runs');
+    t.eq(RS.lowerFirst('QC check matches LEM'), 'QC check matches LEM');
+    t.eq(RS.lowerFirst('Alerts'), 'alerts');
+    // a typed confirm: the GC's display name, trimmed, any case (the routes' rule)
+    t.eq(RS.typedMatches('  gc-2 ', 'GC-2'), true);
+    t.eq(RS.typedMatches('GC 2', 'GC-2'), false);
+    t.eq(RS.typedMatches('', 'GC-2'), false);
+    t.eq(RS.typedMatches('x', ''), false);
+
+    // ── the checklist answer -> the page's model ──────────────────────────
+    const cl = RS.fromChecklist(BODY, NOW);
+    t.eq(cl.items.map(i => i.item), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    t.eq([cl.done, cl.total], [6, 10]);
+    t.eq(cl.trial, { open: false, until: null, by: null, tries: {} });
+    t.eq(cl.items[0].done_by, 'Ryan C (10.0.0.5)');
+    t.eq([cl.trialAllowed, cl.controlEnabled, cl.settings], [false, false, null]);
+    t.eq(cl.items[1].action, null);
+    // item 2's "Use '<name>'": ChemStation's own name for the GC differs from the one the hub sends
+    const it2 = Object.assign(item(2, false), { action: 'use-cs-name' });
+    t.eq(RS.fromChecklist({ items: [it2] }, NOW).items[0].action, 'use-cs-name');
+    t.eq(RS.CS_NAME_LABEL, "ChemStation's name for this GC");
+    t.eq(RS.csNameView(it2, { inst_name: ' GC 2 ' }, { cs_inst_name: null }, 'GC-2'), { name: 'GC 2', label: "Use 'GC 2'",
+        text: "ChemStation calls this GC 'GC 2'; the hub sends 'GC-2', so the GC PC would refuse every vial. " +
+              "Use ChemStation's name here, or rename the instrument in ChemStation." });
+    t.eq(RS.csNameView(it2, { inst_name: 'GC 2' }, { cs_inst_name: 'GC2' }, 'GC-2').text.startsWith("ChemStation calls this GC 'GC 2'; the hub sends 'GC2',"), true);
+    t.eq(RS.csNameView(Object.assign({}, it2, { action: null }), { inst_name: 'GC 2' }, {}, 'GC-2'), null);
+    t.eq(RS.csNameView(it2, null, {}, 'GC-2'), null);
+    t.eq(RS.csNameView(it2, { inst_name: '' }, {}, 'GC-2'), null);
+    // lane H's answer: trial null or {until, by}; trial_allowed, control_enabled and the cs_settings
+    const withS = RS.fromChecklist({ items: [], trial: null, trial_allowed: true, control_enabled: true,
+                                     settings: { tray_size: 100 } }, NOW);
+    t.eq([withS.trialAllowed, withS.controlEnabled, withS.settings, withS.trial.open], [true, true, { tray_size: 100 }, false]);
+    // a title the server left out comes from TITLES; junk items are dropped; order by number
+    const odd = RS.fromChecklist({ items: [{ item: 2, done: 'yes' }, null, { item: 1, title: 'Bridge on', done: true }] }, NOW);
+    t.eq(odd.items.map(i => [i.item, i.title, i.done]), [[1, 'Bridge on', true], [2, 'ChemStation found', false]]);
+    t.eq([odd.done, odd.total], [1, 10]);
+    // a trial with an end time in the future is open even if `open` is absent
+    const until = iso(at(1, 15, 10));
+    t.eq(RS.fromChecklist({ items: [], trial: { until, by: 'Ryan C (10.0.0.5)' } }, NOW).trial.open, true);
+    t.eq(RS.fromChecklist({ items: [], trial: { until: iso(at(1, 13, 0)) } }, NOW).trial.open, false);
+    t.eq(RS.fromChecklist({ items: [], trial: { open: false, until } }, NOW).trial.open, false);
+
+    // ── "6 of 10 done · next: watch a week of runs"; "Run setup · 6 of 10" ──
+    t.eq(RS.summaryText(cl), '6 of 10 done · next: watch a week of runs');
+    t.eq(RS.navText(cl), 'Run setup · 6 of 10');
+    const all = RS.fromChecklist({ items: Array.from({ length: 10 }, (_, i) => item(i + 1, true)), done: 10, total: 10 }, NOW);
+    t.eq(RS.summaryText(all), '10 of 10 done · remote control is on');
+    t.eq(RS.navText(null), 'Run setup');
+
+    // ── each item's glyph: done, the current one, blocked, waiting ────────
+    t.eq(RS.itemStates(cl.items), { 1: 'done', 2: 'done', 3: 'done', 4: 'done', 5: 'done', 6: 'done',
+                                    7: 'current', 8: 'waiting', 9: 'blocked', 10: 'blocked' });
+
+    // ── who: a tick's name and time, "checked … ago" for derived items, else who does it ──
+    t.eq(RS.whoText(cl.items[0], NOW, NOW), 'ticked by Ryan C · ' + U.clockTime(iso(at(1, 14, 10)), NOW));
+    t.eq(RS.whoText(cl.items[1], NOW, NOW - 4000), 'checked just now');
+    t.eq(RS.whoText(cl.items[1], NOW, NOW - 64000), 'checked 1 min ago');
+    t.eq(RS.whoText(cl.items[7], NOW, NOW), 'the person at the PC');
+
+    // ── the trial: needs 1–8; open shows its countdown ────────────────────
+    t.eq(RS.trialView(cl, NOW), { open: false, canStart: false, text: 'No trial running.', why: 'needs 7 and 8' });
+    const ready = RS.fromChecklist(Object.assign({}, BODY, { items: BODY.items.map(i => (i.item <= 8 ? item(i.item, true) : i)) }), NOW);
+    t.eq(RS.trialView(ready, NOW), { open: false, canStart: true, text: 'No trial running.', why: '' });
+    const open = RS.fromChecklist(Object.assign({}, BODY, { trial: { open: true, until, by: 'Ryan C (10.0.0.5)', tries: {} } }), NOW);
+    t.eq(RS.trialView(open, NOW), { open: true, canStart: false,
+        text: 'Trial open · 42 min left (ends 3:10 pm) · started by Ryan C', why: '' });
+    t.eq(RS.trialCountdown(iso(NOW + 30000), NOW), 'under a minute left');
+    t.eq(RS.trialCountdown(iso(NOW - 1000), NOW), 'ended');
+    t.eq(RS.trialCountdown(null, NOW), 'no end time');
+
+    // ── item 10, the switch: locked until 1–9 are done ────────────────────
+    t.eq(RS.controlView(cl, false), { on: false, canChange: false, text: 'Off · locked until 7, 8 and 9 are done' });
+    const nine = RS.fromChecklist({ items: Array.from({ length: 10 }, (_, i) => item(i + 1, i < 9)), done: 9, total: 10 }, NOW);
+    t.eq(RS.controlView(nine, false), { on: false, canChange: true, text: 'Off · ready to turn on' });
+    t.eq(RS.controlView(nine, true), { on: true, canChange: true, text: 'On · turning it off stops control at once' });
+    const eight = RS.fromChecklist({ items: Array.from({ length: 10 }, (_, i) => item(i + 1, i !== 8)), done: 9, total: 10 }, NOW);
+    t.eq(RS.controlView(eight, false).text, 'Off · locked until 9 is done');
+
+    // ── item 9: each control's last try ───────────────────────────────────
+    const tries = { 'load-method': { state: 'done', at: iso(at(1, 14, 5)) },
+                    abort: { state: 'refused', at: iso(at(1, 14, 7)), error: 'not confirmed on this ChemStation yet (phase 0)' } };
+    t.eq(RS.tryRows({ tries }, NOW), [
+        { op: 'load-method', label: 'Load a method', text: 'worked · ' + U.clockTime(iso(at(1, 14, 5)), NOW) },
+        { op: 'run-vial', label: 'Run one vial', text: 'not tried yet' },
+        { op: 'pause', label: 'Pause before the next', text: 'not tried yet' },
+        { op: 'abort', label: 'Abort', text: 'refused · ' + U.clockTime(iso(at(1, 14, 7)), NOW) +
+            ': not confirmed on this ChemStation yet (phase 0)' }]);
+
+    // ── item 5: LEM's reading against the hub's, per target test ──────────
+    t.eq(RS.pairingRows([
+        { test: 'IBP', column: '2887 IBP', lem_value: 155.22, hub_raw: 155.22, hub_corrected: 156.1, state: 'matches', form: 'raw', matching_column: null },
+        { test: '90% Recovery', column: '2887 T90', lem_value: 335.62, hub_raw: 334.0, hub_corrected: 335.62, state: 'matches', form: 'corrected', matching_column: null },
+        { test: 'FBP', column: '2887 T95', lem_value: 364.82, hub_raw: 350.1, hub_corrected: 351.0, state: 'differs', form: null, matching_column: '2887 FBP' },
+        { test: '50% Recovery', column: '2887 T50', lem_value: 251.76, hub_raw: null, hub_corrected: null, state: 'unknown', form: null, matching_column: null }]), [
+        { test: 'IBP', column: '2887 IBP', lem: '155.22', hub: '155.22', state: 'matches', text: 'matches (as read)' },
+        { test: '90% Recovery', column: '2887 T90', lem: '335.62', hub: '335.62', state: 'matches', text: 'matches (with correction)' },
+        { test: 'FBP', column: '2887 T95', lem: '364.82', hub: '350.10', state: 'differs', text: 'differs · 2887 FBP matches' },
+        { test: '50% Recovery', column: '2887 T50', lem: '251.76', hub: '—', state: 'unknown', text: 'no run in the hub yet' }]);
+    t.eq(RS.pairingRows(null), []);
+};
