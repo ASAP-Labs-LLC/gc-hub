@@ -208,6 +208,43 @@ routes also need the admin password in the body, as before. `—` = removed.
 | `/api/logout` | POST | new | open | revokes the session, clears the cookies → `{ok: true}` |
 | `/api/session` | GET | new | session | → `{name, method, link_url}` of the signed-in person (`link_url` = `admin_auth.sendable_hub_url()`, the base of a copied sample link: the hub URL unless it is LAN-only, then https://gc.asaplabs.net) (the gate's 401 otherwise); the SSE stream's check |
 | `/api/admin/sessions` | POST | new | session | admin password; `{action: list\|revoke\|revoke-name, id?, name?}` → `{sessions: [{id, name, method, ip, created_at, last_seen, user_agent}]}` (never a token hash) |
+| `/api/agent/chemstation/events` | POST | new | open | v9 `chemstation_api` (bearer token, open by prefix): `{events: [{seq, at, kind, from, to, method, data_file, detail}]}` ≤ 500, 256 KiB → `{acked_seq}`; stuck/error/no-injection/external-run pause an active sequence and alert; 401/403, 400, 413 |
+| `/api/agent/chemstation/inventory` | POST | new | open | v9 `chemstation_api`: `{methods: [names]}` ≤ 500 (valid `X.M` names kept) → `{count}` |
+| `/api/agent/chemstation/control` | GET | new | open | v9 `chemstation_api`: long-poll `?wait=1..25` → 200 `{request: {id, op, args, issued_by, issued_at, expires_at}}` (an abort first) or 204 |
+| `/api/agent/chemstation/control/<request_id>` | POST | new | open | v9 `chemstation_api`: `{state: accepted\|done\|refused\|failed, detail, error, status_after}` → `{ok}`; 409 `{error, state}` cancelled/expired ("do not run"); 404 another GC's |
+| `/api/agent/chemstation/sequences/<int:seq_id>/next` | POST | new | open | v9 `chemstation_api` → `sequences.next_for_agent`: `{restarted, status}` → `{decision: go\|hold\|stop, reason, run, item, lease, lease_expires_at}`; the go and its lease marked in one transaction; 404 another GC's |
+| `/api/agent/chemstation/runs/<int:run_id>` | POST | new | open | v9 `chemstation_api` → `sequences.report_run`: `{state, at, data_file, error, status_after, offline}` → `{ok, run_state}`; idempotent; 409 `stale attempt`; a leased waiting run accepted (D17) |
+| `/instruments/<iid>/run` | GET | new | session | v9 `sequences_api`: the run page (`run.html`: `instrument_id`, `instrument_name`, `page`); 404 `instrument_missing.html` |
+| `/instruments/<iid>/run-setup` | GET | new | session | v9 `sequences_api`: the run setup page (`run_setup.html`); 404 `instrument_missing.html` |
+| `/api/instruments/<iid>/chemstation` | GET | new | session | v9 `sequences_api` → `cs_status.status`: `{block, seen, age_s, live, state, since, time_in_state_s}` |
+| `/api/instruments/<iid>/chemstation/timeline` | GET | new | session | v9 `sequences_api`: `?since=<local time>&limit=` → `{events}` (`cs_timeline`) |
+| `/api/instruments/<iid>/chemstation/requests` | GET | new | session | v9 `sequences_api`: `?limit=` → `{requests}` (`cs_requests`, newest first) |
+| `/api/instruments/<iid>/sequences` | GET | new | session | v9 `sequences_api`: `?state=a,b&limit=` → `{sequences, draft_id, active_id}` |
+| `/api/sequences/<int:seq_id>` | GET | new | session | v9 `sequences_api` → `sequences.view`: `{sequence, runs (with first verdicts), gate, eta, rack, agent_live, lease}`; read-only |
+| `/api/instruments/<iid>/qc` | GET | new | session | v9 `sequences_api` → `qc_check.view`: QC only, verdicts, the failed QC and the samples before it, pairing, limits age, the newest batch, CAL runs |
+| `/api/instruments/<iid>/run-setup` | GET | new | session | v9 `sequences_api` → `run_setup.checklist`: `{items, done, total: 10, trial, trial_allowed, control_enabled, settings}` |
+| `/api/labvision/samples` | GET | new | session | v9 `sequences_api` → `labvision.samples_for_date`: `?date=YYYY-MM-DD` → `{samples: [{lab_id, tests, already_run}], source, error?}`; read-only from LabVision (8 s, 60 s cache) |
+| `/api/sequences/check` | POST | new | session | v9 `sequences_api` → `sequences.check`: `{instrument_id, runs, method}` → `check_runs` + `{method, tray_size, inventory_size}`; no side effects; JSON, 64 KiB |
+| `/api/admin/instruments/<iid>/chemstation/settings` | POST | new | session | v9 `sequences_api` (admin password) → `run_setup.save_settings`: `{settings?, control_enabled?}`; the switch on only when items 1–9 are done (409 `checklist`) |
+| `/api/admin/instruments/<iid>/run-setup/tick` | POST | new | session | v9 `sequences_api` (admin) → `run_setup.tick_item`: `{item: 7\|9, done}` |
+| `/api/admin/instruments/<iid>/run-setup/trial` | POST | new | session | v9 `sequences_api` (admin) → `run_setup.trial`: `{confirm: <GC name>, end?}`; 60 minutes |
+| `/api/admin/instruments/<iid>/draft` | POST | new | session | v9 `sequences_api` (admin) → `sequences.save_draft`: `{runs, method}` → the draft's view |
+| `/api/admin/instruments/<iid>/draft/discard` | POST | new | session | v9 `sequences_api` (admin) → `sequences.discard_draft`; 404 no draft |
+| `/api/admin/instruments/<iid>/draft/start` | POST | new | session | v9 `sequences_api` (admin) → `sequences.start`: draft → starting + a wake request; 409 `{error, reason}` |
+| `/api/admin/instruments/<iid>/chemstation/abort` | POST | new | session | v9 `sequences_api` (admin) → `cs_control.issue(abort)`: `{confirm: <GC name>}` → `{request}`; supersedes undelivered requests |
+| `/api/admin/instruments/<iid>/qc-only/start` | POST | new | session | v9 `sequences_api` (admin) → `qc_check.start_qc_only`: `{reason}` → `{started, qc}` |
+| `/api/admin/instruments/<iid>/qc-only/end` | POST | new | session | v9 `sequences_api` (admin) → `qc_check.end_qc_only`: `{resume}`; 409 unless the newest batch all passed |
+| `/api/admin/instruments/<iid>/qc-only/run-calibration` | POST | new | session | v9 `sequences_api` (admin) → `qc_check.run_calibration`: `{blank_first}` |
+| `/api/admin/instruments/<iid>/qc-only/run-qc` | POST | new | session | v9 `sequences_api` (admin) → `qc_check.run_qc`: `{count: 1..10}` |
+| `/api/admin/instruments/<iid>/qc-only/requeue` | POST | new | session | v9 `sequences_api` (admin) → `qc_check.requeue`: `{sample_ids: [..] \| null}` |
+| `/api/admin/sequences/<int:seq_id>/pause` | POST | new | session | v9 `sequences_api` (admin) → `sequences.pause` (before the next vial) |
+| `/api/admin/sequences/<int:seq_id>/resume` | POST | new | session | v9 `sequences_api` (admin) → `sequences.resume` + a wake request |
+| `/api/admin/sequences/<int:seq_id>/cancel` | POST | new | session | v9 `sequences_api` (admin) → `sequences.cancel`: `{confirm: <GC name>}` |
+| `/api/admin/sequences/<int:seq_id>/runs` | POST | new | session | v9 `sequences_api` (admin) → `sequences.edit_runs`: one of `{insert: {rows, after?, front?}}`, `{remove: [ids]}`, `{move: [ids]}`; vials frozen; 409 `leased`, `reserved` (another kind's saved vial), `qc-first` (a remove/move leaving a waiting sample with no QC before it) |
+| `/api/admin/sequences/<int:seq_id>/runs/<int:run_id>/resolve` | POST | new | session | v9 `sequences_api` (admin) → `sequences.resolve_run`: `{action: retry\|skip\|ran\|rerun-qc\|treat-as-failed}`; a QC is never passed by hand, and never skipped (409 `qc-skip`) |
+| `/api/admin/alerts/settings` | POST | new | session | v9 `sequences_api` (admin) → `alerts.save_settings`: `{server?, topic? ("generate"), token?, events?}`; the token is never returned |
+| `/api/alerts/settings` | GET | new | session | v9 `sequences_api` → `alerts.settings`: `{server, topic, has_token, events, test_sent_at, subscribe_url}` |
+| `/api/admin/alerts/test` | POST | new | session | v9 `sequences_api` (admin) → `alerts.send_test`: one ntfy publish now → `{ok, sent_at?\|error?}`; 409 `no-topic` |
 <!-- route-fates:end -->
 
 ## Flags and best-fit (`sample_cache`)

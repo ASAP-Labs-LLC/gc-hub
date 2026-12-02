@@ -34,6 +34,14 @@ OPEN_ROUTES = {"/healthz", "/login", "/api/login", "/api/login/card", "/api/logi
                "/api/agent/package", "/api/agent/package.zip"}
 LOCAL_ROUTES = {"/api/hub/status", "/api/admin/hub/pause-processing",
                 "/api/admin/hub/resume-processing", "/api/admin/hub/stop", "/api/restart"}
+# v9: the agents' ChemStation routes are open by prefix (web_auth.AGENT_CS_PREFIX)
+# and check the bearer token themselves (tests/chemstation/test_agent_routes_auth.py).
+OPEN_PREFIXES = ("/api/agent/chemstation/",)
+AGENT_CS_ROUTES = {
+    "/api/agent/chemstation/events", "/api/agent/chemstation/inventory",
+    "/api/agent/chemstation/control", "/api/agent/chemstation/control/<request_id>",
+    "/api/agent/chemstation/sequences/<int:seq_id>/next",
+    "/api/agent/chemstation/runs/<int:run_id>"}
 
 
 # Routes whose work can outlast Cloudflare's 100 s: 202 {job}, then polled (v3.0.1).
@@ -179,6 +187,10 @@ class RouteFateTests(unittest.TestCase):
         for path in removed:
             self.assertNotIn(path, registered, f"{path} should be removed")
 
+    def test_the_agent_chemstation_prefix(self):
+        under = {p for p in registered_routes() if p.startswith(OPEN_PREFIXES)}
+        self.assertEqual(under, AGENT_CS_ROUTES)
+
     def test_every_route_says_who_may_call_it(self):
         for path, _m, fate, auth in plan_rows():
             if fate == "removed":
@@ -186,7 +198,11 @@ class RouteFateTests(unittest.TestCase):
             else:
                 self.assertIn(auth, AUTH, path)
         live = {p: a for p, _m, f, a in plan_rows() if f != "removed"}
-        self.assertEqual({p for p, a in live.items() if a == "open"}, OPEN_ROUTES)
+        self.assertEqual({p for p, a in live.items()
+                          if a == "open" and not p.startswith(OPEN_PREFIXES)}, OPEN_ROUTES)
+        for p, a in live.items():
+            if p.startswith(OPEN_PREFIXES):
+                self.assertEqual(a, "open", p)
         self.assertEqual({p for p, a in live.items() if a == "local"}, LOCAL_ROUTES)
         self.assertEqual({p for p, a in live.items() if a == "setup"},
                          {"/admin/setup", "/api/admin/setup"})
