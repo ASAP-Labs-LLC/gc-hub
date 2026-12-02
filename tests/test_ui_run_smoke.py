@@ -520,3 +520,21 @@ def test_instrument_pages_link_run_and_run_setup(hub):
                     "const r = a.getBoundingClientRect();"
                     "return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === a;")
     assert _errors(drv) == []
+
+
+def test_calibration_opens_a_cal_run(hub):
+    """The QC card's Open: the Calibration page names the run and offers to use it.
+    (The fixture's CAL runs are result-only, so Use is not pressed here: the
+    route's own refusal is tested by lane H's and the instrument page's tests.)"""
+    drv, port, demo, _pw = hub
+    sid = demo.samples["gc3-cal1"]
+    _open(drv, port, f"/calibration?instrument=gc3&sample={sid}")
+    assert _wait(lambda: not _js(drv, "return document.getElementById('cal-run').hidden;"))
+    assert _text(drv, "cal-run").startswith("CAL run D2887 Cal Std (")
+    # GC-3 has no calibration CDF in the fixture: the line names the GC (not its id) and offers the run
+    assert _wait(lambda: "is not GC-3's calibration run yet" in _text(drv, "cal-run"))
+    assert _js(drv, "return document.getElementById('cal-run-use').hidden;") is False
+    # without &sample= the page is as it was
+    _open(drv, port, "/calibration?instrument=gc3")
+    time.sleep(0.5)
+    assert _js(drv, "return document.getElementById('cal-run').hidden;") is True

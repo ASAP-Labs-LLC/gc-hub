@@ -24,4 +24,19 @@ module.exports = (t) => {
     t.eq(C.savedText({ anchors: 9, queued: 1 }), ['Saved: 9 calibration anchors active; 1 waiting sample queued', 'ok']);
     t.eq(C.savedText({ anchors: 9 }), ['Saved: 9 calibration anchors active', 'ok']);
     t.eq(C.counts([{ choice: '5' }, { choice: 'ignore' }, { choice: '' }]), { peaks: 3, assigned: 1 });
+    // v9 lane U: /calibration?instrument=<id>&sample=<id> names the CAL run and offers
+    // "Use this run" unless it already is the GC's calibration run (the QC view's `calibration`)
+    const meta = { sample_id: 502, instrument: 'gc3', lab_id: 'D2887 Cal Std', injection_datetime: '2026-12-01 13:42:00' };
+    t.eq(C.preselect(meta, { sample_id: 502 }, 'gc3', 'GC-3'),
+        { mode: 'current', text: "CAL run D2887 Cal Std (2026-12-01 13:42) is GC-3's calibration run: assign its peaks and save." });
+    t.eq(C.preselect(meta, { sample_id: 501 }, 'gc3', 'GC-3').mode, 'offer');
+    t.eq(C.preselect(meta, null, 'gc3', 'GC-3'),
+        { mode: 'offer', text: "CAL run D2887 Cal Std (2026-12-01 13:42) is not GC-3's calibration run yet. Use it to assign its peaks " +
+                               "here: its peak assignments start empty, and until you save, GC-3's new results wait for a calibration." });
+    t.eq(C.preselect(Object.assign({}, meta, { instrument: 'gc1' }), null, 'gc3', 'GC-3'),
+        { mode: 'other', text: 'CAL run D2887 Cal Std (2026-12-01 13:42) was received from gc1, not GC-3: a calibration must come from the same GC.' });
+    t.eq(C.preselect(null, null, 'gc3', 'GC-3'), { mode: 'missing', text: 'That run is not in the hub.' });
+    t.eq(C.sampleParam('?instrument=gc3&sample=502'), 502);
+    t.eq(C.sampleParam('?instrument=gc3&sample=5x'), null);
+    t.eq(C.sampleParam('?instrument=gc3'), null);
 };
