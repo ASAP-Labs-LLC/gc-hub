@@ -410,14 +410,17 @@ class Runner:
         try:
             if (st.get("method") or "").casefold() != r["method"].casefold():
                 self._phase(r, "loading")
-                ops.load_method(t, r["method"], consent)
-            ops.run_vial(t, r["name"], r["vial"], r["data_file"], consent, r["inst_name"],
+                ops.load_method(t, r["method"], self.consent_fn)
+            ops.run_vial(t, r["name"], r["vial"], r["data_file"], self.consent_fn, r["inst_name"],
                          busy_for_s=self.busy_for_fn())
         except ops.NotReady:
             self._phase(r, "go")
             return None
         except (ops.Refused, ops.BadArgument) as exc:
-            return self._finish(r, "refused", exc.reason)
+            reason = exc.reason
+            if reason == ops.CONSENT_OFF:      # it was on at the interlock above: turned off since
+                reason = ops.CONSENT_LOST
+            return self._finish(r, "refused", reason)
         except ops.Failed as exc:
             return self._finish(r, "failed", exc.reason)
         except DdeError as exc:

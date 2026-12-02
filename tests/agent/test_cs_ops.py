@@ -61,7 +61,7 @@ def test_a_bad_phase0_constant_is_refused(monkeypatch, const):
 
 def test_send_logs_every_command_and_calls_execute(cs, caplog):
     caplog.set_level(logging.INFO, logger="gc_agent.chemstation.ops")
-    ops._send(cs, "CPNOWAIT", '_SAMPLE$ = "40329"', False, 10)
+    ops._send(cs, "CPNOWAIT", '_SAMPLE$ = "40329"', False, 10, True)
     assert cs.executed == [("CPNOWAIT", '_SAMPLE$ = "40329"', False, 10)]
     assert 'DDE execute CPNOWAIT: _SAMPLE$ = "40329"' in caplog.text
 
@@ -69,7 +69,7 @@ def test_send_logs_every_command_and_calls_execute(cs, caplog):
 def test_send_logs_and_reraises_dde_errors(cs, caplog):
     cs.dde_fault = "error"
     with pytest.raises(DdeError):
-        ops._send(cs, "CPNOWAIT", '_SAMPLE$ = "40329"', False, 10)
+        ops._send(cs, "CPNOWAIT", '_SAMPLE$ = "40329"', False, 10, True)
     assert "failed" in caplog.text
 
 
@@ -269,3 +269,18 @@ def test_abort_consent_off(cs, phase0_done):
     with pytest.raises(ops.Refused):
         ops.abort(cs, consent=False)
     assert cs.executed == []
+
+
+# ── review fix 1: consent is checked right before every command ───────────
+def test_send_checks_consent_right_before_executing(cs):
+    with pytest.raises(ops.Refused) as ei:
+        ops._send(cs, "CPNOWAIT", '_SAMPLE$ = "40329"', False, 10, lambda: False)
+    assert ei.value.reason == ops.CONSENT_LOST and cs.executed == []
+
+
+def test_run_vial_rechecks_consent_before_each_command(cs, phase0_done):
+    answers = iter([True, True, False])      # up front, the sample name, then off before the vial
+    with pytest.raises(ops.Refused) as ei:
+        ops.run_vial(cs, consent=lambda: next(answers), **RUN)
+    assert ei.value.reason == ops.CONSENT_LOST
+    assert [c for _t, c, _w, _s in cs.executed] == ['_SAMPLE$ = "40329"']

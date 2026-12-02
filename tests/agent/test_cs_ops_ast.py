@@ -77,7 +77,9 @@ def test_every_send_carries_a_builder_result():
              and isinstance(n.func, ast.Name) and n.func.id == "_send"]
     assert len(sends) >= 5
     for call in sends:
-        assert len(call.args) == 5 and not call.keywords, ast.dump(call)
+        assert len(call.args) == 6 and not call.keywords, ast.dump(call)
+        consent = call.args[5]                 # consent is asked again right before each command
+        assert isinstance(consent, ast.Name) and consent.id == "consent", ast.dump(call)
         cmd = call.args[2]
         if isinstance(cmd, ast.Call):
             assert isinstance(cmd.func, ast.Name) and cmd.func.id in builders

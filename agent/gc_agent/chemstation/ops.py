@@ -9,7 +9,11 @@ validates it with rules.py before anything is formatted; the AST test
 Phase 0 (master §9): VIAL_VARIABLE and ABORT_COMMAND stay None until the
 probe and a supervised try on GC-2 confirm them; until then run-vial and
 abort refuse with PHASE0 and the heartbeat says vial_supported /
-abort_supported false."""
+abort_supported false.
+
+Consent (chemstation.enabled and control_enabled, the tray's Allow remote
+control) is a callable checked again right before every command, so turning
+it off during a 60 s LoadMethod stops the vial before anything else is sent."""
 from __future__ import annotations
 
 import logging
@@ -26,6 +30,7 @@ VIAL_VARIABLE = None
 ABORT_COMMAND = None
 PHASE0 = "not confirmed on this ChemStation yet (phase 0)"
 CONSENT_OFF = "remote control is off at this PC (tray: Allow remote control)"
+CONSENT_LOST = "remote control was turned off at the PC"
 _VARIABLE_RE = re.compile(r"_?[A-Za-z][A-Za-z0-9_]{0,31}")
 _ABORT_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 
@@ -103,8 +108,18 @@ def _cmd_abort():
     return ABORT_COMMAND
 
 
-def _send(t, topic, command, wait, timeout_s):
-    """The one place a command reaches ChemStation. Every one is logged."""
+def _consent_now(consent):
+    """*consent* is a callable (asked now) or a plain value."""
+    return bool(consent() if callable(consent) else consent)
+
+
+def _send(t, topic, command, wait, timeout_s, consent):
+    """The one place a command reaches ChemStation. Consent is asked right
+    before it is sent (Refused, nothing sent, when it is off); every command
+    is logged."""
+    if not _consent_now(consent):
+        log.warning("not sending %s: %s", command, CONSENT_LOST)
+        raise Refused(CONSENT_LOST)
     log.info("DDE execute %s: %s", topic, command)
     try:
         t.execute(topic, command, wait, timeout_s)
@@ -175,8 +190,9 @@ def _folder_has(path, name):
 # ── the ops ───────────────────────────────────────────────────────────────
 def load_method(t, method, consent, read=read_status):
     """load-method: LoadMethod (CPWAIT, 60 s), then _MethFile$ must show it.
-    Returns the status read after. Refused/BadArgument send nothing."""
-    if not consent:
+    Returns the status read after. Refused/BadArgument send nothing.
+    *consent* may be a callable: it is asked again right before the command."""
+    if not _consent_now(consent):
         raise Refused(CONSENT_OFF)
     load_cmd = _cmd_load_method(method)
     st = read(t)
@@ -188,7 +204,7 @@ def load_method(t, method, consent, read=read_status):
     if _folder_lacks(st.get("meth_path"), method):
         raise Refused("%s is not in %s" % (method, st.get("meth_path")))
     try:
-        _send(t, TOPIC_CPWAIT, load_cmd, True, LOAD_TIMEOUT_S)
+        _send(t, TOPIC_CPWAIT, load_cmd, True, LOAD_TIMEOUT_S, consent)
     except DdeTimeout:
         raise Failed("loading %s did not finish within %d s" % (method, LOAD_TIMEOUT_S))
     except DdeError as exc:
@@ -205,16 +221,19 @@ def run_vial(t, name, vial, data_file, consent, expected_inst, busy_for_s=0.0, r
     Raises NotReady (idle but not ready: keep waiting), Refused (a fault,
     consent off, phase 0), BadArgument, or Failed. Returns the status read
     before. The post-check (run_started within RUN_START_CHECK_S) is the
-    caller's."""
+    caller's. *consent* may be a callable: it is asked again right before
+    each command."""
     if VIAL_VARIABLE is None:
         raise Refused(PHASE0)
-    if not consent:
+    consent_now = _consent_now(consent)
+    if not consent_now:
         raise Refused(CONSENT_OFF)
     sample_cmd = _cmd_set_sample(name)
     vial_cmd = _cmd_set_vial(vial)
     run_cmd = _cmd_run_method(data_file)
     st = read(t)
-    verdict, reason = interlock(st, consent, expected_inst=expected_inst, busy_for_s=busy_for_s)
+    verdict, reason = interlock(st, consent_now, expected_inst=expected_inst,
+                                busy_for_s=busy_for_s)
     if verdict == WAIT:
         raise NotReady(reason)
     if verdict == REFUSE:
@@ -222,12 +241,12 @@ def run_vial(t, name, vial, data_file, consent, expected_inst, busy_for_s=0.0, r
     if _folder_has(st.get("data_path"), data_file + ".D"):
         raise Refused("%s.D already exists in %s" % (data_file, st.get("data_path")))
     try:
-        _send(t, TOPIC_CPNOWAIT, sample_cmd, False, NOWAIT_TIMEOUT_S)
-        _send(t, TOPIC_CPNOWAIT, vial_cmd, False, NOWAIT_TIMEOUT_S)
+        _send(t, TOPIC_CPNOWAIT, sample_cmd, False, NOWAIT_TIMEOUT_S, consent)
+        _send(t, TOPIC_CPNOWAIT, vial_cmd, False, NOWAIT_TIMEOUT_S, consent)
     except DdeError as exc:
         raise Failed("could not set up the run (%s); nothing was started" % exc)
     try:
-        _send(t, TOPIC_CPNOWAIT, run_cmd, False, NOWAIT_TIMEOUT_S)
+        _send(t, TOPIC_CPNOWAIT, run_cmd, False, NOWAIT_TIMEOUT_S, consent)
     except DdeError as exc:
         raise Failed("the run command failed (%s); ChemStation may have started it" % exc)
     return st
@@ -238,12 +257,12 @@ def abort(t, consent, read=read_status):
     The post-check (abort_done within ABORT_CHECK_S) is the caller's."""
     if ABORT_COMMAND is None:
         raise Refused(PHASE0)
-    if not consent:
+    if not _consent_now(consent):
         raise Refused(CONSENT_OFF)
     abort_cmd = _cmd_abort()
     st = read(t)
     try:
-        _send(t, TOPIC_CPNOWAIT, abort_cmd, False, NOWAIT_TIMEOUT_S)
+        _send(t, TOPIC_CPNOWAIT, abort_cmd, False, NOWAIT_TIMEOUT_S, consent)
     except DdeError as exc:
         raise Failed("the abort could not be sent: %s" % exc)
     return st

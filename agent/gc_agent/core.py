@@ -216,7 +216,7 @@ class Agent:
 
     def snapshot(self):
         c = self.ledger.counts()
-        consent = self._consent()
+        consent = self._control_enabled()
         return {"version": self.version, "state": self.state(), "queued": c["queued"],
                 "rejected": c["rejected"], "last_sent": self.last_file(),
                 "mirror_seq": self.ledger.results_seq(), "last_error": self.last_error(),
@@ -366,8 +366,18 @@ class Agent:
 
     # ── the ChemStation bridge ────────────────────────────────────────────
     def _consent(self):
-        """chemstation.control_enabled, read fresh from agent.json (the tray's
-        Allow remote control). Anything unreadable is False."""
+        """May the bridge send ChemStation a command now: chemstation.enabled
+        and chemstation.control_enabled (the tray's Allow remote control),
+        both read fresh from agent.json. ops asks it again right before
+        every command. Anything unreadable is False."""
+        try:
+            cs = config.chemstation(config.read_raw(self.cfg_path))
+        except (config.ConfigError, OSError):
+            return False
+        return bool(cs["enabled"]) and bool(cs["control_enabled"])
+
+    def _control_enabled(self):
+        """The tray's Allow remote control as written (shown, not a gate)."""
         try:
             return bool(config.chemstation(config.read_raw(self.cfg_path))["control_enabled"])
         except (config.ConfigError, OSError):
@@ -429,7 +439,7 @@ class Agent:
     def _cs_block(self, consent=None):
         if self.bridge is not None:
             return self.bridge.snapshot()
-        return disabled_block(self._consent() if consent is None else consent)
+        return disabled_block(self._control_enabled() if consent is None else consent)
 
     def _cs_busy(self):
         return self.bridge is not None and self.bridge.busy()

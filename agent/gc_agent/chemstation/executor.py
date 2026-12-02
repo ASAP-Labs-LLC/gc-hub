@@ -86,8 +86,8 @@ class Executor:
         if not self._accept(rid):
             return "not-accepted"
         if op == "load-method":
-            return self._load(rid, t, args["method"], consent)
-        return self._abort(rid, t, by, consent)
+            return self._load(rid, t, args["method"], self.consent_fn)
+        return self._abort(rid, t, by, self.consent_fn)
 
     def step(self, st):
         """abort's post-check on the latest read."""

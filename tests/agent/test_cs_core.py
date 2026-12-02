@@ -149,3 +149,32 @@ def test_quit_stops_the_threads(tmp_path, hub, clock, cs):
     a.request("quit")
     assert a.run() == 0
     assert a.bridge is None and not th.is_alive()
+
+
+# ── review fix 1: consent is chemstation.enabled AND control_enabled, live ─
+def test_consent_needs_enabled_and_control_enabled(tmp_path, hub, clock, cs):
+    root = _root(tmp_path, hub, enabled=False, dde_service="HPCORE", control_enabled=True)
+    a = _agent(root, clock, cs)
+    assert a._consent() is False
+    config.set_chemstation_key(root / "agent.json", "enabled", True)
+    assert a._consent() is True
+
+
+def test_enabled_turned_off_during_the_method_load_sends_nothing_more(tmp_path, hub, clock, cs,
+                                                                     phase0_done):
+    from cs_kit import cycle, make_agent, run_commands
+    root = _root(tmp_path, hub, enabled=True, dde_service="HPCORE", control_enabled=True)
+    hub.cs_sequence = {"id": 5}
+    hub.cs_next_script = [(200, go(method="GASOLINE.M"))]
+    a = make_agent(root, clock, cs)
+    orig = cs._load
+
+    def load(method, timeout_s):
+        config.set_chemstation_key(root / "agent.json", "enabled", False)
+        return orig(method, timeout_s)
+
+    cs._load = load
+    cycle(a, clock, 3)
+    assert [c for c in cs.executed_commands() if not c.startswith("LoadMethod")] == []
+    assert run_commands(cs) == []
+    assert [(rid, b["state"]) for rid, b in hub.cs_run_reports] == [(417, "refused")]

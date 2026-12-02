@@ -108,3 +108,21 @@ def test_cancel_pending_while_held(kit, hub, cs):
     kit.step()
     assert cs.executed == [] and kit.reports() == [(417, "refused")]
     assert hub.cs_run_reports[0][1]["error"] == "aborted before it started (Ryan)"
+
+
+# ── review fix 1: consent is checked right before every command ───────────
+def test_consent_turned_off_during_the_method_load_sends_nothing_more(kit, hub, cs):
+    hub.cs_next_script = [(200, go(method="GASOLINE.M"))]
+    orig = cs._load
+
+    def load(method, timeout_s):
+        kit.consent = False          # the person unticks Allow remote control during the CPWAIT
+        return orig(method, timeout_s)
+
+    cs._load = load
+    kit.step()
+    kit.step()
+    assert cs.executed_commands() == [LOAD_GAS]
+    assert kit.reports() == [(417, "refused")]
+    assert hub.cs_run_reports[-1][1]["error"] == "remote control was turned off at the PC"
+    assert kit.runs.in_flight() is None
