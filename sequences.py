@@ -1035,3 +1035,131 @@ def resolve_run(seq_id: int, run_id: int, *, action: Any, by: str, db=None) -> d
         cs_status.alert(inst["id"], "sequence-finished", {"instrument": _name(inst)}, db=db, now=now)
     _published(inst["id"])
     return view(seq_id, db=db)
+
+# ── tick (cs_ticker, every 15 s) ────────────────────────────────────────────
+
+STARTING_TIMEOUT = timedelta(minutes=2)
+NO_ANSWER = ("{name}: the sequence did not start: the GC PC didn't answer within 2 minutes. "
+             "Nothing ran; it is back in the draft.")
+
+
+def _notify(level: str, message: str) -> None:
+    try:
+        import notifications
+        notifications.get_store().add(level, message)
+    except Exception:  # noqa: BLE001
+        log.exception("sequences: notification failed")
+
+
+def _agent_last_seen(conn, iid: str) -> Optional[str]:
+    row = conn.execute("SELECT last_seen FROM agents WHERE instrument_id=?", (iid,)).fetchone()
+    return row[0] if row else None
+
+
+def _tick_trial(db, inst: dict, now: datetime, out: dict) -> None:
+    until = parse_iso(inst.get("trial_until"))
+    if until is None or until > now:
+        return
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            cs_store.cs_instrument.set_trial(inst["id"], None, None, db=conn)
+            store.instrument_events.add(conn, inst["id"], "cs_trial", by=HUB_BY,
+                                        detail={"ended": "expired"})
+    out["trials_ended"] += 1
+    live.publish("instrument", {"instrument_id": inst["id"]})
+
+
+def _tick_starting(db, inst: dict, seq: dict, now: datetime, out: dict) -> bool:
+    began = parse_iso(seq.get("started_at"))
+    if (seq["state"] != "starting" or seq.get("first_ask_at") is not None or began is None
+            or now - began < STARTING_TIMEOUT):
+        return False
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            cur = cs_store.sequences.get(seq["id"], db=conn)
+            if cur["state"] != "starting" or cur.get("first_ask_at") is not None:
+                return False
+            if cur.get("qc_only_carrier") or cs_store.sequences.draft_for(inst["id"], db=conn):
+                cs_store.sequences.update(seq["id"], state="cancelled", ended_at=iso(now),
+                                          pause_reason="no-answer", db=conn)
+                store.instrument_events.add(conn, inst["id"], "sequence_cancelled", by=HUB_BY,
+                                            detail={"sequence_id": seq["id"], "reason": "no-answer"})
+            else:
+                cs_store.sequences.update(seq["id"], state="draft", started_at=None,
+                                          pause_reason="no-answer", db=conn)
+                store.instrument_events.add(conn, inst["id"], "sequence_edited", by=HUB_BY,
+                                            detail={"sequence_id": seq["id"], "reverted": "no-answer"})
+    out["reverted"] += 1
+    _notify("warning", NO_ANSWER.format(name=_name(inst)))
+    _published(inst["id"])
+    return True
+
+
+def _tick_alerts(db, inst: dict, seq: dict, now: datetime, out: dict) -> None:
+    iid, name = inst["id"], _name(inst)
+    with store.connection(db) as conn:
+        rows = cs_store.runs.list_for(seq["id"], db=conn)
+        late = []
+        for r in rows:
+            ended = parse_iso(r.get("ended_at"))
+            if (r["kind"] == "qc" and r["state"] == "ended" and r.get("resolution") is None
+                    and ended is not None
+                    and now - ended > timedelta(minutes=inst["settings"]["verdict_minutes"])
+                    and cs_store.verdicts.first_for_run(r["id"], db=conn) is None):
+                late.append(r)
+        last_seen = _agent_last_seen(conn, iid)
+        lease = lease_view(seq, rows, agent_live=False, now=now)
+    block, _seen = cs_store.agent_cs.get(iid, db=db)
+    for r in late:
+        if cs_status.alert(iid, "qc-late", {"instrument": name,
+                                            "minutes": inst["settings"]["verdict_minutes"]},
+                           dedupe_key=f"qc-late:{r['id']}", db=db, now=now) is not None:
+            out["late"] += 1
+    is_live, age = live.agent_liveness(last_seen, now.timestamp())
+    if not is_live:
+        facts = {"instrument": name, "minutes": (age or 0) // 60, "reason_code": "agent-offline"}
+        if lease is not None:
+            facts.update(vial=lease["through_vial"], runs=len(lease["run_ids"]))
+        if cs_status.alert(iid, "agent-offline", facts, dedupe_key=f"agent-offline:{iid}:{last_seen}",
+                           db=db, now=now) is not None:
+            out["offline"] += 1
+    elif block is not None and block.get("bridge") != "ok":
+        if cs_status.alert(iid, "agent-offline", {"instrument": name, "state": block.get("bridge"),
+                                                  "reason_code": "agent-offline"},
+                           dedupe_key=f"cs-down:{iid}:{seq['id']}", db=db, now=now) is not None:
+            out["offline"] += 1
+
+
+def _tick_finish(db, inst: dict, seq: dict, now: datetime, out: dict) -> None:
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            done = _maybe_finish(conn, seq, now)
+            runs = _ran_count(cs_store.runs.list_for(seq["id"], db=conn)) if done else 0
+    if done:
+        out["finished"] += 1
+        cs_status.alert(inst["id"], "sequence-finished", {"instrument": _name(inst), "runs": runs},
+                        db=db, now=now)
+        _published(inst["id"])
+
+
+def tick(*, db=None, now=None) -> dict:
+    """The ticker's pass: request expiry, the 2-minute start timeout, QC
+    result late, agent/ChemStation offline, trial expiry, finishing."""
+    db = _db(db)
+    now = utc_now(now)
+    out = {"expired": cs_control.expire_due(db=db, now=now), "reverted": 0, "late": 0,
+           "offline": 0, "trials_ended": 0, "finished": 0}
+    for row in store.instruments.list(db=db):
+        try:
+            inst = cs_store.cs_instrument.get(row["id"], db=db)
+            if inst is None:
+                continue
+            _tick_trial(db, inst, now, out)
+            seq = cs_store.sequences.active_for(row["id"], db=db)
+            if seq is None or _tick_starting(db, inst, seq, now, out):
+                continue
+            _tick_alerts(db, inst, seq, now, out)
+            _tick_finish(db, inst, seq, now, out)
+        except Exception:  # noqa: BLE001 - one GC never stops the others
+            log.exception("sequences: tick for %s failed", row["id"])
+    return out
