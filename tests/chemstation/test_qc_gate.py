@@ -321,3 +321,120 @@ def test_no_targets_at_all():
 def test_no_row_fails_every_cut():
     verdict = qc_gate.judge(None, "AF26", gc2(), COLUMNS, {}, NOW)
     assert verdict.outcome == "fail" and not any(c["ok"] for c in verdict.cuts)
+
+
+def test_pairing_matches_raw_and_corrected_record_corrected_when_correction_is_zero():
+    out = qc_gate.pairing_check(gc2(), "AF26", COLUMNS, lem_row(GC2))
+    assert [e["test"] for e in out] == list(TESTS)
+    assert {e["state"] for e in out} == {"matches"}
+    assert {e["form"] for e in out} == {"corrected"}
+    t90 = next(e for e in out if e["test"] == T90)
+    assert t90 == {"test": T90, "column": "2887 T90", "lem_value": 335.62, "hub_raw": 335.62,
+                   "hub_corrected": 335.62, "state": "matches", "form": "corrected",
+                   "matching_column": "2887 T90"}
+
+
+def test_pairing_matches_raw():
+    row = lem_row(GC2)                            # T90 holds 335.62 = LEM's value
+    t90 = next(e for e in qc_gate.pairing_check(with_correction(1.5), "AF26", COLUMNS, row)
+               if e["test"] == T90)
+    assert (t90["state"], t90["form"], t90["hub_corrected"]) == ("matches", "raw", 337.12)
+
+
+def test_pairing_matches_corrected():
+    row = lem_row(GC2)
+    row["2887 T90"] = 334.12                      # 334.12 + 1.5 = 335.62 = LEM's value
+    t90 = next(e for e in qc_gate.pairing_check(with_correction(1.5), "AF26", COLUMNS, row)
+               if e["test"] == T90)
+    assert (t90["state"], t90["form"], t90["matching_column"]) == ("matches", "corrected",
+                                                                   "2887 T90")
+
+
+def test_pairing_tolerance_is_0_005():
+    row = lem_row(GC2)
+    row["2887 T90"] = 335.625
+    assert qc_gate.pairing_check(gc2(), "AF26", COLUMNS, row)[3]["state"] == "matches"
+    row["2887 T90"] = 335.63
+    assert qc_gate.pairing_check(gc2(), "AF26", COLUMNS, row)[3]["state"] == "differs"
+
+
+def test_pairing_differs_names_the_column_that_matches():
+    row = lem_row(GC2)
+    row["2887 T90"], row["D86 T90"] = 333.0, 335.62
+    t90 = next(e for e in qc_gate.pairing_check(gc2(), "AF26", COLUMNS, row)
+               if e["test"] == T90)
+    assert t90 == {"test": T90, "column": "2887 T90", "lem_value": 335.62, "hub_raw": 333.0,
+                   "hub_corrected": 333.0, "state": "differs", "form": None,
+                   "matching_column": "D86 T90"}
+
+
+def test_pairing_differs_with_no_matching_column():
+    row = lem_row(GC2)
+    row["2887 T90"] = 333.0
+    t90 = next(e for e in qc_gate.pairing_check(gc2(), "AF26", COLUMNS, row)
+               if e["test"] == T90)
+    assert (t90["state"], t90["matching_column"]) == ("differs", None)
+
+
+def test_pairing_unpaired_test_differs_and_suggests_a_column():
+    columns = dict(COLUMNS)
+    columns[T90] = None
+    t90 = next(e for e in qc_gate.pairing_check(gc2(), "AF26", columns, lem_row(GC2))
+               if e["test"] == T90)
+    assert (t90["column"], t90["hub_raw"], t90["state"], t90["matching_column"]) == (
+        None, None, "differs", "2887 T90")
+
+
+def test_pairing_unknown_without_a_hub_row():
+    out = qc_gate.pairing_check(gc2(), "AF26", COLUMNS, None)
+    assert len(out) == 5
+    assert all(e["state"] == "unknown" and e["form"] is None and e["hub_raw"] is None
+               and e["matching_column"] is None for e in out)
+    assert out[0]["lem_value"] == 155.22
+
+
+def test_pairing_unknown_without_lem_value_or_limits():
+    def edit(m):
+        for e in m["effective_specs"]:
+            if e["test_name"] == T90:
+                e["last_qc_value"] = None
+            if e["test_name"] == FBP:
+                e["low"] = 999.0
+    out = {e["test"]: e for e in qc_gate.pairing_check(gc2(edit), "AF26", COLUMNS, lem_row(GC2))}
+    assert out[T90]["state"] == "unknown" and out[T90]["lem_value"] is None
+    assert out[FBP]["state"] == "unknown"
+    assert out[IBP]["state"] == "matches"
+
+
+def test_pairing_unknown_qc_name_is_empty():
+    assert qc_gate.pairing_check(gc2(), "AF27", COLUMNS, lem_row(GC2)) == []
+    assert qc_gate.pairing_check(gc2(), "af26", COLUMNS, lem_row(GC2))[0]["state"] == "matches"
+
+
+def test_samples_before_bounds_24_hour_floor_wins():
+    assert qc_gate.samples_before_bounds("2026-12-01 14:00:00", "2026-11-29 09:00:00",
+                                         None) == ("2026-11-30 14:00:00", "2026-12-01 14:00:00")
+
+
+def test_samples_before_bounds_last_pass_wins():
+    assert qc_gate.samples_before_bounds("2026-12-01 14:00:00", "2026-12-01 09:30:00",
+                                         "2026-12-01 08:00:00") == (
+        "2026-12-01 09:30:00", "2026-12-01 14:00:00")
+
+
+def test_samples_before_bounds_qc_only_end_wins():
+    assert qc_gate.samples_before_bounds("2026-12-01T14:00:00", "2026-12-01T09:30:00",
+                                         "2026-12-01T11:15:42.5") == (
+        "2026-12-01 11:15:42", "2026-12-01 14:00:00")
+
+
+def test_samples_before_bounds_mixes_t_and_space_forms():
+    # As strings "2026-12-01T10:00:00" > "2026-12-01 12:00:00"; as times it is earlier.
+    assert qc_gate.samples_before_bounds("2026-12-01 14:00:00", "2026-12-01T10:00:00",
+                                         "2026-12-01 12:00:00") == (
+        "2026-12-01 12:00:00", "2026-12-01 14:00:00")
+
+
+def test_samples_before_bounds_refuses_aware_times():
+    with pytest.raises(ValueError):
+        qc_gate.samples_before_bounds("2026-12-01T14:00:00+00:00", None, None)

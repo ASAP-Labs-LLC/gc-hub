@@ -200,3 +200,88 @@ def judge(row: Mapping[str, Any], qc_name: str, specs: QcSpecs | None,
                        cuts=tuple(cuts))
     return Verdict(outcome="pass", reason=f"All {len(cuts)} cuts within LEM's limits.",
                    cuts=tuple(cuts))
+
+
+def _close(a: float, b: float, tol: float) -> bool:
+    return abs(a - b) <= tol + 1e-9
+
+
+def _matching_column(hub_row: Mapping[str, Any], lem: float, correction: float,
+                     tol: float) -> str | None:
+    for column in cs_settings.RESULT_COLUMNS:
+        raw = _cell(hub_row.get(column))
+        if raw is not None and (_close(lem, raw, tol) or _close(lem, raw + correction, tol)):
+            return column
+    return None
+
+
+def pairing_check(specs: QcSpecs, qc_name: str, columns: Mapping[str, str | None],
+                  hub_row: Mapping[str, Any] | None, tol: float = 0.005) -> list[dict]:
+    """Does each paired column hold what LEM recorded? (spec §9 "The pairing check")
+
+    ``hub_row`` is the hub's result row for LEM's ``last_qc_at`` injection on
+    this GC (``None``: not in the hub yet). One entry per target test of
+    ``qc_name``, in LEM's order: ``{test, column, lem_value, hub_raw,
+    hub_corrected, state, form, matching_column}``.
+
+    * ``unknown``: no hub row, no valid limits for the test, or LEM has no
+      ``last_qc_value``.
+    * ``matches``: ``|lem - (raw + correction)| <= tol`` (form
+      ``"corrected"``, checked first, so a zero correction records
+      ``"corrected"``, the spec's default) or ``|lem - raw| <= tol`` (form
+      ``"raw"``); ``matching_column`` is the paired column.
+    * ``differs``: neither (or the paired cell is empty, or no column is
+      paired); ``matching_column`` is the first of ``RESULT_COLUMNS`` whose
+      raw or corrected value matches LEM, else ``None``.
+    """
+    key = _key(qc_name)
+    out = []
+    for test in specs.targets.get(key, ()):
+        spec = specs.specs.get((key, test))
+        column = columns.get(test)
+        column = column if column in cs_settings.RESULT_COLUMNS else None
+        lem = spec.last_qc_value if spec is not None else None
+        correction = spec.correction if spec is not None else 0.0
+        raw = _cell(hub_row.get(column)) if hub_row is not None and column else None
+        corrected = None if raw is None else round(raw + correction, 6)
+        entry = {"test": test, "column": column, "lem_value": lem, "hub_raw": raw,
+                 "hub_corrected": corrected, "state": "unknown", "form": None,
+                 "matching_column": None}
+        if hub_row is not None and spec is not None and lem is not None:
+            if corrected is not None and _close(lem, corrected, tol):
+                entry.update(state="matches", form="corrected", matching_column=column)
+            elif raw is not None and _close(lem, raw, tol):
+                entry.update(state="matches", form="raw", matching_column=column)
+            else:
+                entry.update(state="differs",
+                             matching_column=_matching_column(hub_row, lem, correction, tol))
+        out.append(entry)
+    return out
+
+
+def _local(text: str) -> datetime:
+    value = datetime.fromisoformat(str(text).strip())
+    if value.tzinfo is not None:
+        raise ValueError(f"{text!r} has a time zone; injection times are naive local")
+    return value
+
+
+def samples_before_bounds(failed_injection: str, last_pass_injection: str | None,
+                          last_qc_only_end_local: str | None) -> tuple[str, str]:
+    """The window of "samples that ran before a failed QC" (spec §9).
+
+    ``start`` is the latest of the last passing QC's injection, the end of
+    the GC's last QC only (as a hub-local time) and 24 hours before the
+    failed QC; ``end`` is the failed QC's injection. Inputs are naive local
+    ISO strings with ``T`` or a space; both come back in the store's
+    ``samples.injection_dt`` form (``YYYY-MM-DD HH:MM:SS``, ``store.local_dt``)
+    so the caller compares them with ``injection_dt`` as strings. Both bounds
+    are exclusive (``start < injection_dt < end``).
+    """
+    failed = _local(failed_injection)
+    start = failed - timedelta(hours=24)
+    for other in (last_pass_injection, last_qc_only_end_local):
+        if other is not None:
+            start = max(start, _local(other))
+    fmt = "%Y-%m-%d %H:%M:%S"
+    return start.strftime(fmt), failed.strftime(fmt)
