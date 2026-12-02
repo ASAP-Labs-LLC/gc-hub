@@ -70,7 +70,9 @@
 .run-rack, .run-tl, .run-list, .qc-card, .before-card { padding: var(--s4); }
 
 /* ── the tray: one circle per vial ───────────────────────────────────── */
-.rack-wrap { display: flex; flex-wrap: wrap; gap: var(--s4); align-items: flex-start; }
+.rack-wrap { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: flex-start; }
+/* the legend beside the tray (layout C) while there is room, under it when not */
+.rack-wrap > div { flex: 1 1 120px; min-width: 120px; }
 .tray {
     --v: 26px;
     display: grid; grid-template-columns: repeat(10, var(--v)); gap: 5px; padding: 10px;
