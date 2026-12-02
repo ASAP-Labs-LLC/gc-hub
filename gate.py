@@ -97,7 +97,7 @@ def _unknown(r: RunFact) -> bool:
 def _coverage(f: GateFacts, runs: list[RunFact], sample: RunFact) -> Decision | None:
     """Why ``sample`` may not start (a hold), or ``None`` when it may.
 
-    The nearest ``qc`` run before it (highest position below it, not
+    QC only on holds every sample. Otherwise the nearest ``qc`` run before it (highest position below it, not
     ``removed``) decides: first verdict ``pass`` with resolution none or
     ``ran`` covers it, but only when the run ``ended`` (or is ``unknown``
     and resolved ``ran``); ``fail`` or ``treat-as-failed`` → ``qc-only``;
@@ -105,6 +105,8 @@ def _coverage(f: GateFacts, runs: list[RunFact], sample: RunFact) -> Decision | 
     ``waiting-qc`` (``late`` as in row 6). No such run: QC only is on or the
     latest first verdict is a fail → ``qc-only``.
     """
+    if f.qc_only:
+        return Decision("hold", "qc-only")     # QC only holds every sample
     key = (sample.position, sample.id)
     before = [r for r in runs if r.kind == "qc" and r.state != "removed"
               and (r.position, r.id) < key]
