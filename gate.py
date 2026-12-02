@@ -15,6 +15,10 @@ ACTIVE = ("starting", "running", "paused")
 IN_FLIGHT = ("starting", "running")
 NEEDS_A_PERSON = ("failed", "refused", "unknown")
 JUDGED = ("pass", "fail")
+RUN_STATES = ("waiting", "starting", "running", "ended", "failed", "refused", "unknown",
+              "removed", "skipped")
+RUN_KINDS = ("sample", "test", "qc", "blank", "cal")      # sequence_rules.RUN_KINDS (kept in step by a test)
+QC_RESOLUTIONS = ("rerun-qc", "treat-as-failed")
 
 
 @dataclass(frozen=True)
@@ -54,14 +58,20 @@ class Decision:
 
 
 def settled(r: RunFact) -> bool:
-    """Removed, skipped, resolved, or ended (a ``qc`` run only with a pass or
-    fail verdict). A waiting, starting or running run is never settled, even
-    with a resolution left on it."""
+    """Removed, skipped, resolved, or ended. A ``qc`` run is settled only when
+    it ended with a pass or fail first verdict or was resolved ``rerun-qc`` or
+    ``treat-as-failed``: ``ran`` (or any other resolution) without a verdict
+    leaves it unsettled. A waiting, starting or running run, a state or kind
+    this module does not know, is never settled."""
+    if r.state in ("removed", "skipped"):
+        return True
+    if r.state not in RUN_STATES or r.kind not in RUN_KINDS:
+        return False
     if r.state == "waiting" or r.state in IN_FLIGHT:
         return False
-    if r.state in ("removed", "skipped") or r.resolution is not None:
-        return True
-    return r.state == "ended" and (r.kind != "qc" or r.verdict in JUDGED)
+    if r.kind == "qc":
+        return (r.state == "ended" and r.verdict in JUDGED) or r.resolution in QC_RESOLUTIONS
+    return r.resolution is not None or r.state == "ended"
 
 
 def all_settled(runs: Iterable[RunFact]) -> bool:
@@ -78,6 +88,12 @@ def next_waiting(runs: Iterable[RunFact]) -> RunFact | None:
     return next((r for r in _in_order(runs) if r.state == "waiting"), None)
 
 
+def _unknown(r: RunFact) -> bool:
+    """A state outside the nine, or (for a run still in play) a kind outside ``RUN_KINDS``."""
+    return r.state not in RUN_STATES or (
+        r.kind not in RUN_KINDS and r.state not in ("removed", "skipped"))
+
+
 def decide(f: GateFacts) -> Decision:
     """Spec §10, first match wins:
 
@@ -89,8 +105,10 @@ def decide(f: GateFacts) -> Decision:
     3. paused → hold ``paused``;
     4. a run starting or running → hold ``run-in-progress`` (also a run whose
        report was lost: it stays ``starting`` until the outbox delivers it);
-    5. a failed/refused/unknown run with no resolution → hold ``needs-a-person``;
-    6. an ended, unresolved ``qc`` run: no verdict yet → hold ``waiting-qc``
+    5. a failed/refused/unknown run with no resolution, or a run whose state
+       or kind is unknown → hold ``needs-a-person``;
+    6. a ``qc`` run that ended and is not settled (a ``ran`` resolution does
+       not settle it): no verdict yet → hold ``waiting-qc``
        (``late`` past ``verdict_minutes``); a verdict that is not pass or fail
        → hold ``no-limits``;
     7. the next waiting run is a ``sample`` and QC only is on or the latest
@@ -112,10 +130,11 @@ def decide(f: GateFacts) -> Decision:
     if any(r.state in IN_FLIGHT for r in runs):
         return Decision("hold", "run-in-progress")
     for r in runs:
-        if r.state in NEEDS_A_PERSON and r.resolution is None:
+        if _unknown(r) or (r.state in NEEDS_A_PERSON and r.resolution is None):
             return Decision("hold", "needs-a-person", run_id=r.id)
     for r in runs:
-        if r.kind == "qc" and r.state == "ended" and r.resolution is None:
+        if r.kind == "qc" and r.state in ("ended", "failed", "refused", "unknown") \
+                and not settled(r):
             if r.verdict is None:
                 late = (r.ended_at is not None
                         and f.now - r.ended_at > timedelta(minutes=f.verdict_minutes))
@@ -141,12 +160,16 @@ def lease(f: GateFacts, go_run_id: int) -> tuple[int, ...]:
     gate would pass once the runs before it end normally: it stops after the
     first ``qc`` run (included: nothing starts after a QC nobody has judged)
     and before a ``sample`` while QC only is on or the latest first verdict is
-    a fail. Empty when the go run is a ``qc`` run (or unknown) and while a
-    trial window is open. At most ``MAX_LEASE`` runs.
+    a fail, and before a run of an unknown kind. Empty when the go run is a
+    ``qc`` run (or unknown), while a trial window is open, unless the sequence
+    is ``running`` with control ok, and while any run other than the go run is
+    neither settled nor waiting. At most ``MAX_LEASE`` runs.
     """
-    if f.trial_open:
+    if f.trial_open or f.seq_state != "running" or not f.control_ok:
         return ()
     runs = _in_order(f.runs)
+    if any(r.id != go_run_id and r.state != "waiting" and not settled(r) for r in runs):
+        return ()
     go = next((r for r in runs if r.id == go_run_id), None)
     if go is None or go.kind == "qc":
         return ()
@@ -155,7 +178,7 @@ def lease(f: GateFacts, go_run_id: int) -> tuple[int, ...]:
     for r in runs:
         if (r.position, r.id) <= (go.position, go.id) or r.state != "waiting":
             continue
-        if r.kind == "sample" and samples_held:
+        if r.kind == "sample" and samples_held or r.kind not in RUN_KINDS:
             break
         out.append(r.id)
         if r.kind == "qc" or len(out) == MAX_LEASE:

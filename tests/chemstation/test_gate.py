@@ -363,3 +363,70 @@ def test_lease_unknown_go_run_is_empty():
 
 def test_lease_nothing_after_the_go_run():
     assert lease_of(run(1)) == ()
+
+
+# Coordinator rulings (master §3.9): a QC nobody judged never lets a sample through.
+@pytest.mark.parametrize("r,expected", [
+    (run(1, "qc", "ended", resolution="ran"), False),
+    (run(1, "qc", "ended", verdict="no-verdict", resolution="ran"), False),
+    (run(1, "qc", "failed", resolution="skip"), False),
+    (run(1, "qc", "ended", verdict="pass", resolution="ran"), True),
+    (run(1, "qc", "ended", verdict="fail", resolution="ran"), True),
+    (run(1, "qc", "failed", resolution="rerun-qc"), True),
+    (run(1, "qc", "skipped"), True),
+    (run(1, state="mystery"), False),
+    (run(1, kind="odd", state="ended"), False),
+    (run(1, kind="odd", state="removed"), True),
+])
+def test_settled_qc_rulings(r, expected):
+    assert gate.settled(r) is expected
+
+
+@pytest.mark.parametrize("verdict,reason", [(None, "waiting-qc"), ("no-verdict", "no-limits")])
+def test_row6_a_qc_run_marked_ran_without_a_verdict_still_holds(verdict, reason):
+    f = facts(run(1, "qc", "ended", resolution="ran", verdict=verdict, ended_at=NOW), run(2))
+    assert gate.decide(f) == hold(reason, run_id=1)
+
+
+def test_row6_a_ran_qc_with_a_pass_lets_the_next_run_go():
+    f = facts(run(1, "qc", "ended", resolution="ran", verdict="pass"), run(2))
+    assert gate.decide(f) == Decision("go", "go", run_id=2)
+
+
+@pytest.mark.parametrize("bad", [dict(state="mystery"), dict(kind="odd", state="ended"),
+                                 dict(kind="odd", state="waiting"),
+                                 dict(state="mystery", resolution="ran")])
+def test_row5_an_unknown_state_or_kind_needs_a_person(bad):
+    f = facts(run(1, "blank", "ended"), run(2, **bad), run(3))
+    assert gate.decide(f) == hold("needs-a-person", run_id=2)
+
+
+def test_row5_a_removed_run_of_an_odd_kind_is_ignored():
+    assert gate.decide(facts(run(1, "odd", "removed"), run(2))) == Decision("go", "go", run_id=2)
+
+
+@pytest.mark.parametrize("changes", [
+    dict(seq_state="paused"), dict(seq_state="starting"), dict(seq_state="draft"),
+    dict(seq_state="finished"), dict(control_ok=False)])
+def test_lease_only_while_running_and_control_ok(changes):
+    assert lease_of(run(1), run(2), **changes) == ()
+
+
+@pytest.mark.parametrize("other", [
+    run(2, state="running"), run(2, state="starting"), run(2, state="failed"),
+    run(2, state="mystery"), run(2, "qc", "ended")])
+def test_lease_is_empty_when_another_run_is_not_settled_or_waiting(other):
+    assert lease_of(run(1), other, run(3)) == ()
+
+
+def test_lease_stops_at_a_run_of_an_unknown_kind():
+    assert lease_of(run(1), run(2), run(3, "odd"), run(4)) == (2,)
+
+
+def test_lease_allows_settled_runs_before_the_go_run():
+    assert lease_of(run(1, state="ended"), run(2, state="removed"), run(3), run(4), go=3) == (4,)
+
+
+def test_run_kinds_match_sequence_rules():
+    import sequence_rules
+    assert gate.RUN_KINDS == sequence_rules.RUN_KINDS
