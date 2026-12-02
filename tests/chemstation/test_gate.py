@@ -281,3 +281,85 @@ def test_row9_go_first_waiting_by_position():
 ])
 def test_earlier_row_wins(label, f, expected):
     assert gate.decide(f) == expected
+
+
+def lease_of(*runs, go=1, **changes):
+    return gate.lease(facts(*runs, **changes), go)
+
+
+def test_max_lease():
+    assert gate.MAX_LEASE == 50
+
+
+def test_lease_stops_after_the_first_qc():
+    runs = (run(1, "blank", vial=1), run(2), run(3), run(4, "qc", vial=2), run(5),
+            run(6, "qc", vial=2))
+    assert lease_of(*runs) == (2, 3, 4)
+
+
+def test_lease_runs_to_the_end_without_a_qc():
+    assert lease_of(run(1), run(2), run(3, "test"), run(4, "cal", vial=100)) == (2, 3, 4)
+
+
+def test_lease_is_empty_after_a_qc_go():
+    assert lease_of(run(1, "qc", vial=2), run(2), run(3)) == ()
+
+
+def test_lease_is_empty_in_a_trial():
+    f = facts(run(1, "blank", vial=1), run(2, "blank", vial=1), control_ok=False,
+              trial_open=True)
+    assert gate.lease(f, 1) == ()
+
+
+def test_lease_in_qc_only_stops_before_a_sample():
+    runs = (run(1, "cal", vial=100), run(2, "blank", vial=1), run(3, "test"),
+            run(4, "cal", vial=100), run(5), run(6, "blank", vial=1))
+    assert lease_of(*runs, qc_only=True) == (2, 3, 4)
+
+
+def test_lease_in_qc_only_still_stops_after_a_qc():
+    runs = (run(1, "blank", vial=1), run(2, "cal", vial=100), run(3, "qc", vial=2),
+            run(4, "qc", vial=2), run(5))
+    assert lease_of(*runs, qc_only=True) == (2, 3)
+
+
+def test_lease_stops_before_a_sample_after_a_failed_verdict():
+    assert lease_of(run(1, "blank", vial=1), run(2), run(3, "qc", vial=2),
+                    latest_first_verdict="fail") == ()
+
+
+@pytest.mark.parametrize("latest", [None, "pass", "no-verdict"])
+def test_lease_takes_samples_otherwise(latest):
+    assert lease_of(run(1), run(2), run(3, "qc", vial=2),
+                    latest_first_verdict=latest) == (2, 3)
+
+
+def test_lease_is_capped():
+    runs = tuple(run(i) for i in range(1, 81)) + (run(81, "qc", vial=2),)
+    out = lease_of(*runs)
+    assert out == tuple(range(2, 52)) and len(out) == gate.MAX_LEASE
+
+
+def test_lease_ignores_runs_that_are_not_waiting():
+    runs = (run(1, state="ended"), run(2), run(3, state="removed"), run(4, state="skipped"),
+            run(5, state="ended"), run(6, state="failed", resolution="skip"), run(7),
+            run(8, "qc", state="removed", vial=2), run(9, "qc", vial=2))
+    assert lease_of(*runs, go=2) == (7, 9)
+
+
+def test_lease_keeps_position_order():
+    runs = (run(30, "qc", position=4, vial=2), run(10, position=1), run(40, position=5),
+            run(20, position=3), run(50, "blank", position=2, vial=1))
+    assert lease_of(*runs, go=10) == (50, 20, 30)
+
+
+def test_lease_after_the_go_run_was_marked_starting():
+    assert lease_of(run(1, state="starting"), run(2), run(3, "qc", vial=2)) == (2, 3)
+
+
+def test_lease_unknown_go_run_is_empty():
+    assert lease_of(run(1), run(2), go=99) == ()
+
+
+def test_lease_nothing_after_the_go_run():
+    assert lease_of(run(1)) == ()

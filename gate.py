@@ -128,3 +128,36 @@ def decide(f: GateFacts) -> Decision:
     if upcoming is None:
         return Decision("hold", "nothing-to-run")
     return Decision("go", "go", run_id=upcoming.id)
+
+
+MAX_LEASE = 50
+
+
+def lease(f: GateFacts, go_run_id: int) -> tuple[int, ...]:
+    """The runs the agent may start on its own after the ``go`` for
+    ``go_run_id`` while the hub is unreachable (spec D17, §10 "The lease").
+
+    The ``waiting`` runs after the go run in position order, each one the
+    gate would pass once the runs before it end normally: it stops after the
+    first ``qc`` run (included: nothing starts after a QC nobody has judged)
+    and before a ``sample`` while QC only is on or the latest first verdict is
+    a fail. Empty when the go run is a ``qc`` run (or unknown) and while a
+    trial window is open. At most ``MAX_LEASE`` runs.
+    """
+    if f.trial_open:
+        return ()
+    runs = _in_order(f.runs)
+    go = next((r for r in runs if r.id == go_run_id), None)
+    if go is None or go.kind == "qc":
+        return ()
+    samples_held = f.qc_only or f.latest_first_verdict == "fail"
+    out: list[int] = []
+    for r in runs:
+        if (r.position, r.id) <= (go.position, go.id) or r.state != "waiting":
+            continue
+        if r.kind == "sample" and samples_held:
+            break
+        out.append(r.id)
+        if r.kind == "qc" or len(out) == MAX_LEASE:
+            break
+    return tuple(out)
