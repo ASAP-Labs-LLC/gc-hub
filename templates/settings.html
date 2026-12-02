@@ -5,7 +5,7 @@
 {% block title %}Settings{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/gc_pages.css') }}?v=2">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/controls.css') }}?v=1">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/settings.css') }}?v=2">{% endblock %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/settings.css') }}?v=3">{% endblock %}
 {% block topbar %}
   <h1>Settings</h1>
   <span class="spacer"></span>
@@ -105,12 +105,42 @@
     </section>
 
     <section class="sec" id="lem" data-testid="section-lem" data-audience="admin">
-      <div class="about"><h2>LEM address<span class="ico ico-lock lockmark" aria-hidden="true"></span></h2><p class="intro"></p>
+      <div class="about"><h2>LEM and LabVision<span class="ico ico-lock lockmark" aria-hidden="true"></span></h2><p class="intro"></p>
         <p class="caption needs">Saving needs the admin password.</p></div>
       <div class="body">
         <div class="grid3" id="fields-lem"></div>
         <div class="row"><span class="spacer"></span><span class="msg" id="lem-msg" role="status"></span>
-          <button type="button" class="btn btn-primary btn-sm" data-save="lem" data-testid="save-lem">Save LEM address</button></div>
+          <button type="button" class="btn btn-primary btn-sm" data-save="lem" data-testid="save-lem">Save addresses</button></div>
+      </div>
+    </section>
+
+    <section class="sec" id="alerts" data-testid="section-alerts" data-audience="admin">
+      <div class="about"><h2>Alerts<span class="ico ico-lock lockmark" aria-hidden="true"></span></h2><p class="intro"></p>
+        <p class="caption needs">Saving and sending a test need the admin password.</p></div>
+      <div class="body">
+        <p class="status-line"><span class="glyph never" id="al-glyph" aria-hidden="true"></span><span id="al-status" data-testid="alerts-status">Checking…</span></p>
+        <div class="grid3">
+          <label class="field wide"><span>ntfy server</span>
+            <input type="text" id="al-server" data-testid="alerts-server" spellcheck="false" maxlength="200" placeholder="https://ntfy.sh"></label>
+          <div class="field wide"><label for="al-topic">Topic</label>
+            <div class="row"><input type="text" id="al-topic" class="grow" data-testid="alerts-topic" spellcheck="false" maxlength="64" placeholder="No topic yet">
+              <button type="button" class="btn btn-sm" id="al-new-topic" data-testid="alerts-new-topic">New topic</button></div></div>
+          <label class="field wide"><span>Access token (optional)</span>
+            <input type="password" id="al-token" data-testid="alerts-token" autocomplete="new-password" spellcheck="false" maxlength="200" placeholder="None"></label>
+        </div>
+        <p class="caption" id="al-override" data-testid="alerts-override" hidden></p>
+        <label class="check" id="al-token-clear-wrap" hidden><input type="checkbox" id="al-token-clear"> Remove the saved token</label>
+        <div class="al-sub" id="al-sub" data-testid="alerts-subscribe" hidden>
+          <div class="al-qr" id="al-qr" aria-hidden="true"></div>
+          <div><b>Subscribe on each phone</b>
+            <p class="caption">Install the ntfy app, then scan this code or open <a class="link" id="al-link" data-testid="alerts-link" target="_blank" rel="noopener noreferrer"></a>.
+              Anyone with the topic sees these alerts; they never name a customer or a Lab ID.</p>
+            <p class="caption" id="al-qr-note" hidden>QR code unavailable (no internet on this computer): open the link on the phone instead.</p></div>
+        </div>
+        <fieldset class="al-events" data-testid="alerts-events"><legend>Send these</legend><div id="al-event-list"></div></fieldset>
+        <div class="row"><span class="spacer"></span><span class="msg" id="alerts-msg" data-testid="alerts-msg" role="status"></span>
+          <button type="button" class="btn btn-sm" id="al-test" data-testid="alerts-test">Send test</button>
+          <button type="button" class="btn btn-primary btn-sm" id="al-save" data-testid="save-alerts">Save alerts</button></div>
       </div>
     </section>
 
@@ -130,6 +160,8 @@
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/flagrules.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/qbench_api.js') }}?v=1"></script>
-<script src="{{ url_for('static', filename='js/settings_logic.js') }}?v=3"></script>
+<script src="{{ url_for('static', filename='js/settings_logic.js') }}?v=4"></script>
 <script src="{{ url_for('static', filename='js/settings_page.js') }}?v=3"></script>
+<script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
+<script src="{{ url_for('static', filename='js/alerts_settings.js') }}?v=1"></script>
 {% endblock %}

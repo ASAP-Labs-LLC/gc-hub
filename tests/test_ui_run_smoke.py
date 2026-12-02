@@ -450,3 +450,52 @@ def test_run_setup_uses_chemstation_s_name(hub):
     assert _wait(lambda: _js(drv, "return document.getElementById('rs-cs_inst_name').value;") == "GC 3")
     assert _wait(lambda: not _js(drv, "return !!document.querySelector('[data-testid=use-cs-name]');"), timeout=30)
     assert _page_errors(drv) == []
+
+
+def test_settings_alerts_section(tmp_path):
+    """Its own hub (ui_setup_demo: no sequence, so nothing is ever enqueued while a
+    topic is set); Send test is never pressed (lane U contract note 7)."""
+    import re
+    ui_setup_demo.build(tmp_path)
+    with booted(tmp_path) as (port, _proc, data, _home):
+        pw = setup_admin(port, data)
+        drv = _driver()
+        browser_sign_in(drv, port)
+        try:
+            _open(drv, port, "/settings#alerts")
+            assert _wait(lambda: (_text(drv, "alerts-status") or "Checking…") != "Checking…")
+            assert _text(drv, "alerts-status") == "Not set up: make a topic, save, then send a test to your phone."
+            assert _js(drv, "return !!document.querySelector('#set-nav a[data-section=alerts]');")
+            assert _js(drv, "return document.querySelectorAll('#al-event-list input[type=checkbox]').length;") >= 10
+            assert _js(drv, "return document.getElementById('al-test').disabled;") is True
+            assert _js(drv, "return document.getElementById('al-sub').hidden;") is True
+            # the form edits the saved server; a test hub's NTFY_URL wins, and the page says so
+            assert _js(drv, "return document.getElementById('al-server').value;") == "https://ntfy.sh"
+            assert _text(drv, "alerts-override").startswith("Alerts go to http://127.0.0.1:9 for now: NTFY_URL is set")
+            # the builder's LabVision address sits in the LEM section (lane H's admin key)
+            assert _js(drv, "return document.getElementById('set-labvision_url').value;").startswith("http")
+            # New topic: the hub makes one (24 URL-safe characters), through the one unlock
+            click_when_ready(drv, "[data-testid=alerts-new-topic]")
+            _unlock(drv, pw)
+            assert _wait(lambda: re.fullmatch(r"[A-Za-z0-9_-]{24}", _js(drv, "return document.getElementById('al-topic').value;") or ""),
+                         timeout=30)
+            topic = _js(drv, "return document.getElementById('al-topic').value;")
+            assert get(port, "/api/alerts/settings")[1]["topic"] == topic
+            assert _text(drv, "alerts-link") == get(port, "/api/alerts/settings")[1]["subscribe_url"]
+            assert _text(drv, "alerts-link").endswith("/" + topic)
+            assert _js(drv, "return !!document.querySelector('#al-qr svg path') || !document.getElementById('al-qr-note').hidden;")
+            # one event off: only that changes
+            _js(drv, "document.querySelector('#al-event-list input[data-event=\"sequence-started\"]').click();")
+            click_when_ready(drv, "[data-testid=save-alerts]")
+            assert _wait(lambda: get(port, "/api/alerts/settings")[1]["events"]["sequence-started"] is False, timeout=30)
+            after = get(port, "/api/alerts/settings")[1]
+            assert after["topic"] == topic and after["has_token"] is False and after["events"]["qc-failed"] is True
+            assert _js(drv, "return document.getElementById('al-test').disabled;") is False
+            # a bad topic is refused before anything is sent
+            _js(drv, "document.getElementById('al-topic').value = 'bad topic!';")
+            click_when_ready(drv, "[data-testid=save-alerts]")
+            assert _wait(lambda: (_text(drv, "alerts-msg") or "").startswith("A topic is"))
+            assert get(port, "/api/alerts/settings")[1]["topic"] == topic
+            assert _page_errors(drv) == []
+        finally:
+            drv.quit()
