@@ -658,7 +658,38 @@ _RANK = {"waiting": 0, "starting": 1, "running": 2, "ended": 3, "failed": 3, "re
          "unknown": 3}
 
 
+def _record_late(conn, iid: str, seq: dict, run: dict, new: str, stamp: Optional[str],
+                 error: Optional[str], offline: bool) -> None:
+    """A run the wedged-run rule marked unknown reports late: its true state
+    is kept, and the sequence stays paused for a person with a note."""
+    late = "its report came late (after the hub had marked it unknown)"
+    fields: dict = {"state": new, "state_detail": (f"finished; {late}" if new == "ended"
+                                                   else f"{error or new}; {late}")}
+    if stamp is not None:
+        fields["ended_at"] = stamp
+    if offline:
+        fields["offline"] = 1
+    cs_store.runs.update(run["id"], db=conn, **fields)
+    cur = cs_store.sequences.get(seq["id"], db=conn)
+    if cur is not None and cur["state"] in IN_FLIGHT:
+        _pause_in(conn, cur, by=HUB_BY, reason=LATE_PAUSE_NOTE, now=utc_now())
+    elif cur is not None and cur["state"] == "paused":
+        cs_store.sequences.update(seq["id"], pause_reason=LATE_PAUSE_NOTE, db=conn)
+    log.warning("sequences: run %s of %s reported %s after it was marked unknown", run["id"],
+                iid, new)
+
+
 def report_run(iid: str, run_id: int, report: Any, *, db=None, now=None) -> tuple:
+    """``POST /api/agent/chemstation/runs/<id>`` (contract §5): ``(status, answer)``."""
+    late: list = []
+    try:
+        return _report_run(iid, run_id, report, db=db, now=now, late=late)
+    finally:
+        if late:                      # after the commit: a late report changed the run
+            _published(iid)
+
+
+def _report_run(iid: str, run_id: int, report: Any, *, db, now, late: list) -> tuple:
     """``POST /api/agent/chemstation/runs/<id>`` (contract §5): ``(status, answer)``."""
     if not isinstance(report, dict):
         return 400, {"error": "expected a JSON object"}
@@ -703,6 +734,14 @@ def report_run(iid: str, run_id: int, report: Any, *, db=None, now=None) -> tupl
                 return 200, {"ok": True, "run_state": cur}
             if _RANK[new] < _RANK.get(cur, 0):
                 return 200, {"ok": True, "run_state": cur}      # an older report: nothing changes
+            if (cur == "unknown" and run.get("state_detail") == WEDGED_TEXT
+                    and new in ("ended", "failed", "refused")):
+                # the ticker marked it unknown while its report waited in the
+                # agent's outbox: record what happened; a person still decides
+                _record_late(conn, iid, seq, run, new, stamp if at is not None else None,
+                             error, offline)
+                late.append(new)
+                return 200, {"ok": True, "run_state": new}
             if _RANK.get(cur, 0) == 3:
                 # a late report for a run that already ended (e.g. unknown after
                 # ended): nothing changes, and the agent stops resending it
@@ -1168,6 +1207,9 @@ def _tick_starting(db, inst: dict, seq: dict, now: datetime, out: dict) -> bool:
 
 
 WEDGED_TEXT = "the GC PC shows no run in progress"
+WEDGED_MIN_WAIT = timedelta(minutes=10)
+LATE_PAUSE_NOTE = ("the run did finish: its report came after the hub had marked it unknown; "
+                   "check it, then resume")
 _mismatch_lock = threading.Lock()
 _mismatch_since: dict = {}     # (store, iid, run id) -> when the agent's fresh status first lacked it
 
@@ -1186,7 +1228,9 @@ def _tick_wedged(db, inst: dict, seq: dict, now: datetime, out: dict) -> None:
     fresh = (isinstance(block, dict) and seen_dt is not None
              and abs((now - seen_dt).total_seconds()) <= live.LIVE_SECONDS)
     shown = (block or {}).get("run") if fresh else None
-    limit = timedelta(minutes=inst["settings"]["stuck_minutes"])
+    # at least 10 min: after a hub outage the agent's queued reports retry with
+    # backoff (up to 300 s) while its heartbeats already show no run
+    limit = max(timedelta(minutes=inst["settings"]["stuck_minutes"]), WEDGED_MIN_WAIT)
     with _mismatch_lock:
         for key in [k for k in _mismatch_since if k[:2] == (where, iid)
                     and k[2] not in {r["id"] for r in flight}]:
