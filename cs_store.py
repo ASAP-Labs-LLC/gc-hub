@@ -608,3 +608,113 @@ class verdicts:  # noqa: N801
                                 "JOIN sequences s ON s.id = r.sequence_id "
                                 "WHERE v.first=1 AND v.outcome='no-verdict' "
                                 f"AND s.state IN {_ACTIVE_SQL} ORDER BY v.id", ())
+
+
+# ── control requests ────────────────────────────────────────────────────────
+
+_REQUEST_JSON = ("args", "detail", "status_after")
+_REQUEST_FIELDS = frozenset({"state", "expires_at", "delivered_at", "accepted_at",
+                             "finished_at", "detail", "error", "status_after"})
+_REQUEST_STAMPS = ("expires_at", "delivered_at", "accepted_at", "finished_at")
+
+
+def _request(conn: sqlite3.Connection, rid: str) -> Optional[dict]:
+    return _decoded(store._row(conn.execute("SELECT * FROM cs_requests WHERE id=?",
+                                            (rid,)).fetchone()), _REQUEST_JSON)
+
+
+class requests:  # noqa: N801
+    """Control requests (``REQUEST_OPS``, ``REQUEST_STATES``): the hub issues,
+    the agent's long-poll takes one (``delivered``) and reports on it."""
+
+    @staticmethod
+    def add(*, iid: str, op: str, args: Any, by: Optional[str], at: Any, expires_at: Any,
+            db: store.Db = None) -> dict:
+        _check(op, REQUEST_OPS, "control op")
+        rid = "csr_" + secrets.token_hex(8)
+        issued, expires = _utc(at), _utc(expires_at)
+        with store._writing(db) as conn:
+            _require_instrument(conn, iid)
+            conn.execute("INSERT INTO cs_requests(id, instrument_id, op, args, state, issued_by, "
+                         "issued_at, expires_at) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?)",
+                         (rid, iid, op, _dump(args), by, issued, expires))
+            return _request(conn, rid)
+
+    @staticmethod
+    def get(rid: str, *, db: store.Db = None) -> Optional[dict]:
+        with store.connection(db) as conn:
+            return _request(conn, rid)
+
+    @staticmethod
+    def take_next(iid: str, *, now: Any, db: store.Db = None) -> Optional[dict]:
+        """The instrument's next ``pending`` request not yet expired, marked
+        ``delivered`` (``delivered_at`` = ``now``): an ``abort`` first, then the
+        oldest. None when there is none."""
+        now = _utc(now)
+        with store._writing(db) as conn:
+            r = conn.execute("SELECT id FROM cs_requests WHERE instrument_id=? AND state='pending' "
+                             "AND expires_at > ? ORDER BY CASE WHEN op='abort' THEN 0 ELSE 1 END, "
+                             "issued_at, rowid LIMIT 1", (iid, now)).fetchone()
+            if r is None:
+                return None
+            conn.execute("UPDATE cs_requests SET state='delivered', delivered_at=? WHERE id=?",
+                         (now, r[0]))
+            return _request(conn, r[0])
+
+    @staticmethod
+    def update(rid: str, *, db: store.Db = None, **fields: Any) -> None:
+        """Set ``state``, its stamps, ``detail``, ``error``, ``status_after``."""
+        if not fields:
+            return
+        if "state" in fields:
+            _check(fields["state"], REQUEST_STATES, "request state")
+        for c in _REQUEST_STAMPS:
+            if fields.get(c) is not None:
+                fields[c] = _utc(fields[c])
+        sets, args = _assignments(fields, _REQUEST_FIELDS, _REQUEST_JSON, "cs_requests")
+        with store._writing(db) as conn:
+            _update_one(conn, "cs_requests", rid, sets, args, "request")
+
+    @staticmethod
+    def expire(*, now: Any, db: store.Db = None) -> list[dict]:
+        """Every ``pending`` or ``delivered`` request at or past ``expires_at``
+        (any instrument) becomes ``expired`` (``finished_at`` = ``now``); returns them."""
+        now = _utc(now)
+        with store._writing(db) as conn:
+            ids = [r[0] for r in conn.execute(
+                "SELECT id FROM cs_requests WHERE state IN ('pending', 'delivered') "
+                "AND expires_at <= ? ORDER BY issued_at, rowid", (now,))]
+            for rid in ids:
+                conn.execute("UPDATE cs_requests SET state='expired', finished_at=? WHERE id=?",
+                             (now, rid))
+            return [_request(conn, rid) for rid in ids]
+
+    @staticmethod
+    def cancel_undelivered(iid: str, *, except_id: str, db: store.Db = None) -> int:
+        """An abort supersedes: the instrument's other ``pending`` requests
+        become ``cancelled`` (``finished_at`` = now). Returns how many."""
+        with store._writing(db) as conn:
+            return conn.execute("UPDATE cs_requests SET state='cancelled', finished_at=? "
+                                "WHERE instrument_id=? AND state='pending' AND id<>?",
+                                (store.now_iso(), iid, except_id)).rowcount
+
+    @staticmethod
+    def list_for(iid: str, *, limit: int = 50, db: store.Db = None) -> list[dict]:
+        """Newest first."""
+        with store.connection(db) as conn:
+            return [_decoded(r, _REQUEST_JSON) for r in store._rows(conn.execute(
+                "SELECT * FROM cs_requests WHERE instrument_id=? "
+                "ORDER BY issued_at DESC, rowid DESC LIMIT ?", (iid, _limit(limit, 500))))]
+
+    @staticmethod
+    def last_by_op(iid: str, *, since: Any = None, db: store.Db = None) -> dict[str, dict]:
+        """``{op: newest request of that op}`` (issued at or after ``since``)."""
+        sql, args = "SELECT * FROM cs_requests WHERE instrument_id=?", [iid]
+        if since is not None:
+            sql += " AND issued_at >= ?"
+            args.append(_utc(since))
+        out: dict = {}
+        with store.connection(db) as conn:
+            for r in store._rows(conn.execute(sql + " ORDER BY issued_at DESC, rowid DESC", args)):
+                out.setdefault(r["op"], _decoded(r, _REQUEST_JSON))
+        return out

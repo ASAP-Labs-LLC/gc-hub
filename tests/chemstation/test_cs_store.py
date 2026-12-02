@@ -721,3 +721,141 @@ JOIN_CASES.update({
     "verdicts.add": _case_verdicts_add,
     "verdicts.update": _case_verdicts_update,
 })
+
+
+# ── requests ────────────────────────────────────────────────────────────────
+
+def _ask(db, op="wake", *, iid="gc2", at=T0, expires_at=T5, args=None) -> dict:
+    return cs_store.requests.add(iid=iid, op=op, args={} if args is None else args,
+                                 by="Ryan C (10.0.0.5)", at=at, expires_at=expires_at, db=db)
+
+
+def test_request_add_and_get(db):
+    r = _ask(db, "load-method", args={"method": "SIMDISB.M"}, at="2026-11-01T10:00:00Z",
+             expires_at=T2)
+    assert r["id"].startswith("csr_") and len(r["id"]) == 20
+    assert (r["instrument_id"], r["op"], r["state"], r["issued_by"]) == (
+        "gc2", "load-method", "pending", "Ryan C (10.0.0.5)")
+    assert (r["args"], r["issued_at"], r["expires_at"]) == ({"method": "SIMDISB.M"}, T0, T2)
+    assert (r["delivered_at"], r["detail"], r["status_after"]) == (None, None, None)
+    assert cs_store.requests.get(r["id"], db=db) == r
+    assert cs_store.requests.get("csr_0000000000000000", db=db) is None
+    assert _ask(db)["id"] != r["id"]
+    with pytest.raises(ValueError):
+        _ask(db, "run-macro")
+    with pytest.raises(KeyError):
+        _ask(db, iid="gc9")
+
+
+def test_take_next_delivers_an_abort_first_then_the_oldest(db):
+    wake = _ask(db, "wake", at=T0)
+    load = _ask(db, "load-method", args={"method": "A.M"}, at=T1)
+    stale = _ask(db, "wake", at=T0, expires_at=T2)          # expired before "now"
+    edge = _ask(db, "wake", at=T0, expires_at=T3)           # expires at "now": not delivered
+    other = _ask(db, "wake", iid="gc1", at=T0)
+    abort = _ask(db, "abort", at=T2)
+    take = cs_store.requests.take_next
+    got = take("gc2", now=T3, db=db)
+    assert (got["id"], got["state"], got["delivered_at"]) == (abort["id"], "delivered", T3)
+    assert take("gc2", now=T3, db=db)["id"] == wake["id"]
+    assert take("gc2", now=T3, db=db)["id"] == load["id"]
+    assert take("gc2", now=T3, db=db) is None
+    for r in (stale, edge, other):                          # expire() ends the first two
+        assert cs_store.requests.get(r["id"], db=db)["state"] == "pending"
+
+
+def test_expire_ends_pending_and_delivered_requests_at_their_time(db):
+    delivered = _ask(db, at=T0, expires_at=T1)
+    assert cs_store.requests.take_next("gc2", now=T0, db=db)["id"] == delivered["id"]
+    pending = _ask(db, at=T0, expires_at=T1)
+    edge = _ask(db, at=T0, expires_at=T2)
+    accepted = _ask(db, at=T0, expires_at=T1)
+    cs_store.requests.update(accepted["id"], state="accepted", accepted_at=T0, db=db)
+    later = _ask(db, at=T0, expires_at=T5)
+    got = cs_store.requests.expire(now=T2, db=db)
+    assert [r["id"] for r in got] == [delivered["id"], pending["id"], edge["id"]]
+    assert all(r["state"] == "expired" and r["finished_at"] == T2 for r in got)
+    assert cs_store.requests.get(accepted["id"], db=db)["state"] == "accepted"
+    assert cs_store.requests.get(later["id"], db=db)["state"] == "pending"
+    assert cs_store.requests.expire(now=T2, db=db) == []
+
+
+def test_an_abort_cancels_the_undelivered_requests(db):
+    delivered = _ask(db, "wake", at=T0)
+    cs_store.requests.take_next("gc2", now=T0, db=db)
+    waiting = _ask(db, "load-method", args={"method": "A.M"}, at=T1)
+    other_gc = _ask(db, "wake", iid="gc1", at=T1)
+    abort = _ask(db, "abort", at=T2)
+    assert cs_store.requests.cancel_undelivered("gc2", except_id=abort["id"], db=db) == 1
+    got = cs_store.requests.get(waiting["id"], db=db)
+    assert got["state"] == "cancelled" and got["finished_at"] is not None
+    assert cs_store.requests.get(delivered["id"], db=db)["state"] == "delivered"
+    assert cs_store.requests.get(abort["id"], db=db)["state"] == "pending"
+    assert cs_store.requests.get(other_gc["id"], db=db)["state"] == "pending"
+    assert cs_store.requests.cancel_undelivered("gc2", except_id=abort["id"], db=db) == 0
+
+
+def test_request_update_list_for_and_last_by_op(db):
+    wake = _ask(db, "wake", at=T0)
+    first = _ask(db, "load-method", args={"method": "A.M"}, at=T1)
+    second = _ask(db, "load-method", args={"method": "B.M"}, at=T2)
+    cs_store.requests.update(second["id"], state="done", accepted_at="2026-11-01T10:02:00Z",
+                             finished_at=T5, detail={"loaded": "B.M"},
+                             status_after={"bridge": "ok", "method": "B.M"}, db=db)
+    got = cs_store.requests.get(second["id"], db=db)
+    assert (got["state"], got["accepted_at"], got["finished_at"]) == ("done", T2, T5)
+    assert got["detail"] == {"loaded": "B.M"}
+    assert got["status_after"] == {"bridge": "ok", "method": "B.M"}
+    cs_store.requests.update(first["id"], state="refused", detail="method not on this PC",
+                             error="not in the inventory", db=db)
+    got = cs_store.requests.get(first["id"], db=db)
+    assert (got["detail"], got["error"]) == ("method not on this PC", "not in the inventory")
+    assert [r["id"] for r in cs_store.requests.list_for("gc2", db=db)] == [
+        second["id"], first["id"], wake["id"]]
+    assert len(cs_store.requests.list_for("gc2", limit=1, db=db)) == 1
+    assert cs_store.requests.list_for("gc1", db=db) == []
+    last = cs_store.requests.last_by_op("gc2", db=db)
+    assert set(last) == {"wake", "load-method"} and last["load-method"]["id"] == second["id"]
+    assert last["load-method"]["args"] == {"method": "B.M"}
+    assert set(cs_store.requests.last_by_op("gc2", since=T1, db=db)) == {"load-method"}
+    with pytest.raises(ValueError):
+        cs_store.requests.update(wake["id"], state="sent", db=db)
+    with pytest.raises(ValueError):
+        cs_store.requests.update(wake["id"], op="abort", db=db)
+    with pytest.raises(KeyError):
+        cs_store.requests.update("csr_0000000000000000", state="done", db=db)
+
+
+def _case_requests_add(db):
+    return lambda conn: cs_store.requests.add(iid="gc2", op="wake", args={}, by="R", at=T0,
+                                              expires_at=T5, db=conn)
+
+
+def _case_requests_take_next(db):
+    _ask(db)
+    return lambda conn: cs_store.requests.take_next("gc2", now=T1, db=conn)
+
+
+def _case_requests_update(db):
+    rid = _ask(db)["id"]
+    return lambda conn: cs_store.requests.update(rid, state="accepted", accepted_at=T1, db=conn)
+
+
+def _case_requests_expire(db):
+    _ask(db, expires_at=T1)
+    return lambda conn: cs_store.requests.expire(now=T2, db=conn)
+
+
+def _case_requests_cancel_undelivered(db):
+    _ask(db)
+    return lambda conn: cs_store.requests.cancel_undelivered("gc2", except_id="csr_other",
+                                                             db=conn)
+
+
+JOIN_CASES.update({
+    "requests.add": _case_requests_add,
+    "requests.take_next": _case_requests_take_next,
+    "requests.update": _case_requests_update,
+    "requests.expire": _case_requests_expire,
+    "requests.cancel_undelivered": _case_requests_cancel_undelivered,
+})
