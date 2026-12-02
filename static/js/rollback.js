@@ -25,9 +25,6 @@
         if (o.state === 'accepted') {
             return `Rolling back: the hub restarts as ${to} within a minute. This page reconnects by itself.`;
         }
-        if (o.state === 'taken') {
-            return `The server's updater took the request: the hub restarts as ${to} within a minute.`;
-        }
         if (o.state === 'refused') {
             return `The server's updater refused the rollback: ${o.why || 'no reason given'}. Nothing changed.`;
         }
@@ -47,9 +44,9 @@
             'See updater.log on ASAPSV1.';
     }
 
-    function taken(s) {
+    function accepted(s) {
         const o = s && s.outcome;
-        return !!(o && (o.state === 'accepted' || o.state === 'taken'));
+        return !!(o && o.state === 'accepted');
     }
 
     /** The button and the line beside it: {label, disabled, note, kind}. */
@@ -59,7 +56,7 @@
                 note: 'Could not ask the hub whether it can roll back. Reload the page to try again.' };
         }
         const label = s.target ? `Roll back to ${s.target}…` : 'Roll back…';
-        if (taken(s)) return { label, disabled: true, note: outcomeText(s.outcome), kind: 'ok' };
+        if (accepted(s)) return { label, disabled: true, note: outcomeText(s.outcome), kind: 'ok' };
         if (s.pending) {
             return { label, disabled: true, kind: '',
                 note: "Asked the server's updater. Waiting for its answer (up to a minute)…" };

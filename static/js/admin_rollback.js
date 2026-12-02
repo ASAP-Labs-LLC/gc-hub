@@ -58,7 +58,7 @@
         state = s;
         render();
         const o = s && s.outcome;
-        if (o && (o.state === 'accepted' || o.state === 'taken')) { stopFast(); watch(); return; }
+        if (o && o.state === 'accepted') { stopFast(); watch(); return; }
         if (s && s.pending) startFast(); else stopFast();
     }
     function startFast() { if (!fast) fast = setInterval(refresh, 2000); }

@@ -15,7 +15,7 @@ asks it (``rollback_request``) and reports what it said.
 
 A request claims this process's one restart (``app._claim_restart``), so no
 admin job starts and the 3 AM restart waits while the updater decides. A
-watcher thread then waits for the updater's answer: accepted (or taken) →
+watcher thread then waits for the updater's answer: accepted →
 the hub's threads are stopped and the updater kills this process as it
 switches; if it is still running ``ACCEPTED_WAIT_SECONDS`` later it exits
 and the updater starts it again. Refused or unanswered (withdrawn after
@@ -225,16 +225,22 @@ def watch(data_dir, at: float, target: str) -> str:
         verdict, outcome = rollback_request.await_rollback(data_dir, at, sleep=_hooks["sleep"])
     except Exception:  # noqa: BLE001 - decide from what is on disk
         LOGGER.exception("The rollback watcher failed")
-        still_ours = (rollback_request.withdraw_rollback_request(data_dir)
-                      or rollback_request.rollback_pending(data_dir))
-        verdict, outcome = ("unanswered" if still_ours else "taken"), None
+        try:
+            outcome = rollback_request.read_rollback_outcome(data_dir, at=at)
+        except Exception:  # noqa: BLE001
+            outcome = None
+        if outcome is not None:
+            verdict = outcome["state"]
+        else:       # no answer: never acted on as if accepted
+            rollback_request.withdraw_rollback_request(data_dir)
+            verdict = "unanswered"
     public = {"state": verdict, "to": target}
     if verdict == "refused":
         public["why"] = str((outcome or {}).get("why") or "no reason given")[:300]
-    taken = verdict in ("accepted", "taken")
+    accepted = verdict == "accepted"
     with _lock:
-        _state.update(active=taken, outcome=public)
-    if not taken:
+        _state.update(active=accepted, outcome=public)
+    if not accepted:
         LOGGER.warning("Rollback to %s not done: %s%s", target, verdict,
                        f" ({public['why']})" if "why" in public else "")
         _call("release_restart")

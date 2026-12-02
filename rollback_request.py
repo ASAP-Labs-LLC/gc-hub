@@ -38,7 +38,7 @@ ROLLBACK_FILES = (ROLLBACK_FILE, ROLLBACK_ACCEPTED_FILE, ROLLBACK_REFUSED_FILE)
 RELEASES_MAX_AGE_SECONDS = 120     # older: the updater isn't running (or is an old copy)
 PICKUP_SECONDS = restart_update.PICKUP_SECONDS   # 60 s, above the updater's 45 s
 POLL_SECONDS = 1.0
-UNKNOWN_CLAIM_POLLS = 3            # marker gone, no outcome: the updater took it
+LATE_ANSWER_POLLS = 5              # the request went as we withdrew it: wait for its answer
 WITHDRAW_ATTEMPTS = 5
 MAX_FILE_BYTES = 64 * 1024
 MAX_BY = 200
@@ -233,39 +233,42 @@ def _polls(seconds: float, poll: float) -> int:
 
 def _poll(data_dir: Path, at: float, polls: int, poll: float,
           sleep: Callable[[float], None]) -> Tuple[str, Optional[dict]]:
-    missing = 0
     for _ in range(max(1, polls)):
         sleep(poll)
         outcome = read_rollback_outcome(data_dir, at=at)
         if outcome is not None:
             return outcome["state"], outcome
-        missing = missing + 1 if not rollback_pending(data_dir) else 0
-        if missing >= UNKNOWN_CLAIM_POLLS:
-            return "taken", None
-    return "unclaimed", None
+    return "none", None
 
 
 def await_rollback(data_dir, at: float, *, pickup: float = PICKUP_SECONDS,
                    poll: float = POLL_SECONDS,
                    sleep: Callable[[float], None] = time.sleep) -> Tuple[str, Optional[dict]]:
     """Watch for the updater's answer to the request written at ``at``:
-    ``("accepted"|"refused", outcome)``, ``("taken", None)`` when the marker
-    went without an outcome (the updater may have it), or ``("unanswered",
-    None)`` once an unclaimed request was withdrawn after ``pickup``
-    seconds. Every wait goes through ``sleep`` (tests act as the updater
-    there). Never raises for a missing file."""
+    ``("accepted"|"refused", outcome)``, or ``("unanswered", None)`` when
+    none came within ``pickup`` seconds. A request still waiting then is
+    withdrawn. One that went without an outcome file (a claim that could not
+    write its answer, a file removed by hand) is unknown, and unknown is
+    never taken as accepted: the hub keeps running, and had the updater
+    switched it would have stopped this process anyway. Every wait goes
+    through ``sleep`` (tests act as the updater there). Never raises for a
+    missing file."""
     data_dir = Path(data_dir)
     verdict, outcome = _poll(data_dir, at, _polls(pickup, poll), poll, sleep)
-    if verdict != "unclaimed":
+    if outcome is not None:
         return verdict, outcome
     for _ in range(WITHDRAW_ATTEMPTS):
         if withdraw_rollback_request(data_dir):
             logger.warning("The server's updater did not take the rollback request within "
                            "%.0f s; withdrawn (is updater.py the v9 copy, and running?)", pickup)
             return "unanswered", None
-        if not rollback_pending(data_dir):          # claimed as we withdrew it
-            verdict, outcome = _poll(data_dir, at, UNKNOWN_CLAIM_POLLS + 2, poll, sleep)
-            return ("taken", None) if verdict == "unclaimed" else (verdict, outcome)
+        if not rollback_pending(data_dir):          # gone: claimed as we withdrew it, or before
+            verdict, outcome = _poll(data_dir, at, LATE_ANSWER_POLLS, poll, sleep)
+            if outcome is not None:
+                return verdict, outcome
+            logger.warning("The rollback request went without an answer from the server's "
+                           "updater within %.0f s; this hub changed nothing", pickup)
+            return "unanswered", None
         sleep(poll)
     # Stuck in place (could not be removed). It is over a minute old, so the
     # updater refuses it as stale: nobody acts on it.

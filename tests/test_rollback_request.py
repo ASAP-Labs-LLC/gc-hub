@@ -244,13 +244,44 @@ def test_watcher_withdraws_an_unclaimed_request(tmp_path):
     assert sleep.calls == 60
 
 
-def test_watcher_takes_a_vanished_marker_as_taken(tmp_path):
-    """The updater's claim fell back to deleting the marker (a Windows
-    sharing violation on the rename): it may be switching, so not 'refused'."""
+def test_a_vanished_marker_without_an_answer_is_not_taken(tmp_path):
+    """The marker went and no outcome came (a claim that could not write its
+    answer, a file deleted by hand): that is unknown, not "taken". The
+    watcher keeps waiting until the pickup deadline and then reports no
+    answer; it never acts on a guess (had the updater switched, it would
+    have killed this process anyway)."""
     _requested(tmp_path)
     sleep = Updater(tmp_path, 1, lambda d: (d / "rollback-requested").unlink())
-    assert rr.await_rollback(tmp_path, NOW, pickup=60, poll=1, sleep=sleep) == ("taken", None)
-    assert sleep.calls == rr.UNKNOWN_CLAIM_POLLS
+    assert rr.await_rollback(tmp_path, NOW, pickup=60, poll=1, sleep=sleep) == ("unanswered", None)
+    assert sleep.calls >= 60
+
+
+def test_an_answer_written_after_the_marker_vanished_is_read(tmp_path):
+    """The updater's claim fell back to deleting the marker (a sharing
+    violation on the rename), then wrote the outcome: still read."""
+    _requested(tmp_path)
+    doc = json.loads((tmp_path / "rollback-requested").read_text(encoding="utf-8"))
+
+    def updater(seconds, calls=[0]):          # noqa: B006 - a counter for this fake
+        calls[0] += 1
+        if calls[0] == 1:
+            (tmp_path / "rollback-requested").unlink()
+        if calls[0] == 10:
+            (tmp_path / "rollback-accepted").write_text(
+                json.dumps({**doc, "accepted_at": NOW + 10}), encoding="utf-8")
+    verdict, outcome = rr.await_rollback(tmp_path, NOW, pickup=60, poll=1, sleep=updater)
+    assert verdict == "accepted" and outcome["to"] == "v8.4.0"
+
+
+def test_watcher_gone_just_as_it_withdrew_without_an_answer(tmp_path, monkeypatch):
+    _requested(tmp_path)
+
+    def gone_instead(data_dir):            # gone a moment earlier, no outcome written
+        (Path(data_dir) / "rollback-requested").unlink()
+        return False
+    monkeypatch.setattr(rr, "withdraw_rollback_request", gone_instead)
+    assert rr.await_rollback(tmp_path, NOW, pickup=3, poll=1,
+                             sleep=lambda s: None) == ("unanswered", None)
 
 
 def test_watcher_ignores_an_outcome_for_another_request(tmp_path):

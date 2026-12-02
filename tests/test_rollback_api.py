@@ -287,6 +287,32 @@ def test_a_watcher_error_with_the_request_still_there_counts_as_unanswered(env, 
     assert env["hooks"].calls == ["claim", "release"]
 
 
+def test_a_vanished_marker_without_an_answer_never_stops_the_hub(env):
+    """Unknown is not "taken": the Worker and exporter keep running and the
+    process stays; after the pickup deadline the page says no answer came
+    and the restart claim is given back."""
+    _releases(env["data"])
+    _post(env)
+    env["hooks"].updater = lambda d: (d / "rollback-requested").unlink()
+    assert env["hooks"].threads[0]() == "unanswered"
+    got = _get(env)
+    assert got["outcome"] == {"state": "unanswered", "to": "v8.4.0"}
+    assert got["pending"] is False
+    assert env["hooks"].calls == ["claim", "release"]
+
+
+def test_a_watcher_error_with_the_request_gone_is_not_taken_either(env, monkeypatch):
+    _releases(env["data"])
+    _post(env)
+    (env["data"] / "rollback-requested").unlink()
+
+    def boom(*a, **k):
+        raise RuntimeError("disk gone")
+    monkeypatch.setattr(rollback_request, "await_rollback", boom)
+    assert env["hooks"].threads[0]() == "unanswered"
+    assert env["hooks"].calls == ["claim", "release"]
+
+
 # ── the sequences list (schema v5's table, read directly) ─────────────────
 
 def test_active_sequences_before_schema_v5_is_empty(env):
