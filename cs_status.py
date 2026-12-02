@@ -25,7 +25,8 @@ from __future__ import annotations
 import copy
 import logging
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Optional
 
 import admin_auth
@@ -326,3 +327,66 @@ def set_inventory(iid: str, names: Any, *, db=None, now=None) -> int:
     cs_store.inventory.replace(iid, kept, seen_at=iso(utc_now(now)), db=_db(db))
     live.publish("instrument", {"instrument_id": iid})
     return len(kept)
+
+# ── run ↔ sample (spec §8) ──────────────────────────────────────────────────
+
+LINK_SLACK = timedelta(minutes=2)
+
+
+def _run_instrument(conn, run: dict) -> Optional[str]:
+    seq = cs_store.sequences.get(run["sequence_id"], db=conn)
+    return seq["instrument_id"] if seq else None
+
+
+def _header_run(conn, iid: str, run_id: int, lab_id: str, source_name: Optional[str],
+                run_folder: Optional[str]):
+    """The X-GC-Run run when it is this instrument's, unlinked, and the file's
+    stem is its data file, or the CDF's folder is ``<data file>.D``, or the
+    CDF's Lab ID is its name (Contract note 5)."""
+    run = cs_store.runs.get(run_id, db=conn)
+    if run is None or run.get("sample_id") is not None or not run.get("data_file"):
+        return None
+    if _run_instrument(conn, run) != iid:
+        return None
+    data_file = str(run["data_file"]).casefold()
+    stem = Path(source_name).stem.casefold() if source_name else ""
+    if stem == data_file or (run_folder or "").strip().casefold() == data_file + ".d":
+        return run
+    if (lab_id or "").strip().casefold() == str(run["name"]).strip().casefold():
+        return run
+    return None
+
+
+def _name_time_run(conn, iid: str, lab_id: str, injection_dt: str):
+    """The unlinked run of this instrument named ``lab_id`` whose start..end
+    (± 2 min) holds the injection time; the latest start wins."""
+    try:
+        inj = datetime.fromisoformat(injection_dt)
+    except (TypeError, ValueError):
+        return None
+    best, best_start = None, None
+    for r in cs_store.runs.link_candidates(iid, lab_id, db=conn):
+        start = parse_iso(r.get("started_at"))
+        if r.get("sample_id") is not None or start is None:
+            continue
+        end = parse_iso(r.get("ended_at"))
+        lo = start.astimezone().replace(tzinfo=None) - LINK_SLACK
+        hi = (end.astimezone().replace(tzinfo=None) if end else datetime.now()) + LINK_SLACK
+        if lo <= inj <= hi and (best_start is None or start > best_start):
+            best, best_start = r, start
+    return best
+
+
+def link_sample(conn, iid: str, sample_id: int, *, run_id: Optional[int], lab_id: str,
+                injection_dt: str, source_name: Optional[str],
+                run_folder: Optional[str] = None) -> Optional[int]:
+    """Link a just-received sample to its run inside ``pipeline.submit``'s
+    transaction (``conn``); the run id, or None (a manual run)."""
+    run = (_header_run(conn, iid, run_id, lab_id, source_name, run_folder)
+           if run_id is not None else None)
+    if run is None:
+        run = _name_time_run(conn, iid, lab_id, injection_dt)
+    if run is None:
+        return None
+    cs_store.runs.update(run["id"], sample_id=sample_id, db=conn)
+    return run["id"]

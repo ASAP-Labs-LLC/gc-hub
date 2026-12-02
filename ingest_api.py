@@ -404,6 +404,27 @@ def _instrument_name(instrument_id: Optional[str]) -> str:
     return (row or {}).get("name") or instrument_id
 
 
+def _run_header(raw: Optional[str]) -> Optional[int]:
+    """``X-GC-Run`` (v9, contract §5): a decimal run id, else None. A garbled
+    header is ignored, never a 400 (the file still matters)."""
+    if not isinstance(raw, str):
+        return None
+    raw = raw.strip()
+    if not raw or len(raw) > 18 or not raw.isascii() or not raw.isdigit():
+        return None
+    return int(raw)
+
+
+def _run_folder_header(raw: Optional[str]) -> Optional[str]:
+    """``X-GC-Run-Folder`` (v9, lane A): the CDF's parent ``<data file>.D``
+    folder, URL-quoted; its last path part without control characters, or None."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    name = urllib.parse.unquote(raw.strip(), errors="replace")
+    name = _CONTROL.sub("", re.split(r"[\\/]", name)[-1]).strip()
+    return name[:64] or None
+
+
 @bp.route("/api/ingest", methods=["POST"])
 def api_ingest():
     inst, err = _authenticate()
@@ -434,7 +455,9 @@ def api_ingest():
         return _err("not a CDF (NetCDF) file", 415)
     try:
         res = pipeline.submit(inst["id"], body, mtime=mtime, source_name=filename,
-                              data_dir=paths.data_dir(), db=_db(None), notifier=_notifier())
+                              data_dir=paths.data_dir(), db=_db(None), notifier=_notifier(),
+                              run_id=_run_header(request.headers.get("X-GC-Run")),
+                              run_folder=_run_folder_header(request.headers.get("X-GC-Run-Folder")))
     except pipeline.UnknownInstrument as exc:
         return _err(str(exc), 401)
     except pipeline.InstrumentPaused as exc:       # an admin purge of it is running (v4.0)
