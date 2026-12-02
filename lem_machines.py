@@ -262,10 +262,14 @@ def flags(payload) -> dict:
     return {k: payload.get(k) if isinstance(payload.get(k), bool) else None for k in FLAGS}
 
 
-def _fetch_once(base_url: str, timeout: float, max_bytes: int, holder: _Sockets):
+def _request_once(url: str, method: str, data, headers, timeout: float, max_bytes: int,
+                  holder: _Sockets) -> bytes:
+    """One request; the body bytes of a 200 answer, else ``_Unreadable`` (or
+    the urllib error for a 4xx/5xx)."""
     deadline = time.monotonic() + timeout
-    req = urllib.request.Request(base_url + PATH, headers={"Accept": "application/json",
-                                                           "User-Agent": USER_AGENT})
+    hdrs = {"Accept": "application/json", "User-Agent": USER_AGENT}
+    hdrs.update(headers or {})
+    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
     with _opener(holder).open(req, timeout=timeout) as resp:
         mitigated = resp.headers.get("cf-mitigated")
         if resp.status != 200 or mitigated:
@@ -286,23 +290,22 @@ def _fetch_once(base_url: str, timeout: float, max_bytes: int, holder: _Sockets)
                 raise _Unreadable("answer too large")
         if getattr(resp, "length", None):
             raise _Unreadable(f"answer ended {resp.length} bytes short")
-    try:
-        payload = json.loads(b"".join(chunks).decode("utf-8"))
-    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
-        raise _Unreadable(f"not JSON: {type(exc).__name__}") from None
-    return normalise(payload), flags(payload)
+    return b"".join(chunks)
 
 
-def fetch(base_url: str, timeout: float = TIMEOUT_SECONDS, max_bytes: int = MAX_BYTES):
-    """One GET of ``<base_url>/api/machines`` → ``(machines, flags)``, ending
-    within ``timeout`` whatever the server does. Raises on any failure
-    (``_Unreadable`` for a bad answer, ``TimeoutError`` at the deadline)."""
+def fetch_bytes(url: str, *, method: str = "GET", data: Optional[bytes] = None,
+                headers: Optional[Mapping] = None, timeout: float = TIMEOUT_SECONDS,
+                max_bytes: int = MAX_BYTES) -> bytes:
+    """One request to ``url`` under this module's rules (no proxy, no
+    redirects, ``User-Agent: gc-hub/<version>``, at most ``max_bytes``),
+    ending within ``timeout`` whatever the server does (v9: shared by
+    ``qc_check``, ``labvision`` and ``alerts``). Raises on any failure."""
     holder = _Sockets()
     box: dict = {}
 
     def run():
         try:
-            box["ok"] = _fetch_once(base_url, timeout, max_bytes, holder)
+            box["ok"] = _request_once(url, method, data, headers, timeout, max_bytes, holder)
         except BaseException as exc:  # handed to the caller
             box["err"] = exc
 
@@ -315,6 +318,26 @@ def fetch(base_url: str, timeout: float = TIMEOUT_SECONDS, max_bytes: int = MAX_
     if "err" in box:
         raise box["err"]
     return box["ok"]
+
+
+def fetch_json(url: str, *, timeout: float = TIMEOUT_SECONDS, max_bytes: int = MAX_BYTES):
+    """``fetch_bytes`` of a GET, parsed as JSON (``_Unreadable`` if it is not)."""
+    raw = fetch_bytes(url, timeout=timeout, max_bytes=max_bytes)
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise _Unreadable(f"not JSON: {type(exc).__name__}") from None
+
+
+def fetch(base_url: str, timeout: float = TIMEOUT_SECONDS, max_bytes: int = MAX_BYTES):
+    """One GET of ``<base_url>/api/machines`` → ``(machines, flags)``, ending
+    within ``timeout`` whatever the server does. Raises on any failure
+    (``_Unreadable`` for a bad answer, ``TimeoutError`` at the deadline)."""
+    payload = fetch_json(base_url + PATH, timeout=timeout, max_bytes=max_bytes)
+    return normalise(payload), flags(payload)
+
+
+Unreadable = _Unreadable          # v9: callers outside this module catch it by this name
 
 
 # ── the cache ───────────────────────────────────────────────────────────────
