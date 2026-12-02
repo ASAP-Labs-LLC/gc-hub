@@ -220,7 +220,8 @@ def test_row6_an_unexpected_verdict_holds_as_no_limits():
     run(1, "qc", "removed"),
 ])
 def test_row6_settled_qc_runs_do_not_hold(r):
-    assert gate.decide(facts(r, run(2))) == Decision("go", "go", run_id=2)
+    # a blank follows: row 6 lets it through (a sample after them meets row 7's coverage rule)
+    assert gate.decide(facts(r, run(2, "blank"))) == Decision("go", "go", run_id=2)
 
 
 # Row 7: QC only holds customer samples.
@@ -430,3 +431,93 @@ def test_lease_allows_settled_runs_before_the_go_run():
 def test_run_kinds_match_sequence_rules():
     import sequence_rules
     assert gate.RUN_KINDS == sequence_rules.RUN_KINDS
+
+
+# QC coverage (master §3.9): a sample needs the nearest QC before it to have passed.
+def qc(rid, state="ended", **kw):
+    return run(rid, "qc", state, **kw)
+
+
+def test_coverage_qc_pass_then_sample_goes():
+    assert gate.decide(facts(qc(1, verdict="pass"), run(2))) == Decision("go", "go", run_id=2)
+
+
+def test_coverage_resolution_ran_with_a_pass_still_covers():
+    f = facts(qc(1, verdict="pass", resolution="ran"), run(2))
+    assert gate.decide(f) == Decision("go", "go", run_id=2)
+
+
+@pytest.mark.parametrize("q", [qc(1, verdict="fail"), qc(1, resolution="treat-as-failed"),
+                               qc(1, verdict="pass", resolution="treat-as-failed")])
+def test_coverage_a_failed_qc_holds_qc_only_even_when_qc_only_is_off(q):
+    assert gate.decide(facts(q, run(2), qc_only=False)) == hold("qc-only")
+
+
+@pytest.mark.parametrize("q,reason", [
+    (qc(1, ended_at=NOW), "waiting-qc"),                                  # row 6
+    (qc(1, verdict="no-verdict", ended_at=NOW), "no-limits"),             # row 6
+    (qc(1, verdict="pass", resolution="rerun-qc", ended_at=NOW), "waiting-qc"),   # row 7
+    (qc(1, resolution="rerun-qc", ended_at=NOW), "waiting-qc"),                   # row 7
+])
+def test_coverage_an_unjudged_qc_holds(q, reason):
+    assert gate.decide(facts(q, run(2))) == hold(reason, run_id=1)
+
+
+def test_coverage_rerun_qc_with_a_new_qc_waiting_after_the_sample_holds():
+    f = facts(qc(1, resolution="rerun-qc", verdict="no-verdict"), run(2), qc(3, "waiting"))
+    d = gate.decide(f)
+    assert d.decision == "hold" and d.run_id == 1
+
+
+def test_coverage_new_qc_before_the_sample_goes_first_then_the_sample_after_a_pass():
+    old = qc(1, resolution="rerun-qc", verdict="no-verdict")
+    waiting = facts(old, qc(2, "waiting", position=2), run(3))
+    assert gate.decide(waiting) == Decision("go", "go", run_id=2)
+    passed = facts(old, qc(2, verdict="pass"), run(3))
+    assert gate.decide(passed) == Decision("go", "go", run_id=3)
+
+
+def test_coverage_a_skipped_qc_between_holds_waiting_qc():
+    f = facts(qc(1, verdict="pass"), qc(2, "skipped"), run(3))
+    assert gate.decide(f) == hold("waiting-qc", run_id=2)
+
+
+def test_coverage_a_removed_qc_is_ignored_for_the_nearest():
+    f = facts(qc(1, verdict="pass"), qc(2, "removed"), run(3))
+    assert gate.decide(f) == Decision("go", "go", run_id=3)
+
+
+def test_coverage_late_is_as_row6():
+    q = qc(1, resolution="rerun-qc", ended_at=NOW - timedelta(minutes=30))
+    assert gate.decide(facts(q, run(2))) == hold("waiting-qc", run_id=1, late=True)
+
+
+def test_coverage_nearest_qc_is_the_one_just_before_the_sample():
+    f = facts(qc(1, verdict="fail"), qc(2, verdict="pass"), run(3))
+    assert gate.decide(f) == Decision("go", "go", run_id=3)
+    f = facts(qc(1, verdict="pass"), qc(2, verdict="fail"), run(3))
+    assert gate.decide(f) == hold("qc-only")
+
+
+def test_coverage_non_samples_ignore_it():
+    f = facts(qc(1, verdict="fail"), run(2, "blank"))
+    assert gate.decide(f) == Decision("go", "go", run_id=2)
+
+
+def test_coverage_without_a_qc_the_old_rule_stays():
+    assert gate.decide(facts(run(1), qc_only=True)) == hold("qc-only")
+    assert gate.decide(facts(run(1), latest_first_verdict="fail")) == hold("qc-only")
+    assert gate.decide(facts(run(1))) == Decision("go", "go", run_id=1)
+
+
+def test_lease_stops_before_a_sample_the_coverage_rule_would_hold():
+    f = dict(runs=(qc(1, verdict="fail"), run(2, "blank"), run(3, "blank"), run(4), run(5, "blank")))
+    assert lease_of(*f["runs"], go=2) == (3,)
+    ok = (qc(1, verdict="pass"), run(2, "blank"), run(3), run(4))
+    assert lease_of(*ok, go=2) == (3, 4)
+    unjudged = (qc(1, resolution="rerun-qc"), run(2, "blank"), run(3))
+    assert lease_of(*unjudged, go=2) == ()
+
+
+def test_lease_is_empty_when_a_waiting_run_sits_before_the_go_run():
+    assert lease_of(run(1), run(2), run(3), go=2) == ()

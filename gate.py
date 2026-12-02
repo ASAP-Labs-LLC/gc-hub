@@ -94,6 +94,35 @@ def _unknown(r: RunFact) -> bool:
         r.kind not in RUN_KINDS and r.state not in ("removed", "skipped"))
 
 
+def _coverage(f: GateFacts, runs: list[RunFact], sample: RunFact) -> Decision | None:
+    """Why ``sample`` may not start (a hold), or ``None`` when it may.
+
+    The nearest ``qc`` run before it (highest position below it, not
+    ``removed``) decides: first verdict ``pass`` with resolution none or
+    ``ran`` covers it; ``fail`` or ``treat-as-failed`` → ``qc-only``;
+    anything else (no verdict, ``no-verdict``, ``rerun-qc``, skipped) →
+    ``waiting-qc`` (``late`` as in row 6). No such run: QC only is on or the
+    latest first verdict is a fail → ``qc-only``.
+    """
+    key = (sample.position, sample.id)
+    before = [r for r in runs if r.kind == "qc" and r.state != "removed"
+              and (r.position, r.id) < key]
+    if not before:
+        if f.qc_only or f.latest_first_verdict == "fail":
+            return Decision("hold", "qc-only")
+        return None
+    q = before[-1]
+    if q.resolution == "treat-as-failed":
+        return Decision("hold", "qc-only")
+    if q.state != "skipped" and q.resolution != "rerun-qc":
+        if q.verdict == "pass" and q.resolution in (None, "ran"):
+            return None
+        if q.verdict == "fail":
+            return Decision("hold", "qc-only")
+    late = q.ended_at is not None and f.now - q.ended_at > timedelta(minutes=f.verdict_minutes)
+    return Decision("hold", "waiting-qc", run_id=q.id, late=late)
+
+
 def decide(f: GateFacts) -> Decision:
     """Spec §10, first match wins:
 
@@ -111,8 +140,10 @@ def decide(f: GateFacts) -> Decision:
        not settle it): no verdict yet → hold ``waiting-qc``
        (``late`` past ``verdict_minutes``); a verdict that is not pass or fail
        → hold ``no-limits``;
-    7. the next waiting run is a ``sample`` and QC only is on or the latest
-       first verdict is a fail → hold ``qc-only``;
+    7. the next waiting run is a ``sample`` and the nearest ``qc`` run before
+       it has not passed (``_coverage``: a failed one → ``qc-only``, an
+       unjudged one → ``waiting-qc``); with no ``qc`` before it, QC only on or
+       a failed latest first verdict → ``qc-only``;
     8. no waiting run → hold ``nothing-to-run``;
     9. go with the first waiting run by position.
     """
@@ -141,9 +172,10 @@ def decide(f: GateFacts) -> Decision:
                 return Decision("hold", "waiting-qc", run_id=r.id, late=late)
             if r.verdict not in JUDGED:
                 return Decision("hold", "no-limits", run_id=r.id)
-    if upcoming is not None and upcoming.kind == "sample" and (
-            f.qc_only or f.latest_first_verdict == "fail"):
-        return Decision("hold", "qc-only")
+    if upcoming is not None and upcoming.kind == "sample":
+        held = _coverage(f, runs, upcoming)
+        if held is not None:
+            return held
     if upcoming is None:
         return Decision("hold", "nothing-to-run")
     return Decision("go", "go", run_id=upcoming.id)
@@ -159,8 +191,9 @@ def lease(f: GateFacts, go_run_id: int) -> tuple[int, ...]:
     The ``waiting`` runs after the go run in position order, each one the
     gate would pass once the runs before it end normally: it stops after the
     first ``qc`` run (included: nothing starts after a QC nobody has judged)
-    and before a ``sample`` while QC only is on or the latest first verdict is
-    a fail, and before a run of an unknown kind. Empty when the go run is a
+    and before a ``sample`` that ``_coverage`` would hold (with the current
+    verdicts), and before a run of an unknown kind. Empty when a waiting run
+    sits before the go run. Empty when the go run is a
     ``qc`` run (or unknown), while a trial window is open, unless the sequence
     is ``running`` with control ok, and while any run other than the go run is
     neither settled nor waiting. At most ``MAX_LEASE`` runs.
@@ -173,12 +206,13 @@ def lease(f: GateFacts, go_run_id: int) -> tuple[int, ...]:
     go = next((r for r in runs if r.id == go_run_id), None)
     if go is None or go.kind == "qc":
         return ()
-    samples_held = f.qc_only or f.latest_first_verdict == "fail"
+    if any(r.state == "waiting" and (r.position, r.id) < (go.position, go.id) for r in runs):
+        return ()                      # a lost-go re-send: the go run is not the next one
     out: list[int] = []
     for r in runs:
         if (r.position, r.id) <= (go.position, go.id) or r.state != "waiting":
             continue
-        if r.kind == "sample" and samples_held or r.kind not in RUN_KINDS:
+        if r.kind not in RUN_KINDS or (r.kind == "sample" and _coverage(f, runs, r) is not None):
             break
         out.append(r.id)
         if r.kind == "qc" or len(out) == MAX_LEASE:
