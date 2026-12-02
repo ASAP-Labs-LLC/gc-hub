@@ -64,6 +64,7 @@ class Outbox:
         self.backoff = 0
         self.backoff_until = 0.0
         self.last_error = None
+        self.last_try = None          # the class of deliver()'s latest try (None: no try)
 
     # ── queueing ──────────────────────────────────────────────────────────
     def add_events(self, events, db=None):
@@ -141,6 +142,7 @@ class Outbox:
         a retry, or *max_items* were tried. Returns how many are still queued.
         *force* skips the retry wait (the runner's offline lease checks the
         hub now)."""
+        self.last_try = None
         if client is None:
             return self.pending()
         if not force and self.backoff and self.clock() < self.backoff_until:
@@ -176,6 +178,7 @@ class Outbox:
         return self.pending()
 
     def _note(self, cls):
+        self.last_try = cls
         if self.on_try is not None:
             try:
                 self.on_try(cls)

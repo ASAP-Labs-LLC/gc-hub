@@ -227,8 +227,9 @@ def test_the_hub_back_when_the_run_ends_starts_no_lease_run(tmp_path, hub, clock
 def test_the_lease_runs_through_the_agent_while_the_outbox_waits(tmp_path, hub, clock, cs,
                                                                  phase0_done):
     """The real path (agent, bridge, outbox with its retry wait): with the hub
-    down the lease run starts only after two unreachable /next tries made at
-    least 120 s after the previous run ended."""
+    down the lease run starts only after two unreachable tries made at least
+    120 s after the previous run ended; while reports are queued those tries
+    are the reports themselves and /next is not asked."""
     a, cycle = _agent_with_lease(tmp_path, hub, clock, cs)
     hub.go_down("502")
     n = 0
@@ -236,13 +237,47 @@ def test_the_lease_runs_through_the_agent_while_the_outbox_waits(tmp_path, hub, 
         cycle(a, clock, 1)
         n += 1
     t_end = clock()
-    mark = len(hub.by_path(NEXT_PATH))
+    mark = len(hub.requests)
     for _ in range(100):
         cycle(a, clock, 1)
         if "GC2_R000418" in started(cs):
             break
     assert started(cs) == ["GC2_R000417", "GC2_R000418"]
-    assert a.bridge.outbox.backoff > 0 and a.bridge.outbox.pending()
-    tries = [r for r in hub.by_path(NEXT_PATH)[mark:]]
-    assert len(tries) >= 2
     assert clock() - t_end >= 120
+    paths = [r.path for r in hub.requests[mark:]]
+    assert not [p for p in paths if p.endswith("/next")]        # reports were still queued
+    assert len([p for p in paths if "/runs/" in p or p.endswith("/events")]) >= 2
+
+
+def test_the_lease_path_sends_queued_reports_before_asking_next(kit, hub, clock, cs):
+    """At LEASE_WAIT_S after the run ended the queued reports go at once (the
+    outbox's long retry wait is skipped) and /next is asked only after them."""
+    _go_with_lease(kit, [L1, QC])
+    hub.go_down("502")
+    assert kit.run_until(lambda: kit.runs.in_flight() is None)
+    t_end = clock()
+    kit.step()                                   # the reports fail: unreachable
+    kit.outbox.backoff = 300                     # as after many failed tries during a long run
+    kit.outbox.backoff_until = clock() + 300
+    hub.come_back()
+    mark = len(hub.requests)
+    while clock() - t_end < 130:
+        kit.step(dt=5)
+    paths = [r.path for r in hub.requests[mark:]]
+    reports = [i for i, p in enumerate(paths) if "/runs/" in p or p.endswith("/events")]
+    nexts = [i for i, p in enumerate(paths) if p.endswith("/next")]
+    assert reports and nexts and max(reports) < min(nexts)
+    assert kit.outbox.pending() == 0
+    assert started(cs) == ["GC2_R000417"] and kit.runner.lease == []
+
+
+def test_a_report_the_hub_answers_4xx_on_the_lease_path_asks_no_next(kit, hub, clock, cs):
+    _go_with_lease(kit, [L1, QC])
+    hub.go_down("502")
+    assert kit.run_until(lambda: kit.runs.in_flight() is None)
+    hub.come_back()
+    hub.cs_run_script = [(429, {"error": "slow down"})] * 3
+    kit.outbox.backoff = 300
+    kit.outbox.backoff_until = clock() + 300
+    kit.step(30, dt=5)
+    assert kit.runner.lease == [] and started(cs) == ["GC2_R000417"]

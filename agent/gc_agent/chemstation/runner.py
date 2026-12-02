@@ -184,7 +184,7 @@ class Runner:
         self.lease_expires = None
         self.last_end_ts = None
         self.hub_unreachable = False
-        self.next_unreachable_ts = None     # the latest unreachable /next try
+        self.next_unreachable_ts = None     # the latest unreachable try (/next, or lease reports)
         # no new starts while the agent checks for a self-update (core); the lock
         # makes hold_starts(True) and a run's start exclusive
         self.start_lock = threading.Lock()
@@ -582,11 +582,14 @@ class Runner:
                 and now - self.last_end_ts >= LEASE_WAIT_S)
 
     def _lease_try(self, client, now):
-        """Spec D17: the outbox goes first even while it waits to retry, then
-        /next is asked. The lease's next run starts only when this /next try
-        is unreachable AND an earlier /next try, made at least LEASE_WAIT_S
-        after the previous run ended, was unreachable too. Any answer (to a
-        report or to /next) ends the lease."""
+        """Spec D17: the queued reports go first, even while the outbox waits
+        to retry; /next is asked only once none is left. The try is the
+        reports' when one could not be delivered (it counts as unreachable
+        only for a network error, a timeout, a 5xx or a Cloudflare block),
+        else /next's. The lease's next run starts only when this try is
+        unreachable AND an earlier try, made at least LEASE_WAIT_S after the
+        previous run ended, was unreachable too. Any answer (to a report or
+        to /next) ends the lease."""
         confirmed = (self.next_unreachable_ts is not None
                      and self.next_unreachable_ts >= self.last_end_ts + LEASE_WAIT_S)
         left = self.outbox.deliver(client, force=True)
@@ -594,7 +597,14 @@ class Runner:
             if left == 0:
                 self._ask(client, now)
             return
-        if self._ask(client, now) != "unreachable" or not confirmed:
+        if left > 0:                             # a report is still queued: no /next
+            if self.outbox.last_try != "unreachable":
+                return
+            self.next_unreachable_ts = now
+            self._back_off(now, "the reports could not be delivered")
+        elif self._ask(client, now) != "unreachable":
+            return
+        if not confirmed:
             return
         run = self.lease.pop(0)
         seq = self.lease_seq
