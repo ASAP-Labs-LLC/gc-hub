@@ -191,3 +191,90 @@ class agent_cs:  # noqa: N801  (a namespace, as in store.py)
             r = conn.execute("SELECT chemstation, cs_seen FROM agents WHERE instrument_id=?",
                              (iid,)).fetchone()
         return (None, None) if r is None else (_load(r[0]), r[1])
+
+
+# ── instruments (the v5 columns) ────────────────────────────────────────────
+
+class cs_instrument:  # noqa: N801
+    """The v5 columns of ``instruments``: the bridge settings, the control
+    switch, the supervised trial window and QC only. Every write also sets
+    ``updated_at`` (as ``store.instruments.upsert`` does)."""
+
+    @staticmethod
+    def get(iid: str, *, db: store.Db = None) -> Optional[dict]:
+        """The instrument's bridge view; ``settings_saved`` is False while
+        ``cs_settings`` was never saved (``settings`` is then the defaults)."""
+        import cs_settings  # on use: it imports distill (numpy, netCDF4)
+        with store.connection(db) as conn:
+            r = store._row(conn.execute("SELECT * FROM instruments WHERE id=?", (iid,)).fetchone())
+        if r is None:
+            return None
+        since = r["qc_only_since"]
+        return {
+            "id": r["id"], "name": r["name"], "enabled": bool(r["enabled"]),
+            "lem_machine_uid": r["lem_machine_uid"],
+            "settings": cs_settings.from_row(r["cs_settings"]),
+            "settings_saved": r["cs_settings"] is not None,
+            "control_enabled": bool(r["cs_control_enabled"]),
+            "trial_until": r["cs_trial_until"], "trial_by": r["cs_trial_by"],
+            "qc_only": None if since is None else {
+                "since": since, "by": r["qc_only_by"], "reason": r["qc_only_reason"]},
+            "qc_only_ended_at": r["qc_only_ended_at"],
+        }
+
+    @staticmethod
+    def set_settings(iid: str, settings: dict, *, db: store.Db = None) -> None:
+        """Store ``cs_settings.clean(settings)`` as JSON (sorted keys).
+        ``settings`` is the whole settings dict: merge a partial change into
+        ``get(...)["settings"]`` first. ``clean``'s ``CsSettingsError`` is
+        raised before anything is written."""
+        import cs_settings  # on use: it imports distill (numpy, netCDF4)
+        text = json.dumps(cs_settings.clean(settings), sort_keys=True)
+        with store._writing(db) as conn:
+            _update_one(conn, "instruments", iid, "cs_settings=?, updated_at=?",
+                        [text, store.now_iso()], "instrument")
+
+    @staticmethod
+    def set_control(iid: str, on: bool, *, db: store.Db = None) -> None:
+        """The hub-side control switch (``cs_control_enabled`` 1/0)."""
+        with store._writing(db) as conn:
+            _update_one(conn, "instruments", iid, "cs_control_enabled=?, updated_at=?",
+                        [1 if on else 0, store.now_iso()], "instrument")
+
+    @staticmethod
+    def set_trial(iid: str, until: Any, by: Optional[str], *, db: store.Db = None) -> None:
+        """Open the supervised trial window until ``until`` (UTC) by ``by``;
+        ``until=None`` closes it (both columns NULL: "NULL when none")."""
+        until = _utc(until)
+        with store._writing(db) as conn:
+            _update_one(conn, "instruments", iid,
+                        "cs_trial_until=?, cs_trial_by=?, updated_at=?",
+                        [until, by if until is not None else None, store.now_iso()], "instrument")
+
+    @staticmethod
+    def start_qc_only(iid: str, *, by: str, reason: str, at: Any, db: store.Db = None) -> bool:
+        """Turn QC only on; ``False`` (nothing written) when it is already on."""
+        at = _utc(at)
+        with store._writing(db) as conn:
+            n = conn.execute("UPDATE instruments SET qc_only_since=?, qc_only_by=?, "
+                             "qc_only_reason=?, updated_at=? WHERE id=? AND qc_only_since IS NULL",
+                             (at, by, reason, store.now_iso(), iid)).rowcount
+            if n:
+                return True
+            _require_instrument(conn, iid)
+            return False
+
+    @staticmethod
+    def end_qc_only(iid: str, *, at: Any, db: store.Db = None) -> bool:
+        """Turn QC only off (``qc_only_since``/``_by``/``_reason`` NULL,
+        ``qc_only_ended_at`` = ``at``); ``False`` (nothing written) when it is off."""
+        at = _utc(at)
+        with store._writing(db) as conn:
+            n = conn.execute("UPDATE instruments SET qc_only_since=NULL, qc_only_by=NULL, "
+                             "qc_only_reason=NULL, qc_only_ended_at=?, updated_at=? "
+                             "WHERE id=? AND qc_only_since IS NOT NULL",
+                             (at, store.now_iso(), iid)).rowcount
+            if n:
+                return True
+            _require_instrument(conn, iid)
+            return False

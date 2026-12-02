@@ -202,3 +202,102 @@ def _case_agent_cs_record(db):
 
 
 JOIN_CASES["agent_cs.record"] = _case_agent_cs_record
+
+
+# ── cs_instrument ───────────────────────────────────────────────────────────
+
+def test_cs_instrument_get_after_migration(db, fake_cs_settings):
+    assert cs_store.cs_instrument.get("gc2", db=db) == {
+        "id": "gc2", "name": "GC-2", "enabled": True, "lem_machine_uid": "lem-gc2",
+        "settings": fake_cs_settings.DEFAULTS, "settings_saved": False,
+        "control_enabled": False, "trial_until": None, "trial_by": None,
+        "qc_only": None, "qc_only_ended_at": None}
+    assert cs_store.cs_instrument.get("gc9", db=db) is None
+
+
+def test_set_settings_stores_the_cleaned_settings(db, fake_cs_settings):
+    cs_store.cs_instrument.set_settings("gc2", {"tray_size": 54}, db=db)
+    got = cs_store.cs_instrument.get("gc2", db=db)
+    assert got["settings"] == {"bridge_enabled": False, "tray_size": 54, "blank_vial": 1}
+    assert got["settings_saved"] is True
+    with store.connection(db) as conn:
+        raw = conn.execute("SELECT cs_settings FROM instruments WHERE id='gc2'").fetchone()[0]
+    assert raw == '{"blank_vial": 1, "bridge_enabled": false, "tray_size": 54}'
+
+
+def test_set_settings_refusals_write_nothing(db, fake_cs_settings):
+    with pytest.raises(fake_cs_settings.CsSettingsError):
+        cs_store.cs_instrument.set_settings("gc2", {"tray": 54}, db=db)
+    assert cs_store.cs_instrument.get("gc2", db=db)["settings_saved"] is False
+    with pytest.raises(KeyError):
+        cs_store.cs_instrument.set_settings("gc9", {}, db=db)
+
+
+def test_control_switch_and_trial_window(db, fake_cs_settings):
+    stamp = store.instruments.get("gc2", db=db)["updated_at"]
+    cs_store.cs_instrument.set_control("gc2", True, db=db)
+    assert store.instruments.get("gc2", db=db)["updated_at"] != stamp
+    cs_store.cs_instrument.set_trial("gc2", "2026-11-01T11:00:00Z", "Ryan C (10.0.0.5)", db=db)
+    got = cs_store.cs_instrument.get("gc2", db=db)
+    assert got["control_enabled"] is True
+    assert (got["trial_until"], got["trial_by"]) == ("2026-11-01T11:00:00.000000+00:00",
+                                                     "Ryan C (10.0.0.5)")
+    cs_store.cs_instrument.set_control("gc2", False, db=db)
+    cs_store.cs_instrument.set_trial("gc2", None, "Ryan C (10.0.0.5)", db=db)
+    got = cs_store.cs_instrument.get("gc2", db=db)
+    assert (got["control_enabled"], got["trial_until"], got["trial_by"]) == (False, None, None)
+    with pytest.raises(ValueError):
+        cs_store.cs_instrument.set_trial("gc2", "2026-11-01T11:00:00", "x", db=db)    # naive
+    with pytest.raises(KeyError):
+        cs_store.cs_instrument.set_control("gc9", True, db=db)
+    with pytest.raises(KeyError):
+        cs_store.cs_instrument.set_trial("gc9", None, None, db=db)
+
+
+def test_qc_only_starts_once_and_ends_once(db, fake_cs_settings):
+    qc = cs_store.cs_instrument
+    assert qc.start_qc_only("gc2", by="QC check", reason="AF26 failed", at=T0, db=db) is True
+    assert qc.start_qc_only("gc2", by="Ryan C", reason="again", at=T1, db=db) is False
+    assert qc.get("gc2", db=db)["qc_only"] == {"since": T0, "by": "QC check",
+                                               "reason": "AF26 failed"}
+    assert qc.end_qc_only("gc2", at=T2, db=db) is True
+    assert qc.end_qc_only("gc2", at=T5, db=db) is False
+    got = qc.get("gc2", db=db)
+    assert got["qc_only"] is None and got["qc_only_ended_at"] == T2
+    assert qc.start_qc_only("gc2", by="Ryan C", reason="by hand", at=T3, db=db) is True
+    assert qc.get("gc2", db=db)["qc_only"] == {"since": T3, "by": "Ryan C", "reason": "by hand"}
+    with pytest.raises(KeyError):
+        qc.start_qc_only("gc9", by="x", reason="y", at=T0, db=db)
+    with pytest.raises(KeyError):
+        qc.end_qc_only("gc9", at=T0, db=db)
+
+
+def _case_set_settings(db):
+    return lambda conn: cs_store.cs_instrument.set_settings("gc2", {"tray_size": 54}, db=conn)
+
+
+def _case_set_control(db):
+    return lambda conn: cs_store.cs_instrument.set_control("gc2", True, db=conn)
+
+
+def _case_set_trial(db):
+    return lambda conn: cs_store.cs_instrument.set_trial("gc2", T5, "Ryan C", db=conn)
+
+
+def _case_start_qc_only(db):
+    return lambda conn: cs_store.cs_instrument.start_qc_only("gc2", by="QC check",
+                                                             reason="AF26 failed", at=T1, db=conn)
+
+
+def _case_end_qc_only(db):
+    cs_store.cs_instrument.start_qc_only("gc2", by="QC check", reason="AF26 failed", at=T0, db=db)
+    return lambda conn: cs_store.cs_instrument.end_qc_only("gc2", at=T1, db=conn)
+
+
+JOIN_CASES.update({
+    "cs_instrument.set_settings": _case_set_settings,
+    "cs_instrument.set_control": _case_set_control,
+    "cs_instrument.set_trial": _case_set_trial,
+    "cs_instrument.start_qc_only": _case_start_qc_only,
+    "cs_instrument.end_qc_only": _case_end_qc_only,
+})
