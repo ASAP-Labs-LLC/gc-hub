@@ -318,6 +318,43 @@ tr.drop-above td { box-shadow: inset 0 2px 0 var(--ink); }
     .run-rack, .run-tl, .run-list, .qc-card, .before-card { padding: var(--s3); }
     /* the page scrolls, not the list: nothing hides in a clipped box under the version badge */
     .list-scroll { max-height: none; }
+    /* phones: a run is a small block, never a table that scrolls sideways (lane U review) */
+    .runs-tbl, .runs-tbl tbody, .b-tbl, .b-tbl tbody { display: block; width: 100%; }
+    .runs-tbl thead, .b-tbl thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+    .runs-tbl tr[data-run] {
+        display: grid; grid-template-columns: 28px 28px 64px minmax(0, 1fr); column-gap: var(--s1);
+        grid-template-areas: "grip num vial name" ". . kind status" ". . acts acts";
+        align-items: center; padding: var(--s1) 0; border-bottom: 1px solid var(--border-light);
+    }
+    .runs-tbl tr[data-run] td { padding: 2px var(--s1); border: 0; min-width: 0; }
+    .runs-tbl tr[data-run] td:nth-child(1) { grid-area: grip; }
+    .runs-tbl tr[data-run] td:nth-child(2) { grid-area: num; }
+    .runs-tbl tr[data-run] td:nth-child(3) { grid-area: vial; }
+    .runs-tbl tr[data-run] td:nth-child(4) { grid-area: name; }
+    .runs-tbl tr[data-run] td:nth-child(5) { grid-area: kind; }
+    .runs-tbl tr[data-run] td:nth-child(6) { grid-area: status; }
+    .runs-tbl tr[data-run] td:nth-child(7) { grid-area: acts; }
+    .runs-tbl tr[data-run] td:nth-child(7):empty { display: none; }
+    .runs-tbl tr.now { background: var(--bg-active); }
+    .runs-tbl tr.now td { background: transparent; }     /* one tint, on the row */
+    .runs-tbl .row-actions { justify-content: flex-start; }
+    .b-tbl tr[data-i] {
+        display: grid; grid-template-columns: 26px 26px 64px minmax(0, 1fr) 36px 36px;
+        grid-template-areas: "grip num vial lab ins del" ". . kind kind kind kind" ". . note note note note";
+        align-items: center; padding: var(--s1) 0; border-bottom: 1px solid var(--border-light);
+    }
+    .b-tbl tr[data-i] td { padding: 2px var(--s1); white-space: normal; min-width: 0; border: 0; }
+    .b-tbl tr[data-i] td:nth-child(1) { grid-area: grip; }
+    .b-tbl tr[data-i] td:nth-child(2) { grid-area: num; }
+    .b-tbl tr[data-i] td:nth-child(3) { grid-area: vial; }
+    .b-tbl tr[data-i] td:nth-child(4) { grid-area: lab; overflow-wrap: anywhere; }
+    .b-tbl tr[data-i] td:nth-child(5) { grid-area: kind; }
+    .b-tbl tr[data-i] td:nth-child(6) { grid-area: note; }
+    .b-tbl tr[data-i] td:nth-child(6):empty { display: none; }
+    .b-tbl tr[data-i] td:nth-child(7) { grid-area: ins; }
+    .b-tbl tr[data-i] td:nth-child(8) { grid-area: del; }
+    .b-tbl tr.marker, .b-tbl tr.marker td { display: block; }
+    .b-note { min-width: 0; }
     .tray { --v: 26px; gap: 4px; padding: 8px; }
     .qc-banner { padding: var(--s3); gap: var(--s3); }
     .gc dialog.sheet.builder { width: 100%; height: calc(100dvh - var(--s6)); }

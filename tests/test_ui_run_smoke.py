@@ -65,6 +65,23 @@ def _open(drv, port, path, theme="light", size=(1440, 900)):
     drv.get(f"http://127.0.0.1:{port}{path}")
 
 
+# Every box that scrolls sideways on the page, the builder sheet's included (lane U
+# review: a 390 px phone never scrolls a table sideways on the run pages). Settings
+# keeps its own phone patterns: the section strip and the standards table scroll in
+# their card (mobile.css).
+SIDEWAYS_JS = r"""
+const out = [];
+for (const el of document.querySelectorAll('*')) {
+  const cs = getComputedStyle(el);
+  if (!/(auto|scroll)/.test(cs.overflowX) || cs.display === 'none' || el.closest('[hidden]')) continue;
+  if (el.id === 'set-nav' || el.closest('#standards')) continue;
+  if (!el.getBoundingClientRect().width) continue;
+  if (el.scrollWidth > el.clientWidth + 1) out.push((el.id || el.className) + ' ' + el.scrollWidth + '>' + el.clientWidth);
+}
+return out;
+"""
+
+
 def _frame(drv, theme, size, where):
     """The shell's checks at a desktop size; at 390 px: no sideways scroll,
     nothing under the badge at the page's end, AA."""
@@ -74,6 +91,7 @@ def _frame(drv, theme, size, where):
     assert _js(drv, "return document.documentElement.dataset.theme;") == theme, where
     assert _wait(lambda: _js(drv, "return document.documentElement.scrollWidth <= "
                                   "document.documentElement.clientWidth + 1;")), where
+    assert _js(drv, SIDEWAYS_JS) == [], where
     _js(drv, "window.scrollTo(0, document.documentElement.scrollHeight);")
     time.sleep(0.15)
     assert _js(drv, PHONE_BADGE_OVERLAP_JS) == [], where
@@ -608,6 +626,7 @@ def test_every_run_page_in_both_themes_at_three_sizes(hub):
             where = ("builder", theme, size)
             assert _js(drv, "return document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1;"), where
             assert _js(drv, "const b = document.getElementById('builder'); return b.scrollWidth <= b.clientWidth + 1;"), where
+            assert _js(drv, SIDEWAYS_JS) == [], where
             assert _js(drv, "const b = document.getElementById('builder').getBoundingClientRect();"
                             "return b.left >= 0 && b.right <= window.innerWidth + 1;"), where
             assert _js(drv, CONTRAST_JS) == [], where
