@@ -172,10 +172,18 @@ def check(iid: str, *, runs: Any, method: Any, db=None) -> dict:
 
 # ── the gate's facts ────────────────────────────────────────────────────────
 
+def run_verdict(conn, r: dict) -> Optional[dict]:
+    """Plan §3.9 "Attempts": the first verdict of the run's CURRENT attempt's
+    sample (``sample_id``; ``retry`` clears it), never an older attempt's."""
+    if r.get("kind") != "qc" or r.get("sample_id") is None:
+        return None
+    return cs_store.verdicts.first_for_sample(r["sample_id"], db=conn)
+
+
 def _run_fact(r: dict, conn) -> gate.RunFact:
     verdict = None
     if r["kind"] == "qc":
-        v = cs_store.verdicts.first_for_run(r["id"], db=conn)
+        v = run_verdict(conn, r)
         verdict = v["outcome"] if v else None
     return gate.RunFact(id=r["id"], position=r["position"], kind=r["kind"], state=r["state"],
                         vial=r["vial"], resolution=r.get("resolution"), verdict=verdict,
@@ -293,8 +301,7 @@ def view(seq_id: int, *, db=None, now=None) -> dict:
         run_rows = cs_store.runs.list_for(seq_id, db=conn)
         runs_out = []
         for r in run_rows:
-            v = cs_store.verdicts.first_for_run(r["id"], db=conn) if r["kind"] == "qc" else None
-            runs_out.append(dict(r, verdict=_verdict_view(v)))
+            runs_out.append(dict(r, verdict=_verdict_view(run_verdict(conn, r))))
         gate_out = _gate_view(conn, inst["id"], seq, run_rows, now)
         estimate = _eta(conn, inst, seq, run_rows, gate_out, now)
         agent_live = _agent_live(conn, inst["id"], now)
@@ -988,15 +995,16 @@ def resolve_run(seq_id: int, run_id: int, *, action: Any, by: str, db=None) -> d
                 if action == "ran" and run["state"] != "unknown":
                     raise Refused("action", "Only an unknown run can be marked as run.")
             else:
-                v = cs_store.verdicts.first_for_run(run_id, db=conn)
+                v = run_verdict(conn, run)
                 if (run["kind"] != "qc" or run["state"] != "ended" or run.get("resolution")
                         or (v and v["outcome"] in ("pass", "fail"))):
                     raise Refused("action", "Only a QC run that ended without a verdict can be "
                                             "re-run or treated as failed.")
             if action == "retry":
+                # plan §3.9 "Attempts": the old attempt's sample and file go with it
                 cs_store.runs.update(run_id, state="waiting", resolution=None, resolved_by=by,
                                      note="retried", state_detail=None, ended_at=None,
-                                     leased_at=None, db=conn)
+                                     leased_at=None, sample_id=None, data_file=None, db=conn)
                 waiting = [r["id"] for r in sorted(cs_store.runs.list_for(seq_id, db=conn),
                                                    key=lambda r: r["position"])
                            if r["state"] == "waiting"]
@@ -1105,7 +1113,7 @@ def _tick_alerts(db, inst: dict, seq: dict, now: datetime, out: dict) -> None:
             if (r["kind"] == "qc" and r["state"] == "ended" and r.get("resolution") is None
                     and ended is not None
                     and now - ended > timedelta(minutes=inst["settings"]["verdict_minutes"])
-                    and cs_store.verdicts.first_for_run(r["id"], db=conn) is None):
+                    and run_verdict(conn, r) is None):
                 late.append(r)
         last_seen = _agent_last_seen(conn, iid)
         lease = lease_view(seq, rows, agent_live=False, now=now)

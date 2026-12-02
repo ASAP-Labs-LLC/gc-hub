@@ -624,7 +624,7 @@ def end_qc_only(iid: str, *, by: str, resume: Any, db=None) -> dict:
                 raise Refused("no-batch", f"Run a QC batch on {name} first: QC only ends only when "
                                           f"every QC in the newest batch passed.")
             bad = [r for r in batch if r["state"] != "ended" or (
-                (cs_store.verdicts.first_for_run(r["id"], db=conn) or {}).get("outcome") != "pass")]
+                (sequences.run_verdict(conn, r) or {}).get("outcome") != "pass")]
             if bad:
                 raise Refused("batch-not-passed", f"{len(bad)} QC run(s) in the newest batch have "
                                                   f"not passed yet.")
@@ -667,7 +667,7 @@ def _batch_view(conn, iid: str, since: Optional[str]) -> list:
         cal = _results_of(rev.get("calibration_used")) if rev else None
         out.append({"run_id": r["id"], "state": r["state"], "vial": r["vial"],
                     "batch_id": r.get("batch_id"),
-                    "verdict": _brief(cs_store.verdicts.first_for_run(r["id"], db=conn)),
+                    "verdict": _brief(sequences.run_verdict(conn, r)),
                     "calibration": Path(str(cal["cdf"])).name if cal and cal.get("cdf") else None,
                     "corrections": _results_of(rev.get("corrections_used")) if rev else None})
     return out

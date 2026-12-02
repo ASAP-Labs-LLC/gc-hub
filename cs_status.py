@@ -363,28 +363,34 @@ def _run_instrument(conn, run: dict) -> Optional[str]:
     return seq["instrument_id"] if seq else None
 
 
-def _header_run(conn, iid: str, run_id: int, lab_id: str, source_name: Optional[str],
+def _names_current_file(run: dict, source_name: Optional[str], run_folder: Optional[str]) -> bool:
+    """Plan §3.9 "Attempts": the CDF is the run's CURRENT attempt's file: its
+    stem is the run's ``data_file``, or its folder is ``<data file>.D``
+    (case-insensitive). The Lab ID alone never links (an older attempt has it too)."""
+    data_file = str(run.get("data_file") or "").casefold()
+    if not data_file:
+        return False
+    stem = Path(source_name).stem.casefold() if source_name else ""
+    return stem == data_file or (run_folder or "").strip().casefold() == data_file + ".d"
+
+
+def _header_run(conn, iid: str, run_id: int, source_name: Optional[str],
                 run_folder: Optional[str]):
-    """The X-GC-Run run when it is this instrument's, unlinked, and the file's
-    stem is its data file, or the CDF's folder is ``<data file>.D``, or the
-    CDF's Lab ID is its name (Contract note 5)."""
+    """The X-GC-Run run when it is this instrument's, unlinked, and the file is
+    its current attempt's (Contract note 5, plan §3.9)."""
     run = cs_store.runs.get(run_id, db=conn)
-    if run is None or run.get("sample_id") is not None or not run.get("data_file"):
+    if run is None or run.get("sample_id") is not None:
         return None
     if _run_instrument(conn, run) != iid:
         return None
-    data_file = str(run["data_file"]).casefold()
-    stem = Path(source_name).stem.casefold() if source_name else ""
-    if stem == data_file or (run_folder or "").strip().casefold() == data_file + ".d":
-        return run
-    if (lab_id or "").strip().casefold() == str(run["name"]).strip().casefold():
-        return run
-    return None
+    return run if _names_current_file(run, source_name, run_folder) else None
 
 
-def _name_time_run(conn, iid: str, lab_id: str, injection_dt: str):
-    """The unlinked run of this instrument named ``lab_id`` whose start..end
-    (± 2 min) holds the injection time; the latest start wins."""
+def _name_time_run(conn, iid: str, lab_id: str, injection_dt: str, source_name: Optional[str],
+                   run_folder: Optional[str]):
+    """No header: the unlinked run of this instrument named ``lab_id`` whose
+    start..end (± 2 min) holds the injection time and whose current data file
+    the CDF is; the latest start wins."""
     try:
         inj = datetime.fromisoformat(injection_dt)
     except (TypeError, ValueError):
@@ -393,6 +399,8 @@ def _name_time_run(conn, iid: str, lab_id: str, injection_dt: str):
     for r in cs_store.runs.link_candidates(iid, lab_id, db=conn):
         start = parse_iso(r.get("started_at"))
         if r.get("sample_id") is not None or start is None:
+            continue
+        if not _names_current_file(r, source_name, run_folder):
             continue
         end = parse_iso(r.get("ended_at"))
         lo = start.astimezone().replace(tzinfo=None) - LINK_SLACK
@@ -407,14 +415,15 @@ def link_sample(conn, iid: str, sample_id: int, *, run_id: Optional[int], lab_id
                 run_folder: Optional[str] = None) -> Optional[int]:
     """Link a just-received sample to its run inside ``pipeline.submit``'s
     transaction (``conn``); the run id, or None (a manual run)."""
-    run = (_header_run(conn, iid, run_id, lab_id, source_name, run_folder)
+    run = (_header_run(conn, iid, run_id, source_name, run_folder)
            if run_id is not None else None)
     if run is None:
-        run = _name_time_run(conn, iid, lab_id, injection_dt)
+        run = _name_time_run(conn, iid, lab_id, injection_dt, source_name, run_folder)
     if run is None:
         return None
     cs_store.runs.update(run["id"], sample_id=sample_id, db=conn)
     return run["id"]
+
 
 def refresh_live(*, db=None, now=None) -> None:
     """Rebuild every instrument's live summary from the store (the ticker,
