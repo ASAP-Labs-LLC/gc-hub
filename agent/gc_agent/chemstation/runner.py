@@ -136,3 +136,147 @@ def parse_lease(j, go_run, now):
         if run["kind"] == "qc":
             break
     return out, exp
+
+
+class Runner:
+    """Asks /next and starts the run a go names (spec §5). One per bridge;
+    every method runs on the bridge thread.
+
+    When it asks: the heartbeat named an active sequence (set_sequence) or
+    a wake arrived (wake), no run is held or in flight, and every queued
+    outbox item was delivered first. Again every 5 s while the answer is
+    hold; after an error or a bad answer, 5 s doubling to 60 s. stop ends
+    the asking until the heartbeat names another sequence or a wake comes."""
+
+    def __init__(self, outbox, runs, client_fn, transport_fn, consent_fn, block_fn,
+                 busy_for_fn=None, clock=time.time, next_timeout=NEXT_TIMEOUT):
+        self.outbox = outbox
+        self.runs = runs
+        self.ledger = runs.ledger
+        self.client_fn = client_fn
+        self.transport_fn = transport_fn
+        self.consent_fn = consent_fn
+        self.block_fn = block_fn
+        self.busy_for_fn = busy_for_fn or (lambda: 0.0)
+        self.clock = clock
+        self.next_timeout = next_timeout
+        self.stuck_minutes = STUCK_MINUTES
+        self.seq_id = None
+        self.stopped_seq = None
+        self.restarted = True
+        self.next_ask = 0.0
+        self.backoff = 0
+        self.last_answer = None
+        self.orphan = False
+        self._recovered = False
+        self._silent_since = None
+        self._acq = None
+        self._acq_since = None
+        self._stuck_raised = None
+
+    # ── from the heartbeat, the executor and the bridge ──────────────────
+    def set_sequence(self, seq_id):
+        """The heartbeat answer's cs_sequence id (None: no active sequence)."""
+        if seq_id == self.seq_id:
+            return
+        self.seq_id = seq_id
+        self.next_ask = 0.0
+        self.backoff = 0
+        if seq_id is None:
+            self.stopped_seq = None
+
+    def set_stuck_minutes(self, minutes):
+        ok = isinstance(minutes, int) and not isinstance(minutes, bool) and 2 <= minutes <= 120
+        self.stuck_minutes = minutes if ok else STUCK_MINUTES
+
+    def wake(self):
+        """A wake request: ask at once (even after a stop)."""
+        self.stopped_seq = None
+        self.next_ask = 0.0
+        self.backoff = 0
+
+    def busy(self):
+        return self.runs.in_flight() is not None
+
+    def owns_run(self):
+        r = self.runs.in_flight()
+        return self.orphan or (r is not None and r["phase"] in OWNS)
+
+    def holds_go(self):
+        r = self.runs.in_flight()
+        return r is not None and r["phase"] in HOLDS
+
+    def run_block(self):
+        r = self.runs.in_flight()
+        if r is None:
+            return None
+        return {"id": r["run_id"], "state": "running" if r["phase"] == "running" else "starting"}
+
+    # ── one pass ──────────────────────────────────────────────────────────
+    def step(self, st):
+        """One pass with the latest status read (None: ChemStation silent)."""
+        now = self.clock()
+        r = self.runs.in_flight()
+        if r is None:
+            self._maybe_ask(now)
+            r = self.runs.in_flight()
+            if r is None:
+                return
+        self._watch(r, st, now)
+
+    def _maybe_ask(self, now):
+        if self.seq_id is None or self.seq_id == self.stopped_seq:
+            return
+        if now < self.next_ask:
+            return
+        client = self.client_fn()
+        if client is None:
+            return
+        if self.outbox.deliver(client) > 0:
+            return
+        seq = self.seq_id
+        body = {"restarted": self.restarted, "status": self.block_fn()}
+        try:
+            resp = client.cs_next(seq, body, timeout=self.next_timeout)
+        except NetworkError as exc:
+            self._back_off(now, "network error: %s" % exc)
+            return
+        if resp.status == 200:
+            self.restarted = False
+        decision, run, why = parse_next(resp)
+        self.last_answer = (decision, why)
+        if decision == "go":
+            if self._accept(seq, run):
+                self.backoff = 0
+            else:
+                self._back_off(now, "the hub named a data file this PC already used")
+            return
+        if decision == "hold":
+            self.backoff = 0
+            self.next_ask = now + HOLD_ASK_S
+        elif decision == "stop":
+            self.backoff = 0
+            self.stopped_seq = seq
+            log.info("the hub said stop for sequence %d (%s)", seq, why)
+        else:
+            log.warning("sequence %d: starting nothing (%s)", seq, why)
+            self._back_off(now, why)
+
+    def _back_off(self, now, why):
+        self.backoff = BACKOFF_START if not self.backoff else min(self.backoff * 2, BACKOFF_MAX)
+        self.next_ask = now + self.backoff
+        log.info("asking the hub again in %d s (%s)", self.backoff, why)
+
+    def _accept(self, seq, run, offline=False):
+        if self.runs.known_data_file(run["data_file"]):
+            log.error("the hub named data file %s, which this PC already used; starting nothing",
+                      run["data_file"])
+            return False
+        self.runs.begin(run, seq, offline=offline)
+        log.info("%s: run %d, vial %d, %s, %s -> %s", "lease" if offline else "go", run["id"],
+                 run["vial"], run["kind"], run["method"], run["data_file"])
+        return True
+
+    def _watch(self, r, st, now):
+        """This task only keeps the run it was given; Task A20 starts it."""
+        return None
