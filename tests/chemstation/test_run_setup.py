@@ -41,12 +41,14 @@ def test_ready_passes_the_control_items_for_real(cshub):
 
 
 def test_control_ok_never_fetches(cshub, monkeypatch):
+    """The fetches are counted: an AssertionError raised in the fetch would be
+    swallowed by qc_check.limits (LEM down: the last good answer)."""
     cshub.ready()
-
-    def no_network(url):
-        raise AssertionError("the gate must not fetch")
-    monkeypatch.setattr(qc_check, "_default_fetch", no_network)
+    qc_check.reset_cache()
+    calls = []
+    monkeypatch.setattr(qc_check, "_default_fetch", lambda url: calls.append(url) or {})
     assert run_setup.control_ok("gc2", db=cshub.db, now=utcnow()) == (True, None)
+    assert calls == []
 
 
 def test_consent_off_at_the_pc_fails_item_8(cshub):
