@@ -104,3 +104,21 @@ def test_a_future_dated_event_never_hides_a_reinstall(cshub, alerts_seen):
     with store.connection(cshub.db) as conn:
         assert conn.execute("SELECT COUNT(*) FROM cs_timeline WHERE instrument_id='gc2' "
                             "AND kind='error'").fetchone()[0] == 1
+
+
+def test_a_seq_collision_with_a_different_event_always_starts_a_new_epoch(cshub, alerts_seen):
+    """Lane H re-review: a reinstalled agent whose clock is more than 10 min
+    ahead: its event collides with a stored row of a different event, so a new
+    epoch starts whatever its time (the 10-minute cap only picks the event
+    compared when nothing collides)."""
+    from datetime import datetime, timedelta
+    seq_id = _running(cshub)                             # ready() stored seqs 1..5
+    ahead = (datetime.now() + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%S")
+    before = len(_rows(cshub))
+    assert cs_status.add_events("gc2", [_ev(1, "error", at=ahead, to="ERROR")], db=cshub.db) == 1
+    rows = _rows(cshub)
+    assert len(rows) == before + 1 and rows[-1]["kind"] == "error"
+    assert cs_store.sequences.get(seq_id, db=cshub.db)["state"] == "paused"
+    assert [a[0] for a in alerts_seen] == ["sequence-paused"]
+    assert cs_status.add_events("gc2", [_ev(1, "error", at=ahead, to="ERROR")], db=cshub.db) == 1
+    assert len(_rows(cshub)) == before + 1 and len(alerts_seen) == 1     # a re-send

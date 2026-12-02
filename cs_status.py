@@ -320,31 +320,53 @@ def _seq_base(conn, iid: str) -> int:
     return max(0, base)
 
 
+_EVENT_FIELDS = ("at", "kind", "from_state", "to_state", "method", "data_file", "detail")
+
+
 def _stored(conn, iid: str, agent_seq: int) -> Optional[tuple]:
-    r = conn.execute("SELECT at, kind FROM cs_timeline WHERE instrument_id=? AND agent_seq=?",
-                     (iid, agent_seq)).fetchone()
-    return (r[0], r[1]) if r else None
+    """The stored event at ``agent_seq`` as ``_EVENT_FIELDS``, or None."""
+    r = conn.execute(f"SELECT {', '.join(_EVENT_FIELDS)} FROM cs_timeline "
+                     "WHERE instrument_id=? AND agent_seq=?", (iid, agent_seq)).fetchone()
+    return tuple(r) if r else None
+
+
+def _event(row: dict) -> tuple:
+    return tuple(row.get(k) for k in _EVENT_FIELDS)
 
 
 FUTURE_SLACK = timedelta(minutes=10)    # an agent time past the hub's clock + this is not trusted
 
 
 def _epoch(conn, iid: str, rows: list, now: datetime) -> int:
-    """The seq base for this batch. A batch whose event (the first one not
-    dated more than 10 minutes past the hub's clock) falls at or below the
-    stored maximum, where the hub holds another event (or none), comes from a
-    reinstalled agent (its ledger restarted): a new base puts the whole batch
-    after everything stored, so nothing is dropped. A re-send (the same event
-    at that seq) keeps the base. Only the stored rows decide, never time order."""
+    """The seq base for this batch; a new one when the batch comes from a
+    reinstalled agent (its ledger restarted), placing the whole batch after
+    everything stored, so nothing is dropped:
+
+    * any event whose seq collides with a stored row of a DIFFERENT event
+      (time, kind or data differ) starts a new epoch, whatever its time;
+    * else the first event not dated more than 10 minutes past the hub's
+      clock, at or below the stored maximum with no stored row there, does too.
+
+    A re-send (the same events at those seqs) keeps the base. Only the stored
+    rows decide, never time order."""
     base = _seq_base(conn, iid)
-    latest = store.local_dt(now.astimezone().replace(tzinfo=None, microsecond=0) + FUTURE_SLACK)
-    probe = next((r for r in rows if r["at"] <= latest), None)
-    if probe is None:
+    if not rows:
         return base
     top = cs_store.timeline.max_seq(iid, db=conn)
-    if base + probe["agent_seq"] > top:
-        return base
-    if _stored(conn, iid, base + probe["agent_seq"]) == (probe["at"], probe["kind"]):
+    restarted = False
+    for r in rows:
+        if base + r["agent_seq"] > top:
+            break
+        held = _stored(conn, iid, base + r["agent_seq"])
+        if held is not None and held != _event(r):
+            restarted = True
+            break
+    if not restarted:
+        latest = store.local_dt(now.astimezone().replace(tzinfo=None, microsecond=0) + FUTURE_SLACK)
+        probe = next((r for r in rows if r["at"] <= latest), None)
+        restarted = (probe is not None and base + probe["agent_seq"] <= top
+                     and _stored(conn, iid, base + probe["agent_seq"]) is None)
+    if not restarted:
         return base
     new = top + 1 - rows[0]["agent_seq"]
     store.settings_kv.set(SEQ_BASE_KEY.format(iid=iid), str(new), db=conn)
