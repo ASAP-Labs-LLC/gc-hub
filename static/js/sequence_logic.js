@@ -194,10 +194,248 @@
         return { rows, errors };
     }
 
+    // ── clocks ─────────────────────────────────────────────────────────────
+    const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const pad2 = (n) => String(n).padStart(2, '0');
+
+    function ampm(h, m) {
+        return (h % 12 || 12) + ':' + pad2(m) + ' ' + (h < 12 ? 'am' : 'pm');
+    }
+
+    /** "1:38 pm": an instant (ms) in this browser's local time; '' for none. */
+    function clock12(ms) {
+        if (typeof ms !== 'number' || !Number.isFinite(ms)) return '';
+        const d = new Date(ms);
+        return ampm(d.getHours(), d.getMinutes());
+    }
+
+    /** "10:41 am" from a naive hub-local time's own digits (never through Date). */
+    function hubClock(text) {
+        const m = /^\d{4}-\d{2}-\d{2}[ T](\d{2}):(\d{2})/.exec(String(text === null || text === undefined ? '' : text));
+        return m ? ampm(parseInt(m[1], 10), parseInt(m[2], 10)) : '';
+    }
+
+    /** clock12, with "tomorrow " or "Dec 3, " when it is not today. */
+    function whenText(ms, nowMs) {
+        const c = clock12(ms);
+        if (!c) return '';
+        const d = new Date(ms);
+        const n = new Date(nowMs);
+        const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+        const diff = Math.round((day(d) - day(n)) / 86400000);
+        if (diff === 0) return c;
+        if (diff === 1) return 'tomorrow ' + c;
+        return MONTHS[d.getMonth()] + ' ' + d.getDate() + ', ' + c;
+    }
+
+    function durationText(minutes) {
+        const m = Math.max(0, Math.round(minutes));
+        if (m < 60) return '~' + m + ' min';
+        return '~' + Math.floor(m / 60) + ' h ' + pad2(m % 60) + ' min';
+    }
+
+    /** Minutes per run: the given cycle, else eta.DEFAULT_CYCLE_MIN. */
+    function cycleOf(minutes) {
+        return typeof minutes === 'number' && Number.isFinite(minutes) && minutes > 0 ? minutes : DEFAULT_CYCLE_MIN;
+    }
+
+    /** The builder's duration: {big: "~2 h 05 min", small: "8 runs · done ~1:38 pm if started now"}. */
+    function buildDuration(n, perRunMin, nowMs) {
+        if (!n) return { big: '', small: 'No runs yet' };
+        const mins = n * cycleOf(perRunMin);
+        return { big: durationText(mins),
+                 small: n + ' run' + (n === 1 ? '' : 's') + ' · done ~' + whenText(nowMs + mins * 60000, nowMs) + ' if started now' };
+    }
+
+    // ── builder rows ───────────────────────────────────────────────────────
+    /** The name ChemStation gets (spec §7): a sample's Lab ID, "Blank", LEM's
+        QC sample name, the GC's CAL name, a test's typed name. */
+    function nameFor(row, ctx) {
+        const c = ctx || {};
+        if (row.kind === 'blank') return 'Blank';
+        if (row.kind === 'qc') return c.qcName || 'QC';
+        if (row.kind === 'cal') return c.calName || 'CAL';
+        return String(row.typed === null || row.typed === undefined ? '' : row.typed).trim();
+    }
+
+    /** Builder rows -> the draft's runs ({name, kind, vial}), as the routes take them. */
+    function draftRuns(rows, ctx) {
+        return (rows || []).map(r => ({ name: nameFor(r, ctx), kind: r.kind, vial: isVial(r.vial) ? r.vial : null }));
+    }
+
+    /** A saved draft's runs -> builder rows (only a pinned vial is typed). */
+    function rowsFromRuns(runs) {
+        return (Array.isArray(runs) ? runs : [])
+            .filter(r => r && r.state !== 'removed')
+            .slice().sort((a, b) => (a.position || 0) - (b.position || 0))
+            .map(r => ({ typed: String(r.name || ''), kind: RUN_KINDS.includes(r.kind) ? r.kind : 'sample',
+                         vial: r.vial_pinned && isVial(r.vial) ? r.vial : null }));
+    }
+
+    /** A new draft starts with a Blank and the QC sample (D9). */
+    function startRows(ctx) {
+        return [{ typed: 'Blank', kind: 'blank', vial: null },
+                { typed: (ctx && ctx.qcName) || 'QC', kind: 'qc', vial: null }];
+    }
+
+    /** POST /api/sequences/check's body. */
+    function checkBody(iid, rows, method, ctx) {
+        return { instrument_id: iid, runs: draftRuns(rows, ctx), method: method || null };
+    }
+
+    // ── the insert point: `at` = the index new rows go in at; null = the end ──
+    function addRows(rows, add, at) {
+        const n = rows.length;
+        const pos = at === null || at === undefined || at >= n ? n : Math.max(0, at);
+        const next = rows.slice(0, pos).concat(add, rows.slice(pos));
+        return { rows: next, at: pos === n ? null : pos + add.length };
+    }
+
+    function removeRow(rows, index, at) {
+        const next = rows.slice(0, index).concat(rows.slice(index + 1));
+        let pos = at === undefined ? null : at;
+        if (pos !== null && index < pos) pos -= 1;
+        if (pos !== null && pos >= next.length) pos = null;
+        return { rows: next, at: pos };
+    }
+
+    function moveRow(rows, from, to, at) {
+        const pos0 = at === undefined ? null : at;
+        if (from === to || from < 0 || to < 0 || from >= rows.length || to >= rows.length) {
+            return { rows: rows.slice(), at: pos0 };
+        }
+        const next = rows.slice();
+        const moved = next.splice(from, 1)[0];
+        next.splice(to, 0, moved);
+        let pos = pos0;
+        if (pos !== null) {
+            if (from < pos && to >= pos) pos -= 1;
+            else if (from >= pos && to < pos) pos += 1;
+        }
+        return { rows: next, at: pos };
+    }
+
+    /** "+" on row `index`: new rows go right below it (null when that is the end). */
+    function insertBelow(index, n) {
+        return index + 1 >= n ? null : index + 1;
+    }
+
+    function markerText(at) {
+        return at === null || at === undefined ? 'New Lab IDs go to the end of the run order.'
+            : 'New Lab IDs go after row ' + at + '.';
+    }
+
+    /** A vial typed in a row: '' unpins it, a whole number from 1 pins it. */
+    function parseVialInput(text, traySize) {
+        const v = String(text === null || text === undefined ? '' : text).trim();
+        if (!v) return { vial: null };
+        if (/^\d+$/.test(v) && parseInt(v, 10) >= 1) return { vial: parseInt(v, 10) };
+        return { error: 'A vial is a whole number from 1 to ' + (traySize || SETTINGS_DEFAULTS.tray_size) + '.' };
+    }
+
+    function _byRow(list) {
+        const m = new Map();
+        for (const n of Array.isArray(list) ? list : []) {
+            if (n && Number.isInteger(n.row) && !m.has(n.row)) m.set(n.row, String(n.message || ''));
+        }
+        return m;
+    }
+
+    /** One {text, bad} per row: a vial problem, the server's error, the
+        same Lab ID twice, the server's note (check: POST /api/sequences/check). */
+    function rowNotes(rows, assigned, settings, check) {
+        const s = withDefaults(settings);
+        const errors = _byRow(check && check.errors);
+        const notes = _byRow(check && check.notes);
+        const key = (r) => String(r.typed || '').trim().toLowerCase();
+        const seen = new Map();
+        rows.forEach((r, i) => {
+            if (r.kind !== 'sample' || !key(r)) return;
+            if (!seen.has(key(r))) seen.set(key(r), []);
+            seen.get(key(r)).push(i + 1);
+        });
+        return rows.map((r, i) => {
+            const a = assigned[i] || {};
+            if (a.problem === 'clash') return { text: 'vial ' + a.vial + ' is used twice', bad: true };
+            if (a.problem === 'over-tray') return { text: 'no vial ' + a.vial + ' (tray has ' + s.tray_size + ')', bad: true };
+            if (a.problem === 'no-vial') return { text: 'no free vial left on the tray', bad: true };
+            if (errors.has(i)) return { text: errors.get(i), bad: true };
+            if (r.kind === 'sample' && key(r)) {
+                const others = seen.get(key(r)).filter(n => n !== i + 1);
+                if (others.length) return { text: 'also row ' + others.join(', '), bad: false };
+            }
+            if (notes.has(i)) return { text: notes.get(i), bad: false };
+            return { text: '', bad: false };
+        });
+    }
+
+    /** The builder's tray: one {vial, state, title} per vial 1..tray_size;
+        state empty|loaded|blank|qc|cal|clash. */
+    function builderTray(rows, assigned, settings, ctx) {
+        const s = withDefaults(settings);
+        const on = new Map();
+        assigned.forEach((a, i) => {
+            if (!a || a.vial === null) return;
+            if (!on.has(a.vial)) on.set(a.vial, []);
+            on.get(a.vial).push(i);
+        });
+        const out = [];
+        for (let v = 1; v <= s.tray_size; v++) {
+            const idx = on.get(v) || [];
+            if (!idx.length) { out.push({ vial: v, state: 'empty', title: 'Vial ' + v + ': empty' }); continue; }
+            const kind = rows[idx[0]].kind;
+            const state = idx.some(i => assigned[i].problem === 'clash') ? 'clash'
+                : (kind === 'blank' || kind === 'qc' || kind === 'cal') ? kind : 'loaded';
+            out.push({ vial: v, state, title: 'Vial ' + v + ': ' + idx.map(i => nameFor(rows[i], ctx)).join(', ') });
+        }
+        return out;
+    }
+
+    /** "7 runs · 3 vials pinned by hand" (a Blank/QC/CAL typed on its own saved vial is not "by hand"). */
+    function countText(rows, settings) {
+        const s = withDefaults(settings);
+        const pinned = rows.filter(r => isVial(r.vial) && !(reusableKey(r.kind) && s[reusableKey(r.kind)] === r.vial)).length;
+        const runs = rows.length + ' run' + (rows.length === 1 ? '' : 's');
+        if (!pinned) return runs + ' · vials follow the run order';
+        return runs + ' · ' + pinned + ' vial' + (pinned === 1 ? '' : 's') + ' pinned by hand';
+    }
+
+    /** {ok, why}: the first thing that stops "Check & start", in the order a person fixes them. */
+    function canStart(rows, assigned, method, check) {
+        if (!rows.length) return { ok: false, why: 'Add at least one run.' };
+        if (rows.length > MAX_RUNS) return { ok: false, why: 'A sequence holds at most ' + MAX_RUNS + ' runs.' };
+        const blank = rows.findIndex(r => (r.kind === 'sample' || r.kind === 'test') && !String(r.typed || '').trim());
+        if (blank >= 0) return { ok: false, why: 'Row ' + (blank + 1) + ' has no ' + (rows[blank].kind === 'test' ? 'name.' : 'Lab ID.') };
+        if (assigned.some(a => a && a.problem)) return { ok: false, why: 'Fix the vials marked in red first.' };
+        if (!method) return { ok: false, why: 'Choose a method.' };
+        const errs = check && Array.isArray(check.errors) ? check.errors : [];
+        if (check && check.ok === false && errs.length) {
+            const e = errs[0];
+            return { ok: false, why: Number.isInteger(e.row) ? 'Row ' + (e.row + 1) + ': ' + e.message : String(e.message) };
+        }
+        return { ok: true, why: '' };
+    }
+
+    /** LabVision's samples for a day -> the drawer's items; greyed (off) with why. */
+    function labvisionItems(samples, rows) {
+        const on = new Set((rows || []).filter(r => r.kind === 'sample').map(r => String(r.typed || '').trim().toLowerCase()));
+        return (Array.isArray(samples) ? samples : [])
+            .filter(s => s && typeof s.lab_id === 'string' && s.lab_id.trim())
+            .map(s => {
+                const id = s.lab_id.trim();
+                const off = on.has(id.toLowerCase()) ? 'already on this rack' : (s.already_run ? String(s.already_run) : null);
+                return { lab_id: id, customer: s.customer ? String(s.customer) : '', logged: hubClock(s.logged_at), off };
+            });
+    }
+
     const api = {
         RUN_KINDS, REUSABLE, MAX_RUNS, DEFAULT_CYCLE_MIN, SETTINGS_DEFAULTS,
         isVial, withDefaults, assignVials, vialForInsert, insertVials,
         splitPaste, parseCsv,
+        clock12, hubClock, whenText, durationText, cycleOf, buildDuration,
+        nameFor, draftRuns, rowsFromRuns, startRows, checkBody,
+        addRows, removeRow, moveRow, insertBelow, markerText, parseVialInput,
+        rowNotes, builderTray, countText, canStart, labvisionItems,
     };
     root.GCSequenceLogic = api;
     if (typeof module !== 'undefined' && module.exports) module.exports = api;

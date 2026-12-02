@@ -113,6 +113,145 @@ module.exports = (t) => {
     t.eq(SL.parseCsv(''), { rows: [], errors: ['The file has no Lab IDs.'] });
     t.eq(SL.parseCsv('Lab ID\n'), { rows: [], errors: ['The file has no Lab IDs.'] });
 
+    // ── clocks: local h:mm am/pm; injection times from their own digits ────
+    const at = (d, h, m) => new Date(2026, 11, d, h, m).getTime();     // Dec d 2026, this machine's zone
+    t.eq(SL.clock12(at(1, 0, 5)), '12:05 am');
+    t.eq(SL.clock12(at(1, 12, 0)), '12:00 pm');
+    t.eq(SL.clock12(at(1, 13, 38)), '1:38 pm');
+    t.eq(SL.clock12(at(1, 11, 34)), '11:34 am');
+    t.eq(SL.clock12(NaN), '');
+    t.eq(SL.hubClock('2026-12-01 13:05:00'), '1:05 pm');
+    t.eq(SL.hubClock('2026-12-01T10:41:00'), '10:41 am');
+    t.eq(SL.hubClock('junk'), '');
+    t.eq(SL.hubClock(null), '');
+    t.eq(SL.whenText(at(1, 15, 55), at(1, 11, 34)), '3:55 pm');
+    t.eq(SL.whenText(at(2, 1, 10), at(1, 23, 0)), 'tomorrow 1:10 am');
+    t.eq(SL.whenText(at(3, 9, 0), at(1, 23, 0)), 'Dec 3, 9:00 am');
+
+    // ── duration: "~2 h 05 min" and "done ~… if started now" ──────────────
+    t.eq(SL.durationText(45), '~45 min');
+    t.eq(SL.durationText(125), '~2 h 05 min');
+    t.eq(SL.durationText(60), '~1 h 00 min');
+    t.eq(SL.cycleOf(undefined), 20);
+    t.eq(SL.cycleOf(15.6), 15.6);
+    t.eq(SL.cycleOf(-1), 20);
+    t.eq(SL.cycleOf(NaN), 20);
+    t.eq(SL.buildDuration(8, 15.6, at(1, 11, 34)), { big: '~2 h 05 min', small: '8 runs · done ~1:38 pm if started now' });
+    t.eq(SL.buildDuration(1, null, at(1, 11, 34)), { big: '~20 min', small: '1 run · done ~11:54 am if started now' });
+    t.eq(SL.buildDuration(0, 15, at(1, 11, 34)), { big: '', small: 'No runs yet' });
+
+    // ── names sent to ChemStation (spec §7) and the rows a draft is saved as ──
+    const ctx = { qcName: 'AF26', calName: 'D2887 Cal Std' };
+    t.eq(SL.nameFor({ typed: ' 26-1 ', kind: 'sample' }, ctx), '26-1');
+    t.eq(SL.nameFor({ typed: 'x', kind: 'blank' }, ctx), 'Blank');
+    t.eq(SL.nameFor({ typed: 'x', kind: 'qc' }, ctx), 'AF26');
+    t.eq(SL.nameFor({ typed: 'x', kind: 'qc' }, {}), 'QC');
+    t.eq(SL.nameFor({ typed: 'x', kind: 'cal' }, ctx), 'D2887 Cal Std');
+    t.eq(SL.nameFor({ typed: 'x', kind: 'cal' }), 'CAL');
+    t.eq(SL.nameFor({ typed: 'Leak check', kind: 'test' }, ctx), 'Leak check');
+    t.eq(SL.draftRuns([{ typed: ' 26-1 ', kind: 'sample', vial: null }, { typed: 'x', kind: 'blank', vial: 1 }], ctx),
+        [{ name: '26-1', kind: 'sample', vial: null }, { name: 'Blank', kind: 'blank', vial: 1 }]);
+    t.eq(SL.startRows(ctx), [{ typed: 'Blank', kind: 'blank', vial: null }, { typed: 'AF26', kind: 'qc', vial: null }]);
+    t.eq(SL.startRows({}), [{ typed: 'Blank', kind: 'blank', vial: null }, { typed: 'QC', kind: 'qc', vial: null }]);
+    // a saved draft's runs back into builder rows: only a pinned vial is typed; removed dropped; by position
+    t.eq(SL.rowsFromRuns([
+        { position: 2, name: '26-1', kind: 'sample', vial: 20, vial_pinned: 1 },
+        { position: 1, name: 'Blank', kind: 'blank', vial: 1, vial_pinned: 0 },
+        { position: 3, name: '26-2', kind: 'sample', vial: 4, vial_pinned: false },
+        { position: 4, name: 'x', kind: 'sample', vial: 5, vial_pinned: 1, state: 'removed' },
+        { position: 5, name: 'Odd', kind: 'nonsense', vial: null, vial_pinned: 0 }]),
+    [{ typed: 'Blank', kind: 'blank', vial: null }, { typed: '26-1', kind: 'sample', vial: 20 },
+     { typed: '26-2', kind: 'sample', vial: null }, { typed: 'Odd', kind: 'sample', vial: null }]);
+    t.eq(SL.checkBody('gc2', [{ typed: '26-1', kind: 'sample', vial: null }], 'SIMDISB.M', ctx),
+        { instrument_id: 'gc2', runs: [{ name: '26-1', kind: 'sample', vial: null }], method: 'SIMDISB.M' });
+    t.eq(SL.checkBody('gc2', [], '', ctx).method, null);
+
+    // ── the insert point: new rows go to the end, or below the row whose + was pressed ──
+    t.eq(SL.addRows(['A', 'B', 'C'], ['X', 'Y'], null), { rows: ['A', 'B', 'C', 'X', 'Y'], at: null });
+    t.eq(SL.addRows(['A', 'B', 'C'], ['X', 'Y'], 1), { rows: ['A', 'X', 'Y', 'B', 'C'], at: 3 });
+    t.eq(SL.addRows(['A', 'B'], ['X'], 5), { rows: ['A', 'B', 'X'], at: null });
+    t.eq(SL.removeRow(['A', 'B', 'C', 'D'], 0, 2), { rows: ['B', 'C', 'D'], at: 1 });
+    t.eq(SL.removeRow(['A', 'B', 'C', 'D'], 3, 2), { rows: ['A', 'B', 'C'], at: 2 });
+    t.eq(SL.removeRow(['A', 'B', 'C'], 1, null), { rows: ['A', 'C'], at: null });
+    t.eq(SL.removeRow(['A', 'B', 'C'], 2, 2), { rows: ['A', 'B'], at: null });
+    t.eq(SL.moveRow(['A', 'B', 'C', 'D'], 0, 3, 2), { rows: ['B', 'C', 'D', 'A'], at: 1 });
+    t.eq(SL.moveRow(['A', 'B', 'C', 'D'], 3, 0, 2), { rows: ['D', 'A', 'B', 'C'], at: 3 });
+    t.eq(SL.moveRow(['A', 'B', 'C'], 0, 1, null), { rows: ['B', 'A', 'C'], at: null });
+    t.eq(SL.moveRow(['A', 'B'], 0, 5, null), { rows: ['A', 'B'], at: null });
+    t.eq(SL.insertBelow(1, 4), 2);
+    t.eq(SL.insertBelow(3, 4), null);
+    t.eq(SL.markerText(null), 'New Lab IDs go to the end of the run order.');
+    t.eq(SL.markerText(3), 'New Lab IDs go after row 3.');
+
+    // ── a typed vial: empty unpins, a whole number pins ───────────────────
+    t.eq(SL.parseVialInput('', 100), { vial: null });
+    t.eq(SL.parseVialInput(' 20 ', 100), { vial: 20 });
+    t.eq(SL.parseVialInput('101', 100), { vial: 101 });          // shown as "no vial 101", not refused here
+    t.eq(SL.parseVialInput('0', 100), { error: 'A vial is a whole number from 1 to 100.' });
+    t.eq(SL.parseVialInput('7b', 100), { error: 'A vial is a whole number from 1 to 100.' });
+
+    // ── row notes: vial problems, the server's errors, twice in the list, the server's notes ──
+    const rows = [{ typed: 'Blank', kind: 'blank', vial: null }, { typed: '26-1', kind: 'sample', vial: null },
+                  { typed: '26-1 ', kind: 'sample', vial: null }, { typed: '26-2', kind: 'sample', vial: 7 },
+                  { typed: 'T', kind: 'test', vial: 7 }, { typed: '26-3', kind: 'sample', vial: 150 },
+                  { typed: "26'4", kind: 'sample', vial: null }];
+    const assigned = SL.assignVials(rows, S);
+    t.eq(assigned.map(a => a.vial), [1, 3, 4, 7, 7, 150, 5]);
+    const check = { errors: [{ row: 6, message: 'a name may not hold a quote' }, { row: null, message: 'x' }],
+                    notes: [{ row: 0, message: 'ran on GC-1 yesterday · run again?' }] };
+    t.eq(SL.rowNotes(rows, assigned, S, check), [
+        { text: 'ran on GC-1 yesterday · run again?', bad: false },
+        { text: 'also row 3', bad: false },
+        { text: 'also row 2', bad: false },
+        { text: 'vial 7 is used twice', bad: true },
+        { text: 'vial 7 is used twice', bad: true },
+        { text: 'no vial 150 (tray has 100)', bad: true },
+        { text: 'a name may not hold a quote', bad: true }]);
+    t.eq(SL.rowNotes([{ typed: 'a', kind: 'sample', vial: null }], [{ vial: null, pinned: false, problem: 'no-vial' }], S, null),
+        [{ text: 'no free vial left on the tray', bad: true }]);
+
+    // ── the builder's tray: what each vial holds, a clash in red ──────────
+    const tray = SL.builderTray(rows, assigned, S, ctx);
+    t.eq(tray.length, 100);
+    t.eq(tray[0], { vial: 1, state: 'blank', title: 'Vial 1: Blank' });
+    t.eq(tray[1], { vial: 2, state: 'empty', title: 'Vial 2: empty' });
+    t.eq(tray[2], { vial: 3, state: 'loaded', title: 'Vial 3: 26-1' });
+    t.eq(tray[6], { vial: 7, state: 'clash', title: 'Vial 7: 26-2, T' });
+    t.eq(SL.builderTray([{ typed: 'x', kind: 'qc', vial: null }], [{ vial: 2, pinned: false, problem: null }], S, ctx)[1],
+        { vial: 2, state: 'qc', title: 'Vial 2: AF26' });
+
+    // ── the count line ────────────────────────────────────────────────────
+    t.eq(SL.countText(rows, S), '7 runs · 3 vials pinned by hand');
+    t.eq(SL.countText([{ typed: 'Blank', kind: 'blank', vial: 1 }, { typed: 'a', kind: 'sample', vial: 9 }], S),
+        '2 runs · 1 vial pinned by hand');
+    t.eq(SL.countText([{ typed: 'a', kind: 'sample', vial: null }], S), '1 run · vials follow the run order');
+
+    // ── can it start? the first reason it can't, in the order a person fixes them ──
+    const ok = [{ typed: 'Blank', kind: 'blank', vial: null }, { typed: '26-1', kind: 'sample', vial: null }];
+    const okV = SL.assignVials(ok, S);
+    t.eq(SL.canStart([], [], 'SIMDISB.M', null), { ok: false, why: 'Add at least one run.' });
+    t.eq(SL.canStart(Array.from({ length: 201 }, () => ok[1]), [], 'SIMDISB.M', null),
+        { ok: false, why: 'A sequence holds at most 200 runs.' });
+    t.eq(SL.canStart([ok[0], { typed: ' ', kind: 'sample', vial: null }], okV, 'SIMDISB.M', null),
+        { ok: false, why: 'Row 2 has no Lab ID.' });
+    t.eq(SL.canStart(rows, assigned, 'SIMDISB.M', null), { ok: false, why: 'Fix the vials marked in red first.' });
+    t.eq(SL.canStart(ok, okV, '', null), { ok: false, why: 'Choose a method.' });
+    t.eq(SL.canStart(ok, okV, 'SIMDISB.M', { ok: false, errors: [{ row: 1, message: 'bad name' }] }),
+        { ok: false, why: 'Row 2: bad name' });
+    t.eq(SL.canStart(ok, okV, 'SIMDISB.M', { ok: false, errors: [{ row: null, message: "the GC PC hasn't sent its method list yet" }] }),
+        { ok: false, why: "the GC PC hasn't sent its method list yet" });
+    t.eq(SL.canStart(ok, okV, 'SIMDISB.M', { ok: true, errors: [] }), { ok: true, why: '' });
+
+    // ── LabVision by date: greyed with why (on this rack: here; already run: the hub's words) ──
+    t.eq(SL.labvisionItems([
+        { lab_id: '26-1189', customer: 'Coastal', logged_at: '2026-12-01 08:12:00' },
+        { lab_id: '26-1186', customer: 'North', logged_at: '2026-12-01T10:05:00' },
+        { lab_id: '26-1180', customer: 'Harbor', logged_at: '2026-12-01 07:55:00', already_run: 'run on GC-1 today 10:14' },
+        { lab_id: '' }, null], [{ typed: '26-1186', kind: 'sample', vial: null }]), [
+        { lab_id: '26-1189', customer: 'Coastal', logged: '8:12 am', off: null },
+        { lab_id: '26-1186', customer: 'North', logged: '10:05 am', off: 'already on this rack' },
+        { lab_id: '26-1180', customer: 'Harbor', logged: '7:55 am', off: 'run on GC-1 today 10:14' }]);
+
     // ── the shared case file (lane P): Python and JS agree on every case ──
     if (!fs.existsSync(CASES)) {
         throw new Error('tests/fixtures/chemstation/assign_vials_cases.json is missing: merge lane P first');
