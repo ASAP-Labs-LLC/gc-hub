@@ -282,8 +282,8 @@ def test_builder_scan_paste_csv_pin_clash_insert_save(hub, tmp_path):
     assert _run_ready(drv)
     click_when_ready(drv, "[data-testid=new-sequence]")
     assert _wait(lambda: _js(drv, "return document.getElementById('builder').open;"))
-    # D9: a Blank and the QC sample first (GC-1's LEM names no QC sample: "QC")
-    assert _wait(lambda: _brows(drv) == [["1", "Blank", "blank"], ["2", "QC", "qc"]])
+    # D9: a Blank and the QC sample first (LEM's QC sample for GC-1's machine: AF26)
+    assert _wait(lambda: _brows(drv) == [["1", "Blank", "blank"], ["2", "AF26", "qc"]])
     assert _wait(lambda: _js(drv, "return document.getElementById('b-method').value;") == "SIMDISB.M")
     assert _text(drv, "builder-saved") == "Not saved to the hub yet"
 
@@ -294,7 +294,7 @@ def test_builder_scan_paste_csv_pin_clash_insert_save(hub, tmp_path):
     _js(drv, "const dt = new DataTransfer(); dt.setData('text/plain', '26-1187\\n26-1188\\n');"
              "document.getElementById('b-scan').dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true}));")
     assert _wait(lambda: [r[1] for r in _brows(drv)] ==
-                 ["Blank", "QC", "26-1183", "26-1184", "26-1185", "26-1186", "26-1187", "26-1188"])
+                 ["Blank", "AF26", "26-1183", "26-1184", "26-1185", "26-1186", "26-1187", "26-1188"])
     assert [r[0] for r in _brows(drv)] == ["1", "2", "3", "4", "5", "6", "7", "8"]
     assert _text(drv, "builder-count") == "8 runs · vials follow the run order"
     assert _text(drv, "builder-done-at").startswith("8 runs · done ~") and _text(drv, "builder-done-at").endswith(" if started now")

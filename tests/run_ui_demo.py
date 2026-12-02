@@ -4,7 +4,9 @@ up) plus ChemStation facts and three run states, written through
 ``cs_store`` (master plan §4) before the hub boots.
 
 * ``gc1`` (GC-1): idle. Bridge on, a fresh ``chemstation`` block (STANDBY,
-  SIMDISB.M), two methods in its inventory, no sequence and no draft.
+  SIMDISB.M), two methods in its inventory, no sequence and no draft. LEM's
+  last answer for its machine (the stored "last good" limits) names AF26 as
+  its QC sample, so the builder's QC row is LEM's name, not a made-up one.
 * ``gc2`` (GC-2): a running sequence of 40 runs: Blank and AF26 first (AF26
   passed), runs 3-8 ended, run 9 injecting (started 12 minutes ago), runs
   10-40 waiting, AF26 again at runs 12, 24 and 40.
@@ -25,6 +27,7 @@ from pathlib import Path
 
 import cs_settings
 import cs_store
+import qc_check
 import instruments
 import store
 import ui_setup_demo
@@ -181,6 +184,18 @@ def _gc3(demo: Demo) -> None:
                                            sample=QC, inst_name="GC 3"), _utc(now), db=demo.db)
 
 
+LEM_FIXTURE = Path(__file__).resolve().parent / "fixtures" / "chemstation" / "lem_machines_2026-12-01.json"
+
+
+def _lem_last_good(db, uid: str, now: datetime) -> None:
+    """LEM's stored last answer for a machine (the QC view's ``limits``): the
+    fixture's Agilent GC 2 entry under this machine's uid. Tests never reach LEM."""
+    machines = json.loads(LEM_FIXTURE.read_text(encoding="utf-8"))["machines"]
+    entry = dict(next(m for m in machines if m["machine_uid"] == "3afa991a66e9"), machine_uid=uid)
+    store.settings_kv.set(qc_check.LIMITS_KEY.format(uid=uid),
+                          json.dumps({"machine": entry, "fetched_at": _utc(now)}), db=db)
+
+
 def build(root: Path, now: datetime | None = None) -> Demo:
     hub = ui_setup_demo.build(root)
     db = hub.db
@@ -191,6 +206,7 @@ def build(root: Path, now: datetime | None = None) -> Demo:
         _settings(db, iid)
         cs_store.inventory.replace(iid, [SIMDIS, "D7096.M"], seen_at=_utc(demo.now), db=db)
     cs_store.agent_cs.record("gc1", _block("GC-1", "STANDBY", demo.now), _utc(demo.now), db=db)
+    _lem_last_good(db, "gc1-agilent-7890b", demo.now)
     _gc2(demo)
     _gc3(demo)
     return demo

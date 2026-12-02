@@ -74,6 +74,10 @@ def test_the_hub_answers_the_fields_the_pages_read(tmp_path):
         assert {"sample_id", "saved_by", "saved_at"} <= set(q["calibration"])
         assert sorted(s["sample_id"] for s in before) == sorted(demo.samples[f"gc3-before-{i}"] for i in range(9))
 
+        # the QC name the builder gives a QC row: LEM's current QC sample (lane U review)
+        code, q1 = get(port, "/api/instruments/gc1/qc")
+        assert code == 200 and q1["limits"]["qc_name"] == "AF26"
+
         # GET /api/instruments/<id>/chemstation (GCRunView.fromChemstation)
         code, cs = get(port, "/api/instruments/gc1/chemstation")
         assert code == 200, cs

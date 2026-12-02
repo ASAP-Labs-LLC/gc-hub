@@ -245,3 +245,26 @@ def test_the_resolve_buttons_are_what_the_hub_accepts(hub):
     assert _wait(lambda: _buttons(drv, ended_qc) == [])
     assert _text(drv, "list-msg") in (None, "")
     assert _page_errors(drv) == []
+
+
+def test_a_qc_row_with_no_name_from_lem_says_so_and_waits(hub):
+    """Never a made-up QC name ("QC" would never be judged): with no name from
+    LEM the QC row says so and Check & start waits, with the way out."""
+    from selenium.webdriver.common.keys import Keys
+    drv, port, demo, _pw = hub
+    _open(drv, port, "/instruments/gc1/run")
+    assert _run_ready(drv)
+    _js(drv, "window.GCRunPage.state.qc.qcName = null;")             # LEM names no QC sample
+    click_when_ready(drv, "[data-testid=new-sequence]")
+    assert _wait(lambda: _js(drv, "return document.getElementById('builder').open;"))
+    assert _wait(lambda: _brows(drv) == [["1", "Blank", "blank"], ["2", "—", "qc"]])
+    assert _js(drv, "return document.querySelector('#b-rows tr[data-i=\"1\"] .b-note').textContent;") == \
+        "LEM names no QC sample for this GC yet"
+    drv.find_element("id", "b-scan").send_keys("26-1", Keys.ENTER)
+    click_when_ready(drv, "[data-testid=builder-start]")
+    assert _wait(lambda: _text(drv, "builder-problems") ==
+                 "LEM names no QC sample for this GC yet: choose its LEM machine on the instrument page, "
+                 "or set the machine's QC sample in LEM.")
+    click_when_ready(drv, "[data-testid=builder-discard]")
+    click_when_ready(drv, "[data-testid=confirm-ok]")
+    assert _wait(lambda: not _js(drv, "return document.getElementById('builder').open;"))

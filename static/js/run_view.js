@@ -519,7 +519,9 @@
         const cal = objOrNull(b.calibration);
         return {
             qcOnly: objOrNull(b.qc_only), qcOnlyEndedAt: strOrNull(b.qc_only_ended_at),
-            qcName: strOrNull(b.qc_name) || (trigger && strOrNull(trigger.qc_name)) || (verdicts[0] && strOrNull(verdicts[0].qc_name)) || null,
+            // LEM's current QC sample first (limits.qc_name), then the names the verdicts carry
+            qcName: (objOrNull(b.limits) && strOrNull(b.limits.qc_name)) || strOrNull(b.qc_name) ||
+                    (trigger && strOrNull(trigger.qc_name)) || (verdicts[0] && strOrNull(verdicts[0].qc_name)) || null,
             lemUid: strOrNull(b.lem_uid), limits: objOrNull(b.limits), trigger, lastPassAt: lastPass,
             batch, calRuns: arrOf(b.cal_runs),
             calibration: cal ? { sample_id: Number.isInteger(cal.sample_id) ? cal.sample_id : null,

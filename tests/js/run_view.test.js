@@ -312,6 +312,9 @@ module.exports = (t) => {
     t.eq([alt.batch.runs.length, alt.batch.id, alt.qcName, alt.lastPassAt, alt.samplesBefore.length],
         [1, null, 'XQ', '2026-12-01 09:00:00', 1]);
     t.eq(alt.calibration, { sample_id: 7, saved_by: 'Ryan C (10.0.0.5)', saved_at: iso(NOW) });
+    // lane U review: the QC name is LEM's current QC sample (the QC view's limits.qc_name) first
+    t.eq(RV.fromQcView({ limits: { qc_name: 'AF27' }, failed: trig, verdicts: [{ outcome: 'pass', qc_name: 'AF26' }] }).qcName, 'AF27');
+    t.eq(RV.fromQcView({ limits: { qc_name: null }, verdicts: [{ outcome: 'pass', qc_name: 'AF26' }] }).qcName, 'AF26');
     t.eq(RV.fromQcView(null), { qcOnly: null, qcOnlyEndedAt: null, qcName: null, lemUid: null, limits: null, trigger: null,
         lastPassAt: null, batch: null, calRuns: [], calibration: null, samplesBefore: [], pairing: [], canEnd: null, endReason: null });
 

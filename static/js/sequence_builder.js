@@ -93,6 +93,9 @@
                 const d = await S.getJSON('/api/sequences/' + opts.draftId);
                 if (d.status === 200 && d.body) {
                     rows = SL.rowsFromRuns(d.body.runs);
+                    // no QC name from LEM now: keep the one the draft was saved with
+                    const q = (d.body.runs || []).find(x => x && x.kind === 'qc' && typeof x.name === 'string' && x.name);
+                    if (!o.qcName && q) o.qcName = q.name;
                     method = (d.body.sequence && d.body.sequence.method) || method;
                     saved = 'saved';
                 }
@@ -169,7 +172,7 @@
                                      value: a && a.vial !== null && a.vial !== undefined ? String(a.vial) : '',
                                      'aria-label': 'Vial for row ' + (i + 1),
                                      title: pinned ? 'Pinned: clear it to follow the run order' : 'Follows the run order: type a number to pin it' })),
-            h('td', { className: 'lab', text: SL.nameFor(r, ctx()) }),
+            h('td', { className: 'lab', text: SL.nameFor(r, ctx()) || '—' }),
             h('td', {}, kindSelect(r.kind, i)),
             h('td', { className: 'b-note' + (note.bad ? ' bad' : ''), text: note.text }),
             h('td', {}, h('button', { type: 'button', className: 'icon', 'data-ins': i, 'aria-label': 'Add below row ' + (i + 1), title: 'Add below this row', text: '+' })),
@@ -178,7 +181,7 @@
 
     function render() {
         const a = assigned();
-        const notes = SL.rowNotes(rows, a, o.settings, draftMode() ? check : null);
+        const notes = SL.rowNotes(rows, a, o.settings, draftMode() ? check : null, ctx());
         const body = [];
         rows.forEach((r, i) => {
             if (at !== null && i === at) body.push(markerRow(true));
@@ -328,11 +331,11 @@
 
     async function startSequence() {
         problems = [];
-        const local = SL.canStart(rows, assigned(), method, null);
+        const local = SL.canStart(rows, assigned(), method, null, ctx());
         if (!local.ok) { problems = [local.why]; render(); return; }
         clearTimeout(checkTimer);
         await runCheck();
-        const c = SL.canStart(rows, assigned(), method, check);
+        const c = SL.canStart(rows, assigned(), method, check, ctx());
         if (!c.ok) { problems = [c.why]; render(); return; }
         if (saved !== 'saved' && !(await saveDraft())) {
             if (saved === 'error') { problems = ['Not saved: ' + saveError]; render(); }
