@@ -79,7 +79,46 @@ def _tries(iid: str, db) -> dict:
                         "error": run.get("state_detail")} if run else None)
     paused = store.instrument_events.latest_by_kind(iid, db=db).get("sequence_paused")
     out["pause"] = {"at": paused["at"], "state": "done", "error": None} if paused else None
+    loaded = _method_loaded_in_trial(iid, db)
+    if loaded is not None and (out.get("load-method") is None
+                               or loaded["at"] > (out["load-method"].get("at") or "")):
+        out["load-method"] = loaded
     return out
+
+
+def _trial_window(iid: str, db) -> Optional[tuple]:
+    """The newest supervised trial's ``(start, end)`` (UTC datetimes): opened
+    for ``TRIAL_MINUTES``, ended early by a later "ended" event."""
+    end_early = None
+    for e in store.instrument_events.list(iid, limit=200, db=db):
+        if e["kind"] != "cs_trial":
+            continue
+        detail = e.get("detail") if isinstance(e.get("detail"), dict) else {}
+        if detail.get("until"):
+            until = parse_iso(detail["until"])
+            if until is None:
+                return None
+            end = min(until, end_early) if end_early is not None else until
+            return until - timedelta(minutes=TRIAL_MINUTES), end
+        if detail.get("ended") and end_early is None:
+            end_early = parse_iso(e.get("at"))
+    return None
+
+
+def _method_loaded_in_trial(iid: str, db) -> Optional[dict]:
+    """Item 9's load-method try from the agent's own doing: the newest
+    ``method-loaded`` timeline event inside the trial window (the agent loads
+    the method when it runs a vial)."""
+    window = _trial_window(iid, db)
+    if window is None:
+        return None
+    start, end = (cs_status.to_local(t) for t in window)
+    hits = [e for e in cs_store.timeline.list_for(iid, since=start, limit=500, db=db)
+            if e["kind"] == "method-loaded" and e["at"] <= end]
+    if not hits:
+        return None
+    at = cs_status.agent_local_to_utc(hits[-1]["at"])
+    return {"at": iso(at) if at else hits[-1]["at"], "state": "done", "error": None}
 
 
 def _facts(iid: str, *, db, now, fetch) -> dict:

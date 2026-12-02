@@ -190,3 +190,30 @@ def test_phase_0_holds_the_gate_on_item_9(cshub):
     assert run_setup.control_ok("gc2", db=cshub.db, now=utcnow()) == (True, None)
     cshub.heartbeat(block=PHASE0_BLOCK)
     assert run_setup.control_ok("gc2", db=cshub.db, now=utcnow()) == (False, 9)
+
+
+def _nine(cl):
+    return next(i for i in cl["items"] if i["item"] == 9)
+
+
+def test_a_method_loaded_during_the_trial_counts_as_tried(cshub):
+    """Integration review: the agent loads the method itself when it runs a
+    vial; a method-loaded event in the trial window shows load-method tried."""
+    from datetime import datetime
+    cshub.ready()
+    _alerts_ready(cshub.db)
+    run_setup.tick_item("gc2", 7, done=True, by="t", db=cshub.db)
+    before = cs_status.to_local(utcnow() - timedelta(hours=3))          # before any trial
+    cs_store.timeline.add_many("gc2", [{"seq": 40, "at": before, "kind": "method-loaded",
+                                        "from": None, "to": None, "method": "SIMDISTB.M",
+                                        "data_file": None, "detail": None}],
+                               received_at=store.now_iso(), db=cshub.db)
+    cl = run_setup.trial("gc2", confirm="GC-2", end=False, by="Ryan", db=cshub.db)
+    assert "load-method: not tried yet" in _nine(cl)["detail"]
+    loaded = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+    cs_store.timeline.add_many("gc2", [{"seq": 41, "at": loaded, "kind": "method-loaded",
+                                        "from": None, "to": None, "method": "SIMDISTB.M",
+                                        "data_file": None, "detail": None}],
+                               received_at=store.now_iso(), db=cshub.db)
+    detail = _nine(run_setup.checklist("gc2", db=cshub.db))["detail"]
+    assert "load-method: done" in detail
