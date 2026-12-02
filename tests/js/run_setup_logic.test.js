@@ -131,6 +131,27 @@ module.exports = (t) => {
     t.eq(RS.controlView(held2, true).text, 'On, but held: item 2 (ChemStation found) is not done');
     t.eq(RS.controlView(nine, true).text, 'On · turning it off stops control at once');
 
+    // ── phase 0 (integration review): until the GC PC's status says the vial variable and
+    //    abort work (vial_supported, abort_supported), item 9's tick, the trial and turning
+    //    the switch on wait, and say why; turning it off and unticking never wait ──
+    t.eq(RS.PHASE0_WHY, 'Waits for the phase 0 check at the GC PC');
+    t.eq(RS.phase0Ok({ vial_supported: true, abort_supported: true }), true);
+    t.eq(RS.phase0Ok({ vial_supported: true, abort_supported: false }), false);
+    t.eq(RS.phase0Ok({ vial_supported: false, abort_supported: true }), false);
+    t.eq(RS.phase0Ok(null), false);
+    t.eq(RS.trialView(ready, NOW, { phase0: false }), { open: false, canStart: false, text: 'No trial running.', why: RS.PHASE0_WHY });
+    t.eq(RS.trialView(ready, NOW, { phase0: true }).canStart, true);
+    t.eq(RS.trialView(open, NOW, { phase0: false }).open, true);                         // an open trial can still end
+    t.eq(RS.controlView(nine, false, { phase0: false }),
+        { on: false, canChange: false, text: 'Off · waits for the phase 0 check at the GC PC' });
+    t.eq(RS.controlView(nine, true, { phase0: false }).canChange, true);                 // off is always allowed
+    t.eq(RS.controlView(nine, false, { phase0: true }).canChange, true);
+    const i9 = (done) => ({ item: 9, done, title: '', detail: '', who: '', blocked_by: null, action: null });
+    t.eq(RS.tickView(i9(false), { phase0: false }), { label: 'Each one worked · tick it', disabled: true, why: RS.PHASE0_WHY });
+    t.eq(RS.tickView(i9(false), { phase0: true }), { label: 'Each one worked · tick it', disabled: false, why: '' });
+    t.eq(RS.tickView(i9(true), { phase0: false }), { label: 'Untick', disabled: false, why: '' });
+    t.eq(RS.tickView({ item: 7, done: false }, { phase0: false }), { label: 'They match · tick it', disabled: false, why: '' });
+
     // ── item 9: each control's last try ───────────────────────────────────
     const tries = { 'load-method': { state: 'done', at: iso(at(1, 14, 5)) },
                     abort: { state: 'refused', at: iso(at(1, 14, 7)), error: 'not confirmed on this ChemStation yet (phase 0)' } };

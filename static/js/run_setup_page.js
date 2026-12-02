@@ -72,6 +72,9 @@
 
     // ── render ──────────────────────────────────────────────────────────────
     function settings() { return Object.assign({}, SL.SETTINGS_DEFAULTS, (st.cl && st.cl.settings) || {}); }
+    // phase 0: the GC PC's status block says the vial variable and abort work (the hub
+    // refuses item 9's tick, the trial and the switch until then)
+    function phase0() { return { phase0: RS.phase0Ok(st.cs ? st.cs.block : null) }; }
 
     function busy(li) {
         const n = +li.dataset.item;
@@ -82,7 +85,7 @@
     function render() {
         const cl = st.cl;
         $('rs-count').textContent = cl.done + ' of ' + cl.total;
-        const cv = RS.controlView(cl, cl.controlEnabled);
+        const cv = RS.controlView(cl, cl.controlEnabled, phase0());
         $('rs-lock').textContent = cv.on ? 'Remote control on' : 'Remote control locked';
         $('rs-lock').className = 'pill ' + (cv.on ? 'final' : 'held');
         $('rs-summary').textContent = RS.summaryText(cl);
@@ -190,13 +193,17 @@
         },
         6: () => [h('p', { className: 'caption' }, 'The ntfy topic and a test are set in ',
             h('a', { className: 'link', href: '/settings#alerts', text: 'Settings › Alerts' }), '.')],
-        7: (it) => [
-            h('div', { className: 'row' }, h('button', { type: 'button', className: 'btn btn-sm' + (it.done ? '' : ' btn-primary'), 'data-testid': 'tick-7',
-                text: it.done ? 'Untick' : 'They match · tick it', onclick: () => tick(7, !it.done) })),
-            timelineDetails(),
-        ],
+        7: (it) => {
+            const tv = RS.tickView(it, phase0());
+            return [
+                h('div', { className: 'row' }, h('button', { type: 'button', className: 'btn btn-sm' + (it.done ? '' : ' btn-primary'), 'data-testid': 'tick-7',
+                    text: tv.label, onclick: () => tick(7, !it.done) })),
+                timelineDetails(),
+            ];
+        },
         9: (it) => {
-            const tv = RS.trialView(st.cl, Date.now());
+            const tv = RS.trialView(st.cl, Date.now(), phase0());
+            const t9 = RS.tickView(it, phase0());
             const tries = RS.tryRows(st.cl.trial, Date.now());
             const anyTry = Object.keys(st.cl.trial.tries || {}).length > 0;
             return [
@@ -208,12 +215,13 @@
                         : h('button', { type: 'button', className: 'btn btn-sm', 'data-testid': 'start-trial', text: 'Start a 60-minute trial',
                                         disabled: !tv.canStart ? true : null, onclick: startTrial }),
                     tv.why ? h('span', { className: 'caption', 'data-testid': 'trial-why', text: tv.why }) : null,
-                    h('button', { type: 'button', className: 'btn btn-ghost btn-sm', 'data-testid': 'tick-9',
-                                  text: it.done ? 'Untick' : 'Each one worked · tick it', onclick: () => tick(9, !it.done) })),
+                    h('button', { type: 'button', className: 'btn btn-ghost btn-sm', 'data-testid': 'tick-9', text: t9.label,
+                                  disabled: t9.disabled ? true : null, title: t9.why || null, onclick: () => tick(9, !it.done) }),
+                    t9.why ? h('span', { className: 'caption', 'data-testid': 'tick9-why', text: t9.why }) : null),
             ];
         },
         10: (it) => {
-            const cv = RS.controlView(st.cl, st.cl.controlEnabled);
+            const cv = RS.controlView(st.cl, st.cl.controlEnabled, phase0());
             return [switchEl('control-switch', cv.on, cv.text, !cv.canChange, async (ev) => {
                 const want = ev.target.checked;
                 ev.target.checked = !want;

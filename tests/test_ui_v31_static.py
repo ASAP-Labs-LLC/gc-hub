@@ -66,3 +66,14 @@ def test_tokens_have_a_dark_theme_and_the_spec_status_colours():
     assert ':root[data-theme="dark"]' in tokens
     for colour in ("#15803d", "#b45309", "#b91c1c", "#fecaca", "#bfdbfe"):
         assert colour in tokens, colour
+
+
+def test_each_static_file_has_one_version_across_templates():
+    """A changed static file gets its ?v= bumped in EVERY template that loads it
+    (v9 integration review: help.html kept settings.css?v=1 after settings.html
+    moved to ?v=3, so Help could show a stale stylesheet)."""
+    seen = {}
+    for p in sorted((ROOT / "templates").glob("*.html")):
+        for m in re.finditer(r"filename='([^']+)'\) \}\}\?v=(\d+)", p.read_text(encoding="utf-8")):
+            seen.setdefault(m.group(1), {}).setdefault(m.group(2), []).append(p.name)
+    assert {f: v for f, v in seen.items() if len(v) > 1} == {}
