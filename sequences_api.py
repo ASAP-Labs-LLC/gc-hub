@@ -201,3 +201,176 @@ def api_sequences_check():
 @bp.route("/api/alerts/settings", methods=["GET"])
 def api_alerts_settings():
     return _ok(alerts.settings(db=_db()))
+
+# ── admin (password in the JSON body) ───────────────────────────────────────
+
+def _admin():
+    return ingest_api._admin_body()
+
+
+def _confirm(inst: dict, body: dict) -> None:
+    name = inst.get("name") or inst["id"]
+    c = body.get("confirm")
+    if not isinstance(c, str) or c.strip().casefold() != name.casefold():
+        raise Refused("confirm", f"Type the GC's name ({name}) to confirm.")
+
+
+@bp.route("/api/admin/instruments/<iid>/chemstation/settings", methods=["POST"])
+def api_admin_cs_settings(iid):
+    body, err = _admin()
+    if err:
+        return err
+    return _ok(run_setup.save_settings(iid, body, by=_by(), db=_db()))
+
+
+@bp.route("/api/admin/instruments/<iid>/run-setup/tick", methods=["POST"])
+def api_admin_run_setup_tick(iid):
+    body, err = _admin()
+    if err:
+        return err
+    _instrument(iid)
+    return _ok(run_setup.tick_item(iid, body.get("item"), done=body.get("done"), by=_by(), db=_db()))
+
+
+@bp.route("/api/admin/instruments/<iid>/run-setup/trial", methods=["POST"])
+def api_admin_run_setup_trial(iid):
+    body, err = _admin()
+    if err:
+        return err
+    return _ok(run_setup.trial(iid, confirm=body.get("confirm"), end=body.get("end") is True,
+                               by=_by(), db=_db()))
+
+
+@bp.route("/api/admin/instruments/<iid>/draft", methods=["POST"])
+def api_admin_draft(iid):
+    body, err = _admin()
+    if err:
+        return err
+    return _ok(sequences.save_draft(iid, runs=body.get("runs"), method=body.get("method"),
+                                    by=_by(), db=_db()))
+
+
+@bp.route("/api/admin/instruments/<iid>/draft/discard", methods=["POST"])
+def api_admin_draft_discard(iid):
+    _body, err = _admin()
+    if err:
+        return err
+    sequences.discard_draft(iid, by=_by(), db=_db())
+    return _ok({"ok": True})
+
+
+@bp.route("/api/admin/instruments/<iid>/draft/start", methods=["POST"])
+def api_admin_draft_start(iid):
+    _body, err = _admin()
+    if err:
+        return err
+    return _ok(sequences.start(iid, by=_by(), db=_db()))
+
+
+@bp.route("/api/admin/instruments/<iid>/chemstation/abort", methods=["POST"])
+def api_admin_cs_abort(iid):
+    body, err = _admin()
+    if err:
+        return err
+    _confirm(_instrument(iid), body)
+    req = cs_control.issue(iid, "abort", {}, by=_by(), db=_db())
+    return _ok({"request": cs_control.public(req)})
+
+
+@bp.route("/api/admin/instruments/<iid>/qc-only/start", methods=["POST"])
+def api_admin_qc_only_start(iid):
+    body, err = _admin()
+    if err:
+        return err
+    started = qc_check.start_qc_only(iid, by=_by(), reason=body.get("reason"), db=_db())
+    return _ok({"started": started, "qc": qc_check.view(iid, db=_db())})
+
+
+@bp.route("/api/admin/instruments/<iid>/qc-only/end", methods=["POST"])
+def api_admin_qc_only_end(iid):
+    body, err = _admin()
+    if err:
+        return err
+    return _ok(qc_check.end_qc_only(iid, by=_by(), resume=body.get("resume"), db=_db()))
+
+
+@bp.route("/api/admin/instruments/<iid>/qc-only/run-calibration", methods=["POST"])
+def api_admin_qc_only_calibration(iid):
+    body, err = _admin()
+    if err:
+        return err
+    return _ok(qc_check.run_calibration(iid, blank_first=body.get("blank_first", True), by=_by(),
+                                        db=_db()))
+
+
+@bp.route("/api/admin/instruments/<iid>/qc-only/run-qc", methods=["POST"])
+def api_admin_qc_only_run_qc(iid):
+    body, err = _admin()
+    if err:
+        return err
+    return _ok(qc_check.run_qc(iid, count=body.get("count"), by=_by(), db=_db()))
+
+
+@bp.route("/api/admin/instruments/<iid>/qc-only/requeue", methods=["POST"])
+def api_admin_qc_only_requeue(iid):
+    body, err = _admin()
+    if err:
+        return err
+    return _ok(qc_check.requeue(iid, sample_ids=body.get("sample_ids"), by=_by(), db=_db()))
+
+
+@bp.route("/api/admin/sequences/<int:seq_id>/pause", methods=["POST"])
+def api_admin_sequence_pause(seq_id):
+    _body, err = _admin()
+    if err:
+        return err
+    return _ok(sequences.pause(seq_id, by=_by(), reason="person", db=_db()))
+
+
+@bp.route("/api/admin/sequences/<int:seq_id>/resume", methods=["POST"])
+def api_admin_sequence_resume(seq_id):
+    _body, err = _admin()
+    if err:
+        return err
+    return _ok(sequences.resume(seq_id, by=_by(), db=_db()))
+
+
+@bp.route("/api/admin/sequences/<int:seq_id>/cancel", methods=["POST"])
+def api_admin_sequence_cancel(seq_id):
+    body, err = _admin()
+    if err:
+        return err
+    return _ok(sequences.cancel(seq_id, by=_by(), confirm=body.get("confirm"), db=_db()))
+
+
+@bp.route("/api/admin/sequences/<int:seq_id>/runs", methods=["POST"])
+def api_admin_sequence_runs(seq_id):
+    body, err = _admin()
+    if err:
+        return err
+    op = {k: v for k, v in body.items() if k != "password"}
+    return _ok(sequences.edit_runs(seq_id, op, by=_by(), db=_db()))
+
+
+@bp.route("/api/admin/sequences/<int:seq_id>/runs/<int:run_id>/resolve", methods=["POST"])
+def api_admin_run_resolve(seq_id, run_id):
+    body, err = _admin()
+    if err:
+        return err
+    return _ok(sequences.resolve_run(seq_id, run_id, action=body.get("action"), by=_by(), db=_db()))
+
+
+@bp.route("/api/admin/alerts/settings", methods=["POST"])
+def api_admin_alerts_settings():
+    body, err = _admin()
+    if err:
+        return err
+    return _ok(alerts.save_settings(body, by=_by(), db=_db()))
+
+
+@bp.route("/api/admin/alerts/test", methods=["POST"])
+def api_admin_alerts_test():
+    _body, err = _admin()
+    if err:
+        return err
+    return _ok(alerts.send_test(by=_by(), db=_db()))
