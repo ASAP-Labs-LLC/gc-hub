@@ -365,3 +365,92 @@ class sequences:  # noqa: N801
             conn.execute("DELETE FROM sequence_runs WHERE sequence_id=?", (seq_id,))
             conn.execute("DELETE FROM sequences WHERE id=?", (seq_id,))
             return True
+
+
+# ── sequence runs ───────────────────────────────────────────────────────────
+
+_RUN_FIELDS = frozenset({"position", "vial", "vial_pinned", "name", "kind", "method", "attempt",
+                         "data_file", "state", "state_detail", "batch_id", "added_in_qc_only",
+                         "started_at", "ended_at", "sample_id", "resolution", "resolved_by",
+                         "note", "leased_at", "offline", "updated_at"})
+_RUN_INSERT = ("INSERT INTO sequence_runs(sequence_id, position, vial, vial_pinned, name, kind, "
+               "method, batch_id, added_in_qc_only, note, updated_at) "
+               "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+
+
+def _run_values(seq_id: int, position: int, row: dict, now: str) -> tuple:
+    bad = set(row) - RUN_ROW_KEYS
+    if bad:
+        raise ValueError(f"unknown run fields: {sorted(bad)}")
+    return (seq_id, position, row.get("vial"), 1 if row.get("vial_pinned") else 0,
+            row.get("name"), row.get("kind"), row.get("method"), row.get("batch_id"),
+            1 if row.get("added_in_qc_only") else 0, row.get("note"), now)
+
+
+def _require_sequence(conn: sqlite3.Connection, seq_id: int) -> str:
+    """The sequence's state; ``KeyError`` when there is no such sequence."""
+    r = conn.execute("SELECT state FROM sequences WHERE id=?", (seq_id,)).fetchone()
+    if r is None:
+        raise KeyError(f"sequence {seq_id!r} is missing")
+    return r[0]
+
+
+class runs:  # noqa: N801
+    """A sequence's runs (``RUN_STATES``), ordered by ``position``. A row given
+    to ``replace_all``/``insert`` carries only ``RUN_ROW_KEYS`` (``name`` and
+    ``kind`` required: ``IntegrityError`` without them); new runs are
+    ``waiting``, attempt 0. Removed runs keep their row and position."""
+
+    @staticmethod
+    def list_for(seq_id: int, *, db: store.Db = None) -> list[dict]:
+        with store.connection(db) as conn:
+            return store._rows(conn.execute(
+                "SELECT * FROM sequence_runs WHERE sequence_id=? ORDER BY position, id",
+                (seq_id,)))
+
+    @staticmethod
+    def get(run_id: int, *, db: store.Db = None) -> Optional[dict]:
+        with store.connection(db) as conn:
+            return store._row(conn.execute("SELECT * FROM sequence_runs WHERE id=?",
+                                           (run_id,)).fetchone())
+
+    @staticmethod
+    def replace_all(seq_id: int, rows: Sequence[dict], *, db: store.Db = None) -> list[int]:
+        """A draft's runs become ``rows`` (positions 1..n); ``ValueError``
+        unless the sequence is a draft."""
+        now = store.now_iso()
+        values = [_run_values(seq_id, i, row, now) for i, row in enumerate(rows, start=1)]
+        with store._writing(db) as conn:
+            state = _require_sequence(conn, seq_id)
+            if state != "draft":
+                raise ValueError(f"sequence {seq_id} is {state}, not a draft: "
+                                 "its runs are edited one by one")
+            conn.execute("DELETE FROM sequence_runs WHERE sequence_id=?", (seq_id,))
+            return [int(conn.execute(_RUN_INSERT, v).lastrowid) for v in values]
+
+    @staticmethod
+    def update(run_id: int, *, db: store.Db = None, **fields: Any) -> None:
+        """Set columns (any but ``id``, ``sequence_id``); ``updated_at`` is now
+        unless given. Nothing given: nothing written."""
+        if not fields:
+            return
+        if "state" in fields:
+            _check(fields["state"], RUN_STATES, "run state")
+        fields.setdefault("updated_at", store.now_iso())
+        sets, args = _assignments(fields, _RUN_FIELDS, (), "run")
+        with store._writing(db) as conn:
+            _update_one(conn, "sequence_runs", run_id, sets, args, "run")
+
+    @staticmethod
+    def used_vials(seq_id: int, *, db: store.Db = None) -> set[int]:
+        """The vials of the sequence's runs that are not ``removed``."""
+        with store.connection(db) as conn:
+            return {r[0] for r in conn.execute(
+                "SELECT DISTINCT vial FROM sequence_runs WHERE sequence_id=? "
+                "AND state<>'removed' AND vial IS NOT NULL", (seq_id,))}
+
+    @staticmethod
+    def by_data_file(data_file: str, *, db: store.Db = None) -> Optional[dict]:
+        with store.connection(db) as conn:
+            return store._row(conn.execute("SELECT * FROM sequence_runs WHERE data_file=?",
+                                           (data_file,)).fetchone())

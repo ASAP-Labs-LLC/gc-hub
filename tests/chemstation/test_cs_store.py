@@ -412,3 +412,96 @@ JOIN_CASES.update({
     "sequences.update": _case_sequences_update,
     "sequences.delete_draft": _case_sequences_delete_draft,
 })
+
+
+# ── runs ────────────────────────────────────────────────────────────────────
+
+def _draft_with(db, rows, iid="gc2"):
+    seq = cs_store.sequences.create(iid, state="draft", by="R", method="SIMDISB.M", at=T0, db=db)
+    return seq, cs_store.runs.replace_all(seq, rows, db=db)
+
+
+def test_replace_all_numbers_the_runs_and_keeps_their_fields(db):
+    seq, ids = _draft_with(db, [
+        {"name": "Blank", "kind": "blank", "vial": 1, "vial_pinned": True},
+        {"name": "40306", "kind": "sample", "vial": 3, "method": "SIMDISB.M", "note": "first",
+         "batch_id": "b1", "added_in_qc_only": True}])
+    got = cs_store.runs.list_for(seq, db=db)
+    assert [r["id"] for r in got] == ids and [r["position"] for r in got] == [1, 2]
+    assert (got[0]["vial"], got[0]["vial_pinned"], got[0]["kind"]) == (1, 1, "blank")
+    r = got[1]
+    assert (r["vial"], r["vial_pinned"], r["method"], r["note"], r["batch_id"],
+            r["added_in_qc_only"]) == (3, 0, "SIMDISB.M", "first", "b1", 1)
+    assert (r["state"], r["attempt"], r["data_file"], r["sample_id"], r["leased_at"],
+            r["offline"]) == ("waiting", 0, None, None, None, 0)
+    cs_store.runs.replace_all(seq, [{"name": n, "kind": "sample"} for n in ("A", "B", "C")], db=db)
+    got = cs_store.runs.list_for(seq, db=db)
+    assert [(r["name"], r["position"]) for r in got] == [("A", 1), ("B", 2), ("C", 3)]
+    assert cs_store.runs.replace_all(seq, [], db=db) == []
+    assert cs_store.runs.list_for(seq, db=db) == []
+
+
+def test_replace_all_refusals_change_nothing(db):
+    seq, _ids = _draft_with(db, [{"name": "A", "kind": "sample"}])
+    before = cs_store.runs.list_for(seq, db=db)
+    with pytest.raises(ValueError):
+        cs_store.runs.replace_all(seq, [{"name": "X", "kind": "sample", "colour": "red"}], db=db)
+    with pytest.raises(sqlite3.IntegrityError):                   # no name: rolled back whole
+        cs_store.runs.replace_all(seq, [{"name": "X", "kind": "sample"}, {"kind": "sample"}],
+                                  db=db)
+    assert cs_store.runs.list_for(seq, db=db) == before
+    cs_store.sequences.update(seq, state="starting", db=db)
+    with pytest.raises(ValueError):
+        cs_store.runs.replace_all(seq, [{"name": "X", "kind": "sample"}], db=db)   # not a draft
+    with pytest.raises(KeyError):
+        cs_store.runs.replace_all(999, [{"name": "X", "kind": "sample"}], db=db)
+    assert cs_store.runs.list_for(seq, db=db) == before
+
+
+def test_run_get_update_and_by_data_file(db):
+    seq, ids = _draft_with(db, [{"name": "AF26", "kind": "qc", "vial": 2},
+                                {"name": "40306", "kind": "sample", "vial": 3}])
+    cs_store.runs.update(ids[0], state="starting", attempt=1, data_file="GC2_R000001",
+                         started_at=T0, leased_at=T0, offline=1, db=db)
+    got = cs_store.runs.get(ids[0], db=db)
+    assert (got["state"], got["attempt"], got["data_file"], got["started_at"], got["leased_at"],
+            got["offline"]) == ("starting", 1, "GC2_R000001", T0, T0, 1)
+    assert got["updated_at"] is not None
+    assert cs_store.runs.by_data_file("GC2_R000001", db=db)["id"] == ids[0]
+    assert cs_store.runs.by_data_file("GC2_R999999", db=db) is None
+    with pytest.raises(sqlite3.IntegrityError):
+        cs_store.runs.update(ids[1], data_file="GC2_R000001", db=db)   # a name is used once
+    with pytest.raises(ValueError):
+        cs_store.runs.update(ids[0], state="done", db=db)
+    with pytest.raises(ValueError):
+        cs_store.runs.update(ids[0], sequence_id=seq + 1, db=db)
+    with pytest.raises(KeyError):
+        cs_store.runs.update(999, state="ended", db=db)
+    assert cs_store.runs.get(999, db=db) is None
+
+
+def test_used_vials_leave_out_removed_runs_and_runs_without_one(db):
+    seq, ids = _draft_with(db, [{"name": "Blank", "kind": "blank", "vial": 1},
+                                {"name": "A", "kind": "sample", "vial": 3},
+                                {"name": "B", "kind": "sample", "vial": 4},
+                                {"name": "Blank", "kind": "blank", "vial": 1},
+                                {"name": "T", "kind": "test"}])
+    cs_store.runs.update(ids[2], state="removed", db=db)
+    assert cs_store.runs.used_vials(seq, db=db) == {1, 3}
+    assert cs_store.runs.list_for(seq, db=db)[2]["state"] == "removed"   # still listed
+
+
+def _case_runs_replace_all(db):
+    seq, _ids = _draft_with(db, [{"name": "A", "kind": "sample"}])
+    return lambda conn: cs_store.runs.replace_all(seq, [{"name": "B", "kind": "sample"}], db=conn)
+
+
+def _case_runs_update(db):
+    _seq, ids = _draft_with(db, [{"name": "A", "kind": "sample"}])
+    return lambda conn: cs_store.runs.update(ids[0], state="removed", db=conn)
+
+
+JOIN_CASES.update({
+    "runs.replace_all": _case_runs_replace_all,
+    "runs.update": _case_runs_update,
+})
