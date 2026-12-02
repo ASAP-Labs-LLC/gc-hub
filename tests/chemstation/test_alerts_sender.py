@@ -252,3 +252,24 @@ def test_two_senders_never_post_an_alert_twice(cshub):
     finally:
         one.stop(timeout=2)
         two.stop(timeout=2)
+
+
+def test_the_loop_survives_a_failed_pass(cshub):
+    """Lane H review: an exception in a pass is logged; the next pass runs."""
+    s = alerts.Sender(cshub.db)
+    calls = []
+
+    def flaky(now=None):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("the store is gone for a moment")
+        return 0
+    s.run_once = flaky
+    s.start(interval=0.02)
+    try:
+        deadline = time.monotonic() + 5
+        while len(calls) < 3 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert len(calls) >= 3 and s.is_alive()
+    finally:
+        s.stop(timeout=2)
