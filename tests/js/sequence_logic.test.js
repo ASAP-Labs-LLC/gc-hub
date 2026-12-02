@@ -280,6 +280,11 @@ module.exports = (t) => {
     t.eq(SL.parseCsv('26-1183,sample\n').rows, [{ name: '26-1183', vial: null, kind: null }]);
     t.eq(SL.parseCsv('Sample,Kind\n26-1,qc\n').rows, [{ name: '26-1', vial: null, kind: 'qc' }]);
     t.eq(SL.parseCsv('Customer,Sample,Vial\nAcme,26-1,5\n').rows, [{ name: '26-1', vial: 5, kind: null }]);
+    // the 200-row cap counts every data line, kept or not (as Python does)
+    const lines201 = Array.from({ length: 201 }, (_, i) => 'S' + i + ',,' + (i === 5 ? 'bogus' : ''));
+    t.eq(SL.parseCsv('Lab ID,Vial,Kind\n' + lines201.join('\n')), { rows: [],
+        errors: ['Line 7: kind "bogus" is not one of sample, test, qc, blank, cal.',
+                 'The file has 201 rows; a sequence holds at most 200.'] });
     // over 200 rows: no rows, only the error
     t.eq(SL.parseCsv(Array.from({ length: 201 }, (_, i) => 'S' + i).join('\n')),
         { rows: [], errors: ['The file has 201 rows; a sequence holds at most 200.'] });

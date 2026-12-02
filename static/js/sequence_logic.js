@@ -198,8 +198,8 @@
             rows.push({ name, vial, kind });
         }
         if (!rows.length && !errors.length) errors.push('The file has no Lab IDs.');
-        if (rows.length > MAX_RUNS) {
-            errors.push('The file has ' + rows.length + ' rows; a sequence holds at most ' + MAX_RUNS + '.');
+        if (body.length > MAX_RUNS) {      // every non-blank data line counts, kept or not
+            errors.push('The file has ' + body.length + ' rows; a sequence holds at most ' + MAX_RUNS + '.');
             return { rows: [], errors };
         }
         return { rows, errors };
