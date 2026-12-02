@@ -308,11 +308,60 @@ def _clean_events(events: Any) -> tuple:
     return rows, last
 
 
+SEQ_BASE_KEY = "cs_seq_base:{iid}"    # settings_kv: this agent's epoch (a reinstall restarts seq)
+
+
+def _seq_base(conn, iid: str) -> int:
+    raw = store.settings_kv.get(SEQ_BASE_KEY.format(iid=iid), db=conn)
+    try:
+        base = int(raw) if raw is not None else 0
+    except (TypeError, ValueError):
+        base = 0
+    return max(0, base)
+
+
+def _stored(conn, iid: str, agent_seq: int) -> Optional[tuple]:
+    r = conn.execute("SELECT at, kind FROM cs_timeline WHERE instrument_id=? AND agent_seq=?",
+                     (iid, agent_seq)).fetchone()
+    return (r[0], r[1]) if r else None
+
+
+def _epoch(conn, iid: str, rows: list) -> int:
+    """The seq base for this batch. A batch whose first storable event falls at
+    or below the stored maximum, where the hub holds another event (or none),
+    comes from a reinstalled agent (its ledger restarted): a new base puts it
+    after everything stored, so nothing is dropped. A re-send (the same event
+    at that seq) keeps the base."""
+    base = _seq_base(conn, iid)
+    if not rows:
+        return base
+    top = cs_store.timeline.max_seq(iid, db=conn)
+    first = rows[0]
+    if base + first["agent_seq"] > top:
+        return base
+    if _stored(conn, iid, base + first["agent_seq"]) == (first["at"], first["kind"]):
+        return base
+    new = top + 1 - first["agent_seq"]
+    store.settings_kv.set(SEQ_BASE_KEY.format(iid=iid), str(new), db=conn)
+    log.warning("cs_status: the agent of %s restarted its event numbering at %s; "
+                "its events are stored after seq %s", iid, first["agent_seq"], top)
+    return new
+
+
+def _last_problem_at(conn, iid: str) -> Optional[str]:
+    marks = ", ".join("?" for _ in PROBLEM_KINDS)
+    r = conn.execute(f"SELECT MAX(at) FROM cs_timeline WHERE instrument_id=? AND kind IN ({marks})",
+                     (iid, *PROBLEM_KINDS)).fetchone()
+    return r[0] if r else None
+
+
 def add_events(iid: str, events: Any, *, db=None, now=None) -> int:
-    """Store the agent's events (only those newer than the highest stored)
-    and return ``acked_seq``. A new ``stuck``/``error``/``no-injection``/
-    ``external-run`` while a sequence is active pauses it (if running) and
-    alerts once per event (spec §10)."""
+    """Store the agent's events and return ``acked_seq`` (in the agent's own
+    numbering; an empty batch: the highest stored). Events already stored are
+    ignored; a reinstalled agent's restarted numbering gets a new epoch base
+    (``_epoch``). A new ``stuck``/``error``/``no-injection``/``external-run``,
+    newer than the last problem already processed, pauses an active sequence
+    (if running) and alerts (spec §10)."""
     import sequences
     rows, last = _clean_events(events)
     db = _db(db)
@@ -321,13 +370,19 @@ def add_events(iid: str, events: Any, *, db=None, now=None) -> int:
     seq_id = vial = None
     name = iid
     paused = False
+    fresh: list = []
     with store.connection(db) as conn:
         with store.write_txn(conn):
-            before = cs_store.timeline.max_seq(iid, db=conn)
-            fresh = [r for r in rows if r["agent_seq"] > before]
+            base = _epoch(conn, iid, rows)
+            last_problem = _last_problem_at(conn, iid)
+            for r in rows:
+                n = base + r["agent_seq"]
+                if _stored(conn, iid, n) is None:
+                    fresh.append(dict(r, agent_seq=n, seq=n))
             if fresh:
                 cs_store.timeline.add_many(iid, fresh, received_at=iso(now), db=conn)
-            problems = [r for r in fresh if r["kind"] in PROBLEM_KINDS]
+            problems = [r for r in fresh if r["kind"] in PROBLEM_KINDS
+                        and (last_problem is None or r["at"] > last_problem)]
             seq = cs_store.sequences.active_for(iid, db=conn) if problems else None
             if seq is not None:
                 inst = cs_store.cs_instrument.get(iid, db=conn)
@@ -337,6 +392,7 @@ def add_events(iid: str, events: Any, *, db=None, now=None) -> int:
                 if seq["state"] in ("starting", "running"):
                     sequences.pause(seq_id, by="ChemStation", reason=problems[0]["kind"], conn=conn)
                     paused = True
+            stored_top = cs_store.timeline.max_seq(iid, db=conn)
     if fresh:
         live.publish("instrument", {"instrument_id": iid})
     if seq_id is not None:
@@ -347,7 +403,7 @@ def add_events(iid: str, events: Any, *, db=None, now=None) -> int:
                   {"instrument": name, "reason_code": p["kind"], "vial": vial,
                    "state": p.get("to_state") or p.get("from_state")},
                   dedupe_key=f"cs-event:{iid}:{p['agent_seq']}", db=db, now=now)
-    return max(last, before, 0)
+    return max(last, stored_top - base, 0)
 
 
 def set_inventory(iid: str, names: Any, *, db=None, now=None) -> int:
