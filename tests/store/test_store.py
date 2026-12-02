@@ -67,7 +67,10 @@ SPEC_COLUMNS = {
     "instruments": {"id", "name", "method", "enabled", "live_since", "calibration_cdf",
                     "calibration_assignments", "calibration_sensitivity", "lem_machine_uid",
                     "token_hash", "token_issued_at", "export_path",
-                    "method_map", "created_at", "updated_at"},
+                    "method_map", "created_at", "updated_at",
+                    # + v5 (v9.0, the ChemStation bridge)
+                    "cs_settings", "cs_control_enabled", "cs_trial_until", "cs_trial_by",
+                    "qc_only_since", "qc_only_by", "qc_only_reason", "qc_only_ended_at"},
     "samples": {"id", "instrument_id", "lab_id", "injection_dt", "injection_dt_source",
                 "method_name", "legacy_injection_dt", "time_corrected", "cdf_sha256",
                 "cdf_path", "legacy_unverified", "source_name", "is_blank", "status",
@@ -86,7 +89,8 @@ SPEC_COLUMNS = {
              "created_at", "sample_id", "finished_at"},
     "agents": {"instrument_id", "version", "state", "queue_size", "rejected_count",
                "last_file", "last_error", "host", "agent_time", "last_seen", "results_seq",
-               "pending_command", "package_sha256"},   # package_sha256: 2B1 carry-over
+               "pending_command", "package_sha256",    # package_sha256: 2B1 carry-over
+               "chemstation", "cs_seen"},               # + v5
     "instrument_corrections": {"instrument_id", "cut", "value", "updated_at", "updated_by"},
     "corrections_audit": {"id", "instrument_id", "cut", "old_value", "new_value", "changed_at",
                           "changed_by", "reason"},
@@ -113,6 +117,26 @@ SPEC_COLUMNS = {
                      "expires_at", "ip", "user_agent", "revoked_at"},
     # schema v4 (v3.1, the setup guide)
     "instrument_events": {"id", "instrument_id", "kind", "by", "at", "detail"},
+    # schema v5 (v9.0, the ChemStation bridge)
+    "cs_checklist": {"instrument_id", "item", "done_by", "done_at", "note"},
+    "cs_timeline": {"id", "instrument_id", "agent_seq", "at", "kind", "from_state", "to_state",
+                    "method", "data_file", "detail", "received_at"},
+    "cs_inventory": {"instrument_id", "name", "seen_at"},
+    "cs_requests": {"id", "instrument_id", "op", "args", "state", "issued_by", "issued_at",
+                    "expires_at", "delivered_at", "accepted_at", "finished_at", "detail", "error",
+                    "status_after"},
+    "sequences": {"id", "instrument_id", "state", "method", "created_by", "created_at",
+                  "updated_at", "started_at", "ended_at", "paused_at", "paused_by",
+                  "pause_reason", "qc_only_carrier", "first_ask_at", "lease_expires_at"},
+    "sequence_runs": {"id", "sequence_id", "position", "vial", "vial_pinned", "name", "kind",
+                      "method", "attempt", "data_file", "state", "state_detail", "batch_id",
+                      "added_in_qc_only", "started_at", "ended_at", "sample_id", "resolution",
+                      "resolved_by", "note", "leased_at", "offline", "updated_at"},
+    "qc_verdicts": {"id", "sample_id", "revision", "instrument_id", "run_id", "qc_name",
+                    "injection_dt", "at", "outcome", "reason", "cuts", "limits", "first",
+                    "updated_at"},
+    "alert_outbox": {"id", "at", "instrument_id", "event", "title", "body", "priority", "click",
+                     "dedupe_key", "state", "tries", "next_try_at", "sent_at", "error"},
 }
 
 

@@ -49,8 +49,8 @@ def db(tmp_path) -> Path:
     return path
 
 
-def test_schema_version_is_4():
-    assert store.SCHEMA_VERSION == 4 == len(store.MIGRATIONS)
+def test_schema_version_is_at_least_4():
+    assert store.SCHEMA_VERSION == len(store.MIGRATIONS) >= 4
 
 
 def test_the_v4_step_is_additive_and_only_adds_instrument_events():
@@ -64,7 +64,7 @@ def test_v3_to_v4_keeps_data_and_backs_up(tmp_path):
     db = _v3_db(tmp_path / "gc.db")
     with store.connection(db) as conn:
         conn.execute("INSERT INTO instruments(id, name) VALUES ('gc1', 'GC-1')")
-    assert store.migrate(db) == 4
+    assert store.migrate(db) == store.SCHEMA_VERSION
     with store.connection(db) as conn:
         assert EVENT_COLUMNS <= _cols(conn, "instrument_events")
         assert conn.execute("SELECT name FROM instruments").fetchone()[0] == "GC-1"
@@ -95,9 +95,9 @@ def test_v3_0_0_store_starts_on_a_v4_database(tmp_path):
                          cwd=tmp_path, timeout=60)
     assert out.returncode == 0, out.stderr
     got = json.loads(out.stdout.strip().splitlines()[-1])
-    assert got["schema"] == 3 and got["version"] == 4
+    assert got["schema"] == 3 and got["version"] == store.SCHEMA_VERSION
     assert [e["kind"] for e in store.instrument_events.list(db=db)] == ["created"]
-    assert store.migrate(db) == 4
+    assert store.migrate(db) == store.SCHEMA_VERSION
 
 
 # ── the helpers ─────────────────────────────────────────────────────────────

@@ -10,7 +10,8 @@ API::
 
     preview(instrument_id, scope, *, db=None, data_dir=None, exporter=None) -> dict
         # read-only: {ok, problems, unhandled, fk_problems, instrument, instrument_name,
-        #  scope, confirm_text, samples, tables: {table: rows}, appended, appended_rows,
+        #  scope, confirm_text, samples, tables: {table: rows deleted},
+        #  unlinked: {table: rows unlinked}, appended, appended_rows,
         #  kept_samples: [{id, lab_id, reason}], kept_files: [{path, reason}],
         #  kept_files_total, files: {move, bytes, missing, outside}, results_path, warning}
     run(instrument_id, scope, *, confirm_text, by, db=None, data_dir=None, exporter=None,
@@ -55,9 +56,11 @@ nothing):
    flush sees it half done): the purge set is computed under the lock (a
    sample that a kept row still points at, e.g. the blank a kept result
    subtracted, or another instrument's conflict, is kept, with its file, and
-   listed in ``kept_samples``); every row owned by a purged sample is deleted
+   listed in ``kept_samples``); a row that only records a purged sample
+   (``UNLINK_COLUMNS``: a sequence run, schema v5) keeps its place with that
+   column set to NULL; every row owned by a purged sample is deleted
    (``OWNER_COLUMNS``, children first; conflicts only the instrument's own),
-   then the samples; each delete must remove exactly what was counted, no row
+   then the samples; each unlink and delete must touch exactly what was counted, no row
    may still point at a purged id and ``PRAGMA foreign_key_check`` must be
    clean, else it all rolls back. The journal is rewritten (still ``pending``)
    with the final sample ids and file moves before the ``COMMIT``, and set to
@@ -144,6 +147,16 @@ OWNER_COLUMNS: dict = {
     "conflicts": "existing_sample_id",
     "sample_comments": "sample_id",
     "report_log": "sample_id",
+    "qc_verdicts": "sample_id",           # schema v5: a QC verdict goes with its sample
+}
+
+# table -> the column naming a sample that a row only records (schema v5). The
+# purge sets it to NULL, before the samples are deleted (foreign_keys=ON
+# refuses deleting a sample a row still names), and keeps the row: a sequence
+# run stays on its sequence's record after its result is purged. Such a row
+# never keeps a sample from being purged.
+UNLINK_COLUMNS: dict = {
+    "sequence_runs": "sample_id",
 }
 
 # Every reference to samples (or to a table that references samples) in the
@@ -160,6 +173,8 @@ KNOWN_REFERENCES = frozenset({
     ("sample_cache", "sample_id", "samples"),
     ("sample_comments", "sample_id", "samples"),
     ("report_log", "sample_id", "samples"),
+    ("qc_verdicts", "sample_id", "samples"),        # schema v5: OWNER_COLUMNS
+    ("sequence_runs", "sample_id", "samples"),      # schema v5: UNLINK_COLUMNS
 })
 
 # A column that looks like a sample reference even without a declared FK.
@@ -357,8 +372,8 @@ def _plan(conn: sqlite3.Connection, instrument_id: str, scope: str) -> dict:
     while True:          # a kept row pointing at a purged sample keeps that sample
         found = []
         for t, c, p in sorted(KNOWN_REFERENCES):
-            if p != "samples":
-                continue
+            if p != "samples" or t in UNLINK_COLUMNS:
+                continue        # an unlinked row lets go of its sample; it never keeps one
             owner = OWNER_COLUMNS[t]
             for r in conn.execute(
                     f'SELECT "{c}" AS sid, "{owner}" AS owner, rowid AS rid FROM "{t}" '
@@ -369,6 +384,8 @@ def _plan(conn: sqlite3.Connection, instrument_id: str, scope: str) -> dict:
         for sid, reason in found:
             kept.setdefault(sid, reason)
             conn.execute("DELETE FROM temp.purge_ids WHERE id=?", (sid,))
+    unlinked = {t: conn.execute(f'SELECT COUNT(*) FROM "{t}" WHERE "{c}" IN {_P}').fetchone()[0]
+                for t, c in UNLINK_COLUMNS.items()}
     tables = {"samples": conn.execute("SELECT COUNT(*) FROM temp.purge_ids").fetchone()[0]}
     for t in OWNER_COLUMNS:
         tables[t] = conn.execute(f'SELECT COUNT(*) FROM "{t}" WHERE {_doomed(t)}').fetchone()[0]
@@ -380,7 +397,8 @@ def _plan(conn: sqlite3.Connection, instrument_id: str, scope: str) -> dict:
         r = conn.execute("SELECT lab_id FROM samples WHERE id=?", (sid,)).fetchone()
         kept_samples.append({"id": sid, "lab_id": r[0] if r else None, "reason": reason})
     ids = [r[0] for r in conn.execute("SELECT id FROM temp.purge_ids ORDER BY id")]
-    return {"samples": tables["samples"], "tables": tables, "appended": appended[0],
+    return {"samples": tables["samples"], "tables": tables, "unlinked": unlinked,
+            "appended": appended[0],
             "appended_rows": appended[1], "kept_samples": kept_samples, "sample_ids": ids}
 
 
@@ -515,7 +533,7 @@ def preview(instrument_id: Any, scope: Any, *, db=None, data_dir=None, exporter=
         conn.execute("BEGIN")
         try:
             plan = _plan(conn, inst["id"], scope) if not unhandled else {
-                "samples": 0, "tables": {}, "appended": 0, "appended_rows": 0,
+                "samples": 0, "tables": {}, "unlinked": {}, "appended": 0, "appended_rows": 0,
                 "kept_samples": []}
             files = _files(conn, data_dir) if not unhandled else {
                 "move": [], "kept": [], "missing": 0, "outside": 0, "bytes": 0}
@@ -535,7 +553,7 @@ def preview(instrument_id: Any, scope: Any, *, db=None, data_dir=None, exporter=
             "unhandled": [list(u) for u in unhandled], "fk_problems": fk,
             "instrument": inst["id"], "instrument_name": inst.get("name") or inst["id"],
             "scope": scope, "confirm_text": confirmation_text(inst, db=db),
-            "samples": plan["samples"], "tables": plan["tables"],
+            "samples": plan["samples"], "tables": plan["tables"], "unlinked": plan["unlinked"],
             "appended": plan["appended"], "appended_rows": plan["appended_rows"],
             "kept_samples": plan["kept_samples"][:LIST_MAX],
             "kept_files": files["kept"][:LIST_MAX], "kept_files_total": len(files["kept"]),
@@ -698,6 +716,11 @@ def _wait_for_running(db, instrument_id: str, deadline: float, poll: float, step
 
 
 def _delete(conn: sqlite3.Connection, plan: dict) -> None:
+    # Unlink first: foreign_keys=ON refuses deleting a sample a kept row still names.
+    for t, c in UNLINK_COLUMNS.items():
+        n = conn.execute(f'UPDATE "{t}" SET "{c}" = NULL WHERE "{c}" IN {_P}').rowcount
+        if n != plan["unlinked"][t]:
+            raise PurgeError(f"{t}: {n} rows unlinked, {plan['unlinked'][t]} expected; rolled back")
     for t in _delete_order():
         n = conn.execute(f'DELETE FROM "{t}" WHERE {_doomed(t)}').rowcount
         if n != plan["tables"][t]:
@@ -922,6 +945,7 @@ def run(instrument_id: Any, scope: Any, *, confirm_text: Any, by: str, db=None, 
             log.warning("purge: %s (%s): nothing to purge", inst_id, scope)
             return {"instrument": inst_id, "instrument_name": name, "scope": scope, "by": by,
                     "state": "done", "nothing_to_do": True, "samples": 0, "tables": {},
+                    "unlinked": {},
                     "appended": 0, "kept_samples": [], "kept_files": [], "backup": None,
                     "purged_folder": None, "files": {"moved": 0, "bytes": 0, "missing": 0,
                                                      "outside": 0, "failed": []},
@@ -939,7 +963,8 @@ def run(instrument_id: Any, scope: Any, *, confirm_text: Any, by: str, db=None, 
                    "backup": str(backup_path), "purged_folder": str(dest_root),
                    "new_results_path": str(new_path) if new_path else None,
                    "sample_ids": pre["sample_ids"], "samples": pre["samples"],
-                   "tables": pre["tables"], "appended": pre["appended"],
+                   "tables": pre["tables"], "unlinked": pre["unlinked"],
+                   "appended": pre["appended"],
                    "kept_samples": pre["kept_samples"], "kept_files": [], "moves": [],
                    "files": {"moved": 0, "bytes": 0, "missing": 0, "outside": 0, "failed": []},
                    "export": None, "warnings": [], "nothing_to_do": False}
@@ -964,7 +989,8 @@ def run(instrument_id: Any, scope: Any, *, confirm_text: Any, by: str, db=None, 
                                 _verify(conn)
                                 journal.update(
                                     sample_ids=plan["sample_ids"], samples=plan["samples"],
-                                    tables=plan["tables"], appended=plan["appended"],
+                                    tables=plan["tables"], unlinked=plan["unlinked"],
+                                    appended=plan["appended"],
                                     kept_samples=plan["kept_samples"], kept_files=files["kept"],
                                     moves=[{"from": p.resolve().relative_to(base).as_posix(),
                                             "to": (dest_root / p.resolve().relative_to(base))
@@ -980,7 +1006,8 @@ def run(instrument_id: Any, scope: Any, *, confirm_text: Any, by: str, db=None, 
                     except _Retry:
                         continue                               # releases the lock, waits again
                     committed = True
-                    log.warning("purge: %s (%s) deleted %s", inst_id, scope, plan["tables"])
+                    log.warning("purge: %s (%s) deleted %s, unlinked %s", inst_id, scope,
+                                plan["tables"], plan["unlinked"])
                     journal["state"] = "committed"
                     journal["committed_at"] = store.now_iso()
                     _save_quietly(jpath, journal)

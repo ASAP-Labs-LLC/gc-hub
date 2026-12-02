@@ -208,7 +208,8 @@ def instrument_sample_ids(db, instrument: str, backfill_only: bool = False) -> s
 # the purge to delete by); samples itself by id.
 OWNER = {"samples": "id", "sample_results": "sample_id", "export_rows": "sample_id",
          "jobs": "sample_id", "sample_cache": "sample_id", "conflicts": "existing_sample_id",
-         "sample_comments": "sample_id", "report_log": "sample_id"}
+         "sample_comments": "sample_id", "report_log": "sample_id",
+         "qc_verdicts": "sample_id"}                       # schema v5
 
 
 def split_purge_events(after: dict) -> tuple:
