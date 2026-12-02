@@ -6,6 +6,7 @@ carry ``at`` as clock seconds; the outbox numbers and dates them."""
 from __future__ import annotations
 
 import os
+import time
 
 from . import rules
 from .transport import TOPIC_CPNOWAIT, TOPIC_SYSTEM
@@ -195,3 +196,92 @@ class Watcher:
         self.connected = True
         self.last = dict(st)
         return ev
+
+
+HOOK_KINDS = {"prerun": "pre-run", "postrun": "post-run", "loadmethod": "method-loaded",
+              "closeapp": "cs-closed"}
+HOOK_READ_MAX = 64 * 1024
+HOOK_OFFSET_KEY = "cs_hook_offset"
+HOOK_TIME_FORMATS = ("%Y-%m-%d %H:%M:%S", "%m/%d/%Y %H:%M:%S", "%d.%m.%Y %H:%M:%S",
+                     "%d-%b-%y %H:%M:%S", "%m/%d/%y %H:%M:%S")
+
+
+class HookLog:
+    """The optional hook macro's log (hooks/asap_hooks.mac): one line per
+    ChemStation hook, tab-separated: <date time>, <hook>, <_MethFile$>,
+    <_DataFile$>. Read from the offset kept in ledger kv (committed by
+    commit() once the events are queued); on first sight it starts at the
+    end (no history); a shorter file is read again from the start; only
+    complete lines are read, at most 64 KiB a call. A time it cannot read is
+    the time the line was read."""
+
+    def __init__(self, path, ledger, clock=time.time):
+        self.path = str(path)
+        self.ledger = ledger
+        self.clock = clock
+        self._pending = None
+
+    def exists(self):
+        return os.path.isfile(self.path)
+
+    def read_new(self):
+        self._pending = None
+        try:
+            size = os.path.getsize(self.path)
+        except OSError:
+            return []
+        raw = self.ledger.get_kv(HOOK_OFFSET_KEY)
+        if raw is None:
+            self.ledger.set_kv(HOOK_OFFSET_KEY, size)
+            return []
+        try:
+            off = int(raw)
+        except ValueError:
+            off = 0
+        if size < off:
+            off = 0
+        if size == off:
+            return []
+        try:
+            with open(self.path, "rb") as fh:
+                fh.seek(off)
+                data = fh.read(HOOK_READ_MAX)
+        except OSError:
+            return []
+        end = data.rfind(b"\n")
+        if end < 0:
+            if len(data) >= HOOK_READ_MAX:
+                self._pending = off + len(data)          # one huge line: skip it
+            return []
+        self._pending = off + end + 1
+        out = []
+        for line in data[:end + 1].split(b"\n"):
+            ev = self._parse(line.decode("cp1252", "replace").strip("\r\n"))
+            if ev is not None:
+                out.append(ev)
+        return out
+
+    def commit(self):
+        if self._pending is not None:
+            self.ledger.set_kv(HOOK_OFFSET_KEY, self._pending)
+            self._pending = None
+
+    def _parse(self, line):
+        parts = line.split("\t")
+        if len(parts) < 2:
+            return None
+        kind = HOOK_KINDS.get(parts[1].strip().replace(" ", "").casefold())
+        if kind is None:
+            return None
+        method = _text(parts[2]) if len(parts) > 2 else None
+        data_file = _text(parts[3]) if len(parts) > 3 else None
+        return event(self._time(parts[0].strip()), kind, method=method, data_file=data_file,
+                     detail="ChemStation hook")
+
+    def _time(self, s):
+        for fmt in HOOK_TIME_FORMATS:
+            try:
+                return time.mktime(time.strptime(s, fmt))
+            except (ValueError, OverflowError):
+                continue
+        return self.clock()

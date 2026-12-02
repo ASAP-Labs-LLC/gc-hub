@@ -1,0 +1,49 @@
+! ASAP Labs GC agent: ChemStation hook macro (spec 4; optional).
+! Appends one tab-separated line per hook to the agent's cs_events.log:
+!   <date> <time> TAB <hook> TAB <_MethFile$> TAB <_DataFile$>
+! The bridge works without it; with it the agent's timeline gains pre-run,
+! post-run, method-loaded and cs-closed events.
+!
+! Install (DEPLOY.md, by a person at the GC PC):
+!   1. Copy this file into ChemStation's CORE folder.
+!   2. Set ASAP_LogFile$ below to <agent root>\cs_events.log, i.e.
+!      %LOCALAPPDATA%\ASAPLabs\gc-agent\cs_events.log for the user the
+!      agent runs as (ChemStation macros do not expand %LOCALAPPDATA%).
+!   3. Add the line   MACRO "asap_hooks.mac", GO   to ChemStation's user.mac.
+!
+! VERIFY IN PHASE 0 on GC-2 before relying on it: the hook names (PreRun,
+! PostRun, LoadMethod, CloseApp), SetHook's argument order, the
+! Open/Print/Close file syntax and channel number, and Date$()/Time$().
+
+Name ASAP_Hooks_Install
+  ASAP_LogFile$ = "C:\Users\CHANGE_ME\AppData\Local\ASAPLabs\gc-agent\cs_events.log"
+  SetHook "PreRun", "ASAP_Hook_PreRun"
+  SetHook "PostRun", "ASAP_Hook_PostRun"
+  SetHook "LoadMethod", "ASAP_Hook_LoadMethod"
+  SetHook "CloseApp", "ASAP_Hook_CloseApp"
+EndMacro
+
+Name ASAP_Hook_Write
+  Parameter Hook$
+  Open ASAP_LogFile$ For Append As #31
+  Print #31, Date$() + " " + Time$() + Chr$(9) + Hook$ + Chr$(9) + _MethFile$ + Chr$(9) + _DataFile$
+  Close #31
+EndMacro
+
+Name ASAP_Hook_PreRun
+  ASAP_Hook_Write "PreRun"
+EndMacro
+
+Name ASAP_Hook_PostRun
+  ASAP_Hook_Write "PostRun"
+EndMacro
+
+Name ASAP_Hook_LoadMethod
+  ASAP_Hook_Write "LoadMethod"
+EndMacro
+
+Name ASAP_Hook_CloseApp
+  ASAP_Hook_Write "CloseApp"
+EndMacro
+
+ASAP_Hooks_Install
