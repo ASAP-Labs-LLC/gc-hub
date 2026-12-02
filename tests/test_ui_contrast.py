@@ -165,6 +165,9 @@ PAIRS = [
     ("--chart-axis", ["--bg-card"], TEXT, "the curve's axis and end labels"),
     ("--text", ["--bg-card", "--bg-active"], TEXT, "the Results row of the curve's active dot"),
     ("--text-muted-sunken", ["--bg-card", "--bg-active"], TEXT, "an empty cell in that row"),
+    # v9 lane U: the run pages (run.css): the builder sheet's notes and a clashing vial
+    ("--warn-text", ["--bg-elevated"], TEXT, "a builder row's note"),
+    ("--pill-error-fg", ["--bg-elevated", "--bad-soft"], TEXT, "a clashing vial number in the builder"),
     ("--accent", ["--bg-card"], UI, "a focused dot's ring"),
     ("--accent", ["--bg"], UI, "focus ring"),
     ("--accent", ["--sidebar-bg"], UI, "focus ring in the sidebar"),
@@ -220,7 +223,9 @@ PAGE_CSS = [ROOT / "static" / "css" / "admin.css", ROOT / "static" / "css" / "ca
             # v6.0 lane L5: phones and tablets
             ROOT / "static" / "css" / "mobile.css",
             # v8.2: the Learn page
-            ROOT / "static" / "css" / "learn.css"]
+            ROOT / "static" / "css" / "learn.css",
+            # v9 lane U: the run page, the builder, run setup
+            ROOT / "static" / "css" / "run.css"]
 CHECKED_FG = {p[0] for p in PAIRS}
 
 
