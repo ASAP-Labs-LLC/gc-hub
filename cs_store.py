@@ -503,3 +503,108 @@ class runs:  # noqa: N801
                 "WHERE s.instrument_id=? AND r.name = ? COLLATE NOCASE "
                 "AND r.started_at IS NOT NULL ORDER BY r.started_at DESC, r.id DESC",
                 (iid, lab_id)))
+
+
+# ── QC verdicts ─────────────────────────────────────────────────────────────
+
+_VERDICT_FIELDS = frozenset({"run_id", "qc_name", "injection_dt", "at", "outcome", "reason",
+                             "cuts", "limits", "first", "updated_at"})
+_VERDICT_JSON = ("cuts", "limits")
+
+
+def _verdict_one(db: store.Db, sql: str, args: Sequence[Any]) -> Optional[dict]:
+    with store.connection(db) as conn:
+        return _decoded(store._row(conn.execute(sql, args).fetchone()), _VERDICT_JSON)
+
+
+def _verdict_all(db: store.Db, sql: str, args: Sequence[Any]) -> list[dict]:
+    with store.connection(db) as conn:
+        return [_decoded(r, _VERDICT_JSON) for r in store._rows(conn.execute(sql, args))]
+
+
+class verdicts:  # noqa: N801
+    """QC verdicts, one per (sample, revision). ``first`` = 1 marks the verdict
+    of the sample's first final revision: the one the gate uses. Times by
+    ``injection_dt`` (instrument clock), compared strictly."""
+
+    @staticmethod
+    def add(*, sample_id: int, revision: int, instrument_id: str, run_id: Optional[int],
+            qc_name: str, injection_dt: Any, at: Any, outcome: str, reason: Optional[str],
+            cuts: Any, limits: Any, first: bool, db: store.Db = None) -> int:
+        _check(outcome, VERDICT_OUTCOMES, "verdict outcome")
+        values = (sample_id, revision, instrument_id, run_id, qc_name, _local(injection_dt),
+                  _utc(at), outcome, reason, _dump(cuts), _dump(limits), 1 if first else 0)
+        with store._writing(db) as conn:
+            _require_instrument(conn, instrument_id)
+            cur = conn.execute(
+                "INSERT INTO qc_verdicts(sample_id, revision, instrument_id, run_id, qc_name, "
+                "injection_dt, at, outcome, reason, cuts, limits, first) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", values)
+            return int(cur.lastrowid)
+
+    @staticmethod
+    def update(verdict_id: int, *, db: store.Db = None, **fields: Any) -> None:
+        """Re-judge in place: set columns (any but ``id``, ``sample_id``,
+        ``revision``, ``instrument_id``); ``updated_at`` is now unless given."""
+        if not fields:
+            return
+        if "outcome" in fields:
+            _check(fields["outcome"], VERDICT_OUTCOMES, "verdict outcome")
+        if "first" in fields:
+            fields["first"] = 1 if fields["first"] else 0
+        if "injection_dt" in fields:
+            fields["injection_dt"] = _local(fields["injection_dt"])
+        if "at" in fields:
+            fields["at"] = _utc(fields["at"])
+        fields.setdefault("updated_at", store.now_iso())
+        sets, args = _assignments(fields, _VERDICT_FIELDS, _VERDICT_JSON, "qc_verdicts")
+        with store._writing(db) as conn:
+            _update_one(conn, "qc_verdicts", verdict_id, sets, args, "verdict")
+
+    @staticmethod
+    def first_for_sample(sample_id: int, *, db: store.Db = None) -> Optional[dict]:
+        return _verdict_one(db, "SELECT * FROM qc_verdicts WHERE sample_id=? AND first=1 "
+                                "ORDER BY revision, id LIMIT 1", (sample_id,))
+
+    @staticmethod
+    def first_for_run(run_id: int, *, db: store.Db = None) -> Optional[dict]:
+        """The run's newest first verdict (a retried run can have had samples
+        before)."""
+        return _verdict_one(db, "SELECT * FROM qc_verdicts WHERE run_id=? AND first=1 "
+                                "ORDER BY id DESC LIMIT 1", (run_id,))
+
+    @staticmethod
+    def for_sample(sample_id: int, *, db: store.Db = None) -> list[dict]:
+        """Every revision's verdict, oldest revision first."""
+        return _verdict_all(db, "SELECT * FROM qc_verdicts WHERE sample_id=? "
+                                "ORDER BY revision, id", (sample_id,))
+
+    @staticmethod
+    def latest_first(iid: str, *, since_local: Any = None, db: store.Db = None) -> Optional[dict]:
+        """The instrument's first verdict with the newest injection time
+        (after ``since_local`` when given); never one without an injection time."""
+        sql = ("SELECT * FROM qc_verdicts WHERE instrument_id=? AND first=1 "
+               "AND injection_dt IS NOT NULL")
+        args: list = [iid]
+        if since_local is not None:
+            sql += " AND injection_dt > ?"
+            args.append(_local(since_local))
+        return _verdict_one(db, sql + " ORDER BY injection_dt DESC, id DESC LIMIT 1", args)
+
+    @staticmethod
+    def last_pass(iid: str, *, before_local: Any, db: store.Db = None) -> Optional[dict]:
+        """The instrument's newest passing first verdict injected before ``before_local``."""
+        return _verdict_one(db, "SELECT * FROM qc_verdicts WHERE instrument_id=? AND first=1 "
+                                "AND outcome='pass' AND injection_dt < ? "
+                                "ORDER BY injection_dt DESC, id DESC LIMIT 1",
+                            (iid, _local(before_local)))
+
+    @staticmethod
+    def no_verdict_in_active(*, db: store.Db = None) -> list[dict]:
+        """First ``no-verdict`` verdicts whose run is in a starting, running or
+        paused sequence (any instrument): the ones a fresh LEM answer re-judges."""
+        return _verdict_all(db, "SELECT v.* FROM qc_verdicts v "
+                                "JOIN sequence_runs r ON r.id = v.run_id "
+                                "JOIN sequences s ON s.id = r.sequence_id "
+                                "WHERE v.first=1 AND v.outcome='no-verdict' "
+                                f"AND s.state IN {_ACTIVE_SQL} ORDER BY v.id", ())

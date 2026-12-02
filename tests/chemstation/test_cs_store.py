@@ -594,3 +594,130 @@ JOIN_CASES.update({
     "runs.insert": _case_runs_insert,
     "runs.move": _case_runs_move,
 })
+
+
+# ── verdicts ────────────────────────────────────────────────────────────────
+
+CUTS = [{"test": "90% Recovery", "column": "2887 T90", "value": 333.0, "ok": True}]
+
+
+def _verdict(db, sample_id, *, revision=1, run_id=None, outcome="pass",
+             injection_dt="2026-12-01 09:00:00", first=True, instrument_id="gc2") -> int:
+    return cs_store.verdicts.add(
+        sample_id=sample_id, revision=revision, instrument_id=instrument_id, run_id=run_id,
+        qc_name="AF26", injection_dt=injection_dt, at=T0, outcome=outcome,
+        reason="90% Recovery read 333.0, limits 331.5-338.3", cuts=CUTS,
+        limits={"source": "lem", "fetched_at": T0}, first=first, db=db)
+
+
+def test_verdict_add_and_read_back(db):
+    sid = _sample(db)
+    vid = _verdict(db, sid, injection_dt="2026-12-01T09:00:00")
+    got = cs_store.verdicts.first_for_sample(sid, db=db)
+    assert (got["id"], got["first"], got["outcome"], got["at"], got["qc_name"]) == (
+        vid, 1, "pass", T0, "AF26")
+    assert got["injection_dt"] == "2026-12-01 09:00:00"         # samples.injection_dt's form
+    assert got["cuts"] == CUTS and got["limits"] == {"source": "lem", "fetched_at": T0}
+    later = _verdict(db, sid, revision=2, outcome="fail", first=False)
+    assert [v["id"] for v in cs_store.verdicts.for_sample(sid, db=db)] == [vid, later]
+    assert cs_store.verdicts.for_sample(sid, db=db)[1]["cuts"] == CUTS
+    assert cs_store.verdicts.first_for_sample(sid, db=db)["id"] == vid
+    assert cs_store.verdicts.first_for_sample(sid + 1, db=db) is None
+
+
+def test_verdict_add_refusals(db):
+    sid = _sample(db)
+    _verdict(db, sid)
+    with pytest.raises(sqlite3.IntegrityError):
+        _verdict(db, sid)                                        # one per sample revision
+    with pytest.raises(ValueError):
+        _verdict(db, sid, revision=2, outcome="ok")
+    with pytest.raises(sqlite3.IntegrityError):
+        _verdict(db, sid + 1000)                                 # no such sample
+    with pytest.raises(KeyError):
+        _verdict(db, sid, revision=3, instrument_id="gc9")
+    with pytest.raises(ValueError):
+        _verdict(db, sid, revision=4, injection_dt="2026-12-01T09:00:00+00:00")   # aware
+    assert len(cs_store.verdicts.for_sample(sid, db=db)) == 1
+
+
+def test_verdict_update_rejudges_in_place(db):
+    sid = _sample(db)
+    vid = _verdict(db, sid, outcome="no-verdict")
+    cs_store.verdicts.update(vid, outcome="pass", reason="every cut within LEM's limits",
+                             cuts=[{"test": "IBP", "ok": True}],
+                             limits={"source": "lem", "fetched_at": T1}, at=T1, db=db)
+    got = cs_store.verdicts.first_for_sample(sid, db=db)
+    assert (got["id"], got["outcome"], got["at"]) == (vid, "pass", T1)
+    assert got["cuts"] == [{"test": "IBP", "ok": True}] and got["limits"]["fetched_at"] == T1
+    assert got["updated_at"] is not None
+    cs_store.verdicts.update(vid, first=False, db=db)
+    assert cs_store.verdicts.first_for_sample(sid, db=db) is None
+    with pytest.raises(ValueError):
+        cs_store.verdicts.update(vid, outcome="maybe", db=db)
+    with pytest.raises(ValueError):
+        cs_store.verdicts.update(vid, sample_id=sid, db=db)
+    with pytest.raises(KeyError):
+        cs_store.verdicts.update(999, outcome="pass", db=db)
+
+
+def test_first_for_run_is_its_newest_first_verdict(db):
+    a = _sample(db, dt="2026-12-01 09:00:00")
+    b = _sample(db, dt="2026-12-01 09:30:00")
+    _verdict(db, a, run_id=7)
+    vb = _verdict(db, b, run_id=7)                               # a retried run's later sample
+    _verdict(db, b, revision=2, run_id=7, first=False)
+    assert cs_store.verdicts.first_for_run(7, db=db)["id"] == vb
+    assert cs_store.verdicts.first_for_run(8, db=db) is None
+
+
+def test_latest_first_and_last_pass_go_by_injection_time(db):
+    def v(dt, outcome, first=True, iid="gc2"):
+        return _verdict(db, _sample(db, dt=dt, instrument=iid), outcome=outcome, injection_dt=dt,
+                        first=first, instrument_id=iid)
+    a = v("2026-12-01 08:00:00", "pass")
+    b = v("2026-12-01 12:00:00", "fail")         # recorded before c, injected after it
+    c = v("2026-12-01 10:00:00", "pass")
+    v("2026-12-01 13:00:00", "pass", first=False)  # not a first verdict
+    v("2026-12-01 14:00:00", "pass", iid="gc1")    # another GC
+    latest, last_pass = cs_store.verdicts.latest_first, cs_store.verdicts.last_pass
+    assert latest("gc2", db=db)["id"] == b
+    assert latest("gc2", since_local="2026-12-01T11:00:00", db=db)["id"] == b    # T or space
+    assert latest("gc2", since_local="2026-12-01 12:00:00", db=db) is None       # strictly after
+    assert latest("gc1", db=db)["outcome"] == "pass"
+    assert latest("gc9", db=db) is None
+    assert last_pass("gc2", before_local="2026-12-01 12:00:00", db=db)["id"] == c
+    assert last_pass("gc2", before_local="2026-12-01T10:00:00", db=db)["id"] == a  # strictly before
+    assert last_pass("gc2", before_local="2026-12-01 08:00:00", db=db) is None
+
+
+def test_no_verdict_in_active_lists_first_no_verdicts_of_active_sequences(db):
+    active, (qc,) = _draft_with(db, [{"name": "AF26", "kind": "qc", "vial": 2}])
+    cs_store.sequences.update(active, state="running", db=db)
+    done, (old_qc,) = _draft_with(db, [{"name": "AF26", "kind": "qc", "vial": 2}])
+    cs_store.sequences.update(done, state="finished", db=db)
+    want = _verdict(db, _sample(db, dt="2026-12-01 09:00:00"), run_id=qc, outcome="no-verdict")
+    _verdict(db, _sample(db, dt="2026-12-01 10:00:00"), run_id=old_qc, outcome="no-verdict")
+    _verdict(db, _sample(db, dt="2026-12-01 11:00:00"), run_id=qc, outcome="pass")
+    s = _sample(db, dt="2026-12-01 12:00:00")
+    _verdict(db, s, run_id=qc, outcome="pass")
+    _verdict(db, s, revision=2, run_id=qc, outcome="no-verdict", first=False)   # not the first
+    _verdict(db, _sample(db, dt="2026-12-01 13:00:00"), outcome="no-verdict")   # no run
+    got = cs_store.verdicts.no_verdict_in_active(db=db)
+    assert [x["id"] for x in got] == [want] and got[0]["cuts"] == CUTS
+
+
+def _case_verdicts_add(db):
+    sid = _sample(db)
+    return lambda conn: _verdict(conn, sid)
+
+
+def _case_verdicts_update(db):
+    vid = _verdict(db, _sample(db), outcome="no-verdict")
+    return lambda conn: cs_store.verdicts.update(vid, outcome="fail", db=conn)
+
+
+JOIN_CASES.update({
+    "verdicts.add": _case_verdicts_add,
+    "verdicts.update": _case_verdicts_update,
+})
