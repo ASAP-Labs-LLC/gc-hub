@@ -467,6 +467,7 @@
 
     /** A 409 {error, reason} from a run edit, in words. */
     function refusalText(body) {
+        if (body && body.reason === 'qc-first') return 'Keep a QC before the samples: this would leave a sample with no QC before it.';
         if (body && body.reason === 'qc-skip') return "A QC run can't be skipped: re-run it, or treat it as failed.";
         if (body && body.reason === 'leased') return 'The GC may already be running this; wait until it checks in.';
         return body && body.error ? String(body.error) : 'The hub refused that.';
