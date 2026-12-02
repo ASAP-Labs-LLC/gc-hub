@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 from datetime import datetime, timedelta
@@ -28,6 +29,7 @@ import cs_store
 import lem_machines
 import live
 import qc_gate
+import sequences
 import store
 from cs_status import BadRequest, NotFound, Refused, iso, parse_iso, utc_now
 
@@ -241,3 +243,176 @@ def start_qc_only(iid: str, *, by: str, reason: Any, db=None, conn=None) -> bool
         live.publish("qc", {"instrument_id": iid})
         cs_status.note_live(iid, qc_only=True)
     return on
+
+# ── verdicts (spec §9) ──────────────────────────────────────────────────────
+
+NOTE = "ran before a failed QC ({when})"
+
+
+def _results(rev: Optional[dict]) -> dict:
+    return (_results_of(rev.get("results")) or {}) if rev else {}
+
+
+def _cut_label(test: Any) -> Optional[str]:
+    """LEM's test name ending as alerts_text's cut label ("90%", "IBP")."""
+    end = str(test or "").rsplit(",", 1)[-1].strip()
+    m = re.fullmatch(r"(\d{1,2})%\s*Recovery", end, re.IGNORECASE)
+    if m:
+        return f"{int(m.group(1))}%"
+    return end.upper() if end.upper() in ("IBP", "FBP") else None
+
+
+def _first_failed_cut(verdict) -> dict:
+    for c in verdict.cuts:
+        if not c.get("ok"):
+            return {"cut": _cut_label(c.get("test")), "value": c.get("value"),
+                    "low": c.get("low"), "high": c.get("high")}
+    return {}
+
+
+def _limits_record(specs) -> dict:
+    if specs is None:
+        return {"source": None}
+    return {"source": "lem", "uid": specs.uid, "fetched_at": iso(specs.fetched_at),
+            "specs": [{"test": t, "low": sp.low, "high": sp.high, "expected": sp.expected,
+                       "correction": sp.correction} for (_n, t), sp in specs.specs.items()]}
+
+
+def _skip_names(conn, inst: dict) -> set:
+    """Lab IDs that are not customer samples: the CAL name and QC names."""
+    names = set()
+    if inst["settings"].get("cal_name"):
+        names.add(inst["settings"]["cal_name"].strip().casefold())
+    for v in cs_store.verdicts.list_for(inst["id"], limit=200, db=conn):
+        names.add(str(v["qc_name"]).strip().casefold())
+    specs = limits(inst["id"], db=conn, fetch=False)
+    if specs is not None:
+        names |= set(specs.targets)
+    return names
+
+
+def samples_before_fail(iid: str, verdict: dict, *, db=None) -> list:
+    """This GC's samples other than blanks, CAL and QC, injected after the
+    latest of (the last passing QC, the end of the last QC only, 24 h before)
+    and before the failed QC (spec §9; bounds from qc_gate)."""
+    with store.connection(_db(db)) as conn:
+        inst = cs_store.cs_instrument.get(iid, db=conn)
+        failed = store.local_dt(verdict["injection_dt"])
+        last_pass = cs_store.verdicts.last_pass(iid, before_local=failed, db=conn)
+        ended = cs_status.to_local(inst["qc_only_ended_at"]) if inst.get("qc_only_ended_at") else None
+        start, end = qc_gate.samples_before_bounds(
+            failed, store.local_dt(last_pass["injection_dt"]) if last_pass else None, ended)
+        start, end = store.local_dt(start), store.local_dt(end)
+        skip = _skip_names(conn, inst)
+        out = []
+        for r in conn.execute("SELECT id, lab_id, injection_dt, status FROM samples "
+                              "WHERE instrument_id=? AND injection_dt > ? AND injection_dt < ? "
+                              "AND is_blank=0 ORDER BY injection_dt, id", (iid, start, end)):
+            if (r["lab_id"] or "").strip().casefold() in skip:
+                continue
+            run = cs_store.runs.by_sample(r["id"], db=conn)
+            if run is not None and run["kind"] in ("blank", "cal", "qc"):
+                continue
+            out.append({"sample_id": r["id"], "lab_id": r["lab_id"],
+                        "injection_dt": r["injection_dt"], "status": r["status"]})
+    return out
+
+
+def _fail_in(conn, inst: dict, s: dict, verdict, now: datetime) -> dict:
+    """A failed first verdict's effects, inside the verdict's transaction:
+    QC only on, the active sequence paused, the review notes (spec §9)."""
+    import pipeline
+    iid = inst["id"]
+    started = start_qc_only(iid, by=QC_BY, reason=f"QC failed: {verdict.reason}"[:200], conn=conn)
+    store.instrument_events.add(conn, iid, "qc_failed", by=QC_BY,
+                                detail={"sample_id": s["id"], "reason": verdict.reason})
+    seq = cs_store.sequences.active_for(iid, db=conn)
+    paused = vial = None
+    if seq is not None:
+        vial = sequences.current_vial(conn, seq)
+        if seq["state"] in ("starting", "running"):
+            sequences.pause(seq["id"], by=QC_BY, reason="qc-failed", conn=conn)
+            paused = seq["id"]
+    note = NOTE.format(when=str(s["injection_dt"])[:16])
+    noted = []
+    for x in samples_before_fail(iid, {"injection_dt": s["injection_dt"]}, db=conn):
+        current = store.samples.get(x["sample_id"], db=conn).get("review_note")
+        if current and note in current:
+            continue
+        combined = "; ".join(p for p in (current, note) if p)
+        store.samples.update(x["sample_id"], review_note=pipeline._review_note(
+            conn, x["sample_id"], combined), db=conn)
+        noted.append(x["sample_id"])
+    return {"paused": paused, "vial": vial, "noted": noted, "qc_only_started": started}
+
+
+def _after_verdict(db, now, inst: dict, s: dict, verdict, first: bool,
+                   fail: Optional[dict]) -> None:
+    """After the commit: live updates and the alert (never inside the transaction)."""
+    iid = inst["id"]
+    live.publish("qc", {"instrument_id": iid})
+    if fail is not None:
+        live.publish_samples(fail["noted"])
+        cs_status.note_live(iid, qc_only=True)
+        if fail["paused"]:
+            live.publish("sequence", {"instrument_id": iid})
+        cs_status.alert(iid, "qc-failed", dict({"instrument": inst.get("name") or iid,
+                                                "vial": fail["vial"]}, **_first_failed_cut(verdict)),
+                        dedupe_key=f"qc-failed:{s['id']}", db=db, now=now)
+    elif first and verdict.outcome == "no-verdict":
+        cs_status.alert(iid, "qc-no-limits", {"instrument": inst.get("name") or iid},
+                        dedupe_key=f"qc-no-limits:{s['id']}", db=db, now=now)
+
+
+def _record(db, now, inst: dict, s: dict, rev_no: int, run: Optional[dict], qc_name: str,
+            verdict, specs) -> dict:
+    iid = inst["id"]
+    fail = None
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            first = cs_store.verdicts.first_for_sample(s["id"], db=conn) is None
+            vid = cs_store.verdicts.add(
+                sample_id=s["id"], revision=rev_no, instrument_id=iid,
+                run_id=run["id"] if run else None, qc_name=qc_name, injection_dt=s["injection_dt"],
+                at=iso(now), outcome=verdict.outcome, reason=verdict.reason,
+                cuts=[dict(c) for c in verdict.cuts], limits=_limits_record(specs), first=first,
+                db=conn)
+            store.instrument_events.add(conn, iid, "qc_verdict", by=QC_BY, detail={
+                "sample_id": s["id"], "revision": rev_no, "outcome": verdict.outcome,
+                "first": first, "run_id": run["id"] if run else None})
+            if first and verdict.outcome == "fail":
+                fail = _fail_in(conn, inst, s, verdict, now)
+    _after_verdict(db, now, inst, s, verdict, first, fail)
+    return {"verdict_id": vid, "outcome": verdict.outcome, "first": first,
+            "noted": (fail or {}).get("noted", [])}
+
+
+def on_final(sample_id: int, *, db=None, now=None) -> Optional[dict]:
+    """Judge a sample whose revision just became final, if it is a QC: linked
+    to a ``qc`` run, or unlinked and named like a QC sample LEM lists for this
+    GC (spec §9 "Which samples"). Each revision is judged once."""
+    db = _db(db)
+    now = utc_now(now)
+    s = store.samples.get(sample_id, db=db)
+    if s is None or s.get("status") != "final" or s.get("current_revision") is None:
+        return None
+    rev_no = s["current_revision"]
+    if any(v.get("revision") == rev_no for v in cs_store.verdicts.for_sample(sample_id, db=db)):
+        return None
+    iid = s["instrument_id"]
+    run = cs_store.runs.by_sample(sample_id, db=db)
+    if run is not None and run["kind"] != "qc":
+        return None
+    lab = (s.get("lab_id") or "").strip()
+    if run is None:
+        known = limits(iid, db=db, now=now, fetch=False) or limits(iid, db=db, now=now)
+        if known is None or lab.casefold() not in known.targets:
+            return None
+    specs = limits(iid, db=db, now=now)
+    qc_name = (run["name"] if run else lab).strip()
+    inst = cs_store.cs_instrument.get(iid, db=db)
+    tests = specs.targets.get(qc_name.casefold(), ()) if specs else ()
+    columns = cs_settings.qc_columns_for(inst["settings"], tests)
+    verdict = qc_gate.judge(_results(store.get_revision(sample_id, rev_no, db=db)), qc_name,
+                            specs, columns, forms_for(iid, db=db), now)
+    return _record(db, now, inst, s, rev_no, run, qc_name, verdict, specs)
