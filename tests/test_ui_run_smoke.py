@@ -35,6 +35,7 @@ from test_ui_shell_admin_smoke import BADGE_OVERLAP_JS, _frame_checks  # noqa: E
 # out by Chrome, and a box clipped by a scrolling ancestor is not under the badge
 from test_ui_mobile_smoke import BADGE_OVERLAP_JS as PHONE_BADGE_OVERLAP_JS  # noqa: E402
 from ui_wait import click_when_ready  # noqa: E402
+from test_rollback_boot import _releases  # noqa: E402
 
 SHOTS = os.environ.get("GC_UI_SHOTS")
 DESKTOP = [(1366, 768), (1440, 900)]
@@ -67,14 +68,14 @@ def _open(drv, port, path, theme="light", size=(1440, 900)):
 
 # Every box that scrolls sideways on the page, the builder sheet's included (lane U
 # review: a 390 px phone never scrolls a table sideways on the run pages). Settings
-# keeps its own phone patterns: the section strip and the standards table scroll in
-# their card (mobile.css).
+# and Admin keep their own phone patterns: the section strip and the standards table
+# scroll in their card (mobile.css).
 SIDEWAYS_JS = r"""
 const out = [];
 for (const el of document.querySelectorAll('*')) {
   const cs = getComputedStyle(el);
   if (!/(auto|scroll)/.test(cs.overflowX) || cs.display === 'none' || el.closest('[hidden]')) continue;
-  if (el.id === 'set-nav' || el.closest('#standards')) continue;
+  if (el.id === 'set-nav' || el.classList.contains('adm-nav') || el.closest('#standards')) continue;
   if (!el.getBoundingClientRect().width) continue;
   if (el.scrollWidth > el.clientWidth + 1) out.push((el.id || el.className) + ' ' + el.scrollWidth + '>' + el.clientWidth);
 }
@@ -643,4 +644,18 @@ def test_every_run_page_in_both_themes_at_three_sizes(hub):
             _shot(drv, f"builder-{size[0]}-{theme}.png")
             _js(drv, "document.getElementById('b-close').click();")
             assert _wait(lambda: not _js(drv, "return document.getElementById('builder').open;"))
+            if size == PHONE:
+                # lane V's Roll back confirmation (Admin · Server) on a phone (integration review)
+                _releases(Path(demo.db).parent, current="dev")
+                _open(drv, port, "/admin/hub#server", theme, size)
+                assert _wait(lambda: _js(drv, "const b = document.getElementById('btn-rollback'); return !!b && !b.disabled;"))
+                _js(drv, "document.getElementById('btn-rollback').click();")
+                assert _wait(lambda: not _js(drv, "return document.getElementById('rollback-confirm').hidden;"))
+                _js(drv, "document.getElementById('rollback-confirm').scrollIntoView({block: 'center'});")
+                time.sleep(0.3)
+                where = ("rollback-confirm", theme, size)
+                _frame(drv, theme, size, where)
+                _js(drv, "document.getElementById('rollback-confirm').scrollIntoView({block: 'center'});")
+                _shot(drv, f"rollback-confirm-{size[0]}-{theme}.png")
+                _js(drv, "document.getElementById('btn-rollback-cancel').click();")
     assert _page_errors(drv) == []
