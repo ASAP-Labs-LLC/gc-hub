@@ -809,3 +809,57 @@ class timeline:  # noqa: N801
         with store._writing(db) as conn:
             return conn.execute("DELETE FROM cs_timeline WHERE received_at < ?",
                                 (cutoff,)).rowcount
+
+
+# ── the PC's method list and the manual setup ticks ─────────────────────────
+
+class inventory:  # noqa: N801
+    """The method names on the GC PC, replaced whole by each upload."""
+
+    @staticmethod
+    def replace(iid: str, names: Iterable[str], *, seen_at: Any, db: store.Db = None) -> None:
+        seen = _utc(seen_at)
+        listed = list(names)
+        if not all(isinstance(n, str) and n for n in listed):
+            raise ValueError("method names must be non-empty text")
+        with store._writing(db) as conn:
+            _require_instrument(conn, iid)
+            conn.execute("DELETE FROM cs_inventory WHERE instrument_id=?", (iid,))
+            conn.executemany("INSERT OR IGNORE INTO cs_inventory(instrument_id, name, seen_at) "
+                             "VALUES (?, ?, ?)", [(iid, n, seen) for n in listed])
+
+    @staticmethod
+    def names(iid: str, *, db: store.Db = None) -> set[str]:
+        with store.connection(db) as conn:
+            return {r[0] for r in conn.execute(
+                "SELECT name FROM cs_inventory WHERE instrument_id=?", (iid,))}
+
+
+class checklist:  # noqa: N801
+    """The run setup items a person ticks (spec §14: 7 and 9). A ticked item
+    has a row; unticking deletes it."""
+
+    @staticmethod
+    def set(iid: str, item: int, *, done: bool, by: Optional[str], at: Any,
+            note: Optional[str] = None, db: store.Db = None) -> None:
+        if not _whole(item) or item < 1:
+            raise ValueError("item must be a whole number from 1")
+        at = _utc(at)
+        with store._writing(db) as conn:
+            _require_instrument(conn, iid)
+            if done:
+                conn.execute("INSERT INTO cs_checklist(instrument_id, item, done_by, done_at, note) "
+                             "VALUES (?, ?, ?, ?, ?) ON CONFLICT(instrument_id, item) DO UPDATE "
+                             "SET done_by=excluded.done_by, done_at=excluded.done_at, "
+                             "note=excluded.note", (iid, item, by, at, note))
+            else:
+                conn.execute("DELETE FROM cs_checklist WHERE instrument_id=? AND item=?",
+                             (iid, item))
+
+    @staticmethod
+    def get(iid: str, *, db: store.Db = None) -> dict[int, dict]:
+        """``{item: {"done_by", "done_at", "note"}}`` for the ticked items."""
+        with store.connection(db) as conn:
+            return {r[0]: {"done_by": r[1], "done_at": r[2], "note": r[3]}
+                    for r in conn.execute("SELECT item, done_by, done_at, note FROM cs_checklist "
+                                          "WHERE instrument_id=? ORDER BY item", (iid,))}

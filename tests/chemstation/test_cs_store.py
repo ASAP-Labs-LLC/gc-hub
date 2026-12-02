@@ -971,3 +971,71 @@ JOIN_CASES.update({
     "timeline.add_many": _case_timeline_add_many,
     "timeline.prune": _case_timeline_prune,
 })
+
+
+# ── inventory and checklist ─────────────────────────────────────────────────
+
+def test_inventory_replace_and_names(db):
+    cs_store.inventory.replace("gc2", ["SIMDISB.M", "AF26.M", "SIMDISB.M"], seen_at=T0, db=db)
+    assert cs_store.inventory.names("gc2", db=db) == {"SIMDISB.M", "AF26.M"}
+    cs_store.inventory.replace("gc2", ["NEW.M"], seen_at=T1, db=db)
+    assert cs_store.inventory.names("gc2", db=db) == {"NEW.M"}
+    with store.connection(db) as conn:
+        assert [tuple(r) for r in conn.execute(
+            "SELECT instrument_id, name, seen_at FROM cs_inventory")] == [("gc2", "NEW.M", T1)]
+    cs_store.inventory.replace("gc2", [], seen_at=T2, db=db)
+    assert cs_store.inventory.names("gc2", db=db) == set()
+    assert cs_store.inventory.names("gc1", db=db) == set()
+
+
+def test_inventory_refusals_change_nothing(db):
+    cs_store.inventory.replace("gc2", ["A.M"], seen_at=T0, db=db)
+    with pytest.raises(ValueError):
+        cs_store.inventory.replace("gc2", ["B.M", None], seen_at=T1, db=db)
+    with pytest.raises(ValueError):
+        cs_store.inventory.replace("gc2", ["B.M", ""], seen_at=T1, db=db)
+    with pytest.raises(KeyError):
+        cs_store.inventory.replace("gc9", ["B.M"], seen_at=T1, db=db)
+    assert cs_store.inventory.names("gc2", db=db) == {"A.M"}
+
+
+def test_checklist_ticks_and_unticks(db):
+    ck = cs_store.checklist
+    assert ck.get("gc2", db=db) == {}
+    ck.set("gc2", 7, done=True, by="Ryan C (10.0.0.5)", at=T0, note="matches the logbook", db=db)
+    ck.set("gc2", 9, done=True, by="Ryan C (10.0.0.5)", at="2026-11-01T10:01:00Z", db=db)
+    assert ck.get("gc2", db=db) == {
+        7: {"done_by": "Ryan C (10.0.0.5)", "done_at": T0, "note": "matches the logbook"},
+        9: {"done_by": "Ryan C (10.0.0.5)", "done_at": T1, "note": None}}
+    ck.set("gc2", 7, done=True, by="Sam K (10.0.0.6)", at=T2, db=db)     # ticked again: newest wins
+    assert ck.get("gc2", db=db)[7] == {"done_by": "Sam K (10.0.0.6)", "done_at": T2, "note": None}
+    ck.set("gc2", 9, done=False, by="Sam K (10.0.0.6)", at=T2, db=db)
+    assert list(ck.get("gc2", db=db)) == [7]
+    ck.set("gc2", 9, done=False, by="Sam K (10.0.0.6)", at=T2, db=db)    # already unticked: fine
+    assert ck.get("gc1", db=db) == {}
+
+
+@pytest.mark.parametrize("item", ["7", True, 0, 7.0])
+def test_checklist_refuses_an_item_that_is_not_a_whole_number(db, item):
+    with pytest.raises(ValueError):
+        cs_store.checklist.set("gc2", item, done=True, by="x", at=T0, db=db)
+    assert cs_store.checklist.get("gc2", db=db) == {}
+
+
+def test_checklist_unknown_instrument(db):
+    with pytest.raises(KeyError):
+        cs_store.checklist.set("gc9", 7, done=True, by="x", at=T0, db=db)
+
+
+def _case_inventory_replace(db):
+    return lambda conn: cs_store.inventory.replace("gc2", ["A.M"], seen_at=T1, db=conn)
+
+
+def _case_checklist_set(db):
+    return lambda conn: cs_store.checklist.set("gc2", 7, done=True, by="R", at=T1, db=conn)
+
+
+JOIN_CASES.update({
+    "inventory.replace": _case_inventory_replace,
+    "checklist.set": _case_checklist_set,
+})
