@@ -208,3 +208,88 @@ class Outbox:
     def _delete(self, batch):
         with self.ledger.txn() as db:
             db.executemany("DELETE FROM cs_outbox WHERE id=?", [(b[0],) for b in batch])
+
+
+IN_FLIGHT = ("go", "loading", "sent", "started", "running")
+DONE = ("ended", "failed", "refused", "unknown")
+KEEP_DAYS = 30
+_RUN_COLS = ("id", "run_id", "seq_id", "data_file", "name", "vial", "method", "kind",
+             "inst_name", "phase", "offline", "aborted_by", "created_ts", "phase_ts")
+
+
+class RunStore:
+    """cs_runs: every run this agent held a go for or started. Phases:
+    go (held, waiting for ready), loading, sent (run command sent), started
+    (left STANDBY), running (RUN), then ended|failed|refused|unknown."""
+
+    def __init__(self, ledger, clock=time.time):
+        self.ledger = ledger
+        self.clock = clock
+
+    def begin(self, run, seq_id, offline=False):
+        now = self.clock()
+        stamp = util.local_iso(now)
+        with self.ledger.txn() as db:
+            db.execute("INSERT INTO cs_runs (run_id, seq_id, data_file, name, vial, method, kind,"
+                       " inst_name, phase, offline, created_ts, phase_ts, created_at, updated_at)"
+                       " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'go', ?, ?, ?, ?, ?)",
+                       (run["id"], seq_id, run["data_file"], run["name"], run["vial"],
+                        run["method"], run["kind"], run["instrument_name"], 1 if offline else 0,
+                        now, now, stamp, stamp))
+
+    def in_flight(self):
+        marks = ",".join("?" * len(IN_FLIGHT))
+        with self.ledger.txn() as db:
+            row = db.execute("SELECT %s FROM cs_runs WHERE phase IN (%s) ORDER BY id DESC LIMIT 1"
+                             % (", ".join(_RUN_COLS), marks), IN_FLIGHT).fetchone()
+        if row is None:
+            return None
+        d = dict(zip(_RUN_COLS, row))
+        d["offline"] = bool(d["offline"])
+        return d
+
+    def set_phase(self, data_file, phase, db=None):
+        if phase not in IN_FLIGHT + DONE:
+            raise ValueError("bad phase %r" % (phase,))
+        now = self.clock()
+        args = (phase, now, util.local_iso(now), data_file)
+        sql = "UPDATE cs_runs SET phase=?, phase_ts=?, updated_at=? WHERE data_file=?"
+        if db is None:
+            with self.ledger.txn() as conn:
+                conn.execute(sql, args)
+        else:
+            db.execute(sql, args)
+
+    def mark_aborted(self, data_file, by):
+        with self.ledger.txn() as db:
+            db.execute("UPDATE cs_runs SET aborted_by=? WHERE data_file=?",
+                       (str(by)[:100], data_file))
+
+    def known_data_file(self, data_file):
+        with self.ledger.txn() as db:
+            return db.execute("SELECT 1 FROM cs_runs WHERE data_file=?",
+                              (data_file,)).fetchone() is not None
+
+    def run_for_cdf(self, path):
+        """(run_id, folder) when the CDF's stem is a run's data file (folder
+        None), or it sits in ``<data_file>.D`` (folder = that name); else None."""
+        stem = os.path.splitext(os.path.basename(path))[0]
+        parent = os.path.basename(os.path.dirname(path))
+        cands = [(stem, None)]
+        if len(parent) > 2 and parent[-2:].lower() == ".d":
+            cands.append((parent[:-2], parent))
+        with self.ledger.txn() as db:
+            for name, folder in cands:
+                row = db.execute("SELECT run_id FROM cs_runs WHERE data_file=?",
+                                 (name,)).fetchone()
+                if row is not None:
+                    return row[0], folder
+        return None
+
+    def prune(self):
+        """Forget finished runs older than KEEP_DAYS. Returns how many."""
+        cutoff = self.clock() - KEEP_DAYS * 86400
+        marks = ",".join("?" * len(DONE))
+        with self.ledger.txn() as db:
+            return db.execute("DELETE FROM cs_runs WHERE phase IN (%s) AND created_ts < ?" % marks,
+                              DONE + (cutoff,)).rowcount
