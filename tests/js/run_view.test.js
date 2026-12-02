@@ -75,12 +75,12 @@ module.exports = (t) => {
     const tray = RV.vialStates(A, S, { qcOnly: false });
     t.eq(tray.length, 100);
     t.eq(tray[0], { vial: 1, state: 'done', kind: 'blank', title: 'Vial 1: Blank · done', runIds: [1] });
-    t.eq(tray[1], { vial: 2, state: 'waiting', kind: 'qc', title: 'Vial 2: AF26 · loaded, waiting', runIds: [2, 6] });
+    t.eq(tray[1], { vial: 2, state: 'done', kind: 'qc', title: 'Vial 2: AF26 · done', runIds: [2, 6] });   // its latest started run passed; the next QC still waits
     t.eq(tray[3], { vial: 4, state: 'running', kind: 'sample', title: 'Vial 4: 26-4 · injecting now', runIds: [4] });
     t.eq(tray[4].state, 'waiting');
     t.eq(tray[6], { vial: 7, state: 'empty', kind: null, title: 'Vial 7: empty', runIds: [] });   // removed run
     t.eq(RV.vialStates(A, S, { qcOnly: true })[4].state, 'qc-only-wait');
-    t.eq(RV.vialStates(A, S, { qcOnly: true })[1].state, 'waiting');      // the QC itself may run
+    t.eq(RV.vialStates(A, S, { qcOnly: true })[1].state, 'done');         // the QC vial shows its latest started run
     const bt = RV.vialStates(B, S, { qcOnly: true });
     t.eq(bt.slice(0, 8).map(c => c.state), ['done', 'qc-fail', 'before-fail', 'before-fail', 'qc-only-wait', 'problem', 'empty', 'done']);
     t.eq(RV.vialStates([], { tray_size: 12 }, {}).length, 12);
@@ -449,5 +449,13 @@ module.exports = (t) => {
     t.eq(RV.endView(sy), { ok: true, text: 'The QC in the last batch passed. Ending it is logged with your name.' });
     t.eq(RV.endView(RV.fromQcView({ can_end: true, batch: [q(41, 'pass'), q(42, 'fail')] })).ok, true);   // the server decides
     t.eq(RV.endView(RV.fromQcView({ can_end: 'yes', batch: [q(41, 'pass')] })).ok, true);                 // not boolean: local rule
+    // re-review: a reusable vial's latest run is the latest that STARTED or ENDED; waiting only when all wait
+    const F = [run(1, 1, 'blank', 'ended', 1), run(2, 2, 'qc', 'ended', 2, { verdict: pass }), run(3, 3, 'sample', 'ended', 3),
+               run(4, 4, 'qc', 'ended', 2, { verdict: fail }), run(5, 5, 'sample', 'waiting', 5), run(6, 6, 'qc', 'waiting', 2)];
+    t.eq(RV.vialStates(F, S, {})[1].state, 'qc-fail');
+    const G = [run(1, 1, 'blank', 'failed', 1), run(2, 2, 'blank', 'waiting', 1)];
+    t.eq(RV.vialStates(G, S, {})[0].state, 'problem');
+    t.eq(RV.vialStates([run(1, 1, 'qc', 'waiting', 2), run(2, 2, 'qc', 'waiting', 2)], S, {})[1].state, 'waiting');
+    t.eq(RV.vialStates([run(1, 1, 'qc', 'ended', 2, { verdict: pass }), run(2, 2, 'qc', 'waiting', 2)], S, {})[1].state, 'done');
     // J6 and J7 add their blocks above this line
 };

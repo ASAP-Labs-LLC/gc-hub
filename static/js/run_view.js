@@ -162,10 +162,14 @@
             let state = PRIORITY.find(p => states.includes(p));
             const reusable = list.length > 1 && list.some(r => r.kind === 'blank' || r.kind === 'qc' || r.kind === 'cal');
             if (reusable && state !== 'running') {
-                // a reusable vial shows its LATEST run (highest position), not the worst it ever had
-                let last = 0;
-                list.forEach((r, k) => { if ((r.position || 0) >= (list[last].position || 0)) last = k; });
-                state = states[last];
+                // a reusable vial shows its LATEST run that started or ended (highest position);
+                // waiting only while every run on it still waits
+                const STARTED = ['starting', 'running', 'ended', 'failed', 'refused', 'unknown'];
+                let last = -1;
+                list.forEach((r, k) => {
+                    if (STARTED.includes(r.state) && (last < 0 || (r.position || 0) >= (list[last].position || 0))) last = k;
+                });
+                if (last >= 0) state = states[last];
             }
             if (state === 'skipped') state = 'done';
             const ring = list.find(r => r.kind === 'blank' || r.kind === 'qc' || r.kind === 'cal');
