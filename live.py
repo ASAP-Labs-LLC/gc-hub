@@ -37,7 +37,8 @@ from typing import Any, Callable, Iterable, Optional
 log = logging.getLogger("live")
 
 RING_SIZE = 1000
-KINDS = ("sample", "agent", "instrument", "notification", "hub")
+KINDS = ("sample", "agent", "instrument", "notification", "hub",
+         "sequence", "qc")                # v9: {"instrument_id"}, like instrument
 CURSOR_MAX = 128
 LOG_EVERY = 100          # log at most one publish failure in this many
 LIVE_SECONDS = 90        # an agent is live when seen this recently (3 heartbeats)
@@ -86,7 +87,7 @@ def _normalise(kind: Any, payload: Any) -> Optional[tuple]:
             samples += _ints([p.get("sample_id")])
         if isinstance(p.get("sample_ids"), (list, tuple, set)):
             samples += _ints(p.get("sample_ids"))
-    if kind in ("instrument", "agent"):
+    if kind in ("instrument", "agent", "sequence", "qc"):
         iid = p.get("instrument_id")
         if isinstance(iid, str) and iid:
             insts.append(iid[:64])
@@ -157,7 +158,7 @@ class Bus:
                 continue
             kinds.add(kind)
             samples.update(s)
-            insts.update(i if kind == "instrument" else ())
+            insts.update(i if kind in ("instrument", "sequence", "qc") else ())
         out["samples"] = sorted(samples)
         out["instruments"] = sorted(insts)
         out["kinds"] = sorted(kinds)
@@ -201,11 +202,17 @@ def _safe(fn: Optional[Callable[[], Any]], default: Any) -> Any:
         return default
 
 
+def _chemstation(fn: Optional[Callable[[], dict]]) -> dict:
+    v = _safe(fn, {})
+    return v if isinstance(v, dict) else {}
+
+
 def poll(cursor: Any, *, bus: Optional[Bus] = None,
          agents: Optional[Callable[[], list]] = None,
          unread: Optional[Callable[[], int]] = None,
          hub: Optional[Callable[[], dict]] = None,
          tasks: Optional[Callable[[], list]] = None,
+         chemstation: Optional[Callable[[], dict]] = None,
          now: Optional[Callable[[], datetime]] = None) -> dict:
     """``GET /api/live``'s answer: ``{cursor, reset, samples, instruments,
     kinds, agents, notifications_unread, hub: {state, staged_update, ...},
@@ -230,6 +237,8 @@ def poll(cursor: Any, *, bus: Optional[Bus] = None,
         "hub": hub_out,
         "version": _version(),
         "tasks": list(_safe(tasks, [])),
+        # v9: per instrument {state, since, sequence_id, gate_reason, eta, qc_only} (memory)
+        "chemstation": _chemstation(chemstation),
         # v4.0 lane E: the hub's own clock and date (day headings, "today")
         "server_now": stamp.isoformat(timespec="seconds"),
         "server_today": stamp.date().isoformat(),

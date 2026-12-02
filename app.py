@@ -232,6 +232,9 @@ import hub_control  # noqa: E402  (hub tray: status, pause/resume processing, st
 app.register_blueprint(hub_control.bp)
 import sample_links; app.register_blueprint(sample_links.bp)  # noqa: E402,E702 (v4.0 sendable links)
 import results_pages; app.register_blueprint(results_pages.bp)  # noqa: E402,E702 (v5.0 lane R: /results, /settings, /help)
+import chemstation_api; app.register_blueprint(chemstation_api.bp)  # noqa: E402,E702 (v9: the agents' ChemStation routes)
+import sequences_api; app.register_blueprint(sequences_api.bp)  # noqa: E402,E702 (v9: run pages, reads, admin)
+import cs_status  # noqa: E402  (v9: /api/live's chemstation summary)
 import web_auth  # noqa: E402  (sign-in: LabLink sessions, the session gate)
 app.register_blueprint(web_auth.bp)
 # Order matters (before_request runs in registration order): the https
@@ -913,6 +916,8 @@ _NON_ACTIVITY_PATHS = {
     # the hub tray polls it every 5 s for as long as it runs (hub_control)
     hub_control.STATUS_PATH,
 }
+# v9: prefixes that are never activity (the agents' ChemStation routes carry ids)
+_NON_ACTIVITY_PREFIXES = ("/static/", web_auth.AGENT_CS_PREFIX)
 
 
 @app.before_request
@@ -924,7 +929,8 @@ def _track_activity():
     seen in the last 5 minutes; ``web_auth.note_seen`` keeps ``last_seen``."""
     global _last_activity
     path = request.path
-    if path in _NON_ACTIVITY_PATHS or path.startswith("/static/") or path.endswith("/stream"):
+    if (path in _NON_ACTIVITY_PATHS or path.startswith(_NON_ACTIVITY_PREFIXES)
+            or path.endswith("/stream")):
         return
     if web_auth.is_background_request():
         # v4.0 live: a GET/HEAD an open tab made on its own (X-GC-Background: 1,
@@ -2510,7 +2516,7 @@ def api_live():
     restart/deploy nor keeps its session alive."""
     resp = jsonify(live.poll(request.args.get("since"), agents=hub_control.live_agents,
                              hub=hub_control.live_hub, unread=live.notifications_unread,
-                             tasks=_live_tasks))
+                             tasks=_live_tasks, chemstation=cs_status.live_summary))
     resp.headers["Cache-Control"] = "no-store"
     return resp
 

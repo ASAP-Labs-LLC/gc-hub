@@ -162,7 +162,8 @@ def test_poll_shape():
     out = _poll(b, None)
     assert set(out) == {"cursor", "reset", "samples", "instruments", "kinds", "agents",
                         "notifications_unread", "hub", "version", "tasks",
-                        "server_now", "server_today"}
+                        "server_now", "server_today",
+                        "chemstation"}                     # v9 (master §6): memory only
     import version
     assert out["version"] == version.APP_VERSION
     assert out["kinds"] == []

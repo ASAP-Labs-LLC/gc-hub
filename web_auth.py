@@ -124,6 +124,9 @@ OPEN_PATHS = frozenset({
     "/api/ingest", "/api/agent/heartbeat", "/api/agent/results", "/api/agent/package",
     "/api/agent/package.zip",
 })
+# v9: the agents' ChemStation routes (chemstation_api) are open by prefix and
+# check the bearer token themselves, so their path ids need no exact entries.
+AGENT_CS_PREFIX = "/api/agent/chemstation/"
 TRAY_ADMIN_PATHS = frozenset({"/api/admin/hub/pause-processing",
                               "/api/admin/hub/resume-processing", "/api/admin/hub/stop"})
 LOCAL_PATHS = TRAY_ADMIN_PATHS | {"/api/hub/status", "/api/restart"}
@@ -137,7 +140,7 @@ _NEXT_RE = re.compile(r"^/(?![/\\])[^\\\x00-\x1f]*$")
 
 def route_class(path: str) -> str:
     """``open`` | ``local`` | ``setup`` | ``session`` for a request path."""
-    if path in OPEN_PATHS or path.startswith("/static/"):
+    if path in OPEN_PATHS or path.startswith(("/static/", AGENT_CS_PREFIX)):
         return "open"
     if path in LOCAL_PATHS:
         return "local"
