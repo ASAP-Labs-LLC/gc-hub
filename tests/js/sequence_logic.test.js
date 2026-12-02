@@ -14,6 +14,14 @@ const V = (vial, pinned, problem) => ({ vial, pinned, problem: problem || null }
 // the case file's `expect` is assign_vials's exact answer (contract note 1)
 function caseExpect(c) { return c.expect; }
 
+// injection times are naive hub-local digits: run those checks in a zone that is not UTC
+// (or the machine's), so any shift through Date would fail them
+function inAuckland(fn) {
+    const was = process.env.TZ;
+    process.env.TZ = 'Pacific/Auckland';
+    try { fn(); } finally { if (was === undefined) delete process.env.TZ; else process.env.TZ = was; }
+}
+
 module.exports = (t) => {
     // ── constants mirror sequence_rules.py ────────────────────────────────
     t.eq(SL.RUN_KINDS, ['sample', 'test', 'qc', 'blank', 'cal']);
@@ -119,8 +127,10 @@ module.exports = (t) => {
     t.eq(SL.clock12(at(1, 13, 38)), '1:38 pm');
     t.eq(SL.clock12(at(1, 11, 34)), '11:34 am');
     t.eq(SL.clock12(NaN), '');
-    t.eq(SL.hubClock('2026-12-01 13:05:00'), '1:05 pm');
-    t.eq(SL.hubClock('2026-12-01T10:41:00'), '10:41 am');
+    inAuckland(() => {
+        t.eq(SL.hubClock('2026-12-01 13:05:00'), '1:05 pm');
+        t.eq(SL.hubClock('2026-12-01T10:41:00'), '10:41 am');
+    });
     t.eq(SL.hubClock('junk'), '');
     t.eq(SL.hubClock(null), '');
     t.eq(SL.whenText(at(1, 15, 55), at(1, 11, 34)), '3:55 pm');
@@ -242,14 +252,16 @@ module.exports = (t) => {
     t.eq(SL.canStart(ok, okV, 'SIMDISB.M', { ok: true, errors: [] }), { ok: true, why: '' });
 
     // ── LabVision by date: greyed with why (on this rack: here; already run: the hub's words) ──
-    t.eq(SL.labvisionItems([
-        { lab_id: '26-1189', customer: 'Coastal', logged_at: '2026-12-01 08:12:00' },
-        { lab_id: '26-1186', customer: 'North', logged_at: '2026-12-01T10:05:00' },
-        { lab_id: '26-1180', customer: 'Harbor', logged_at: '2026-12-01 07:55:00', already_run: 'run on GC-1 today 10:14' },
-        { lab_id: '' }, null], [{ typed: '26-1186', kind: 'sample', vial: null }]), [
-        { lab_id: '26-1189', customer: 'Coastal', logged: '8:12 am', off: null },
-        { lab_id: '26-1186', customer: 'North', logged: '10:05 am', off: 'already on this rack' },
-        { lab_id: '26-1180', customer: 'Harbor', logged: '7:55 am', off: 'run on GC-1 today 10:14' }]);
+    inAuckland(() => {
+        t.eq(SL.labvisionItems([
+            { lab_id: '26-1189', customer: 'Coastal', logged_at: '2026-12-01 08:12:00' },
+            { lab_id: '26-1186', customer: 'North', logged_at: '2026-12-01T10:05:00' },
+            { lab_id: '26-1180', customer: 'Harbor', logged_at: '2026-12-01 07:55:00', already_run: 'run on GC-1 today 10:14' },
+            { lab_id: '' }, null], [{ typed: '26-1186', kind: 'sample', vial: null }]), [
+            { lab_id: '26-1189', customer: 'Coastal', logged: '8:12 am', off: null },
+            { lab_id: '26-1186', customer: 'North', logged: '10:05 am', off: 'already on this rack' },
+            { lab_id: '26-1180', customer: 'Harbor', logged: '7:55 am', off: 'run on GC-1 today 10:14' }]);
+    });
 
     // review fixes: a bad Vial/Kind cell drops the row (as Python's parse_csv does)
     t.eq(SL.parseCsv('Lab ID,Vial,Kind\nAF26,x,qc\nAF27,3,bogus\n26-5,4,sample\n'), {

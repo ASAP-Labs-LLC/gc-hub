@@ -29,6 +29,14 @@ const B = [run(1, 1, 'blank', 'ended', 1), run(2, 2, 'qc', 'ended', 2, { verdict
            run(6, 6, 'sample', 'waiting', 5), run(7, 7, 'sample', 'failed', 6),
            run(8, 8, 'sample', 'skipped', 8, { resolution: 'skip' })];
 
+// injection times are naive hub-local digits: run those checks in a zone that is not UTC
+// (or the machine's), so any shift through Date would fail them
+function inAuckland(fn) {
+    const was = process.env.TZ;
+    process.env.TZ = 'Pacific/Auckland';
+    try { fn(); } finally { if (was === undefined) delete process.env.TZ; else process.env.TZ = was; }
+}
+
 module.exports = (t) => {
     // ── the view's adapter: the only place GET /api/sequences/<id>'s field names are read ──
     const v = RV.fromSequenceView({
@@ -307,10 +315,12 @@ module.exports = (t) => {
         lastPassAt: null, batch: null, calRuns: [], calibration: null, samplesBefore: [], pairing: [], canEnd: null, endReason: null });
 
     // ── the banner: the failed cuts against LEM's limits (spec §11) ───────
-    t.eq(RV.bannerView(qv, { gcName: 'GC-2' }), {
-        title: 'AF26 failed (90% cut): GC-2 is QC only until someone ends it',
-        body: 'Only blanks, CAL, QC and test runs can run; customer samples wait. The 9 samples run between the last good QC (10:41 am) and this one need checking.',
-        cutsHead: 'AF26 · 1:05 pm', cuts: RV.cutRows(trig) });
+    inAuckland(() => {
+        t.eq(RV.bannerView(qv, { gcName: 'GC-2' }), {
+            title: 'AF26 failed (90% cut): GC-2 is QC only until someone ends it',
+            body: 'Only blanks, CAL, QC and test runs can run; customer samples wait. The 9 samples run between the last good QC (10:41 am) and this one need checking.',
+            cutsHead: 'AF26 · 1:05 pm', cuts: RV.cutRows(trig) });
+    });
     const two = Object.assign({}, qv, { trigger: Object.assign({}, trig, { cuts: [cut('90% Recovery', 1, false), cut('FBP', 1, false)] }),
                                         samplesBefore: before.slice(0, 1), lastPassAt: null });
     t.eq(RV.bannerView(two, { gcName: 'GC-2' }).title, 'AF26 failed (90% and FBP cuts): GC-2 is QC only until someone ends it');
