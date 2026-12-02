@@ -150,3 +150,100 @@ def interlock(st, consent, expected_inst=None, busy_for_s=0.0):
     if acq == "STANDBY":
         return READY, "ready"
     return REFUSE, "ChemStation is in %s" % (acq or "an unknown state")
+
+
+# ── post-checks (evaluated by the runner and executor on later reads) ─────
+def run_started(st):
+    """run-vial's post-check: ACQSTATUS$ left STANDBY (within RUN_START_CHECK_S)."""
+    return st is not None and st.get("acq_status") not in (None, "STANDBY")
+
+
+def abort_done(st):
+    """abort's post-check: idle (within ABORT_CHECK_S)."""
+    return st is not None and is_idle(st)
+
+
+def _folder_lacks(path, name):
+    """True only when *path* is a readable folder without *name* in it."""
+    return bool(path) and os.path.isdir(path) and not os.path.exists(os.path.join(path, name))
+
+
+def _folder_has(path, name):
+    return bool(path) and os.path.isdir(path) and os.path.exists(os.path.join(path, name))
+
+
+# ── the ops ───────────────────────────────────────────────────────────────
+def load_method(t, method, consent, read=read_status):
+    """load-method: LoadMethod (CPWAIT, 60 s), then _MethFile$ must show it.
+    Returns the status read after. Refused/BadArgument send nothing."""
+    if not consent:
+        raise Refused(CONSENT_OFF)
+    load_cmd = _cmd_load_method(method)
+    st = read(t)
+    if st.get("sequence_on") == 1 or st.get("method_on") == 1 or is_running(st):
+        raise Refused("ChemStation is running (%s); the method was not changed"
+                      % st.get("acq_status"))
+    if st.get("acq_status") in ("ERROR", "BREAK"):
+        raise Refused("ChemStation is in %s" % st.get("acq_status"))
+    if _folder_lacks(st.get("meth_path"), method):
+        raise Refused("%s is not in %s" % (method, st.get("meth_path")))
+    try:
+        _send(t, TOPIC_CPWAIT, load_cmd, True, LOAD_TIMEOUT_S)
+    except DdeTimeout:
+        raise Failed("loading %s did not finish within %d s" % (method, LOAD_TIMEOUT_S))
+    except DdeError as exc:
+        raise Failed("loading %s failed: %s" % (method, exc))
+    after = read(t)
+    if (after.get("method") or "").casefold() != method.casefold():
+        raise Failed("ChemStation shows method %s after loading %s" % (after.get("method"), method))
+    return after
+
+
+def run_vial(t, name, vial, data_file, consent, expected_inst, busy_for_s=0.0, read=read_status):
+    """run-vial: set the sample name and the vial, then start the run
+    (CPNOWAIT). Every argument is validated before anything is sent.
+    Raises NotReady (idle but not ready: keep waiting), Refused (a fault,
+    consent off, phase 0), BadArgument, or Failed. Returns the status read
+    before. The post-check (run_started within RUN_START_CHECK_S) is the
+    caller's."""
+    if VIAL_VARIABLE is None:
+        raise Refused(PHASE0)
+    if not consent:
+        raise Refused(CONSENT_OFF)
+    sample_cmd = _cmd_set_sample(name)
+    vial_cmd = _cmd_set_vial(vial)
+    run_cmd = _cmd_run_method(data_file)
+    st = read(t)
+    verdict, reason = interlock(st, consent, expected_inst=expected_inst, busy_for_s=busy_for_s)
+    if verdict == WAIT:
+        raise NotReady(reason)
+    if verdict == REFUSE:
+        raise Refused(reason)
+    if _folder_has(st.get("data_path"), data_file + ".D"):
+        raise Refused("%s.D already exists in %s" % (data_file, st.get("data_path")))
+    try:
+        _send(t, TOPIC_CPNOWAIT, sample_cmd, False, NOWAIT_TIMEOUT_S)
+        _send(t, TOPIC_CPNOWAIT, vial_cmd, False, NOWAIT_TIMEOUT_S)
+    except DdeError as exc:
+        raise Failed("could not set up the run (%s); nothing was started" % exc)
+    try:
+        _send(t, TOPIC_CPNOWAIT, run_cmd, False, NOWAIT_TIMEOUT_S)
+    except DdeError as exc:
+        raise Failed("the run command failed (%s); ChemStation may have started it" % exc)
+    return st
+
+
+def abort(t, consent, read=read_status):
+    """abort: Run Control's abort (CPNOWAIT). Returns the status read before.
+    The post-check (abort_done within ABORT_CHECK_S) is the caller's."""
+    if ABORT_COMMAND is None:
+        raise Refused(PHASE0)
+    if not consent:
+        raise Refused(CONSENT_OFF)
+    abort_cmd = _cmd_abort()
+    st = read(t)
+    try:
+        _send(t, TOPIC_CPNOWAIT, abort_cmd, False, NOWAIT_TIMEOUT_S)
+    except DdeError as exc:
+        raise Failed("the abort could not be sent: %s" % exc)
+    return st
