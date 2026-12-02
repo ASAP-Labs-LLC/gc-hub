@@ -538,3 +538,54 @@ def test_csv_errors_and_the_qc_first_note_show_before_start(hub, tmp_path):
     click_when_ready(drv, "[data-testid=builder-discard]")
     click_when_ready(drv, "[data-testid=confirm-ok]")
     assert _wait(lambda: not _js(drv, "return document.getElementById('builder').open;"))
+
+
+REJECT_DRAFT_POSTS_JS = ("window.__f0 = window.__f0 || window.fetch; window.fetch = (u, o) => (o && o.method === 'POST' && "
+                         "/\\/draft$/.test(String(u))) ? Promise.reject(new TypeError('Failed to fetch')) : window.__f0(u, o);")
+
+
+def test_the_builder_can_always_be_closed_and_offers_its_copy_back(hub):
+    """While saves fail, × (and Escape) still close: the first try offers "Close
+    without saving"; this tab keeps the rows and the builder offers them back."""
+    from selenium.webdriver.common.keys import Keys
+    drv, port, demo, pw = hub
+    _open(drv, port, "/instruments/gc1/run")
+    assert _run_ready(drv)
+    click_when_ready(drv, "[data-testid=new-sequence]")
+    assert _wait(lambda: _js(drv, "return document.getElementById('builder').open;"))
+    click_when_ready(drv, "[data-testid=builder-save]")
+    _unlock(drv, pw)
+    assert _wait(lambda: _text(drv, "builder-saved") == "Saved to the hub", timeout=30)
+    _js(drv, REJECT_DRAFT_POSTS_JS)
+    drv.find_element("id", "b-scan").send_keys("26-5001", Keys.ENTER)
+    _js(drv, "document.getElementById('b-close').click();")
+    assert _wait(lambda: _js(drv, "return !document.getElementById('b-close-anyway').hidden;"), timeout=15)
+    assert _js(drv, "return document.getElementById('builder').open;")
+    assert _text(drv, "builder-close-anyway") == "Close without saving"
+    assert "keeps a copy" in _text(drv, "builder-problems")
+    click_when_ready(drv, "[data-testid=builder-close-anyway]")
+    assert _wait(lambda: not _js(drv, "return document.getElementById('builder').open;"))
+    # a new page, the hub back: the builder offers this tab's copy, and Save keeps it
+    _open(drv, port, "/instruments/gc1/run")
+    assert _run_ready(drv)
+    click_when_ready(drv, "[data-testid=new-sequence]")
+    assert _wait(lambda: _brows(drv)[-1:] and _brows(drv)[-1][1] == "26-5001")
+    assert _text(drv, "builder-saved") == "This tab's copy: not saved to the hub yet"
+    click_when_ready(drv, "[data-testid=builder-save]")
+    _unlock(drv, pw)
+    assert _wait(lambda: (_gc1_draft_names(port) or [])[-1:] == ["26-5001"], timeout=30)
+    # Escape: the same, and a second Escape closes without saving
+    _js(drv, REJECT_DRAFT_POSTS_JS)
+    drv.find_element("id", "b-scan").send_keys("26-5002", Keys.ENTER)
+    drv.find_element("id", "b-scan").send_keys(Keys.ESCAPE)
+    assert _wait(lambda: _js(drv, "return !document.getElementById('b-close-anyway').hidden;"), timeout=15)
+    assert _js(drv, "return document.getElementById('builder').open;")
+    _js(drv, "document.getElementById('builder').dispatchEvent(new Event('cancel', {cancelable: true}));")
+    assert _wait(lambda: not _js(drv, "return document.getElementById('builder').open;"))
+    _js(drv, "window.fetch = window.__f0;")
+    click_when_ready(drv, "[data-testid=new-sequence]")
+    assert _wait(lambda: _brows(drv)[-1:] and _brows(drv)[-1][1] == "26-5002")
+    click_when_ready(drv, "[data-testid=builder-discard]")
+    click_when_ready(drv, "[data-testid=confirm-ok]")
+    assert _wait(lambda: _gc1_draft_names(port) is None, timeout=30)
+    assert [e for e in _page_errors(drv) if "Failed to fetch" not in e] == []

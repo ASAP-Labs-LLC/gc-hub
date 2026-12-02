@@ -40,6 +40,8 @@
     let hlVial = null;
     let saveTimer = null;
     let savePending = false;          // a change not yet sent (scheduleSave .. postDraft)
+    let offerClose = false;           // a save on Close failed: "Close without saving" is offered
+    let fromCopy = false;             // the rows came from this tab's copy, not the hub
     let saving = null;                // the save in flight (a promise)
     let checkTimer = null;
     let checkSeq = 0;
@@ -81,6 +83,8 @@
         saveError = '';
         savePending = false;
         saving = null;
+        offerClose = false;
+        fromCopy = false;
         cycleMin = typeof opts.cycleMin === 'number' ? opts.cycleMin : null;
         method = (opts.settings && opts.settings.default_method) || null;
         $('b-title').textContent = opts.gcName + ' · ' + (draftMode() ? 'New sequence' : 'Add runs to the sequence');
@@ -112,10 +116,14 @@
                     saved = 'saved';
                 }
             }
-            if (!rows.length) {
-                const copy = readCopy();
-                if (copy) { rows = copy.rows; method = copy.method || method; } else rows = SL.startRows(ctx());
-            }
+            // this tab's copy is changes the hub has not got (a save drops it): it wins
+            const copy = readCopy();
+            if (copy) {
+                rows = copy.rows;
+                method = copy.method || method;
+                saved = 'local';
+                fromCopy = true;
+            } else if (!rows.length) rows = SL.startRows(ctx());
         }
         problems = unread;
         renderMethod();
@@ -130,14 +138,33 @@
         }
     }
 
+    const CLOSE_TEXT = "The hub can't be reached, so the draft is not saved. Close without saving keeps a copy " +
+                       'in this tab: the builder offers it back when you open it again.';
+
     /** Close; a change waiting to be saved (the page unlocked) is saved first. A save
-        that fails keeps the sheet open, saying so, with Save again. */
+        that fails keeps the sheet open once, saying so, with Save again and "Close
+        without saving"; a second × or Escape closes too: never a sheet that can't close. */
     async function close() {
+        if (offerClose) { closeWithoutSaving(); return; }
         if (draftMode() && (savePending || saving)) {
             clearTimeout(saveTimer);
             const ok = saving ? await saving : (unlocked() ? await saveDraft() : true);
-            if (!ok && saved === 'error') return;
+            if (!ok && saved === 'error') {
+                offerClose = true;
+                problems = [CLOSE_TEXT];
+                render();
+                return;
+            }
         }
+        closing = true;
+        if (dlg.open) dlg.close();
+    }
+
+    /** Close as it is: this tab's copy (sessionStorage) keeps the rows for next time. */
+    function closeWithoutSaving() {
+        clearTimeout(saveTimer);
+        clearTimeout(checkTimer);
+        writeCopy();
         closing = true;
         if (dlg.open) dlg.close();
     }
@@ -253,11 +280,13 @@
 
     function renderSaved() {
         if (!draftMode()) { $('b-saved').textContent = ''; return; }
-        const words = { saved: 'Saved to the hub', saving: 'Saving…', local: 'Not saved to the hub yet',
+        const words = { saved: 'Saved to the hub', saving: 'Saving…',
+                        local: fromCopy ? "This tab's copy: not saved to the hub yet" : 'Not saved to the hub yet',
                         error: 'Not saved: ' + saveError };
         $('b-saved').textContent = words[saved] || '';
         $('b-save').hidden = saved === 'saved' || saved === 'saving';
         $('b-save').textContent = saved === 'error' ? 'Save again' : 'Save draft';
+        $('b-close-anyway').hidden = !offerClose;
     }
 
     function highlight(vial) {
@@ -269,7 +298,7 @@
 
     // ── changes ─────────────────────────────────────────────────────────────
     function changed() {
-        problems = [];
+        problems = offerClose ? [CLOSE_TEXT] : [];
         writeCopy();
         render();
         scheduleSave();
@@ -338,6 +367,8 @@
         if (!r || r.status === 403) { saved = 'local'; savePending = true; renderSaved(); return false; }
         if (r.status === 200) {
             saved = 'saved';
+            fromCopy = false;
+            if (offerClose) { offerClose = false; problems = problems.filter(x => x !== CLOSE_TEXT); render(); }
             if (r.body && r.body.sequence && Number.isInteger(r.body.sequence.id)) o.draftId = r.body.sequence.id;
             dropCopy();
             renderSaved();
@@ -455,9 +486,20 @@
     async function discard() {
         const a = await C.ask({ title: 'Discard this draft?', danger: true, ok: 'Discard', text: 'Its runs are deleted. Nothing has run.' });
         if (!a) return;
+        // no save may follow (or race) a discard: it would bring the draft back
+        clearTimeout(saveTimer);
+        savePending = false;
+        if (saving) await saving;
         dropCopy();
         if (o.draftId !== null && o.draftId !== undefined) {
-            const r = await S.adminPost('/api/admin/instruments/' + enc(o.iid) + '/draft/discard', {}, { quiet: true });
+            let r;
+            try {
+                r = await S.adminPost('/api/admin/instruments/' + enc(o.iid) + '/draft/discard', {}, { quiet: true });
+            } catch (e) {
+                problems = ["Not discarded: the hub can't be reached (" + ((e && e.message) || 'no answer') + ').'];
+                render();
+                return;
+            }
             if (!r || r.status === 403) return;
             if (r.status !== 200 && r.status !== 404) {
                 problems = [(r.body && r.body.error) || ('The hub answered HTTP ' + r.status + '.')];
@@ -466,7 +508,9 @@
             }
         }
         S.toast('Draft discarded.');
-        close();
+        offerClose = false;
+        closing = true;
+        if (dlg.open) dlg.close();
     }
 
     // ── LabVision by date ───────────────────────────────────────────────────
@@ -651,6 +695,7 @@
     $('b-place').addEventListener('change', () => scheduleCheck(0));      // the new rows' place changes what the check sees
     $('b-clear').addEventListener('click', () => { rows = rows.filter(r => r.kind !== 'sample'); at = null; changed(); });
     $('b-save').addEventListener('click', () => saveDraft());
+    $('b-close-anyway').addEventListener('click', closeWithoutSaving);
     $('b-start').addEventListener('click', () => (draftMode() ? startSequence() : addToSequence()));
     $('b-discard').addEventListener('click', discard);
     $('b-close').addEventListener('click', () => close());
