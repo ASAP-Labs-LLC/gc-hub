@@ -111,3 +111,42 @@ def _send(t, topic, command, wait, timeout_s):
     except DdeError as exc:
         log.warning("DDE execute %s failed: %s (%s)", topic, command, exc)
         raise
+
+
+def _same_name(a, b):
+    """ChemStation's instrument name vs the hub's: trimmed and casefolded."""
+    return isinstance(a, str) and isinstance(b, str) and a.strip().casefold() == b.strip().casefold()
+
+
+def interlock(st, consent, expected_inst=None, busy_for_s=0.0):
+    """Spec §4's interlocks on a fresh read -> (READY | WAIT | REFUSE, reason).
+
+    Refuse (a real fault): consent off; SYSTEM BUSY for over 60 s;
+    _SequenceOn 1 or _MethodOn 1 (or unreadable); _InstName$ not the hub's
+    instrument_name; ERROR/BREAK or any other non-idle state. Wait (keep the
+    go): NOTREADY, or PRERUN with _MethodOn 0 (the oven cooling), or SYSTEM
+    BUSY for up to 60 s."""
+    if not consent:
+        return REFUSE, CONSENT_OFF
+    if st.get("cp_status") == "BUSY" and busy_for_s > CP_BUSY_REFUSE_S:
+        return REFUSE, ("ChemStation's command processor has been busy for over %d s"
+                        % CP_BUSY_REFUSE_S)
+    if st.get("sequence_on") == 1:
+        return REFUSE, "a ChemStation sequence is running"
+    if st.get("method_on") == 1:
+        return REFUSE, "a method is running in ChemStation"
+    if st.get("sequence_on") is None or st.get("method_on") is None:
+        return REFUSE, "ChemStation's _MethodOn or _SequenceOn could not be read"
+    if expected_inst is not None and not _same_name(st.get("inst_name"), expected_inst):
+        return REFUSE, ("ChemStation's instrument is %r, the hub sent %r"
+                        % (st.get("inst_name"), expected_inst))
+    acq = st.get("acq_status")
+    if acq in ("ERROR", "BREAK"):
+        return REFUSE, "ChemStation is in %s" % acq
+    if not_ready(st):
+        return WAIT, "ChemStation is not ready (%s)" % acq
+    if st.get("cp_status") == "BUSY":
+        return WAIT, "ChemStation's command processor is busy"
+    if acq == "STANDBY":
+        return READY, "ready"
+    return REFUSE, "ChemStation is in %s" % (acq or "an unknown state")

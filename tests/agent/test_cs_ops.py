@@ -71,3 +71,34 @@ def test_send_logs_and_reraises_dde_errors(cs, caplog):
     with pytest.raises(DdeError):
         ops._send(cs, "CPNOWAIT", '_SAMPLE$ = "40329"', False, 10)
     assert "failed" in caplog.text
+
+
+from cs_kit import status  # noqa: E402
+
+
+@pytest.mark.parametrize("st,kw,verdict,why", [
+    (status("STANDBY"), {}, "ready", "ready"),
+    (status("NOTREADY"), {}, "wait", "not ready (NOTREADY)"),
+    (status("PRERUN", 0), {}, "wait", "not ready (PRERUN)"),
+    (status("STANDBY", cp="BUSY"), {"busy_for_s": 30}, "wait", "command processor is busy"),
+    (status("STANDBY", cp="BUSY"), {"busy_for_s": 61}, "refuse", "busy for over 60 s"),
+    (status("STANDBY", seq=1), {}, "refuse", "sequence is running"),
+    (status("PRERUN", 1), {}, "refuse", "a method is running"),
+    (status("RUN", 1), {}, "refuse", "a method is running"),
+    (status("ERROR", 0), {}, "refuse", "ChemStation is in ERROR"),
+    (status("BREAK", 0), {}, "refuse", "ChemStation is in BREAK"),
+    (status("POSTRUN", 0), {}, "refuse", "ChemStation is in POSTRUN"),
+    (status("STANDBY", inst="GC1"), {"expected_inst": "GC2"}, "refuse", "instrument is 'GC1'"),
+    (status("STANDBY", inst=" gc2 "), {"expected_inst": "GC2"}, "ready", "ready"),
+    (status("STANDBY", inst="GC 2"), {"expected_inst": " gc 2 "}, "ready", "ready"),
+    (status("STANDBY", inst=None), {"expected_inst": "GC2"}, "refuse", "instrument is None"),
+    (status("STANDBY", mon=None), {}, "refuse", "could not be read"),
+])
+def test_interlock_table(st, kw, verdict, why):
+    v, reason = ops.interlock(st, consent=True, **kw)
+    assert v == verdict and why in reason, (v, reason)
+
+
+def test_consent_off_refuses_first():
+    v, reason = ops.interlock(status("STANDBY"), consent=False)
+    assert (v, reason) == ("refuse", ops.CONSENT_OFF)
