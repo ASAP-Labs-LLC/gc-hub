@@ -473,6 +473,15 @@ def control_gate(item_list: list[dict], control_enabled: bool) -> tuple[bool, in
 def trial_allowed(item_list) -> bool  # items 1-8 done
 ```
 
+### 3.9 Coordinator rulings after the wave-1 reviews (2026-12-02)
+
+- **`gate.settled`** (safety): a `qc` run is settled only when `removed`/`skipped`, or ended with a first verdict `pass`/`fail`, or resolved `rerun-qc`/`treat-as-failed`. A `qc` run resolved `ran` (or `ended`) without a pass/fail verdict is **not** settled: row 6 holds `waiting-qc` (or `no-limits`). A run state outside the nine known states, or a kind outside `RUN_KINDS`, holds `needs-a-person` and stops a lease.
+- **`gate.lease`** returns `()` unless `seq_state == "running"`, `control_ok`, and every run other than the go run is settled or waiting (the lost-go re-send path computes a lease without `decide`).
+- **Reserved vials:** a row typed onto `blank_vial`/`qc_vial`/`cal_vial` whose kind is not that vial's kind gets problem **`reserved`** (in `assign_vials`, `vial_for_insert`, and the JS mirrors; precedence `over-tray` > `reserved` > `clash`). So a customer sample can never sit in the QC vial.
+- **CSV** (`parse_csv`, `split_paste`, and the JS mirrors) are pinned by `tests/fixtures/chemstation/csv_cases.json` (`{"parse_csv": [{name, input, expect}], "split_paste": [...]}`), run by both pytest and node: Python's `csv.reader` (excel dialect) splits records and the JS mirrors it; only spaces and tabs are trimmed; a leading BOM is dropped; errors are `Row <record number>: …` (header and blank records counted); one error per row (vial checked before kind); vial text `[0-9]{1,4}`; more than 200 data rows → only the cap error; a cell over 1000 characters or a text over 1,000,000 characters refuses the file.
+- **`qc_gate.judge`**: limits fetched in the future count as unusable (no verdict). **`alerts_text`** clamps numbers (no overflow, no 300-digit bodies); `offline-runs` (D17) is part of `EVENTS`. Names in `instrument`/`person` come from the hub's own records (instrument display name, signed-in user), not from samples.
+- **`cs_store`**: a `None` stamp is refused (never silently skipped by `INSERT OR IGNORE`); every `*_at` written through `update(...)` is normalised to the §4 UTC form; `inventory.replace` refuses a bare string; `runs.insert` refuses a kind outside `RUN_KINDS`.
+
 ## 4. Contracts: hub data access (lane S owns `cs_store.py`)
 
 **Times (coordinator ruling):** every `*_at` column is UTC ISO (`store.now_iso()` form), except `samples.injection_dt` and `qc_verdicts.injection_dt` (naive hub-local, stored with a space). A run's `started_at`/`ended_at` come from the agent's report `at` (naive GC-PC local, the same clock as the CDF's injection time), read as hub-local and converted to UTC on receipt, so a run reported late (D17) keeps its real time. Comparing a run with an injection time converts the run's UTC back to hub-local naive. The hub and the GC PCs share the lab's time zone.
