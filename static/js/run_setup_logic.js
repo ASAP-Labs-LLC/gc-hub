@@ -138,7 +138,14 @@
 
     /** Item 10's switch: locked until 1–9 are done; turning it off is always allowed. */
     function controlView(cl, controlEnabled) {
-        if (controlEnabled) return { on: true, canChange: true, text: 'On · turning it off stops control at once' };
+        if (controlEnabled) {
+            // on, but a control item has gone back to not done: the server holds every go
+            const held = _missing(cl.items, CONTROL_ITEMS);
+            if (held.length) {
+                return { on: true, canChange: true, text: 'On, but held: item ' + held[0] + ' (' + itemTitle(held[0]) + ') is not done' };
+            }
+            return { on: true, canChange: true, text: 'On · turning it off stops control at once' };
+        }
         const missing = _missing(cl.items, SWITCH_NEEDS);
         if (missing.length) {
             return { on: false, canChange: false, text: 'Off · locked until ' + listText(missing) + (missing.length === 1 ? ' is' : ' are') + ' done' };

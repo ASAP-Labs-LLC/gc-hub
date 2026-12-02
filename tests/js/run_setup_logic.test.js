@@ -108,6 +108,13 @@ module.exports = (t) => {
     t.eq(RS.controlView(nine, true), { on: true, canChange: true, text: 'On · turning it off stops control at once' });
     const eight = RS.fromChecklist({ items: Array.from({ length: 10 }, (_, i) => item(i + 1, i !== 8)), done: 9, total: 10 }, NOW);
     t.eq(RS.controlView(eight, false).text, 'Off · locked until 9 is done');
+    // review fix: on, but a control item (1, 2, 3, 5, 8) has gone back to not done -> held, say which
+    const held = RS.fromChecklist({ items: Array.from({ length: 10 }, (_, i) => item(i + 1, i !== 7 && i !== 9)), done: 8, total: 10 }, NOW);
+    t.eq(RS.controlView(held, true), { on: true, canChange: true,
+        text: 'On, but held: item 8 (Allowed at the PC) is not done' });
+    const held2 = RS.fromChecklist({ items: Array.from({ length: 10 }, (_, i) => item(i + 1, ![1, 4].includes(i))), done: 8, total: 10 }, NOW);
+    t.eq(RS.controlView(held2, true).text, 'On, but held: item 2 (ChemStation found) is not done');
+    t.eq(RS.controlView(nine, true).text, 'On · turning it off stops control at once');
 
     // ── item 9: each control's last try ───────────────────────────────────
     const tries = { 'load-method': { state: 'done', at: iso(at(1, 14, 5)) },
