@@ -227,6 +227,26 @@ def _reason(exc: BaseException) -> str:
     return "ntfy could not be reached"
 
 
+_registry_lock = threading.Lock()
+_running: dict = {}          # data folder key -> the Sender whose thread runs
+_pass_locks: dict = {}       # data folder key -> the lock one pass holds
+
+
+def _db_key(db) -> str:
+    if isinstance(db, (str, os.PathLike)):
+        return os.path.realpath(os.fspath(db))
+    return f"conn:{id(db)}"
+
+
+def _pass_lock(db) -> threading.Lock:
+    key = _db_key(db)
+    with _registry_lock:
+        lock = _pass_locks.get(key)
+        if lock is None:
+            lock = _pass_locks[key] = threading.Lock()
+        return lock
+
+
 class Sender:
     """The hub thread that posts due ``alert_outbox`` rows (spec §12): retries
     at 30 s, 2 min, 10 min and 30 min, then ``failed`` and one notification.
@@ -242,21 +262,28 @@ class Sender:
         self._thread: Optional[threading.Thread] = None
 
     def run_once(self, now: Optional[datetime] = None) -> int:
+        """One pass over the due alerts; how many were sent. One pass at a time
+        per data folder (two Senders never post an alert twice); it ends at the
+        first failed post (ntfy is down: the others wait for the next pass,
+        untouched) and between rows once ``stop`` was asked."""
         now = now or datetime.fromtimestamp(self.clock(), timezone.utc)
-        conf = _load(self.db)
-        sent = 0
-        for a in cs_store.outbox.due(now=iso(now), limit=20, db=self.db):
-            if not conf["topic"]:
-                cs_store.outbox.failed(a["id"], error=NOT_SET_UP, db=self.db)
-                continue
-            try:
-                self.post(target_server(conf), conf["topic"], conf["token"], a)
-            except Exception as exc:  # noqa: BLE001 - every failure is retried
-                self._failed_try(a, exc, now)
-                continue
-            cs_store.outbox.sent(a["id"], at=iso(now), db=self.db)
-            sent += 1
-        return sent
+        with _pass_lock(self.db):
+            conf = _load(self.db)
+            sent = 0
+            for a in cs_store.outbox.due(now=iso(now), limit=20, db=self.db):
+                if self._stop.is_set():
+                    break
+                if not conf["topic"]:
+                    cs_store.outbox.failed(a["id"], error=NOT_SET_UP, db=self.db)
+                    continue
+                try:
+                    self.post(target_server(conf), conf["topic"], conf["token"], a)
+                except Exception as exc:  # noqa: BLE001 - every failure is retried
+                    self._failed_try(a, exc, now)
+                    break
+                cs_store.outbox.sent(a["id"], at=iso(now), db=self.db)
+                sent += 1
+            return sent
 
     def _failed_try(self, a: dict, exc: BaseException, now: datetime) -> None:
         error = _reason(exc)
@@ -278,8 +305,17 @@ class Sender:
                 log.exception("alerts: notifier failed")
 
     def start(self, interval: float = 5.0) -> None:
+        """Start the thread, unless another Sender of this data folder runs in
+        this process (one per data folder)."""
         if self._thread is not None and self._thread.is_alive():
             return
+        key = _db_key(self.db)
+        with _registry_lock:
+            other = _running.get(key)
+            if other is not None and other is not self and other.is_alive():
+                log.warning("alerts: a Sender already runs for %s; this one stays idle", key)
+                return
+            _running[key] = self
         self._stop.clear()
 
         def loop() -> None:
@@ -300,6 +336,9 @@ class Sender:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout)
+        with _registry_lock:
+            if _running.get(_db_key(self.db)) is self:
+                del _running[_db_key(self.db)]
 
 
 def send_test(*, by: str, db=None) -> dict:

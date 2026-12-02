@@ -200,3 +200,55 @@ def test_the_thread_starts_and_stops(cshub):
     s.stop(timeout=2)
     time.sleep(0.1)
     assert not s.is_alive()
+
+
+def test_a_pass_ends_at_the_first_network_failure(cshub):
+    """Lane H review: when ntfy is down, one try per pass; the other alerts
+    wait for the next pass untouched."""
+    _configure(cshub.db, "https://ntfy.example")
+    a = alerts.enqueue("gc2", "qc-late", {"instrument": "GC-2"}, db=cshub.db)
+    b = alerts.enqueue("gc2", "sequence-finished", {"instrument": "GC-2"}, db=cshub.db)
+    calls = []
+
+    def down(*args, **k):
+        calls.append(args[3]["id"])
+        raise TimeoutError("ntfy down")
+    alerts.Sender(cshub.db, post=down).run_once(now=utcnow() + timedelta(seconds=1))
+    assert calls == [a]
+    row_b = _row(cshub.db, b)
+    assert row_b["state"] == "pending" and row_b["tries"] == 0 and row_b["error"] is None
+
+
+def test_a_stop_ends_the_pass_between_rows(cshub):
+    _configure(cshub.db, "https://ntfy.example")
+    for _ in range(3):
+        alerts.enqueue("gc2", "qc-late", {"instrument": "GC-2"}, db=cshub.db)
+    calls = []
+    s = alerts.Sender(cshub.db, post=lambda *a, **k: calls.append(1) or s._stop.set())
+    s.run_once(now=utcnow() + timedelta(seconds=1))
+    assert len(calls) == 1
+
+
+def test_two_senders_never_post_an_alert_twice(cshub):
+    _configure(cshub.db, "https://ntfy.example")
+    ids = [alerts.enqueue("gc2", "qc-late", {"instrument": "GC-2"}, db=cshub.db) for _ in range(3)]
+    posted = []
+
+    def slow(server, topic, token, alert):
+        time.sleep(0.05)
+        posted.append(alert["id"])
+    one, two = alerts.Sender(cshub.db, post=slow), alerts.Sender(cshub.db, post=slow)
+    later = utcnow() + timedelta(seconds=1)
+    threads = [threading.Thread(target=s.run_once, args=(later,)) for s in (one, two)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    assert sorted(posted) == sorted(ids)
+    one.start(interval=0.05)
+    two.start(interval=0.05)
+    try:
+        assert one.is_alive() and not two.is_alive()          # one per data folder
+    finally:
+        one.stop(timeout=2)
+        two.stop(timeout=2)
