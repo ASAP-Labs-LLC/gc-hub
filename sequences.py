@@ -684,10 +684,12 @@ def report_run(iid: str, run_id: int, report: Any, *, db=None, now=None) -> tupl
             if run is None or seq is None or seq["instrument_id"] != iid:
                 return 404, {"error": "unknown run"}
             cur = run["state"]
-            leased_waiting = cur == "waiting" and bool(run.get("leased_at"))
-            if (run.get("data_file") != data_file or cur in ("removed", "skipped")
-                    or (cur == "waiting" and not leased_waiting)):
+            if run.get("data_file") != data_file or cur in ("removed", "skipped"):
                 return 409, {"error": "stale attempt"}
+            # Lane H review: the hub voided the lease (a hold the agent never got)
+            # but the agent ran the run's current attempt from it: keep the
+            # report, and pause the sequence for a person.
+            held = cur == "waiting" and not run.get("leased_at")
             new = REPORT_MAP[state]
             if new == cur:
                 fields = {}
@@ -711,8 +713,15 @@ def report_run(iid: str, run_id: int, report: Any, *, db=None, now=None) -> tupl
                 fields["ended_at"] = stamp
             if new in PROBLEM_STATES:
                 fields["state_detail"] = error or new
+            elif held:
+                fields["state_detail"] = HELD_TEXT
             cs_store.runs.update(run_id, db=conn, **fields)
             inst = _inst(iid, conn)
+            if held:
+                log.warning("sequences: run %s of %s ran while the hub had held it", run_id, iid)
+                _auto_pause(conn, seq, "ran-while-held", now, by=HUB_BY)
+                after.append(("sequence-paused", {"instrument": _name(inst), "vial": run["vial"]},
+                              f"ran-while-held:{data_file}"))
             if new in PROBLEM_STATES:
                 _auto_pause(conn, seq, new, now)
                 if seq["state"] in cs_store.ACTIVE:
@@ -730,24 +739,25 @@ def report_run(iid: str, run_id: int, report: Any, *, db=None, now=None) -> tupl
     return 200, {"ok": True, "run_state": new}
 
 
-OFFLINE_SLACK = timedelta(minutes=1)   # agent times are whole seconds on the lab clock
+HELD_TEXT = "ran while the hub had held it"
 
 
 def _offline_note(conn, inst: dict, seq: dict, after: list) -> None:
     """Contract note 24: after reports flagged offline, one default-priority
-    alert per sequence and offline period (the lease they ran from)."""
-    expires = parse_iso(seq.get("lease_expires_at"))
-    if expires is None:
-        return
-    issued = expires - timedelta(hours=LEASE_HOURS) - OFFLINE_SLACK
-    n = 0
+    alert per sequence and offline period: the offline runs started since this
+    sequence's last offline-runs alert (its outbox row; so a lease the hub
+    voided, or a sequence the offline runs finished, still counts). The key
+    names the period's first run, so the alert goes at most once."""
+    prefix = f"offline-runs:{seq['id']}:"
+    since = parse_iso(cs_store.outbox.newest_at(key_prefix=prefix, db=conn))
+    fresh = []
     for r in cs_store.runs.list_for(seq["id"], db=conn):
         started = parse_iso(r.get("started_at"))
-        if r.get("offline") and started is not None and started >= issued:
-            n += 1
-    if n:
-        after.append(("offline-runs", {"instrument": _name(inst), "runs": n},
-                      f"offline-runs:{seq['id']}:{seq['lease_expires_at']}"))
+        if r.get("offline") and started is not None and (since is None or started > since):
+            fresh.append(r["id"])
+    if fresh:
+        after.append(("offline-runs", {"instrument": _name(inst), "runs": len(fresh)},
+                      f"{prefix}{min(fresh)}"))
 
 # ── pause, resume, cancel ───────────────────────────────────────────────────
 

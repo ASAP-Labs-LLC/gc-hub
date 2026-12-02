@@ -20,9 +20,17 @@ ROWS = [{"name": "Blank", "kind": "blank", "vial": 1}, {"name": "26-1183", "kind
 
 @pytest.fixture()
 def alerts_seen(monkeypatch):
+    """Records each alert and still queues it (the outbox's dedupe and the
+    offline-runs anchor are real)."""
+    import alerts
     seen = []
-    monkeypatch.setattr(cs_status, "alert",
-                        lambda iid, event, facts, **k: seen.append((event, facts, k.get("dedupe_key"))))
+    real = cs_status.alert
+    monkeypatch.setattr(alerts, "_notify", lambda level, msg: None)
+
+    def record(iid, event, facts, **k):
+        seen.append((event, facts, k.get("dedupe_key")))
+        return real(iid, event, facts, **k)
+    monkeypatch.setattr(cs_status, "alert", record)
     return seen
 
 
@@ -116,15 +124,45 @@ def test_offline_reports_for_leased_runs(cshub, alerts_seen):
     assert (nxt["decision"], nxt["reason"]) == ("hold", "waiting-qc")
     offline = [a for a in alerts_seen if a[0] == "offline-runs"]
     assert len(offline) == 1 and offline[0][1]["runs"] == 3
-    assert offline[0][2] == f"offline-runs:{seq_id}:{body['lease_expires_at']}"
+    assert offline[0][2] == f"offline-runs:{seq_id}:{blank}"     # the period's first run
     _go(cshub, seq_id)
     assert len([a for a in alerts_seen if a[0] == "offline-runs"]) == 1
 
 
-def test_a_waiting_run_that_is_not_leased_is_stale(cshub):
+def test_a_report_after_the_hub_voided_the_lease_is_kept_and_pauses(cshub, alerts_seen):
+    """Lane H review: the hub voided the lease (a hold) but the agent never got
+    that answer and ran the run from its lease: the report for the run's
+    current data file is kept (never a 409 the agent would retry for ever),
+    the sequence pauses for a person, and the run counts as run offline."""
+    cshub.ready()
+    seq_id, (blank, s1, qc) = make_sequence(cshub.db, ROWS)
+    body = _go(cshub, seq_id)
+    lease = {r["id"]: r["data_file"] for r in body["lease"]}
+    _report(cshub, blank, "ended", body["run"]["data_file"])
+    cs_store.cs_instrument.set_control("gc2", False, db=cshub.db)
+    held = _go(cshub, seq_id)                              # the hold voids the lease (lost on the wire)
+    assert held["reason"] == "control-off" and cs_store.runs.get(s1, db=cshub.db)["leased_at"] is None
+    assert _report(cshub, s1, "started", lease[s1], offline=True) == \
+        (200, {"ok": True, "run_state": "starting"})
+    run = cs_store.runs.get(s1, db=cshub.db)
+    assert run["offline"] == 1 and run["state_detail"] == "ran while the hub had held it"
+    seq = cs_store.sequences.get(seq_id, db=cshub.db)
+    assert seq["state"] == "paused" and seq["pause_reason"] == "ran-while-held"
+    assert [a[0] for a in alerts_seen].count("sequence-paused") == 1
+    assert _report(cshub, s1, "ended", lease[s1], offline=True)[0] == 200
+    cs_store.cs_instrument.set_control("gc2", True, db=cshub.db)
+    _go(cshub, seq_id)
+    offline = [a for a in alerts_seen if a[0] == "offline-runs"]
+    assert len(offline) == 1 and offline[0][1]["runs"] == 1
+
+
+def test_a_stale_attempt_of_a_waiting_run_is_still_409(cshub):
     cshub.ready()
     seq_id, (blank, s1, qc) = make_sequence(cshub.db, ROWS)
     _go(cshub, seq_id)
     _go(cshub, seq_id)                                     # a hold: the lease is void
     data_file = cs_store.runs.get(s1, db=cshub.db)["data_file"]
-    assert _report(cshub, s1, "started", data_file, offline=True) == (409, {"error": "stale attempt"})
+    assert _report(cshub, s1, "started", data_file + "_2", offline=True) == \
+        (409, {"error": "stale attempt"})
+    assert _report(cshub, qc, "started", "GC2_R999999", offline=True) == \
+        (409, {"error": "stale attempt"})
