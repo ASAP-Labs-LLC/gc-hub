@@ -675,6 +675,15 @@ class requests:  # noqa: N801
             return _request(conn, rid)
 
     @staticmethod
+    def has_pending(iid: str, *, now: Any, db: store.Db = None) -> bool:
+        """Lane H: whether ``iid`` has a ``pending`` request not yet expired (a
+        plain read: the long-poll takes the write lock only when this is true)."""
+        with store.connection(db) as conn:
+            return conn.execute("SELECT 1 FROM cs_requests WHERE instrument_id=? AND "
+                                "state='pending' AND expires_at > ? LIMIT 1",
+                                (iid, _utc(now))).fetchone() is not None
+
+    @staticmethod
     def take_next(iid: str, *, now: Any, db: store.Db = None) -> Optional[dict]:
         """The instrument's next ``pending`` request not yet expired, marked
         ``delivered`` (``delivered_at`` = ``now``): an ``abort`` first, then the

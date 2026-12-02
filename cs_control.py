@@ -10,6 +10,7 @@ expires (``expire_due``, called by the ticker, and at report time)."""
 from __future__ import annotations
 
 import logging
+import sqlite3
 import threading
 import time
 from datetime import timedelta
@@ -27,6 +28,7 @@ log = logging.getLogger("cs_control")
 
 EXPIRES_AFTER = timedelta(minutes=2)
 WAIT_MAX = 25.0
+POLL_SECONDS = 5.0           # the store is read again this often (issue() wakes waiters at once)
 REPORT_STATES = ("accepted", "done", "refused", "failed")
 ENDED = ("done", "refused", "failed")
 DEAD = ("cancelled", "expired")
@@ -108,7 +110,7 @@ def wait_for(iid: str, *, wait_s: float, db=None,
     while True:
         with cond:
             gen = _gen.get(iid, 0)
-        req = cs_store.requests.take_next(iid, now=store.now_iso(), db=db)
+        req = _take(iid, db)
         if req is not None:
             live.publish("instrument", {"instrument_id": iid})
             return public(req)
@@ -117,7 +119,21 @@ def wait_for(iid: str, *, wait_s: float, db=None,
             return None
         with cond:
             if _gen.get(iid, 0) == gen:
-                cond.wait(min(left, 1.0))
+                cond.wait(min(left, POLL_SECONDS))
+
+
+def _take(iid: str, db) -> Optional[dict]:
+    """The next request, marked delivered; a plain read first, so an idle poll
+    never takes the write lock. A busy store ("database is locked") is just
+    another empty poll, never an error for the agent."""
+    now = store.now_iso()
+    try:
+        if not cs_store.requests.has_pending(iid, now=now, db=db):
+            return None
+        return cs_store.requests.take_next(iid, now=now, db=db)
+    except sqlite3.OperationalError as exc:
+        log.warning("cs_control: the store was busy for %s's poll (%s); polling again", iid, exc)
+        return None
 
 
 def _text(v: Any) -> Optional[str]:

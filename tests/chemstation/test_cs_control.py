@@ -13,6 +13,7 @@ from lane_h_helpers import OK_BLOCK, cshub, utcnow  # noqa: F401
 import cs_control
 import cs_status
 import cs_store
+import store
 
 PUBLIC = ("id", "op", "args", "issued_by", "issued_at", "expires_at")
 
@@ -111,3 +112,46 @@ def test_unknown_or_foreign_request_is_404(cshub):
 def test_a_bad_report_is_400(cshub, body):
     req = cs_control.issue("gc2", "wake", {}, by="t", db=cshub.db)
     assert cs_control.report("gc2", req["id"], body, db=cshub.db)[0] == 400
+
+
+def test_an_idle_poll_takes_no_write_lock(cshub, monkeypatch):
+    """Lane H review: the long-poll looks for a pending request with a plain
+    read and takes the write lock only when there is one."""
+    takes = []
+    real = cs_store.requests.take_next
+    monkeypatch.setattr(cs_store.requests, "take_next",
+                        lambda *a, **k: takes.append(1) or real(*a, **k))
+    assert cs_control.wait_for("gc2", wait_s=0.3, db=cshub.db) is None
+    assert takes == []
+    req = cs_control.issue("gc2", "wake", {}, by="t", db=cshub.db)
+    assert cs_control.wait_for("gc2", wait_s=1, db=cshub.db)["id"] == req["id"] and takes == [1]
+
+
+def test_a_locked_database_is_another_poll_not_an_error(cshub, monkeypatch):
+    import sqlite3
+
+    def locked(*a, **k):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(cs_store.requests, "has_pending", locked)
+    assert cs_control.wait_for("gc2", wait_s=0.3, db=cshub.db) is None
+    monkeypatch.undo()
+    cs_control.issue("gc2", "wake", {}, by="t", db=cshub.db)
+    monkeypatch.setattr(cs_store.requests, "take_next", locked)
+    assert cs_control.wait_for("gc2", wait_s=0.3, db=cshub.db) is None
+
+
+def test_a_request_the_hub_did_not_announce_is_found_by_the_fallback_poll(cshub, monkeypatch):
+    monkeypatch.setattr(cs_control, "POLL_SECONDS", 0.2)
+    box = {}
+
+    def waiter():
+        box["req"] = cs_control.wait_for("gc2", wait_s=5, db=cshub.db)
+    t = threading.Thread(target=waiter)
+    t.start()
+    time.sleep(0.3)
+    req = cs_store.requests.add(iid="gc2", op="wake", args={}, by="t", at=store.now_iso(),
+                                expires_at=cs_status.iso(utcnow() + timedelta(minutes=2)),
+                                db=cshub.db)                  # straight into the store: no wake
+    t0 = time.monotonic()
+    t.join(5)
+    assert box["req"]["id"] == req["id"] and time.monotonic() - t0 < 1.0
