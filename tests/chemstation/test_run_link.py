@@ -1,6 +1,9 @@
-"""Spec §8 / contract §5: X-GC-Run links a sample to its run in submit's
-transaction (only a run of the token's instrument, matching the file's stem or
-the CDF's Lab ID); without it, by name and injection time (± 2 min)."""
+"""Spec §8 / contract §5, plan §3.9 "Attempts": with X-GC-Run (or
+X-GC-Run-Folder) a sample links to its run in submit's transaction only when
+the file's stem (or .D folder) is the run's CURRENT data file (a run of the
+token's instrument); without a header, by the run's name (the CDF's Lab ID)
+and its CURRENT attempt's start..end (± 2 min), whatever the file is called
+(where ChemStation's export lands and its name are phase-0 unknowns)."""
 from __future__ import annotations
 
 import hashlib
@@ -16,6 +19,7 @@ from lane_h_helpers import cshub, make_sequence  # noqa: F401,E402
 
 import cs_status  # noqa: E402
 import cs_store  # noqa: E402
+import sequences  # noqa: E402
 import ingest_api  # noqa: E402
 import store  # noqa: E402
 
@@ -61,9 +65,31 @@ def test_an_old_attempts_cdf_never_links_to_the_retried_run(cshub):
     cshub.hub.submit(cdf, instrument="gc2", run_id=rid, source_name="GC2_R000001.CDF",
                      run_folder="GC2_R000001.D")
     assert _linked(cshub.db, rid) is None
-    other = cshub.hub.cdf(name="26-1183", injected=datetime(2026, 9, 25, 14, 25, 0))
-    cshub.hub.submit(other, instrument="gc2", source_name="GC2_R000001.CDF")   # no header either
+
+
+def test_after_a_retry_the_old_attempts_cdf_never_links_by_name_and_time(cshub):
+    """Attempt 1 ran 14:20-14:40 and its CDF (injected 14:23) arrives only
+    after a person chose Retry: the retry cleared the old window, so it links
+    neither before attempt 2 starts nor once attempt 2 runs (from 15:00);
+    attempt 2's own CDF links by name and time."""
+    rid = _run(cshub.db, start=datetime(2026, 9, 25, 14, 20), end=datetime(2026, 9, 25, 14, 40))
+    seq_id = cs_store.runs.get(rid, db=cshub.db)["sequence_id"]
+    cs_store.runs.update(rid, state="unknown", db=cshub.db)
+    cs_store.sequences.update(seq_id, state="paused", pause_reason="unknown", db=cshub.db)
+    sequences.resolve_run(seq_id, rid, action="retry", by="Ryan", db=cshub.db)
+    run = cs_store.runs.get(rid, db=cshub.db)
+    assert run["started_at"] is None and run["ended_at"] is None and run["data_file"] is None
+    old = cshub.hub.cdf(name="26-1183", injected=INJECTED)
+    cshub.hub.submit(old, instrument="gc2", source_name="SIGNAL01.cdf")
     assert _linked(cshub.db, rid) is None
+    cs_store.runs.update(rid, state="running", attempt=2, data_file="GC2_R000001_2",
+                         started_at=_utc(datetime(2026, 9, 25, 15, 0)), db=cshub.db)
+    again = cshub.hub.cdf(name="26-1183", injected=datetime(2026, 9, 25, 14, 30, 0))
+    cshub.hub.submit(again, instrument="gc2", source_name="SIGNAL01.cdf")   # attempt 1's window
+    assert _linked(cshub.db, rid) is None
+    new = cshub.hub.cdf(name="26-1183", injected=datetime(2026, 9, 25, 15, 3, 0))
+    res = cshub.hub.submit(new, instrument="gc2", source_name="SIGNAL01.cdf")
+    assert _linked(cshub.db, rid) == res.sample_id
 
 
 def test_the_d_folder_header_links(cshub):
@@ -100,25 +126,18 @@ def test_stem_and_name_both_differ_then_no_header_link(cshub):
 
 
 def test_name_and_time_fallback(cshub):
-    """No X-GC-Run header: the run's name, its start..end (± 2 min) and its
-    current data file (the file's stem) link it."""
+    """No X-GC-Run header: the run's name and its start..end (± 2 min) link
+    it, whatever the file is called."""
     rid = _run(cshub.db, start=datetime(2026, 9, 25, 14, 22), end=datetime(2026, 9, 25, 14, 40))
     cdf = cshub.hub.cdf(name="26-1183", injected=INJECTED)
-    res = cshub.hub.submit(cdf, instrument="gc2", source_name="GC2_R000001.CDF")
+    res = cshub.hub.submit(cdf, instrument="gc2", source_name="manual.CDF")
     assert _linked(cshub.db, rid) == res.sample_id
-
-
-def test_name_and_time_without_the_data_file_is_not_linked(cshub):
-    rid = _run(cshub.db, start=datetime(2026, 9, 25, 14, 22), end=datetime(2026, 9, 25, 14, 40))
-    cdf = cshub.hub.cdf(name="26-1183", injected=INJECTED)
-    cshub.hub.submit(cdf, instrument="gc2", source_name="manual.CDF")
-    assert _linked(cshub.db, rid) is None
 
 
 def test_name_but_wrong_time_is_not_linked(cshub):
     rid = _run(cshub.db, start=datetime(2026, 9, 25, 17, 0), end=datetime(2026, 9, 25, 17, 20))
     cdf = cshub.hub.cdf(name="26-1183", injected=INJECTED)
-    cshub.hub.submit(cdf, instrument="gc2", source_name="GC2_R000001.CDF")
+    cshub.hub.submit(cdf, instrument="gc2", source_name="manual.CDF")
     assert _linked(cshub.db, rid) is None
 
 

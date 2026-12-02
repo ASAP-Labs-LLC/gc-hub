@@ -1057,10 +1057,12 @@ def resolve_run(seq_id: int, run_id: int, *, action: Any, by: str, db=None) -> d
                     raise Refused("action", "Only a QC run that ended without a verdict can be "
                                             "re-run or treated as failed.")
             if action == "retry":
-                # plan §3.9 "Attempts": the old attempt's sample and file go with it
+                # plan §3.9 "Attempts": the old attempt's sample, file and window
+                # go with it (a late CDF of it can't link to the new attempt)
                 cs_store.runs.update(run_id, state="waiting", resolution=None, resolved_by=by,
-                                     note="retried", state_detail=None, ended_at=None,
-                                     leased_at=None, sample_id=None, data_file=None, db=conn)
+                                     note="retried", state_detail=None, started_at=None,
+                                     ended_at=None, leased_at=None, sample_id=None,
+                                     data_file=None, db=conn)
                 waiting = [r["id"] for r in sorted(cs_store.runs.list_for(seq_id, db=conn),
                                                    key=lambda r: r["position"])
                            if r["state"] == "waiting"]

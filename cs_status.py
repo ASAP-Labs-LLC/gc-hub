@@ -452,11 +452,24 @@ def _header_run(conn, iid: str, run_id: int, source_name: Optional[str],
     return run if _names_current_file(run, source_name, run_folder) else None
 
 
-def _name_time_run(conn, iid: str, lab_id: str, injection_dt: str, source_name: Optional[str],
-                   run_folder: Optional[str]):
-    """No header: the unlinked run of this instrument named ``lab_id`` whose
-    start..end (± 2 min) holds the injection time and whose current data file
-    the CDF is; the latest start wins."""
+def _folder_run(conn, iid: str, run_folder: str):
+    """X-GC-Run-Folder without a usable X-GC-Run: the unlinked run of this
+    instrument whose CURRENT data file is the folder's name without ``.D``."""
+    name = (run_folder or "").strip()
+    if not name.casefold().endswith(".d"):
+        return None
+    run = cs_store.runs.by_data_file(name[:-2], db=conn)
+    if run is None or run.get("sample_id") is not None or _run_instrument(conn, run) != iid:
+        return None
+    return run if _names_current_file(run, None, run_folder) else None
+
+
+def _name_time_run(conn, iid: str, lab_id: str, injection_dt: str):
+    """No header (spec §8): the unlinked run of this instrument named
+    ``lab_id`` (casefold) whose CURRENT attempt's start..end (± 2 min) holds
+    the injection time, whatever the file is called (the export's name is a
+    phase-0 unknown). ``retry`` clears the window, so an older attempt's CDF
+    can't match the new one. The latest start wins."""
     try:
         inj = datetime.fromisoformat(injection_dt)
     except (TypeError, ValueError):
@@ -465,8 +478,6 @@ def _name_time_run(conn, iid: str, lab_id: str, injection_dt: str, source_name: 
     for r in cs_store.runs.link_candidates(iid, lab_id, db=conn):
         start = parse_iso(r.get("started_at"))
         if r.get("sample_id") is not None or start is None:
-            continue
-        if not _names_current_file(r, source_name, run_folder):
             continue
         end = parse_iso(r.get("ended_at"))
         lo = start.astimezone().replace(tzinfo=None) - LINK_SLACK
@@ -480,11 +491,15 @@ def link_sample(conn, iid: str, sample_id: int, *, run_id: Optional[int], lab_id
                 injection_dt: str, source_name: Optional[str],
                 run_folder: Optional[str] = None) -> Optional[int]:
     """Link a just-received sample to its run inside ``pipeline.submit``'s
-    transaction (``conn``); the run id, or None (a manual run)."""
-    run = (_header_run(conn, iid, run_id, source_name, run_folder)
-           if run_id is not None else None)
-    if run is None:
-        run = _name_time_run(conn, iid, lab_id, injection_dt, source_name, run_folder)
+    transaction (``conn``); the run id, or None (a manual run). With a header
+    (X-GC-Run, or X-GC-Run-Folder alone) only the run's current data file
+    links it; without one, the name and the current attempt's window."""
+    if run_id is not None:
+        run = _header_run(conn, iid, run_id, source_name, run_folder)
+    elif run_folder:
+        run = _folder_run(conn, iid, run_folder)
+    else:
+        run = _name_time_run(conn, iid, lab_id, injection_dt)
     if run is None:
         return None
     cs_store.runs.update(run["id"], sample_id=sample_id, db=conn)
