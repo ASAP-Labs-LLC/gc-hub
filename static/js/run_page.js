@@ -461,7 +461,8 @@
         window.GCBuilder.open({
             mode: mode === 'add' ? 'add' : 'draft', iid: IID, gcName: NAME, draftId: st.draftId,
             seqId: st.view && st.view.sequence ? st.view.sequence.id : null,
-            used: st.view ? st.view.runs.filter(r => r.state !== 'removed' && Number.isInteger(r.vial)).map(r => r.vial) : [],
+            // every run's vial, removed ones included: Remove leaves the tube in the tray
+            used: st.view ? st.view.runs.filter(r => Number.isInteger(r.vial)).map(r => r.vial) : [],
             settings: s, qcName: st.qc ? st.qc.qcName : null, calName: s.cal_name || null,
             gcState: RV.gcStateText(st.cs, now(), st.setup ? st.setup.settings : null),
             cycleMin: cycle(), onDone: () => reloadSoon(0),
