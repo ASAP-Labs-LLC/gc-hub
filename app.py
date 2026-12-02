@@ -3917,6 +3917,9 @@ def _upload_snapshot(t: Optional[str] = None) -> dict:
             "items": [dict(r) for r in _upload_item_status],
             "skipped": sorted(_upload_skipped),
             "overall": None if active else _upload_last_overall,
+            # v8.4.0: the sign-in box shows only when the sign-in fails, so a
+            # page opened while the run waits for the password must learn it
+            "creds_needed": active and _creds_needed.is_set(),
         }
     if t:
         snap["t"] = t

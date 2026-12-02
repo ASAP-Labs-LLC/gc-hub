@@ -236,3 +236,24 @@ def test_item_events_carry_the_sample_id():
     start = src.index("def _emit_item(")
     body = src[start:src.index("def _emit_overall(", start)]
     assert '"sample_id": ' in body
+
+
+def test_the_status_says_when_the_upload_waits_for_the_password(hub):
+    """v8.4.0: the sign-in box shows only when the sign-in fails, so a page
+    opened while the upload waits for the password must learn that it does
+    (the status and the stream's opening snapshot carry creds_needed)."""
+    _api_key(hub, True)
+    code, st = get(hub["port"], "/api/qbench-upload-status")
+    assert code == 200 and st["creds_needed"] is False
+    _plan(hub, **{"40304": "login"})
+    code, body = post(hub["port"], "/api/qbench-upload",
+                      {"queue": [_item(hub)], "username": "lab@example.com", "password": "pw"})
+    assert code == 200 and body["status"] == "started", body
+    assert wait_for(lambda: get(hub["port"], "/api/qbench-upload-status")[1]["creds_needed"] is True,
+                    timeout=60, interval=0.3)
+    code, st = get(hub["port"], "/api/qbench-upload-status")
+    assert st["active"] is True
+    code, _ = post(hub["port"], "/api/qbench-cancel", {})
+    assert code == 200
+    st = _finished(hub)
+    assert st["creds_needed"] is False

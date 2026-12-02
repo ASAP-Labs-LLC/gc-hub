@@ -48,6 +48,8 @@ API_REASON = ("QBench API: QBench client_secret is not configured. Enter it in t
 # recorded, and __emit plays a stream message.
 FAKE = r"""
 window.__posted = [];
+window.__order = [];
+window.__status = null;
 window.__answers = [];
 window.__streams = [];
 window.EventSource = function (url) { this.url = url; window.__es = this; window.__streams.push(this);
@@ -59,6 +61,7 @@ window.fetch = function (url, opts) {
   const u = String(url);
   if (['/api/qbench-upload', '/api/qbench-update-credentials', '/api/qbench-skip-item', '/api/qbench-cancel'].includes(u)) {
     window.__posted.push([u, JSON.parse((opts && opts.body) || '{}')]);
+    window.__order.push(u);
     if (u === '/api/qbench-upload') {
       const a = window.__answers.shift();
       return a ? reply(a.body, a.status) : reply({status: 'started', count: 1});
@@ -68,7 +71,8 @@ window.fetch = function (url, opts) {
   if (u === '/api/qbench-credentials') return reply({username: window.__credUser === undefined ? 'lab.user' : window.__credUser,
                                                   has_password: false, problem: window.__problem});
   if (u === '/api/qbench-upload-status') {
-    const a = reply({active: false, items: [], skipped: [], overall: null});
+    window.__order.push('status');
+    const a = reply(window.__status || {active: false, items: [], skipped: [], overall: null, creds_needed: false});
     return window.__statusDelay ? new Promise(r => setTimeout(() => r(a), window.__statusDelay)) : a;
   }
   return __f3.apply(this, arguments);
@@ -156,6 +160,107 @@ def test_no_saved_sign_in_at_all_asks_for_the_username_first(env):
     assert wait(lambda: js(drv, "return document.querySelector('[data-testid=rq-signin]').hidden") is False)
     assert wait(lambda: js(drv, "return document.activeElement.id") == "rq-qb-user")
     js(drv, "window.__credUser = undefined; window.__problem = null;"
+            "GCReportQueue.clear(); document.querySelector('[data-testid=report-queue-sheet]').close()")
+
+
+def test_signing_in_again_mid_run_can_change_the_username(env):
+    """The saved account itself may be the wrong one: the "sign in again" box
+    has the username too (the saved one filled in), and what is typed there
+    is never sent with a later Upload (that uses the saved sign-in)."""
+    drv = open_page(env)
+    js(drv, FAKE)
+    js(drv, "window.__problem = null")
+    final = env["hub"].ids["final"]
+    js(drv, "GCCompare.addToQueue({sample: {sample_id: arguments[0], lab_id: '40304'},"
+            " standards: window.__h.standards, settings: window.__h.settings})", final)
+    js(drv, "document.getElementById('report-queue-btn').click(); document.querySelector('[data-testid=rq-upload]').click()")
+    assert wait(lambda: js(drv, "return window.__streams.length") == 1)
+    js(drv, "__emit({t: 'overall', status: 'credentials_needed', msg: 'Login failed'})")
+    assert wait(lambda: js(drv, "return !document.querySelector('[data-testid=rq-reauth]').hidden"))
+    assert wait(lambda: js(drv, "return document.getElementById('rq-reauth-user').value") == "lab.user")
+    assert js(drv, "return document.querySelector('[data-testid=rq-signin]').hidden") is True
+    js(drv, "document.getElementById('rq-reauth-user').value = 'new.user';"
+            "document.getElementById('rq-reauth-pass').value = 'pw2';"
+            "document.querySelector('[data-testid=rq-reauth-submit]').click()")
+    assert wait(lambda: js(drv, "return window.__posted.some(p => p[0] === '/api/qbench-update-credentials')"))
+    assert js(drv, "return window.__posted.find(p => p[0] === '/api/qbench-update-credentials')[1]") == \
+        {"username": "new.user", "password": "pw2"}
+    js(drv, "__emit({t: 'overall', status: 'credentials_updated', msg: ''});"
+            "__emit({t: 'item', idx: 0, total: 1, sample_id: arguments[0], lab_id: '40304', status: 'failed', msg: 'Nope'});"
+            "__emit({t: 'overall', status: 'allfailed', ok: 0, fail: 1, total: 1, msg: ''});", final)
+    assert wait(lambda: js(drv, "return document.querySelectorAll('[data-testid=rq-retry]').length") == 1)
+    js(drv, "document.querySelector('[data-testid=rq-retry]').click()")
+    assert wait(lambda: len(uploads(drv)) == 2)
+    assert (uploads(drv)[1]["username"], uploads(drv)[1]["password"]) == ("", "")
+    js(drv, "GCReportQueue.clear(); document.querySelector('[data-testid=report-queue-sheet]').close()")
+
+
+def test_a_page_opened_while_the_upload_waits_for_the_password_asks_for_it(env):
+    drv = open_page(env)
+    js(drv, FAKE)
+    js(drv, "window.__problem = null; window.__status = {active: true, skipped: [], overall: null, creds_needed: true,"
+            " items: [{idx: 0, sample_id: 1, lab_id: '40304', status: 'login_failed', msg: 'Login failed'}]}")
+    js(drv, "GCCompare.addToQueue({sample: {sample_id: arguments[0], lab_id: '40304'},"
+            " standards: window.__h.standards, settings: window.__h.settings})", env["hub"].ids["final"])
+    js(drv, "document.getElementById('report-queue-btn').click()")
+    assert wait(lambda: js(drv, "return !document.querySelector('[data-testid=rq-reauth]').hidden"))
+    assert wait(lambda: js(drv, "return document.getElementById('rq-reauth-user').value") == "lab.user")
+    # and from the stream's opening snapshot too
+    js(drv, "__emit({t: 'overall', status: 'credentials_updated', msg: ''})")
+    assert wait(lambda: js(drv, "return document.querySelector('[data-testid=rq-reauth]').hidden"))
+    js(drv, "__emit({t: 'snapshot', active: true, items: [], overall: null, creds_needed: true})")
+    assert wait(lambda: js(drv, "return !document.querySelector('[data-testid=rq-reauth]').hidden"))
+    js(drv, "window.__status = null; __emit({t: 'overall', status: 'cancelled', msg: ''});"
+            "GCReportQueue.clear(); document.querySelector('[data-testid=report-queue-sheet]').close()")
+
+
+def test_upload_waits_for_the_sheet_s_status_check_and_joins_a_running_upload(env):
+    """Another tab's upload is running. Upload, clicked before the sheet's
+    status check answers, waits for it, then joins that run's stream."""
+    drv = open_page(env)
+    js(drv, FAKE)
+    js(drv, "window.__problem = null; window.__statusDelay = 800;"
+            "window.__status = {active: true, skipped: [], overall: null, creds_needed: false,"
+            " items: [{idx: 0, sample_id: 1, lab_id: '40299', status: 'uploading', msg: 'Uploading'}]};"
+            "window.__answers.push({status: 200, body: {status: 'appended', count: 1, base_idx: 1, total: 2}})")
+    final = env["hub"].ids["final"]
+    js(drv, "GCCompare.addToQueue({sample: {sample_id: arguments[0], lab_id: '40304'},"
+            " standards: window.__h.standards, settings: window.__h.settings})", final)
+    js(drv, "window.__order = [];"
+            "document.getElementById('report-queue-btn').click(); document.querySelector('[data-testid=rq-upload]').click()")
+    assert wait(lambda: len(uploads(drv)) == 1)
+    assert js(drv, "return window.__order") == ["status", "/api/qbench-upload"]
+    assert wait(lambda: js(drv, "return window.__streams.length") >= 1)
+    assert wait(lambda: js(drv, "return document.querySelector('#report-queue-btn .rq-progress').hidden") is False)
+    js(drv, "window.__status = null; window.__statusDelay = 0; __emit({t: 'overall', status: 'done', ok: 2, fail: 0, total: 2, msg: ''});"
+            "GCReportQueue.clear(); document.querySelector('[data-testid=report-queue-sheet]').close()")
+
+
+def test_a_late_watchdog_answer_never_ends_a_newer_upload(env):
+    """The stream went quiet, the watchdog asks the hub, and meanwhile Add
+    starts a new run: the watchdog's late "not running" is about the old one."""
+    drv = open_page(env)
+    js(drv, FAKE)
+    js(drv, "window.__problem = null; GCReportQueue.timeouts.quietStream = 300; GCReportQueue.timeouts.watchEvery = 200")
+    final, rerun = env["hub"].ids["final"], env["hub"].ids["rerun"]
+    js(drv, "GCCompare.addToQueue({sample: {sample_id: arguments[0], lab_id: '40304'},"
+            " standards: window.__h.standards, settings: window.__h.settings})", final)
+    js(drv, "document.getElementById('report-queue-btn').click(); document.querySelector('[data-testid=rq-upload]').click()")
+    assert wait(lambda: js(drv, "return window.__streams.length") == 1)
+    js(drv, "window.__statusDelay = 900")                   # the watchdog's question is now slow
+    assert wait(lambda: js(drv, "return window.__order.filter(u => u === 'status').length") >= 2)
+    # from here on the hub is running the new upload (a question asked now says so);
+    # the watchdog's question already out was asked before it, and says "not running"
+    js(drv, "window.__status = {active: true, items: [], skipped: [], overall: null, creds_needed: false}")
+    js(drv, "GCCompare.addToQueue({sample: {sample_id: arguments[0], lab_id: '40304'},"
+            " standards: window.__h.standards, settings: window.__h.settings})", rerun)
+    js(drv, "document.querySelector('[data-testid=rq-upload]').click()")    # Add 1 to the upload
+    assert wait(lambda: len(uploads(drv)) == 2)
+    time.sleep(1.5)
+    assert js(drv, "return GCReportQueue.items().map(i => !!i.upload_error)") == [False, False]
+    assert js(drv, "return document.querySelector('#report-queue-btn .rq-progress').hidden") is False
+    js(drv, "GCReportQueue.timeouts.quietStream = 20000; GCReportQueue.timeouts.watchEvery = 5000; window.__statusDelay = 0; window.__status = null;"
+            "__emit({t: 'overall', status: 'done', ok: 2, fail: 0, total: 2, msg: ''});"
             "GCReportQueue.clear(); document.querySelector('[data-testid=report-queue-sheet]').close()")
 
 
