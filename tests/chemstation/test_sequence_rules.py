@@ -29,7 +29,7 @@ def test_case_file_shape():
             assert set(row) == {"kind", "vial", "name"}
         for exp in case["expect"]:
             assert set(exp) == {"vial", "pinned", "problem"}
-            assert exp["problem"] in (None, "clash", "over-tray", "no-vial")
+            assert exp["problem"] in (None, "clash", "over-tray", "no-vial", "reserved")
 
 
 @pytest.mark.parametrize("case", CASES, ids=[c["name"] for c in CASES])
@@ -59,9 +59,9 @@ def test_constants():
     ("blank", 1, {1, 3}, (1, None)),
     ("qc", 2, {2, 3}, (2, None)),
     ("cal", 100, {100}, (100, None)),
-    ("blank", 2, {2}, (2, "clash")),
+    ("blank", 2, {2}, (2, "reserved")),
     ("qc", 5, {5}, (5, "clash")),
-    ("sample", 2, {3}, (2, None)),
+    ("sample", 2, {3}, (2, "reserved")),
     ("blank", None, {1, 3, 4}, (1, None)),
     ("qc", None, {2}, (2, None)),
     ("cal", None, set(), (100, None)),
@@ -312,3 +312,31 @@ def test_parse_csv_a_lone_sample_line_is_data():
 def test_parse_csv_lab_id_name_anywhere_makes_a_header():
     out = sequence_rules.parse_csv("Customer,Lab ID,Vial,Kind\nAcme,26-1183,4,qc\n")
     assert out == {"rows": _rows(("26-1183", 4, "qc")), "errors": []}
+
+
+# Coordinator rulings (master §3.9): reserved vials.
+@pytest.mark.parametrize("kind,typed,used,expect", [
+    ("sample", 2, set(), (2, "reserved")),
+    ("sample", 1, set(), (1, "reserved")),
+    ("test", 100, set(), (100, "reserved")),
+    ("blank", 2, set(), (2, "reserved")),
+    ("qc", 2, {2}, (2, None)),
+    ("sample", 101, set(), (101, "over-tray")),
+    ("sample", 12345, set(), (12345, "over-tray")),
+    ("sample", 7, {7}, (7, "clash")),
+])
+def test_vial_for_insert_reserved(kind, typed, used, expect):
+    assert sequence_rules.vial_for_insert(kind, typed, used, SETTINGS) == expect
+
+
+def test_vial_for_insert_over_tray_beats_reserved():
+    settings = dict(SETTINGS, tray_size=50)
+    assert sequence_rules.vial_for_insert("sample", 100, set(), settings) == (100, "over-tray")
+
+
+def test_check_runs_reports_a_reserved_vial_as_an_error():
+    rows = [{"kind": "sample", "vial": 2, "name": "26-1001"}]
+    out = sequence_rules.check_runs(rows, SETTINGS, {"D2887.M"}, "D2887.M", {})
+    assert out["ok"] is False
+    assert [e["row"] for e in out["errors"]] == [0]
+    assert "kept for another kind" in out["errors"][0]["message"]

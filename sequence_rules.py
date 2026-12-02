@@ -25,11 +25,20 @@ def _reserved(settings: dict) -> set:
     return {settings[key] for key in REUSABLE.values()}
 
 
+def _reserved_for(vial, kind, settings: dict) -> bool:
+    """A typed ``vial`` that is a saved blank/qc/cal vial of a kind other than ``kind``."""
+    owners = {k for k, key in REUSABLE.items() if settings[key] == vial}
+    return bool(owners) and kind not in owners
+
+
 def assign_vials(rows: list[dict], settings: dict) -> list[dict]:
     """One ``{"vial", "pinned", "problem"}`` per row, in run order.
 
     1. A typed vial (``row["vial"]`` not ``None``) is kept, ``pinned``;
-       ``"over-tray"`` when it is not a whole number from 1 to ``tray_size``.
+       ``"over-tray"`` when it is not a whole number from 1 to ``tray_size``,
+       else ``"reserved"`` when it is the saved blank, qc or cal vial and the
+       row's kind is not that vial's kind (a customer sample never sits in the
+       QC vial).
     2. An untyped ``blank``/``qc``/``cal`` takes its saved vial, not pinned.
     3. Every other untyped row, in order, takes the lowest vial from 1 that no
        row typed, that is not reserved (the three saved vials) and that no
@@ -37,7 +46,7 @@ def assign_vials(rows: list[dict], settings: dict) -> list[dict]:
     4. Two or more rows on one vial (inside the tray) all get ``"clash"``,
        unless every row on it is the same reusable kind and the vial is that
        kind's saved vial (re-injecting from one vial). ``"over-tray"`` wins
-       over ``"clash"``.
+       over ``"reserved"``, which wins over ``"clash"``.
 
     ``settings`` needs ``tray_size``, ``blank_vial``, ``qc_vial``, ``cal_vial``.
     """
@@ -49,8 +58,13 @@ def assign_vials(rows: list[dict], settings: dict) -> list[dict]:
     for row in rows:
         kind, vial = row.get("kind"), row.get("vial")
         if vial is not None:
-            ok = _is_int(vial) and 1 <= vial <= tray
-            out.append({"vial": vial, "pinned": True, "problem": None if ok else "over-tray"})
+            if not (_is_int(vial) and 1 <= vial <= tray):
+                problem = "over-tray"
+            elif _reserved_for(vial, kind, settings):
+                problem = "reserved"
+            else:
+                problem = None
+            out.append({"vial": vial, "pinned": True, "problem": problem})
         elif kind in REUSABLE:
             saved = settings[REUSABLE[kind]]
             out.append({"vial": saved, "pinned": False,
@@ -85,7 +99,7 @@ def vial_for_insert(kind: str, typed: int | None, used: set[int],
     """The vial for a run inserted after start (vials are frozen then).
 
     Typed: ``(typed, problem)``, problem ``"over-tray"`` outside 1..tray_size,
-    ``"clash"`` when ``typed`` is in ``used`` and it is not a reusable kind on
+    ``"reserved"`` for a saved blank/qc/cal vial of another kind, ``"clash"`` when ``typed`` is in ``used`` and it is not a reusable kind on
     its saved vial, else ``None``. Untyped reusable kind: its saved vial.
     Otherwise the lowest vial not in ``used`` and not reserved; none left:
     ``(None, "no-vial")``. ``typed`` must be an ``int`` or ``None``
@@ -97,6 +111,8 @@ def vial_for_insert(kind: str, typed: int | None, used: set[int],
             raise ValueError("the vial must be a whole number")
         if not 1 <= typed <= tray:
             return typed, "over-tray"
+        if _reserved_for(typed, kind, settings):
+            return typed, "reserved"
         own = kind in REUSABLE and settings[REUSABLE[kind]] == typed
         if typed in used and not own:
             return typed, "clash"
@@ -259,6 +275,8 @@ def check_runs(rows: list[dict], settings: dict, inventory: set[str], method: st
             errors.append({"row": i, "message": NAME_RULE})
         if vial["problem"] == "clash":
             errors.append({"row": i, "message": f"Vial {vial['vial']} is used by more than one run."})
+        elif vial["problem"] == "reserved":
+            errors.append({"row": i, "message": f"Vial {vial['vial']} is kept for another kind of run."})
         elif vial["problem"] == "over-tray":
             errors.append({"row": i, "message": f"This vial is not in the tray (1–{tray})."})
         elif vial["problem"] == "no-vial":
