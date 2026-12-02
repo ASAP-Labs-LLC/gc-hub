@@ -336,3 +336,117 @@ def test_each_v5_event_kind_is_recorded(db, kind):
     store.instrument_events.add(db, "gc2", kind, by="Ryan C (10.0.0.5)", detail={"sequence_id": 1})
     got = store.instrument_events.list(instrument_id="gc2", db=db)
     assert [(e["kind"], e["detail"]) for e in got] == [(kind, {"sequence_id": 1})]
+
+
+# ── v8.3.0 (schema v4 code) and a v5 database: the rollback ─────────────────
+
+ROOT = HERE.parent.parent
+V830 = HERE / "v8_3_0"
+
+
+def _v8_3_0(tmp_path: Path, body: str, **args) -> dict:
+    """Run ``body`` in a subprocess with v8.3.0's store.py imported as ``store``
+    (``ARGS`` = ``args`` as strings); its last stdout line is JSON."""
+    old = tmp_path / "v8_3_0"
+    if not old.exists():
+        shutil.copytree(V830, old, ignore=shutil.ignore_patterns("__pycache__"))
+    script = ("import json, sys\n"
+              f"sys.path.insert(0, {str(old)!r})\n"
+              "import store\n"
+              f"assert store.__file__.startswith({str(old)!r}), store.__file__\n"
+              "ARGS = json.loads(sys.argv[1])\n"
+              + textwrap.dedent(body))
+    out = subprocess.run([sys.executable, "-c", script,
+                          json.dumps({k: str(v) for k, v in args.items()})],
+                         capture_output=True, text=True, cwd=tmp_path, timeout=60)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+def test_frozen_v8_3_0_copy_matches_the_tag():
+    """The frozen copy is v8.3.0's, byte for byte (when the tag is here)."""
+    for name in ("store.py", "paths.py"):
+        try:
+            tagged = subprocess.run(["git", "show", f"v8.3.0:{name}"], cwd=ROOT,
+                                    capture_output=True, check=True).stdout
+        except (OSError, subprocess.CalledProcessError):
+            pytest.skip("tag v8.3.0 is not available in this checkout")
+        assert (V830 / name).read_bytes() == tagged, name
+
+
+def test_v8_3_0_store_starts_and_works_on_a_v5_database(tmp_path):
+    db = tmp_path / "gc.db"
+    store.migrate(db)
+    store.instruments.upsert({"id": "gc1", "name": "GC-1"}, db=db)
+    with store.connection(db) as conn:
+        conn.execute("UPDATE instruments SET cs_control_enabled=1, cs_settings=? WHERE id='gc1'",
+                     ('{"tray_size": 100}',))
+        conn.execute("INSERT INTO agents(instrument_id, chemstation, cs_seen) VALUES ('gc1', ?, ?)",
+                     ('{"bridge": "ok"}', NOW))
+        seq = _sequence(conn, "gc1", "running")
+        _run(conn, seq, 1, "GC1_R000001")
+    store.instrument_events.add(db, "gc1", "sequence_started", by="Ryan C (10.0.0.5)",
+                                at="2026-12-01T09:00:00+00:00")
+    got = _v8_3_0(tmp_path, """
+        db = ARGS["db"]
+        v = store.migrate(db)
+        sid = store.samples.insert_received("gc1", "40306", "2026-12-01 09:30:00", "cdf",
+                                            cdf_sha256="sha-old", cdf_path="cdf/gc1/x.CDF",
+                                            method_name="SIMDISB.M", db=db)
+        store.instruments.upsert({"id": "gc1", "live_since": "2026-12-01 08:00:00"}, db=db)
+        store.instrument_events.add(db, "gc1", "created", by="Old (10.0.0.6)",
+                                    at="2026-12-01T10:00:00+00:00")
+        print(json.dumps({
+            "version": v, "schema": store.SCHEMA_VERSION, "sample": sid,
+            "found": [s["id"] for s in store.samples.search(instrument="gc1", db=db)],
+            "name": store.instruments.get("gc1", db=db)["name"],
+            "kinds": [e["kind"] for e in store.instrument_events.list(instrument_id="gc1",
+                                                                       db=db)]}))
+    """, db=db)
+    assert got["schema"] == 4 and got["version"] == 5
+    assert got["found"] == [got["sample"]] and got["name"] == "GC-1"
+    assert got["kinds"] == ["created", "sequence_started"]     # v9's kind is read back
+    with store.connection(db) as conn:                           # and v8.3.0 left v5 alone
+        row = conn.execute("SELECT cs_control_enabled, cs_settings, live_since FROM instruments "
+                           "WHERE id='gc1'").fetchone()
+        assert tuple(row) == (1, '{"tray_size": 100}', "2026-12-01 08:00:00")
+        assert conn.execute("SELECT chemstation FROM agents").fetchone()[0] == '{"bridge": "ok"}'
+        assert conn.execute("SELECT data_file FROM sequence_runs").fetchone()[0] == "GC1_R000001"
+    assert store.migrate(db) == 5
+
+
+def test_a_v4_database_written_by_v8_3_0_migrates_to_v5_like_a_fresh_one(tmp_path):
+    db = tmp_path / "gc.db"
+    got = _v8_3_0(tmp_path, """
+        db = ARGS["db"]
+        v = store.migrate(db)
+        store.instruments.upsert({"id": "gc2", "name": "GC-2", "lem_machine_uid": "lem-gc2"},
+                                 db=db)
+        sid = store.samples.insert_received("gc2", "AF26", "2026-12-01 09:00:00", "cdf",
+                                            cdf_sha256="sha-af26", cdf_path="cdf/gc2/AF26.CDF",
+                                            method_name="SIMDISB.M", db=db)
+        store.instrument_events.add(db, "gc2", "created", by="Old (10.0.0.6)")
+        store.settings_kv.set("hub_url", "https://gc.example.test", db=db)
+        print(json.dumps({"version": v, "sample": sid}))
+    """, db=db)
+    assert got["version"] == 4
+    tables = ("instruments", "samples", "instrument_events", "settings_kv")
+    with store.connection(db) as conn:
+        before = {t: [tuple(r) for r in conn.execute(f'SELECT * FROM "{t}" ORDER BY rowid')]
+                  for t in tables}
+    assert store.migrate(db) == 5
+    fresh = tmp_path / "fresh" / "gc.db"
+    store.migrate(fresh)
+    with store.connection(db) as conn, store.connection(fresh) as new:
+        for t, rows in before.items():
+            after = [tuple(r)[:len(rows[0])] for r in conn.execute(
+                f'SELECT * FROM "{t}" ORDER BY rowid')]
+            assert after == rows, t
+        row = conn.execute("SELECT cs_settings, cs_control_enabled, qc_only_since "
+                           "FROM instruments").fetchone()
+        assert tuple(row) == (None, 0, None)
+        assert _schema(conn) == _schema(new)
+        for kind, name in _schema(new):
+            if kind == "table":
+                assert _table_info(conn, name) == _table_info(new, name), name
+    assert len(list((tmp_path / "backups").glob("pre-migrate-4-*.db"))) == 1
