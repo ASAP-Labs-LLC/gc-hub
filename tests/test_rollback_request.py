@@ -34,11 +34,13 @@ def _releases(data: Path, *, current="v9.0.0", previous="v8.4.0", written_at=NOW
 
 
 def _claim(data: Path, dest: str, extra: dict) -> None:
-    """What updater._claim_marker does: rename, then fill in the outcome."""
+    """What updater._claim_marker does: rename, then fill in the outcome,
+    which always carries ``refused_at`` or ``accepted_at``."""
     marker = data / "rollback-requested"
     doc = json.loads(marker.read_text(encoding="utf-8"))
     os.replace(marker, data / dest)
-    (data / dest).write_text(json.dumps({**doc, **extra}), encoding="utf-8")
+    stamp = "refused_at" if dest == "rollback-refused" else "accepted_at"
+    (data / dest).write_text(json.dumps({**doc, stamp: time.time(), **extra}), encoding="utf-8")
 
 
 # ── releases.json ─────────────────────────────────────────────────────────
@@ -161,16 +163,32 @@ def test_outcomes_are_read_and_matched_to_the_request(tmp_path):
     assert rr.read_rollback_outcome(tmp_path, at=NOW - 100) is None     # another request's
 
 
-def test_a_half_claimed_outcome_reads_as_not_yet(tmp_path):
-    (tmp_path / "rollback-accepted").write_text("", encoding="utf-8")
+@pytest.mark.parametrize("dest", ["rollback-accepted", "rollback-refused"])
+def test_a_half_claimed_outcome_reads_as_not_yet(tmp_path, dest):
+    """The updater renames the request first and fills in the outcome after:
+    in between, the outcome file holds the request itself, with no
+    ``refused_at``/``accepted_at``. That is not an answer yet."""
+    rr.write_rollback_request(tmp_path, from_tag="v9.0.0", to_tag="v8.4.0", by="a", now=NOW)
+    os.replace(tmp_path / "rollback-requested", tmp_path / dest)       # renamed, not filled
+    assert rr.read_rollback_outcome(tmp_path, at=NOW) is None
     assert rr.read_rollback_outcome(tmp_path) is None
-    (tmp_path / "rollback-accepted").write_text('{"from": "v9.0.0", "to"', encoding="utf-8")
+    (tmp_path / dest).write_text("", encoding="utf-8")
     assert rr.read_rollback_outcome(tmp_path) is None
+    (tmp_path / dest).write_text('{"from": "v9.0.0", "to"', encoding="utf-8")
+    assert rr.read_rollback_outcome(tmp_path) is None
+    stamp = "refused_at" if dest == "rollback-refused" else "accepted_at"
+    (tmp_path / dest).write_text(json.dumps({"from": "v9.0.0", "to": "v8.4.0", "at": NOW,
+                                             stamp: "soon"}), encoding="utf-8")
+    assert rr.read_rollback_outcome(tmp_path, at=NOW) is None              # not a time
+    (tmp_path / dest).write_text(json.dumps({"from": "v9.0.0", "to": "v8.4.0", "at": NOW,
+                                             stamp: NOW + 1}), encoding="utf-8")
+    assert rr.read_rollback_outcome(tmp_path, at=NOW)["state"] == dest.split("-")[1]
 
 
 def test_refused_wins_when_both_exist(tmp_path):
-    (tmp_path / "rollback-accepted").write_text(json.dumps({"at": NOW}))
-    (tmp_path / "rollback-refused").write_text(json.dumps({"at": NOW, "why": "x"}))
+    (tmp_path / "rollback-accepted").write_text(json.dumps({"at": NOW, "accepted_at": NOW + 1}))
+    (tmp_path / "rollback-refused").write_text(json.dumps({"at": NOW, "why": "x",
+                                                           "refused_at": NOW + 1}))
     assert rr.read_rollback_outcome(tmp_path, at=NOW)["state"] == "refused"
 
 

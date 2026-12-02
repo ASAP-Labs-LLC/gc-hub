@@ -93,10 +93,12 @@ def _releases(data, *, current="v9.0.0", previous="v8.4.0", age=10.0, **extra):
 
 
 def _claim(data, dest, extra):
+    """What updater._claim_marker does (the outcome always has its time)."""
     marker = data / "rollback-requested"
     doc = json.loads(marker.read_text(encoding="utf-8"))
     os.replace(marker, data / dest)
-    (data / dest).write_text(json.dumps({**doc, **extra}), encoding="utf-8")
+    stamp = "refused_at" if dest == "rollback-refused" else "accepted_at"
+    (data / dest).write_text(json.dumps({**doc, stamp: time.time(), **extra}), encoding="utf-8")
 
 
 def _get(env):

@@ -178,13 +178,19 @@ def write_rollback_request(data_dir, *, from_tag: str, to_tag: str, by: str,
 
 def read_rollback_outcome(data_dir, *, at: Optional[float] = None) -> Optional[dict]:
     """``{"state": "accepted"|"refused", "from", "to", "by", "at", "why"?,
-    ...}`` from the updater's claim, or None (not claimed yet, mid-claim, or
-    an outcome for another request when ``at`` is given). Refused wins if
-    both exist."""
+    "accepted_at"|"refused_at", ...}`` from the updater's claim, or None.
+
+    The updater claims in two steps (``updater._claim_marker``): it renames
+    ``rollback-requested`` to the outcome name, then fills the file in. In
+    between the outcome file holds the request itself, so a file counts as
+    the answer only once it carries its time: ``refused_at`` (refused) or
+    ``accepted_at`` (accepted). None too when nothing is claimed yet, a file
+    is empty or cut short, or (with ``at``) it answers another request.
+    Refused wins if both exist."""
     data_dir = Path(data_dir)
     for name, state in ((ROLLBACK_REFUSED_FILE, "refused"), (ROLLBACK_ACCEPTED_FILE, "accepted")):
         doc = _read_json(data_dir / name)
-        if not isinstance(doc, dict):
+        if not isinstance(doc, dict) or not _num(doc.get(f"{state}_at")):
             continue          # absent, or mid-claim (renamed, not filled in yet)
         if at is not None:
             theirs = doc.get("at")
