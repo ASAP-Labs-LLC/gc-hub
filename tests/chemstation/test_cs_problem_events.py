@@ -44,7 +44,7 @@ def test_a_run_problem_pauses_and_alerts(cshub, alerts_seen, kind):
     assert seq["state"] == "paused" and seq["pause_reason"] == kind
     event, facts, key = alerts_seen[0]
     assert event == "sequence-paused" and facts["reason_code"] == kind and facts["vial"] == 3
-    assert key == "cs-event:gc2:10"
+    assert key == f"cs-pause:gc2:{seq_id}:{seq['paused_at']}"          # once per pause
 
 
 def test_someone_used_the_pc(cshub, alerts_seen):
@@ -81,3 +81,28 @@ def test_ordinary_events_change_nothing(cshub, alerts_seen):
     seq_id = _running(cshub)
     cs_status.add_events("gc2", [_ev(20, "state", to="RUN"), _ev(21, "post-run")], db=cshub.db)
     assert cs_store.sequences.get(seq_id, db=cshub.db)["state"] == "running" and alerts_seen == []
+
+
+def _outbox(db, event):
+    with store.connection(db) as conn:
+        return conn.execute("SELECT COUNT(*) FROM alert_outbox WHERE event=?", (event,)).fetchone()[0]
+
+
+def test_problems_alert_once_per_pause(cshub, monkeypatch):
+    """Lane H review: a problem that pauses the sequence alerts once; more
+    problems while it stays paused (for it, or by a person) add no alert; a new
+    pause after a resume alerts again."""
+    import alerts
+    monkeypatch.setattr(alerts, "_notify", lambda level, msg: None)
+    seq_id = _running(cshub)
+    cs_status.add_events("gc2", [_ev(10, "error"), _ev(11, "stuck", to="NOTREADY")], db=cshub.db)
+    cs_status.add_events("gc2", [{**_ev(12, "error"), "at": "2026-12-01T10:05:00"}], db=cshub.db)
+    assert _outbox(cshub.db, "sequence-paused") == 1
+    sequences.resume(seq_id, by="Ryan", db=cshub.db)
+    sequences.pause(seq_id, by="Ryan", reason="person", db=cshub.db)
+    cs_status.add_events("gc2", [{**_ev(13, "stuck"), "at": "2026-12-01T10:10:00"}], db=cshub.db)
+    cs_status.add_events("gc2", [{**_ev(14, "stuck"), "at": "2026-12-01T10:15:00"}], db=cshub.db)
+    assert _outbox(cshub.db, "sequence-paused") == 2
+    sequences.resume(seq_id, by="Ryan", db=cshub.db)
+    cs_status.add_events("gc2", [{**_ev(15, "error"), "at": "2026-12-01T10:20:00"}], db=cshub.db)
+    assert _outbox(cshub.db, "sequence-paused") == 3

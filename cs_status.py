@@ -361,13 +361,13 @@ def add_events(iid: str, events: Any, *, db=None, now=None) -> int:
     ignored; a reinstalled agent's restarted numbering gets a new epoch base
     (``_epoch``). A new ``stuck``/``error``/``no-injection``/``external-run``,
     newer than the last problem already processed, pauses an active sequence
-    (if running) and alerts (spec §10)."""
+    (if running) and alerts once per pause (spec §10)."""
     import sequences
     rows, last = _clean_events(events)
     db = _db(db)
     now = utc_now(now)
     problems: list = []
-    seq_id = vial = None
+    seq_id = vial = pause_key = None
     name = iid
     paused = False
     fresh: list = []
@@ -392,17 +392,21 @@ def add_events(iid: str, events: Any, *, db=None, now=None) -> int:
                 if seq["state"] in ("starting", "running"):
                     sequences.pause(seq_id, by="ChemStation", reason=problems[0]["kind"], conn=conn)
                     paused = True
+                paused_at = cs_store.sequences.get(seq_id, db=conn)["paused_at"]
+                pause_key = f"cs-pause:{iid}:{seq_id}:{paused_at}"
             stored_top = cs_store.timeline.max_seq(iid, db=conn)
     if fresh:
         live.publish("instrument", {"instrument_id": iid})
     if seq_id is not None:
         if paused:
             live.publish("sequence", {"instrument_id": iid})
-        for p in problems:
-            alert(iid, "pc-used" if p["kind"] == "external-run" else "sequence-paused",
-                  {"instrument": name, "reason_code": p["kind"], "vial": vial,
-                   "state": p.get("to_state") or p.get("from_state")},
-                  dedupe_key=f"cs-event:{iid}:{p['agent_seq']}", db=db, now=now)
+        # one alert per pause (lane H review): the key names the pause, so more
+        # problems while the sequence stays paused add none
+        p = problems[0]
+        alert(iid, "pc-used" if p["kind"] == "external-run" else "sequence-paused",
+              {"instrument": name, "reason_code": p["kind"], "vial": vial,
+               "state": p.get("to_state") or p.get("from_state")},
+              dedupe_key=pause_key, db=db, now=now)
     return max(last, stored_top - base, 0)
 
 
