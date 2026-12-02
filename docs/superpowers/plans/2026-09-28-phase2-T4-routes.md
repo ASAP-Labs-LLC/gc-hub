@@ -96,6 +96,7 @@ routes also need the admin password in the body, as before. `—` = removed.
 | `/api/notifications/<notif_id>/dismiss` | POST | unchanged | session | |
 | `/api/notifications/dismiss-all` | POST | unchanged | session | |
 | `/api/restart` | POST | unchanged | local | |
+| `/api/admin/hub/rollback` | GET, POST | new | session | v9.0 lane V `rollback_api` (spec D18): GET → `{current, target, reason, busy, blocked, sequences, pending, outcome, last_rollback, pid}` from the updater's `releases.json`; POST admin password `{password, confirm, force?}` (`confirm` = the target version, case-insensitive, with or without the v) writes the updater's `rollback-requested` → 202 `{state: "requested", target}`; 409 `{error, reason}` not available, pending, busy or blocked (as `/api/restart`), restarting; 400 wrong confirm |
 | `/api/server-status` | GET | unchanged | session | |
 | `/api/comparison-standards` | GET | unchanged | session | |
 | `/api/comparison-standards/<name>/trace` | GET | new | session | v6.0.0 (read-only): a standard's chromatogram shaped like `/api/samples/<id>/trace` (`sample_id` null, `standard: true`, empty ladder) for the Samples page's stacked chart; 400 bad name, 404 not in the standards folder |

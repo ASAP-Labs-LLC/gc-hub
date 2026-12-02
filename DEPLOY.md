@@ -942,6 +942,66 @@ lost"). Press *Start real import* again with the same folder and CSV: it
 resumes, and the result is the same as an uninterrupted import. A folder load
 is resumable the same way (already-loaded files are duplicates).
 
+## Roll back from the browser (v9.0.0)
+
+From v9.0.0, Admin · Server has **Roll back to vX.Y.Z**, so a bad release can
+be undone without remote desktop. It asks for the admin password and the
+version typed to confirm. The updater on ASAPSV1 does the work: it holds the
+release you leave (it never installs itself again), switches to the release
+that ran before it, checks `/healthz`, and switches back by itself if that
+one won't start. Busy work is handled like Restart (a purge refuses it; anything else
+asks "Roll back anyway"). A GC running a sequence is not a reason to refuse:
+the confirmation names it, and it stops after the run in progress.
+
+**Once, before installing v9.0.0: copy the new updater to ASAPSV1.** The
+updater is not deployed by a release tag (it lives outside
+`C:\ASAPApps\gc\releases\`).
+
+1. Copy coa-reviewer's `deploy/updater/updater.py` (its `main`, with the
+   rollback change merged) to `C:\ASAPApps\updater\updater.py`. Keep the
+   old file as `updater.py.bak`.
+2. Restart the updater's scheduled task (Task Scheduler: End, then Run) so it
+   loads the new file.
+3. Check it works: within a minute `C:\ASAPApps\gc\data\releases.json`
+   appears, and its `written_at` changes every ~20 s:
+
+   ```
+   type C:\ASAPApps\gc\data\releases.json
+   ```
+
+   `current` is the running version and `previous` the one Roll back would go
+   to (`null` until an older release is installed). `updater.log` shows no
+   new errors. From the first switch after the copy the updater also keeps
+   `C:\ASAPApps\gc\data\release-history.json`: the releases that ran,
+   newest last.
+
+**COA Reviewer is unaffected.** It never asks for a rollback; its Restart and
+its updates work as before, and `C:\ASAPApps\coa\data\releases.json` is
+one more small file in its data folder.
+
+Until the new updater is in place the button stays greyed out and says "The
+server's updater can't roll back from here yet (it needs the v9 copy, see
+DEPLOY.md)." The hub never sends a request without a fresh `releases.json`,
+and withdraws one nobody answers within a minute (the updater stopped, or
+busy installing an update); nothing changes then.
+
+**Where it goes.** To the most recent release that actually ran before the
+running one and is older than it (the updater's `release-history.json`,
+which every successful switch adds to), if it is still installed and not
+held. A release that was staged but never ran is never the target, and
+neither is a newer one, even one that ran last (after GitHub's latest moved
+back, or a `switch --force` to an older release). Until the history has
+such an entry (the first switches after the updater copy), it goes to the
+newest installed version older than the running one that isn't held.
+
+**What it does not do.** It goes back one release at a time. To go
+forward again, release a new version, or on ASAPSV1 run
+`updater.py switch --app gc --tag vX.Y.Z` (that also lifts the hold). Until
+then the older hub's Restart may offer "Restart & install" of the held
+version: the updater refuses it and the hub restarts as it is. Rolling back to
+a version before v9.0.0 also takes the button away (that version doesn't have
+it); the command line still works.
+
 ## After setup
 
 - Everyday releases: [`RELEASING.md`](RELEASING.md).

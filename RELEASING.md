@@ -244,11 +244,22 @@ numbers are right.
 So if a change could produce a wrong number on a report, test it properly
 first, or publish it without deploying (below).
 
-**Rolling back** (immediate, one command):
+**Rolling back** (immediate): from v9.0.0, Admin · Server > **Roll back to
+vX.Y.Z** (the admin password, then the version typed to confirm; see
+DEPLOY.md, "Roll back from the browser"; it needs the updater copied to
+ASAPSV1 once). On ASAPSV1 the command still works:
 
 ```
 python C:\ASAPApps\updater\updater.py rollback --app gc
 ```
+
+The button goes to the most recent release that ran before the running one
+and is *older* than it (the updater's `release-history.json`), if still
+installed and not held, else the newest installed release older than the
+running one that isn't held; never a newer one; the
+command goes to the most recently installed other release (after a re-stage
+that can be a newer one that never ran). Both hold the release
+they leave, so it never installs itself again.
 
 **Publishing without deploying**: a tag with a pre-release suffix
 (`v1.2.3-rc.1`, anything containing `-`) is published as a **prerelease** by
@@ -329,5 +340,5 @@ exiting (`restart_policy.should_respawn`).
 | Tag pushed, no release | `gh run list --workflow=release.yml`. The test job fails on a red suite or a missing dependency (`GC_REQUIRE_DEPS`); publish fails if `package_release.sh` refused the tag, found leaked state or a missing file. Re-running is safe |
 | Release exists, never staged | `updater.log`: the PAT does not include gc-hub, a checksum mismatch, or the venv failed to build (see §3, Dependency pins) |
 | Staged but never deployed | Expected until someone presses Restart (`auto_switch` is false). Otherwise `updater.py status`, then `updater.log` |
-| Deployed and broken | `updater.py rollback --app gc`, then read `C:\ASAPApps\gc\data\app.log` |
+| Deployed and broken | Admin · Server > **Roll back** (or `updater.py rollback --app gc`), then read `C:\ASAPApps\gc\data\app.log` |
 | App keeps restarting | `updater.log`: after 3 starts in 15 min the supervisor gives up and logs CRITICAL |

@@ -63,6 +63,7 @@ import netctx
 import paths
 import restart_policy
 import restart_update
+import rollback_request
 import supervisor
 import version
 
@@ -235,6 +236,7 @@ import results_pages; app.register_blueprint(results_pages.bp)  # noqa: E402,E70
 import chemstation_api; app.register_blueprint(chemstation_api.bp)  # noqa: E402,E702 (v9: the agents' ChemStation routes)
 import sequences_api; app.register_blueprint(sequences_api.bp)  # noqa: E402,E702 (v9: run pages, reads, admin)
 import cs_status  # noqa: E402  (v9: /api/live's chemstation summary)
+import rollback_api; app.register_blueprint(rollback_api.bp)  # noqa: E402,E702 (v9.0 lane V: Roll back, spec D18)
 import web_auth  # noqa: E402  (sign-in: LabLink sessions, the session gate)
 app.register_blueprint(web_auth.bp)
 # Order matters (before_request runs in registration order): the https
@@ -1122,10 +1124,11 @@ def _tidy_switch_files() -> None:
     if data_dir is None:
         return
     try:
-        removed = restart_update.clear_switch_files(data_dir)
+        removed = (restart_update.clear_switch_files(data_dir)
+                   + rollback_request.clear_rollback_files(data_dir))
         if removed:
-            LOGGER.warning("Removed %d leftover switch file(s) — a new process means "
-                           "the restart already happened", removed)
+            LOGGER.warning("Removed %d leftover switch/rollback file(s) — a new process "
+                           "means the restart already happened", removed)
     except Exception:
         LOGGER.exception("Could not tidy switch files (non-fatal)")
 
@@ -2561,8 +2564,14 @@ def api_restart():
     ``pid`` changes. While background work runs (``hub_control.busy_reasons``:
     an admin job, a diagnostics build, a report ZIP, a QBench upload, running
     Worker jobs, an export append) it answers 409 ``{error, busy, blocked}``
-    unless ``force: true``; a purge (``blocked``) is refused even with it."""
+    unless ``force: true``; a purge (``blocked``) is refused even with it.
+    While a rollback request holds the restart (v9.0 lane V) it answers 409
+    ``{error, reason: "rollback"}``, even with ``force``."""
     body = _json_object()
+    if not body.get("dry_run"):
+        refused = _rollback_holds_restart()     # v9.0 lane V: a rollback is waiting
+        if refused is not None:
+            return refused
     blocked = hub_control.blocking_reasons()
     busy = hub_control.busy_reasons(export_pass=False)
     if not body.get("dry_run"):
@@ -2587,7 +2596,11 @@ def api_restart():
             # Each exit under the updater spends one of its few starts per
             # 15 minutes; a process that just came up doesn't need another.
             return jsonify({"error": f"The server just restarted, try again in {wait} s"}), 409
-        mode, tag = request_restart(_who())
+        with _restart_lock:     # a rollback may have claimed it since the check above
+            refused = _rollback_holds_restart()
+            if refused is not None:
+                return refused
+            mode, tag = request_restart(_who())
     return jsonify({"mode": mode, "tag": tag, "pid": os.getpid(), "busy": busy,
                     "blocked": blocked})
 
@@ -4269,6 +4282,48 @@ hub_control.configure(runtime=lambda: _hub_runtime, shutdown=_shutdown_for_stop,
 # No admin job starts once this process has claimed its restart (Restart &
 # install waiting for the updater's answer, the 3 AM restart about to exit).
 hub_admin.set_restart_claimed(lambda: _restart_claimed)
+
+
+_restart_for_rollback = False   # the claim is held by a rollback request (rollback_api)
+
+
+def _claim_restart_for_rollback() -> bool:
+    """rollback_api's claim: the same single restart, remembered as a
+    rollback's so Restart can say why it is refused (``api_restart``)."""
+    global _restart_for_rollback
+    with _restart_lock:
+        if not _claim_restart():
+            return False
+        _restart_for_rollback = True
+        return True
+
+
+def _release_restart() -> None:
+    """Give back a claimed restart that is not happening after all: a
+    rollback the updater refused, or never answered (rollback_api)."""
+    global _restart_claimed, _restart_for_rollback
+    with _restart_lock:
+        _restart_claimed = False
+        _restart_for_rollback = False
+
+
+def _rollback_holds_restart():
+    """Restart's 409 while a rollback request holds the restart claim, else None."""
+    with _restart_lock:
+        if not (_restart_claimed and _restart_for_rollback):
+            return None
+    return jsonify({"error": "A rollback is waiting for the updater. Restart is possible again "
+                             "once it has answered (Admin · Server, Roll back).",
+                    "reason": "rollback"}), 409
+
+
+# v9.0 lane V (spec D18): Admin · Server > Roll back. A request holds this
+# process's one restart while the updater decides; when the updater takes it
+# the hub's threads stop (as for Restart & install) and the updater kills us.
+rollback_api.configure(claim_restart=_claim_restart_for_rollback, release_restart=_release_restart,
+                       on_taken=_stop_hub, restart=_do_restart,
+                       busy=lambda: hub_control.busy_reasons(export_pass=False),
+                       blocked=hub_control.blocking_reasons)
 
 
 def _wake_exports() -> None:
