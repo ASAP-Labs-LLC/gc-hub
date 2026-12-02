@@ -15,9 +15,14 @@ Schema versions (``PRAGMA user_version``): 0/1 = the first layout (no
 ``pkey``; primary key on the raw path), 2 = current. Opening an older file
 migrates it in one transaction; a newer one is used as is (changes are
 additive).
+
+The ChemStation bridge's tables (cs_outbox, cs_runs) are created by the same
+CREATE ... IF NOT EXISTS script on every open, so an older ledger.db gains
+them and an older agent ignores them.
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import sqlite3
@@ -49,6 +54,35 @@ _SCHEMA = (_FILES_TABLE % "files") + """
 CREATE INDEX IF NOT EXISTS files_state ON files (state, mtime_ns);
 CREATE INDEX IF NOT EXISTS files_sha ON files (sha256);
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS cs_outbox (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind       TEXT    NOT NULL CHECK (kind IN ('event', 'run', 'control', 'inventory')),
+    path       TEXT    NOT NULL,
+    body       TEXT    NOT NULL,
+    seq        INTEGER,
+    created_at TEXT    NOT NULL,
+    tries      INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT
+);
+CREATE TABLE IF NOT EXISTS cs_runs (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id     INTEGER NOT NULL,
+    seq_id     INTEGER NOT NULL,
+    data_file  TEXT    NOT NULL UNIQUE COLLATE NOCASE,
+    name       TEXT    NOT NULL,
+    vial       INTEGER NOT NULL,
+    method     TEXT    NOT NULL,
+    kind       TEXT    NOT NULL,
+    inst_name  TEXT    NOT NULL,
+    phase      TEXT    NOT NULL,
+    offline    INTEGER NOT NULL DEFAULT 0,
+    aborted_by TEXT,
+    created_ts REAL    NOT NULL,
+    phase_ts   REAL    NOT NULL,
+    created_at TEXT    NOT NULL,
+    updated_at TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS cs_runs_phase ON cs_runs (phase);
 """
 
 SCHEMA_VERSION = 2
@@ -117,6 +151,15 @@ class Ledger:
     def _exec(self, sql, args=()):
         with self._lock, self._db:
             return self._db.execute(sql, args).rowcount
+
+    @contextlib.contextmanager
+    def txn(self):
+        """The connection under the ledger's lock, inside one transaction
+        (committed on success, rolled back on an exception). Used by the
+        ChemStation outbox and runs."""
+        with self._lock:
+            with self._db:
+                yield self._db
 
     # ── files ────────────────────────────────────────────────────────────
     def known(self, path, size, mtime_ns):
