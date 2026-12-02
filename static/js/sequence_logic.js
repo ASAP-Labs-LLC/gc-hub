@@ -118,98 +118,118 @@
         });
     }
 
-    /** sequence_rules.split_paste: one name per line, comma, semicolon or tab. */
+    const MAX_CELL = 1000;
+    const MAX_TEXT = 1000000;
+    // only spaces and tabs are trimmed (Python: str.strip(" \t")); a NBSP or a control character stays
+    const trim = (s) => s.replace(/^[ \t]+|[ \t]+$/g, '');
+    const lenOf = (s) => (s.length > 1000000 ? Array.from(s).length : s.length);   // Python counts code points
+
+    /** sequence_rules.split_paste: a leading BOM dropped, split on CR, LF, comma,
+        semicolon and tab; trimmed of spaces and tabs; empties dropped. */
     function splitPaste(text) {
-        return String(text === null || text === undefined ? '' : text)
-            .split(/[\r\n,;\t]+/).map(s => s.trim()).filter(Boolean);
+        if (typeof text !== 'string') return [];
+        const src = text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text;
+        return src.split(/[\r\n,;\t]/).map(trim).filter(Boolean);
     }
 
-    /** RFC 4180 records: [{cells, line}] (line = the 1-based line it starts on). */
-    function csvRecords(text) {
-        const src = String(text === null || text === undefined ? '' : text).replace(/^﻿/, '');
+    /** The records Python's csv.reader gives (excel dialect): RFC 4180 quotes, a
+        doubled quote inside quotes, text after a closing quote joins the cell, a
+        quote inside an unquoted cell is literal, a line break inside quotes stays,
+        an unclosed quote runs to the end, every unquoted CR / LF / CRLF ends a
+        record (a blank line is an empty record). */
+    function csvRecords(src) {
         const records = [];
         let cells = [];
         let field = '';
-        let quoted = false;
-        let line = 1;
-        let start = 1;
-        let i = 0;
-        while (i < src.length) {
+        // START_RECORD, START_FIELD, IN_FIELD, IN_QUOTED, QUOTE_IN_QUOTED
+        let state = 'START_RECORD';
+        const endRecord = () => { cells.push(field); records.push(cells); cells = []; field = ''; state = 'START_RECORD'; };
+        const eol = (i) => (src[i] === '\r' && src[i + 1] === '\n' ? i + 1 : i);
+        for (let i = 0; i < src.length; i++) {
             const c = src[i];
-            if (quoted) {
-                if (c === '"') {
-                    if (src[i + 1] === '"') { field += '"'; i += 2; continue; }
-                    quoted = false; i += 1; continue;
-                }
-                if (c === '\n') line += 1;
-                field += c; i += 1; continue;
+            const nl = c === '\n' || c === '\r';
+            switch (state) {
+            case 'START_RECORD':
+                if (nl) { records.push([]); i = eol(i); break; }
+                state = 'START_FIELD';
+                i -= 1;                    // reread this character as the start of a field
+                break;
+            case 'START_FIELD':
+                if (nl) { endRecord(); i = eol(i); }
+                else if (c === '"') state = 'IN_QUOTED';
+                else if (c === ',') { cells.push(field); field = ''; }
+                else { field += c; state = 'IN_FIELD'; }
+                break;
+            case 'IN_FIELD':
+                if (nl) { endRecord(); i = eol(i); }
+                else if (c === ',') { cells.push(field); field = ''; state = 'START_FIELD'; }
+                else field += c;
+                break;
+            case 'IN_QUOTED':
+                if (c === '"') state = 'QUOTE_IN_QUOTED';
+                else field += c;
+                break;
+            default:                       // QUOTE_IN_QUOTED
+                if (c === '"') { field += '"'; state = 'IN_QUOTED'; }
+                else if (c === ',') { cells.push(field); field = ''; state = 'START_FIELD'; }
+                else if (nl) { endRecord(); i = eol(i); }
+                else { field += c; state = 'IN_FIELD'; }
             }
-            if (c === '"' && field === '') { quoted = true; i += 1; continue; }
-            if (c === ',') { cells.push(field); field = ''; i += 1; continue; }
-            if (c === '\r' || c === '\n') {
-                cells.push(field);
-                records.push({ cells, line: start });
-                cells = []; field = '';
-                if (c === '\r' && src[i + 1] === '\n') i += 1;
-                i += 1; line += 1; start = line;
-                continue;
-            }
-            field += c; i += 1;
         }
-        if (field !== '' || cells.length) { cells.push(field); records.push({ cells, line: start }); }
+        if (state !== 'START_RECORD') endRecord();   // the last record, or an unclosed quote
         return records;
     }
 
-    /** sequence_rules.parse_csv: {rows: [{name, vial, kind}], errors: [str]}. */
+    /** sequence_rules.parse_csv: {rows: [{name, vial, kind}], errors: [str]}. Pinned by
+        tests/fixtures/chemstation/csv_cases.json (the same cases run in Python). */
     function parseCsv(text) {
-        const recs = csvRecords(text).filter(r => r.cells.some(c => c.trim() !== ''));
-        const rows = [];
-        const errors = [];
+        if (typeof text !== 'string') return { rows: [], errors: ['The file is not text.'] };
+        if (lenOf(text) > MAX_TEXT) return { rows: [], errors: ['The file is too large (more than 1,000,000 characters).'] };
+        const records = csvRecords(text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text);
+        for (let n = 1; n <= records.length; n++) {
+            if (records[n - 1].some(c => lenOf(c) > MAX_CELL && Array.from(c).length > MAX_CELL)) {
+                return { rows: [], errors: ['Row ' + n + ': a cell is longer than ' + MAX_CELL + ' characters. Nothing was added.'] };
+            }
+        }
+        let numbered = records.map((cells, i) => ({ n: i + 1, cells: cells.map(trim) }))
+            .filter(r => r.cells.some(c => c !== ''));
         let nameAt = 0;
         let vialAt = -1;
         let kindAt = -1;
-        let body = recs;
-        if (recs.length) {
-            const head = recs[0].cells.map(c => c.trim().toLowerCase());
-            // a header: some cell is an unambiguous Lab ID name, or some cell is "sample"
-            // and another cell of the line is a column name ("26-1183,sample" is data)
-            let at = head.findIndex(c => LAB_ID_NAMES.includes(c));
-            if (at < 0) {
-                const sm = head.indexOf('sample');
-                if (sm >= 0 && head.some((c, k) => k !== sm && COLUMN_NAMES.includes(c))) at = sm;
+        if (numbered.length) {
+            const first = numbered[0].cells.map(c => c.toLowerCase());
+            let header = first.findIndex(c => LAB_ID_NAMES.includes(c));
+            if (header < 0 && first.includes('sample')) {
+                const at = first.indexOf('sample');
+                if (first.some((c, i) => i !== at && COLUMN_NAMES.includes(c))) header = at;
             }
-            if (at >= 0) {
-                nameAt = at;
-                vialAt = head.indexOf('vial');
-                kindAt = head.indexOf('kind');
-                body = recs.slice(1);
+            if (header >= 0) {
+                nameAt = header;
+                vialAt = first.indexOf('vial');
+                kindAt = first.indexOf('kind');
+                numbered = numbered.slice(1);
             }
         }
-        for (const r of body) {
-            const cell = (k) => (k >= 0 && k < r.cells.length ? r.cells[k].trim() : '');
+        if (numbered.length > MAX_RUNS) {
+            return { rows: [], errors: ['The file has ' + numbered.length + ' rows; a sequence holds at most ' + MAX_RUNS +
+                                        ' runs. Nothing was added.'] };
+        }
+        const rows = [];
+        const errors = [];
+        for (const r of numbered) {
+            const cell = (k) => (k >= 0 && k < r.cells.length ? r.cells[k] : '');
             const name = cell(nameAt);
-            if (!name) { errors.push('Line ' + r.line + ': no Lab ID.'); continue; }
-            let vial = null;
+            if (!name) { errors.push('Row ' + r.n + ': no Lab ID.'); continue; }
             const vt = cell(vialAt);
-            let bad = false;
-            if (vt) {
-                if (/^\d+$/.test(vt) && parseInt(vt, 10) >= 1) vial = parseInt(vt, 10);
-                else { errors.push('Line ' + r.line + ': vial "' + vt + '" is not a whole number from 1 up.'); bad = true; }
+            const kind = cell(kindAt).toLowerCase();
+            if (vt && !/^[0-9]{1,4}$/.test(vt)) { errors.push('Row ' + r.n + ': the vial must be a whole number.'); continue; }
+            if (kind && !RUN_KINDS.includes(kind)) {
+                errors.push('Row ' + r.n + ': the kind must be one of ' + RUN_KINDS.join(', ') + '.');
+                continue;
             }
-            let kind = null;
-            const kt = cell(kindAt);
-            if (kt) {
-                if (RUN_KINDS.includes(kt.toLowerCase())) kind = kt.toLowerCase();
-                else { errors.push('Line ' + r.line + ': kind "' + kt + '" is not one of ' + RUN_KINDS.join(', ') + '.'); bad = true; }
-            }
-            if (bad) continue;          // Python's parse_csv drops the row with its error
-            rows.push({ name, vial, kind });
+            rows.push({ name, vial: vt ? parseInt(vt, 10) : null, kind: kind || null });
         }
         if (!rows.length && !errors.length) errors.push('The file has no Lab IDs.');
-        if (body.length > MAX_RUNS) {      // every non-blank data line counts, kept or not
-            errors.push('The file has ' + body.length + ' rows; a sequence holds at most ' + MAX_RUNS + '.');
-            return { rows: [], errors };
-        }
         return { rows, errors };
     }
 
