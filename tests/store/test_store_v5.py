@@ -314,3 +314,25 @@ def test_an_alert_dedupe_key_is_used_once(db):
         conn.execute(sql, (NOW, None, NOW))
         with pytest.raises(sqlite3.IntegrityError):
             conn.execute(sql, (NOW, "qc-late:7", NOW))
+
+
+# ── event kinds (instrument_events.kind) ────────────────────────────────────
+
+V4_EVENT_KINDS = ("created", "installer", "token_revoked", "calibration_cdf", "calibration_saved",
+                  "corrections_saved", "method_mapped", "export_path", "export_adopted",
+                  "live_since", "export_hub_only", "purge")
+V5_EVENT_KINDS = ("cs_settings_saved", "cs_control_changed", "cs_request", "cs_setup_ticked",
+                  "cs_trial", "sequence_started", "sequence_paused", "sequence_resumed",
+                  "sequence_cancelled", "sequence_finished", "sequence_edited", "run_resolved",
+                  "qc_verdict", "qc_failed", "qc_only_started", "qc_only_ended")
+
+
+def test_the_v5_event_kinds_follow_the_v4_ones_in_order():
+    assert store.EVENT_KINDS == V4_EVENT_KINDS + V5_EVENT_KINDS
+
+
+@pytest.mark.parametrize("kind", V5_EVENT_KINDS)
+def test_each_v5_event_kind_is_recorded(db, kind):
+    store.instrument_events.add(db, "gc2", kind, by="Ryan C (10.0.0.5)", detail={"sequence_id": 1})
+    got = store.instrument_events.list(instrument_id="gc2", db=db)
+    assert [(e["kind"], e["detail"]) for e in got] == [(kind, {"sequence_id": 1})]

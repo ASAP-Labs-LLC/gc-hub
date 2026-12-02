@@ -312,6 +312,11 @@ EVENT_KINDS: tuple[str, ...] = (
     "created", "installer", "token_revoked", "calibration_cdf", "calibration_saved",
     "corrections_saved", "method_mapped", "export_path", "export_adopted", "live_since",
     "export_hub_only", "purge",
+    # schema v5 (v9.0): the ChemStation bridge, sequences and QC (lane H writes them)
+    "cs_settings_saved", "cs_control_changed", "cs_request", "cs_setup_ticked", "cs_trial",
+    "sequence_started", "sequence_paused", "sequence_resumed", "sequence_cancelled",
+    "sequence_finished", "sequence_edited", "run_resolved", "qc_verdict", "qc_failed",
+    "qc_only_started", "qc_only_ended",
 )
 
 Db = Union[None, str, os.PathLike, sqlite3.Connection]
