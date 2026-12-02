@@ -235,3 +235,23 @@ def test_busy_and_snapshot_is_a_copy(make, hub, cs, phase0_done):
     s = b.snapshot()
     s["bridge"] = "x"
     assert b.snapshot()["bridge"] == "ok" and b.busy() is False
+
+
+# ── review fix 11: finished runs over 30 days old are pruned once a day ───
+def test_the_bridge_prunes_old_runs_once_a_day(make, clock):
+    b = make()
+    b.runs.begin(run(401), seq_id=5)
+    b.runs.set_phase("GC2_R000401", "ended")
+    clock.advance(31 * 86400)
+    b.step()
+    assert b.runs.known_data_file("GC2_R000401") is False
+    from gc_agent.chemstation.outbox import RunStore
+    old = RunStore(b.ledger, clock=lambda: clock() - 31 * 86400)   # a run from 31 days ago
+    old.begin(run(402), seq_id=5)
+    old.set_phase("GC2_R000402", "ended")
+    clock.advance(3600)
+    b.step()                                        # pruned an hour ago: not again yet
+    assert b.runs.known_data_file("GC2_R000402") is True
+    clock.advance(86400)
+    b.step()
+    assert b.runs.known_data_file("GC2_R000402") is False

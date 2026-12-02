@@ -34,6 +34,7 @@ INVENTORY_RETRY_S = 30
 RECONNECT_START_S = 5
 RECONNECT_MAX_S = 60
 CP_BUSY_STUCK_S = 60
+PRUNE_EVERY_S = 86400          # finished runs over 30 days old are forgotten once a day
 MAX_TEXT = 200
 _UNSET = object()
 
@@ -74,6 +75,7 @@ class Bridge:
         self._reconnect = 0
         self._next_inventory = 0.0
         self._inventory = None
+        self._next_prune = 0.0
         self._lock = threading.Lock()
         self._pending_cfg = None
         self._pending_seq = _UNSET
@@ -165,6 +167,8 @@ class Bridge:
         self.runner.step(self.status)
         if now >= self._next_inventory:
             self._send_inventory(now)
+        if now >= self._next_prune:
+            self._prune(now)
         client = self.client_fn()
         if client is not None and self.outbox.pending():
             self.outbox.deliver(client)
@@ -292,6 +296,12 @@ class Bridge:
         if names != self._inventory:
             self.outbox.add_inventory(names)
             self._inventory = names
+
+    def _prune(self, now):
+        self._next_prune = now + PRUNE_EVERY_S
+        n = self.runs.prune()
+        if n:
+            log.info("forgot %d finished run(s) over 30 days old", n)
 
     def close(self):
         """Release the transport (step-driven use; the thread does it itself)."""
