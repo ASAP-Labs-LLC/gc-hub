@@ -253,9 +253,11 @@ ASAPSV1 once). On ASAPSV1 the command still works:
 python C:\ASAPApps\updater\updater.py rollback --app gc
 ```
 
-The button goes to the newest installed release *older* than the running one
-that isn't held; the command goes to the most recently installed other
-release (after a re-stage that can be a newer one). Both hold the release
+The button goes to the release that last ran before the running one (the
+updater's `release-history.json`), if still installed and not held, else the
+newest installed release *older* than the running one that isn't held; the
+command goes to the most recently installed other release (after a re-stage
+that can be a newer one that never ran). Both hold the release
 they leave, so it never installs itself again.
 
 **Publishing without deploying**: a tag with a pre-release suffix

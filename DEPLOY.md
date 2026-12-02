@@ -940,9 +940,9 @@ is resumable the same way (already-loaded files are duplicates).
 From v9.0.0, Admin · Server has **Roll back to vX.Y.Z**, so a bad release can
 be undone without remote desktop. It asks for the admin password and the
 version typed to confirm. The updater on ASAPSV1 does the work: it holds the
-release you leave (it never installs itself again), switches to the older
-one, checks `/healthz`, and switches back by itself if the older one won't
-start. Busy work is handled like Restart (a purge refuses it; anything else
+release you leave (it never installs itself again), switches to the release
+that ran before it, checks `/healthz`, and switches back by itself if that
+one won't start. Busy work is handled like Restart (a purge refuses it; anything else
 asks "Roll back anyway"). A GC running a sequence is not a reason to refuse:
 the confirmation names it, and it stops after the run in progress.
 
@@ -964,7 +964,9 @@ updater is not deployed by a release tag (it lives outside
 
    `current` is the running version and `previous` the one Roll back would go
    to (`null` until an older release is installed). `updater.log` shows no
-   new errors.
+   new errors. From the first switch after the copy the updater also keeps
+   `C:\ASAPApps\gc\data\release-history.json`: the releases that ran,
+   newest last.
 
 **COA Reviewer is unaffected.** It never asks for a rollback; its Restart and
 its updates work as before, and `C:\ASAPApps\coa\data\releases.json` is
@@ -976,8 +978,14 @@ DEPLOY.md)." The hub never sends a request without a fresh `releases.json`,
 and withdraws one nobody answers within a minute (the updater stopped, or
 busy installing an update); nothing changes then.
 
-**What it does not do.** It only goes back, one release at a time, to the
-newest installed version older than the running one that isn't held. To go
+**Where it goes.** To the release that last actually ran before the running
+one (the updater's `release-history.json`, which every successful switch
+adds to), if it is still installed and not held. A release that was staged
+but never ran is never the target. Until the history has such an entry (the
+first switches after the updater copy), it goes to the newest installed
+version older than the running one that isn't held.
+
+**What it does not do.** It goes back one release at a time. To go
 forward again, release a new version, or on ASAPSV1 run
 `updater.py switch --app gc --tag vX.Y.Z` (that also lifts the hold). Until
 then the older hub's Restart may offer "Restart & install" of the held

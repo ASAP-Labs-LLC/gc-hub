@@ -2,9 +2,11 @@
 
 The updater on ASAPSV1 (coa-reviewer ``deploy/updater/updater.py``) writes
 ``<data>/releases.json`` every supervision tick (~20 s): the running release,
-``previous`` (the newest installed release older than it that is not held,
-or null), the installed and held tags, ``written_at`` and, after one, the
-last rollback it carried out. Admin · Server > Roll back writes
+``previous`` (the release that last ran before it, from the updater's
+``release-history.json``, if still installed and not held; with no usable
+history the newest installed release older than it that is not held; or
+null), the installed and held tags, ``written_at`` and, after one, the last
+rollback it carried out. Admin · Server > Roll back writes
 ``rollback-requested`` (``{"from", "to", "by", "at"}``); the updater claims it
 by renaming it to ``rollback-accepted`` or ``rollback-refused`` (with
 ``why``), exactly like Restart & install's ``switch-requested``, and on
