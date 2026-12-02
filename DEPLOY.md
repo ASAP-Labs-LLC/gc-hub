@@ -978,12 +978,14 @@ DEPLOY.md)." The hub never sends a request without a fresh `releases.json`,
 and withdraws one nobody answers within a minute (the updater stopped, or
 busy installing an update); nothing changes then.
 
-**Where it goes.** To the release that last actually ran before the running
-one (the updater's `release-history.json`, which every successful switch
-adds to), if it is still installed and not held. A release that was staged
-but never ran is never the target. Until the history has such an entry (the
-first switches after the updater copy), it goes to the newest installed
-version older than the running one that isn't held.
+**Where it goes.** To the most recent release that actually ran before the
+running one and is older than it (the updater's `release-history.json`,
+which every successful switch adds to), if it is still installed and not
+held. A release that was staged but never ran is never the target, and
+neither is a newer one, even one that ran last (after GitHub's latest moved
+back, or a `switch --force` to an older release). Until the history has
+such an entry (the first switches after the updater copy), it goes to the
+newest installed version older than the running one that isn't held.
 
 **What it does not do.** It goes back one release at a time. To go
 forward again, release a new version, or on ASAPSV1 run

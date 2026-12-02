@@ -2,10 +2,10 @@
 
 The updater on ASAPSV1 (coa-reviewer ``deploy/updater/updater.py``) writes
 ``<data>/releases.json`` every supervision tick (~20 s): the running release,
-``previous`` (the release that last ran before it, from the updater's
-``release-history.json``, if still installed and not held; with no usable
-history the newest installed release older than it that is not held; or
-null), the installed and held tags, ``written_at`` and, after one, the last
+``previous`` (the most recent release that ran before it and is older than
+it, from the updater's ``release-history.json``, if still installed and not
+held; with no usable history the newest installed release older than it
+that is not held; or null; never a newer one), the installed and held tags, ``written_at`` and, after one, the last
 rollback it carried out. Admin · Server > Roll back writes
 ``rollback-requested`` (``{"from", "to", "by", "at"}``); the updater claims it
 by renaming it to ``rollback-accepted`` or ``rollback-refused`` (with
@@ -51,7 +51,13 @@ STALE = ("The server's updater hasn't checked in for over 2 minutes (it may be "
          "installing an update, or not running). Try again in a few minutes.")
 NO_PREVIOUS = "No earlier version is installed on the server."
 
-_TAG = re.compile(r"^v?\d+\.\d+\.\d+$", re.IGNORECASE)
+_TAG = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$", re.IGNORECASE)
+
+
+def _semver(tag) -> Optional[Tuple[int, int, int]]:
+    """``(major, minor, patch)`` of a plain ``vX.Y.Z`` tag, else None ("dev")."""
+    m = _TAG.match(tag.strip()) if isinstance(tag, str) else None
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3))) if m else None
 
 
 def _num(x) -> bool:
@@ -99,7 +105,9 @@ def rollback_available(rel: Optional[dict], current_version: str, *,
     """``(target tag, None)`` when Roll back can be offered, else ``(None,
     reason in plain words)``: no file (an old updater, or none), a file older
     than ``RELEASES_MAX_AGE_SECONDS``, an updater that sees another release
-    running than this hub, or nothing older installed."""
+    running than this hub, nothing older installed, or a target that is not
+    older than this hub (a second guard: the updater never offers one; a
+    checkout's "dev" can't be compared and is not refused for it)."""
     if rel is None:
         return None, NO_UPDATER
     age = now - float(rel["written_at"])
@@ -111,6 +119,11 @@ def rollback_available(rel: Optional[dict], current_version: str, *,
     previous = rel.get("previous")
     if not previous:
         return None, NO_PREVIOUS
+    have, there = _semver(current_version), _semver(previous)
+    if have is not None and there is not None and there >= have:
+        return None, (f"The server's updater would go to {previous.strip()}, which is not older "
+                      f"than this hub's {str(current_version).strip()}, so Roll back is not "
+                      "offered.")
     return previous.strip(), None
 
 

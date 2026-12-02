@@ -107,6 +107,23 @@ def test_nothing_older_installed(tmp_path):
         None, "No earlier version is installed on the server.")
 
 
+@pytest.mark.parametrize("previous", ["v9.1.0", "v9.0.1", "v9.0.0", "V9.0.0", "9.0.0"])
+def test_a_target_not_older_than_this_hub_is_never_offered(tmp_path, previous):
+    """A second guard behind the updater's own rule: Roll back never goes
+    forward (or to the version already running)."""
+    _releases(tmp_path, previous=previous)
+    rel = rr.releases(tmp_path, now=NOW)
+    assert rr.rollback_available(rel, "v9.0.0", now=NOW) == (
+        None, f"The server's updater would go to {previous}, which is not older than this "
+              "hub's v9.0.0, so Roll back is not offered.")
+
+
+def test_a_checkout_hub_cannot_compare_versions_and_is_not_refused_for_it(tmp_path):
+    _releases(tmp_path, current="dev")
+    rel = rr.releases(tmp_path, now=NOW)
+    assert rr.rollback_available(rel, "dev", now=NOW) == ("v8.4.0", None)
+
+
 # ── the typed confirmation ───────────────────────────────────────────────
 
 @pytest.mark.parametrize("typed,ok", [

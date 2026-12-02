@@ -160,6 +160,7 @@ def test_post_needs_the_admin_password(env):
     (lambda d: _releases(d, age=600), rollback_request.STALE),
     (lambda d: _releases(d, previous=None), rollback_request.NO_PREVIOUS),
     (lambda d: _releases(d, current="v9.0.1"), "The server's updater says v9.0.1 is running"),
+    (lambda d: _releases(d, previous="v9.1.0"), "The server's updater would go to v9.1.0"),
 ])
 def test_post_409_when_not_available(env, setup, reason):
     setup(env["data"])
