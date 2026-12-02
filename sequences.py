@@ -735,6 +735,7 @@ def report_run(iid: str, run_id: int, report: Any, *, db=None, now=None) -> tupl
                 after.append(("sequence-finished", {
                     "instrument": _name(inst),
                     "runs": _ran_count(cs_store.runs.list_for(seq["id"], db=conn))}, None))
+                _offline_note(conn, inst, seq, after)    # the agent may never ask /next again
     if after_block is not None:
         cs_status.record_block(iid, after_block, db=db, now=now)
     for event, facts, key in after:

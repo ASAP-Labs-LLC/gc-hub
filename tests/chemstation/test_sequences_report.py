@@ -170,3 +170,24 @@ def test_a_stale_attempt_of_a_waiting_run_is_still_409(cshub):
         (409, {"error": "stale attempt"})
     assert _report(cshub, qc, "started", "GC2_R999999", offline=True) == \
         (409, {"error": "stale attempt"})
+
+
+def test_offline_runs_that_finish_the_sequence_still_alert(cshub, alerts_seen):
+    """Lane H review: the offline runs ended the sequence, so the agent may
+    never ask /next again: the report that finishes it sends offline-runs."""
+    cshub.ready()
+    seq_id, (blank, t1, t2) = make_sequence(cshub.db, [
+        {"name": "Blank", "kind": "blank", "vial": 1}, {"name": "T1", "kind": "test", "vial": 5},
+        {"name": "T2", "kind": "test", "vial": 6}])
+    body = _go(cshub, seq_id)
+    lease = {r["id"]: r["data_file"] for r in body["lease"]}
+    assert set(lease) == {t1, t2}
+    _report(cshub, blank, "ended", body["run"]["data_file"], offline=True)
+    for rid in (t1, t2):
+        for state in ("started", "ended"):
+            assert _report(cshub, rid, state, lease[rid], offline=True)[0] == 200
+    assert cs_store.sequences.get(seq_id, db=cshub.db)["state"] == "finished"
+    offline = [a for a in alerts_seen if a[0] == "offline-runs"]
+    assert len(offline) == 1 and offline[0][1]["runs"] == 3
+    assert _go(cshub, seq_id)["decision"] == "stop"
+    assert len([a for a in alerts_seen if a[0] == "offline-runs"]) == 1
