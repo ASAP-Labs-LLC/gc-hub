@@ -216,6 +216,10 @@ class Runner:
     def step(self, st):
         """One pass with the latest status read (None: ChemStation silent)."""
         now = self.clock()
+        if not self._recovered:
+            self._recover()
+        if self.orphan and st is not None and is_idle(st):
+            self.orphan = False
         r = self.runs.in_flight()
         if r is None:
             self._maybe_ask(now)
@@ -223,6 +227,17 @@ class Runner:
             if r is None:
                 return
         self._watch(r, st, now)
+
+    def _recover(self):
+        """Spec §5 Restart: a run held or in flight when the agent started is
+        reported unknown (with the status now). A run ChemStation may still be
+        doing stays this agent's (no external-run) until ChemStation is idle."""
+        self._recovered = True
+        r = self.runs.in_flight()
+        if r is None:
+            return
+        self.orphan = r["phase"] in OWNS
+        self._finish(r, "unknown", "the agent restarted while this run was %s" % r["phase"])
 
     def _maybe_ask(self, now):
         if self.seq_id is None or self.seq_id == self.stopped_seq:
