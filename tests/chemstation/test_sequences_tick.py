@@ -169,3 +169,56 @@ def test_a_stale_status_never_marks_a_run(cshub):
     sequences.tick(db=cshub.db, now=t0)
     sequences.tick(db=cshub.db, now=t0 + timedelta(minutes=11))      # the status is 11 min old
     assert cs_store.runs.get(blank, db=cshub.db)["state"] == "starting"
+
+
+def _ran_until(cshub, stuck_minutes):
+    """A run the GC finished; its 'ended' report waits in the agent's outbox
+    (a hub outage: backoff up to 300 s) while heartbeats show no run."""
+    import run_setup
+    cshub.ready()
+    run_setup.save_settings("gc2", {"settings": {"stuck_minutes": stuck_minutes}}, by="t",
+                            db=cshub.db)
+    seq_id, (r1, _qc) = make_sequence(cshub.db, [{"name": "Blank", "kind": "blank", "vial": 1},
+                                                 {"name": "AF26", "kind": "qc", "vial": 2}])
+    t0 = utcnow()
+    cs_store.runs.update(r1, state="running", attempt=1, data_file="GC2_R000001",
+                         started_at=store._ts(t0 - timedelta(minutes=12)), db=cshub.db)
+    return seq_id, r1, t0
+
+
+def _quiet_ticks(cshub, t0, seconds):
+    for i in range(0, seconds // 15 + 1):
+        now = t0 + timedelta(seconds=15 * i)
+        _status(cshub, now)
+        sequences.tick(db=cshub.db, now=now)
+
+
+def _late(cshub, r1, state):
+    return sequences.report_run("gc2", r1, {"state": state, "at": None, "data_file": "GC2_R000001",
+                                            "error": None, "status_after": None, "offline": False},
+                                db=cshub.db)
+
+
+def test_a_late_report_within_ten_minutes_is_never_a_stuck_run(cshub):
+    """Integration re-check (the probe): stuck_minutes 2, the 'ended' report
+    2.5 min late: the run is not marked; it ends normally."""
+    seq_id, r1, t0 = _ran_until(cshub, 2)
+    _quiet_ticks(cshub, t0, 150)
+    assert cs_store.runs.get(r1, db=cshub.db)["state"] == "running"
+    assert _late(cshub, r1, "ended") == (200, {"ok": True, "run_state": "ended"})
+    assert cs_store.sequences.get(seq_id, db=cshub.db)["state"] == "running"
+    assert _outbox(cshub.db, "sequence-paused") == []
+
+
+@pytest.mark.parametrize("state", ["ended", "failed", "refused"])
+def test_a_report_after_the_ticker_marked_the_run_records_what_happened(cshub, state):
+    seq_id, r1, t0 = _ran_until(cshub, 2)
+    _quiet_ticks(cshub, t0, 11 * 60)
+    run = cs_store.runs.get(r1, db=cshub.db)
+    assert run["state"] == "unknown" and run["state_detail"] == "the GC PC shows no run in progress"
+    assert _late(cshub, r1, state) == (200, {"ok": True, "run_state": state})
+    run = cs_store.runs.get(r1, db=cshub.db)
+    assert run["state"] == state and "came late" in run["state_detail"]
+    seq = cs_store.sequences.get(seq_id, db=cshub.db)
+    assert seq["state"] == "paused" and "did finish" in seq["pause_reason"]
+    assert len(_outbox(cshub.db, "sequence-paused")) == 1
