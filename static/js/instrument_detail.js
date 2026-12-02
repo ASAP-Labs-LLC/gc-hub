@@ -16,6 +16,14 @@
     const enc = encodeURIComponent;
     const txt = (v) => (v === null || v === undefined || v === '' ? '—' : String(v));
     const IID = document.getElementById('main').dataset.instrument;
+    const RS = window.GCRunSetupLogic;
+
+    // v9 lane U: "Run setup · 6 of 10" (GET /api/instruments/<id>/run-setup)
+    async function loadRunSetup(background) {
+        if (!RS) return;
+        const r = await S.getJSON('/api/instruments/' + enc(IID) + '/run-setup', background === true);
+        if (r.status === 200 && r.body) $('open-run-setup').textContent = RS.navText(RS.fromChecklist(r.body, Date.now()));
+    }
 
     let D = null;                   // GET /api/instruments/<id>
     let SETUP = null;               // GET /api/instruments/<id>/setup
@@ -47,6 +55,7 @@
         agent = Object.assign({}, server, liveNewer ? { last_seen: agent.last_seen, live: agent.live,
             last_seen_age_s: agent.last_seen_age_s, read_at: agent.read_at } : {});
         render(bg);
+        loadRunSetup(bg);
     }
 
     async function loadSetup() {

@@ -499,3 +499,24 @@ def test_settings_alerts_section(tmp_path):
             assert _page_errors(drv) == []
         finally:
             drv.quit()
+
+
+def test_instrument_pages_link_run_and_run_setup(hub):
+    drv, port, demo, _pw = hub
+    _open(drv, port, "/instruments/gc2")
+    assert _wait(lambda: (_text(drv, "open-run-setup") or "").startswith("Run setup · "))
+    assert _text(drv, "open-run-setup").endswith(" of 10")
+    assert _js(drv, "return document.querySelector('[data-testid=open-run]').getAttribute('href');") == "/instruments/gc2/run"
+    assert _js(drv, "return document.querySelector('[data-testid=open-run-setup]').getAttribute('href');") == "/instruments/gc2/run-setup"
+    _open(drv, port, "/instruments")
+    assert _wait(lambda: _js(drv, "return document.querySelectorAll('[data-testid=card-run]').length;") == 3)
+    assert _js(drv, "return document.querySelector('[data-instrument=gc2] [data-testid=card-run] a').getAttribute('href');") == \
+        "/instruments/gc2/run"
+    # the run line follows /api/live's chemstation summary (lane H refreshes it at least every 15 s)
+    assert _wait(lambda: len(_js(drv, "return document.querySelector('[data-instrument=gc2] [data-role=card-run-text]')"
+                                      ".textContent;") or "") > 0, timeout=40)
+    # the card's own link still opens the instrument; the run link sits above it
+    assert _js(drv, "const a = document.querySelector('[data-instrument=gc2] [data-testid=card-run] a');"
+                    "const r = a.getBoundingClientRect();"
+                    "return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === a;")
+    assert _errors(drv) == []
