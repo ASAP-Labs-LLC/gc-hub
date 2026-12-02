@@ -35,6 +35,9 @@
                            agentLive(agent, now) applies the hub's 90 s rule to
                            it (v4.0 lane E review: a timer re-renders from these).
      serverToday()         the hub's own date ("YYYY-MM-DD"; day headings).
+     chemstation()         v9: /api/live's ChemStation summary per instrument
+                           ({iid: {state, since, sequence_id, gate_reason, eta,
+                           qc_only}}, a copy); its change counts as a change.
      status()              {connected, last_ok_at (ms), error}; statusText()
                            turns it into "Live · updated 12 s ago" /
                            "Reconnecting… · last update 40 s ago".
@@ -75,7 +78,7 @@
 
     function initialState() {
         return { cursor: null, agents: [], notifications_unread: null, hub: null, version: null,
-                 tasks: [], server_today: null, seen: false };
+                 tasks: [], server_today: null, seen: false, chemstation: {} };
     }
 
     function _same(a, b) {
@@ -144,6 +147,9 @@
         const today = typeof response.server_today === 'string' ? response.server_today
             : (state.server_today || null);
         const dayChanged = !!(state.server_today && today && today !== state.server_today);
+        // v9 lane U: the ChemStation summary per instrument (cs_status.live_summary); absent keeps the last
+        const chemstation = response.chemstation && typeof response.chemstation === 'object' && !Array.isArray(response.chemstation)
+            ? JSON.parse(JSON.stringify(response.chemstation)) : (state.chemstation || {});
         const version = typeof response.version === 'string' ? response.version : state.version;
         const versionChanged = !!(state.version && version && version !== state.version);
         const reset = !!response.reset || !state.seen;
@@ -153,9 +159,9 @@
         const changed = reset || samples.length > 0 || instruments.length > 0 || kinds.length > 0
             || versionChanged || _agentsKey(state.agents) !== _agentsKey(agents)
             || state.notifications_unread !== unread || !_same(state.hub, hub)
-            || !_same(state.tasks || [], tasks) || dayChanged;
+            || !_same(state.tasks || [], tasks) || dayChanged || !_same(state.chemstation || {}, chemstation);
         const next = { cursor: response.cursor, agents, notifications_unread: unread, hub,
-                       version, tasks, server_today: today, seen: true };
+                       version, tasks, server_today: today, seen: true, chemstation };
         const update = changed
             ? { reset, samples, instruments, kinds, agents: agents.map(a => Object.assign({}, a)),
                 notifications_unread: unread, hub: Object.assign({}, hub), version,
@@ -341,6 +347,7 @@
             tasks: () => _copyAll(state.tasks),
             hub: () => (state.hub ? Object.assign({}, state.hub) : null),
             serverToday: () => state.server_today,
+            chemstation: () => JSON.parse(JSON.stringify(state.chemstation || {})),
             status: () => {
                 // backstop: whatever stalled the poll, an old answer is not "connected"
                 const st = Object.assign({}, status);
@@ -376,7 +383,7 @@
     const api = {
         start: () => page.start(), stop: () => page.stop(), subscribe: fn => page.subscribe(fn),
         agents: () => page.agents(), tasks: () => page.tasks(), hub: () => page.hub(),
-        serverToday: () => page.serverToday(), agentAge, agentLive, LIVE_SECONDS,
+        serverToday: () => page.serverToday(), chemstation: () => page.chemstation(), agentAge, agentLive, LIVE_SECONDS,
         status: () => page.status(), pollNow: () => page.pollNow(),
         bgFetch, nextDelay, initialState, applyResponse, pollUrl, statusText, agoText, createPoller,
         POLL_TIMEOUT_MS, STALE_MS,

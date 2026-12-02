@@ -85,3 +85,22 @@
 .help .caption { margin-top: var(--s2); }
 
 @media (max-width: 1100px) { .set-nav { display: none; } }
+
+/* v9 lane U: Settings → Alerts: the subscribe link with its QR code (dark
+   modules on a light tile in both themes, so a phone can scan it), the events */
+.al-sub { display: flex; gap: var(--s4); align-items: flex-start; padding: var(--s3); border: 1px solid var(--border-light); border-radius: var(--radius-md); }
+.al-sub .caption { margin: var(--s1) 0 0; }
+.al-qr { width: 132px; height: 132px; flex: none; padding: 6px; border-radius: var(--radius-sm); background: var(--bg); }
+.al-qr svg { width: 100%; height: 100%; display: block; }
+.al-qr path { fill: var(--text); }
+:root[data-theme="dark"] .al-qr { background: var(--ink); }
+:root[data-theme="dark"] .al-qr path { fill: var(--ink-fg); }
+.al-events { border: 0; padding: 0; margin: 0; }
+.al-events legend { font-weight: 600; padding: 0; margin-bottom: var(--s2); }
+#al-event-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s1) var(--s4); }
+.al-ev { align-items: flex-start; }
+.al-ev .pri { font-size: var(--fs-xs); color: var(--text-muted); white-space: nowrap; }
+@media (max-width: 759.98px) {
+    #al-event-list { grid-template-columns: minmax(0, 1fr); }
+    .al-sub { flex-direction: column; }
+}

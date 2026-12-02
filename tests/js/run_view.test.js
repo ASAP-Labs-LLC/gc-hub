@@ -138,18 +138,41 @@ module.exports = (t) => {
         { big: 'finished 11:34 am', small: '4 of 7 runs · 3 left' });
     t.eq(RV.etaText({ sequence: { state: 'cancelled' }, runs: [], eta: null }, NOW), { big: 'cancelled', small: '0 of 0 runs · 0 left' });
     t.eq(RV.etaText(null, NOW), { big: '', small: '' });
+    // spec §13 (lane U review): paused, needs a person or QC only is on hold whatever the
+    // estimate says: "was ~<when it was due>"
+    t.eq(RV.etaText(Object.assign({}, running, { sequence: { state: 'paused' } }), NOW),
+        { big: 'on hold', small: 'was ~12:34 pm · a new time when it resumes' });
+    t.eq(RV.etaText(Object.assign({}, running, { gate: { reason: 'needs-a-person', run_id: 3 } }), NOW),
+        { big: 'on hold', small: 'was ~12:34 pm · a new time when it resumes' });
+    t.eq(RV.etaText(running, NOW, { qcOnly: true }), { big: 'on hold', small: 'was ~12:34 pm · a new time when it resumes' });
+    t.eq(RV.etaText(Object.assign({}, running, { gate: { reason: 'waiting-qc', run_id: 2 } }), NOW),
+        { big: 'done ~12:34 pm', small: '4 of 7 runs · 3 left' });                 // waiting for a QC keeps going
 
     // ── the top bar's pills ───────────────────────────────────────────────
     t.eq(RV.statePill(null), { text: 'No sequence running', tone: '' });
-    t.eq(RV.statePill(running), { text: 'Running vial 4', tone: 'run' });
+    // one pill for the sequence's state, one for the run injecting (lane U review)
+    t.eq(RV.statePill(running), { text: 'Running', tone: 'run' });
     const held = { sequence: { state: 'running' }, runs: B.slice(0, 5), gate: { reason: 'waiting-qc' } };
     t.eq(RV.statePill(held), { text: 'Held · waiting for the QC result', tone: 'held' });
     t.eq(RV.statePill({ sequence: { state: 'running' }, runs: [], gate: { reason: 'go' } }), { text: 'Running', tone: 'run' });
     t.eq(RV.statePill({ sequence: { state: 'paused' }, runs: A, gate: null }), { text: 'Paused', tone: 'held' });
     t.eq(RV.statePill({ sequence: { state: 'starting' }, runs: [], gate: null }), { text: 'Starting · waiting for the GC PC', tone: 'held' });
     t.eq(RV.statePill({ sequence: { state: 'finished' }, runs: [], gate: null }), { text: 'Finished', tone: 'final' });
-    t.eq(RV.runningPill(A), 'Running 26-4 · vial 4');
+    t.eq(RV.runningPill(A), '26-4 · vial 4');
     t.eq(RV.runningPill(B), null);
+    // QC only: the sequence is held before the first waiting sample's vial
+    const qo = { sequence: { state: 'running' }, gate: { reason: 'control-off' },
+                 runs: [run(1, 1, 'qc', 'ended', 2, { verdict: fail }), run(2, 2, 'qc', 'running', 2),
+                        run(3, 3, 'qc', 'waiting', 2), run(4, 4, 'sample', 'waiting', 12), run(5, 5, 'sample', 'waiting', 13)] };
+    t.eq(RV.statePill(qo, { qcOnly: true }), { text: 'Held before vial 12 · 3 waiting', tone: 'held' });
+    t.eq(RV.statePill(qo, { qcOnly: false }), { text: 'Running', tone: 'run' });
+    // the latest judged QC of the sequence (the mockup's "QC passed 10:41")
+    t.eq(RV.qcPill([run(1, 1, 'qc', 'ended', 2, { verdict: Object.assign({ injection_dt: '2026-12-01 10:41:00' }, pass) }),
+                    run(2, 2, 'sample', 'running', 3)]), { text: 'QC passed 10:41 am', tone: 'final' });
+    t.eq(RV.qcPill([run(1, 1, 'qc', 'ended', 2, { verdict: Object.assign({ injection_dt: '2026-12-01 10:41:00' }, pass) }),
+                    run(2, 2, 'qc', 'ended', 2, { verdict: Object.assign({ injection_dt: '2026-12-01 13:05:00' }, fail) })]),
+        { text: 'QC failed 1:05 pm', tone: 'error' });
+    t.eq(RV.qcPill([run(1, 1, 'qc', 'ended', 2)]), null);
 
     // ── D17: the lease banner and its runs ────────────────────────────────
     t.eq(RV.leaseText({ through_run_id: 6, through_vial: 14, run_ids: [5, 6] }, A, 'GC-2'),
@@ -227,7 +250,7 @@ module.exports = (t) => {
     t.eq(RV.runStatus(run(12, 12, 'qc', 'ended', 2, { verdict: { outcome: 'no-verdict', reason: "LEM's limits for AF26 are incomplete" } }), rctx),
         { text: "no verdict · LEM's limits for AF26 are incomplete", tone: 'error', marks: [] });
     t.eq(RV.runStatus(run(12, 12, 'qc', 'ended', 2), rctx), { text: 'result late', tone: 'error', marks: [] });
-    t.eq(RV.runStatus(run(13, 13, 'qc', 'ended', 2), rctx), { text: 'waiting for its result', tone: 'held', marks: [] });
+    t.eq(RV.runStatus(run(13, 13, 'qc', 'ended', 2), rctx), { text: 'Waiting for its result (normally a few minutes)', tone: 'held', marks: [] });
     t.eq(RV.runStatus(RA[8], rctx), { text: 'it did not start (not ready for 12 min)', tone: 'error', marks: [] });
     t.eq(RV.runStatus(run(9, 9, 'sample', 'failed', 6, { resolution: 'skip', resolved_by: 'Ryan C (10.0.0.5)' }), rctx).text, 'skipped by Ryan C');
     t.eq(RV.runStatus(run(9, 9, 'sample', 'unknown', 6, { resolution: 'ran', resolved_by: 'Ryan C (10.0.0.5)' }), rctx).text, 'ran (marked by Ryan C)');
@@ -246,7 +269,9 @@ module.exports = (t) => {
     const rerun = [{ action: 'rerun-qc', label: 'Re-run QC' }, { action: 'treat-as-failed', label: 'Treat as failed', confirm: true }];
     t.eq(RV.runActions(run(12, 12, 'qc', 'ended', 2, { verdict: { outcome: 'no-verdict' } }), actx), rerun);
     t.eq(RV.runActions(run(12, 12, 'qc', 'ended', 2), actx), rerun);                         // late
-    t.eq(RV.runActions(run(13, 13, 'qc', 'ended', 2), actx), []);                            // not late yet
+    // lane U review: offered once the result is late (the gate says so, or verdict_minutes passed)
+    t.eq(RV.runActions(run(13, 13, 'qc', 'ended', 2, { ended_at: iso(NOW - 5 * MIN) }), Object.assign({}, actx, { nowMs: NOW, verdictMinutes: 20 })), []);
+    t.eq(RV.runActions(run(13, 13, 'qc', 'ended', 2, { ended_at: iso(NOW - 25 * MIN) }), Object.assign({}, actx, { nowMs: NOW, verdictMinutes: 20 })), rerun);
     t.eq(RV.runActions(A[1], actx), []);                                                     // a passed QC is never resolved by hand
     t.eq(RV.runActions(A[4], actx), [{ action: 'remove', label: 'Remove' }]);
     t.eq(RV.runActions(A[4], Object.assign({}, actx, { lease: { run_ids: [5] } })),
@@ -311,6 +336,9 @@ module.exports = (t) => {
     t.eq([alt.batch.runs.length, alt.batch.id, alt.qcName, alt.lastPassAt, alt.samplesBefore.length],
         [1, null, 'XQ', '2026-12-01 09:00:00', 1]);
     t.eq(alt.calibration, { sample_id: 7, saved_by: 'Ryan C (10.0.0.5)', saved_at: iso(NOW) });
+    // lane U review: the QC name is LEM's current QC sample (the QC view's limits.qc_name) first
+    t.eq(RV.fromQcView({ limits: { qc_name: 'AF27' }, failed: trig, verdicts: [{ outcome: 'pass', qc_name: 'AF26' }] }).qcName, 'AF27');
+    t.eq(RV.fromQcView({ limits: { qc_name: null }, verdicts: [{ outcome: 'pass', qc_name: 'AF26' }] }).qcName, 'AF26');
     t.eq(RV.fromQcView(null), { qcOnly: null, qcOnlyEndedAt: null, qcName: null, lemUid: null, limits: null, trigger: null,
         lastPassAt: null, batch: null, calRuns: [], calibration: null, samplesBefore: [], pairing: [], canEnd: null, endReason: null });
 
@@ -435,7 +463,7 @@ module.exports = (t) => {
     // review nits
     t.eq(RV.gateSentence({ reason: 'surprise' }, ctxG).text, 'The hub is holding the next vial (surprise).');
     t.eq(RV.statePill({ sequence: { state: 'running' }, runs: [run(1, 1, 'sample', 'running', null)], gate: null }), { text: 'Running', tone: 'run' });
-    t.eq(RV.runningPill([run(1, 1, 'sample', 'running', null, { name: '26-1' })]), 'Running 26-1');
+    t.eq(RV.runningPill([run(1, 1, 'sample', 'running', null, { name: '26-1' })]), '26-1');
     const noTime = Object.assign({}, qv, { calibration: { sample_id: 502, saved_by: 'Ryan C (10.0.0.5)', saved_at: null } });
     t.eq(RV.calRowsView(noTime, { iid: 'gc2', gcName: 'GC-2', nowMs: NOW })[1].peaks, "saved by Ryan C · GC-2's calibration now");
     t.eq(/ {2}/.test(RV.calRowsView(Object.assign({}, qv, { calibration: { sample_id: 502, saved_by: null, saved_at: null } }),
@@ -457,19 +485,36 @@ module.exports = (t) => {
     t.eq(RV.vialStates(G, S, {})[0].state, 'problem');
     t.eq(RV.vialStates([run(1, 1, 'qc', 'waiting', 2), run(2, 2, 'qc', 'waiting', 2)], S, {})[1].state, 'waiting');
     t.eq(RV.vialStates([run(1, 1, 'qc', 'ended', 2, { verdict: pass }), run(2, 2, 'qc', 'waiting', 2)], S, {})[1].state, 'done');
-    // a QC run can't be skipped (spec §10): retry, re-run, treat as failed (and "it ran" when unknown)
-    const qcActs = [{ action: 'retry', label: 'Retry' }, { action: 'rerun-qc', label: 'Re-run QC' },
-                    { action: 'treat-as-failed', label: 'Treat as failed', confirm: true }];
+    // a QC run can't be skipped (spec §10); one that did not run is retried (and "it ran" when
+    // unknown); re-run and treat-as-failed are for a QC that ENDED without a verdict (lane U review)
+    const qcActs = [{ action: 'retry', label: 'Retry' }];
     for (const st of ['failed', 'refused']) t.eq(RV.runActions(run(20, 20, 'qc', st, 2), actx), qcActs);
     t.eq(RV.runActions(run(21, 21, 'qc', 'unknown', 2), actx), qcActs.concat([{ action: 'ran', label: 'It ran' }]));
+    // every case the hub's resolve_run is pinned with (tests/chemstation/test_resolve_cases.py)
+    const RC = require('../fixtures/chemstation/resolve_cases.json');
+    for (const c of RC.cases) {
+        const r = run(40, 40, c.kind, c.state, 3, { verdict: c.verdict ? { outcome: c.verdict, reason: '', cuts: [] } : null,
+                                                    resolution: c.resolution,
+                                                    ended_at: c.ended_minutes_ago === null ? null : iso(NOW - c.ended_minutes_ago * MIN) });
+        const offered = RV.runActions(r, { seqState: 'paused', gate: null, lease: null, nowMs: NOW, verdictMinutes: RC.verdict_minutes })
+            .map(a => a.action).filter(a => a !== 'remove');
+        t.eq(offered, c.offered, c.name);
+    }
+    // a QC whose result is not late yet says it is coming; the hub's gate calling it late counts too
+    const newQc = run(41, 41, 'qc', 'ended', 2, { ended_at: iso(NOW - 5 * MIN) });
+    t.eq(RV.runStatus(newQc, { nowMs: NOW, verdictMinutes: 20 }), { text: 'Waiting for its result (normally a few minutes)', tone: 'held', marks: [] });
+    t.eq(RV.runActions(newQc, { seqState: 'running', gate: { reason: 'waiting-qc', run_id: 41, late: true }, nowMs: NOW, verdictMinutes: 20 }).map(a => a.action),
+        ['rerun-qc', 'treat-as-failed']);
+    t.eq(RV.runStatus(newQc, { nowMs: NOW + 30 * MIN, verdictMinutes: 20 }).text, 'result late');
     for (const st of ['failed', 'refused', 'unknown']) {
         t.eq(RV.runActions(run(22, 22, 'qc', st, 2), actx).some(a => a.action === 'skip'), false);
     }
     t.eq(RV.runActions(run(23, 23, 'sample', 'failed', 6), actx).some(a => a.action === 'skip'), true);   // others keep Skip
     t.eq(RV.refusalText({ error: 'x', reason: 'qc-skip' }), "A QC run can't be skipped: re-run it, or treat it as failed.");
     t.eq(/skip/i.test(RV.gateSentence({ reason: 'needs-a-person', run_id: 30 }, { gcName: 'GC-2', runs: [run(30, 30, 'qc', 'failed', 2)] }).text), false);
-    t.eq(RV.gateSentence({ reason: 'needs-a-person', run_id: 30 }, { gcName: 'GC-2', runs: [run(30, 30, 'qc', 'failed', 2)] }).text.endsWith('Retry it, re-run the QC, or treat it as failed.'), true);
-    t.eq(RV.gateSentence({ reason: 'needs-a-person', run_id: 31 }, { gcName: 'GC-2', runs: [run(31, 31, 'qc', 'unknown', 2)] }).text.endsWith('Retry it, re-run the QC, treat it as failed, or say it ran.'), true);
+    // the sentence names only what the row offers (a QC that did not run is retried)
+    t.eq(RV.gateSentence({ reason: 'needs-a-person', run_id: 30 }, { gcName: 'GC-2', runs: [run(30, 30, 'qc', 'failed', 2)] }).text.endsWith('it did not start. Retry it.'), true);
+    t.eq(RV.gateSentence({ reason: 'needs-a-person', run_id: 31 }, { gcName: 'GC-2', runs: [run(31, 31, 'qc', 'unknown', 2)] }).text.endsWith('Retry it, or say it ran.'), true);
     t.eq(RV.refusalText({ error: 'x', reason: 'qc-first' }), 'Keep a QC before the samples: this would leave a sample with no QC before it.');
     // J6 and J7 add their blocks above this line
 };

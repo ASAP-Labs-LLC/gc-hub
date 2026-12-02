@@ -1,0 +1,712 @@
+/* sequence_builder.js (v9 lane U): the sequence builder, a sheet over the run
+   page (spec §7, §16; the approved builder-v2 mockup): the run order and the
+   scan box in one panel, Upload CSV, From LabVision (a drawer by date), vial
+   cells (typing pins a vial; clearing unpins), + to add below a row, × to
+   remove, drag or arrow keys on the grip to reorder, the tray beside (a row
+   lights its vial), the duration and "done ~… if started now", Check & start,
+   Save draft, Discard.
+
+   Two modes: "draft" (the GC's one draft, saved on the server as it changes
+   once the page is unlocked; until then "Not saved to the hub yet" and Save
+   draft, with a copy in this tab's sessionStorage) and "add" (new runs for a
+   started sequence: vials are frozen, so a new run takes a vial no run of the
+   sequence has used). Rules are lane J's GCSequenceLogic; refusals are worded
+   by GCRunView.refusalText. window.GCBuilder.open(opts):
+     {mode, iid, gcName, draftId, seqId, used: [vials], settings, qcName,
+      calName, gcState: {text, tone}, cycleMin, onDone(reason)}
+   Every string is set with textContent. */
+(function () {
+    'use strict';
+    const S = window.GCShell;
+    const SL = window.GCSequenceLogic;
+    const RV = window.GCRunView;
+    const C = window.GCConfirm;
+    const h = S.h;
+    const $ = (id) => document.getElementById(id);
+    const enc = encodeURIComponent;
+    const STORE = 'gc.builder.';
+    const KIND_OPTIONS = SL.RUN_KINDS.map(k => [k, RV.kindLabel(k)]);
+
+    let o = null;
+    let rows = [];
+    let at = null;
+    let method = null;
+    let methods = [];
+    let check = null;
+    let cycleMin = null;
+    let saved = 'local';
+    let saveError = '';
+    let problems = [];
+    let hlVial = null;
+    let saveTimer = null;
+    let savePending = false;          // a change not yet sent (scheduleSave .. postDraft)
+    let offerClose = false;           // a save on Close failed: "Close without saving" is offered
+    let fromCopy = false;             // the rows came from this tab's copy, not the hub
+    let saving = null;                // the save in flight (a promise)
+    let checkTimer = null;
+    let checkSeq = 0;
+    let dragFrom = null;
+    let closing = false;
+
+    const dlg = $('builder');
+    if (!dlg) return;
+    const ctx = () => ({ qcName: o.qcName, calName: o.calName });
+    const draftMode = () => o && o.mode === 'draft';
+    const assigned = () => (draftMode() ? SL.assignVials(rows, o.settings) : SL.insertVials(rows, o.used, o.settings));
+
+    // ── this tab's copy of an unsaved draft (never a password) ──────────────
+    function readCopy() {
+        try {
+            const v = JSON.parse(window.sessionStorage.getItem(STORE + o.iid) || 'null');
+            if (!v || !Array.isArray(v.rows)) return null;
+            const ok = v.rows.filter(r => r && typeof r.typed === 'string' && SL.RUN_KINDS.includes(r.kind))
+                .map(r => ({ typed: r.typed, kind: r.kind, vial: SL.isVial(r.vial) ? r.vial : null }));
+            return ok.length ? { rows: ok, method: typeof v.method === 'string' ? v.method : null } : null;
+        } catch (_e) { return null; }
+    }
+    function writeCopy() {
+        if (!draftMode()) return;
+        try { window.sessionStorage.setItem(STORE + o.iid, JSON.stringify({ rows, method })); } catch (_e) { /* storage off */ }
+    }
+    function dropCopy() {
+        try { window.sessionStorage.removeItem(STORE + o.iid); } catch (_e) { /* storage off */ }
+    }
+
+    // ── open / close ────────────────────────────────────────────────────────
+    async function open(opts) {
+        o = opts;
+        rows = [];
+        at = null;
+        check = null;
+        problems = [];
+        saved = 'local';
+        saveError = '';
+        savePending = false;
+        saving = null;
+        offerClose = false;
+        fromCopy = false;
+        cycleMin = typeof opts.cycleMin === 'number' ? opts.cycleMin : null;
+        method = (opts.settings && opts.settings.default_method) || null;
+        $('b-title').textContent = opts.gcName + ' · ' + (draftMode() ? 'New sequence' : 'Add runs to the sequence');
+        $('b-start').textContent = draftMode() ? 'Check & start' : 'Add runs';
+        for (const id of ['b-save', 'b-discard', 'b-clear']) $(id).hidden = !draftMode();
+        $('b-place-wrap').hidden = draftMode();
+        $('b-gc-state').textContent = opts.gcState ? opts.gcState.text : '';
+        $('b-gc-state').title = opts.gcState ? opts.gcState.text : '';
+        $('b-drawer').hidden = true;
+        // a GET that can't reach the hub: the sheet still opens, and says what it could not read
+        const unread = [];
+        const getOr = async (path, what) => {
+            try { return await S.getJSON(path); } catch (e) {
+                unread.push(what + " could not be read: the hub can't be reached (" + ((e && e.message) || 'no answer') + ').');
+                return { status: 0, body: null };
+            }
+        };
+        const m = await getOr('/api/instruments/' + enc(opts.iid) + '/chemstation/methods', "The GC's methods");
+        methods = m.status === 200 && m.body && Array.isArray(m.body.methods) ? m.body.methods : [];
+        if (draftMode()) {
+            if (opts.draftId !== null && opts.draftId !== undefined) {
+                const d = await getOr('/api/sequences/' + opts.draftId, 'The saved draft');
+                if (d.status === 200 && d.body) {
+                    rows = SL.rowsFromRuns(d.body.runs);
+                    // no QC name from LEM now: keep the one the draft was saved with
+                    const q = (d.body.runs || []).find(x => x && x.kind === 'qc' && typeof x.name === 'string' && x.name);
+                    if (!o.qcName && q) o.qcName = q.name;
+                    method = (d.body.sequence && d.body.sequence.method) || method;
+                    saved = 'saved';
+                }
+            }
+            // this tab's copy is changes the hub has not got (a save drops it): it wins
+            const copy = readCopy();
+            if (copy) {
+                rows = copy.rows;
+                method = copy.method || method;
+                saved = 'local';
+                fromCopy = true;
+            } else if (!rows.length) rows = SL.startRows(ctx());
+        }
+        problems = unread;
+        renderMethod();
+        renderLegend();
+        render();
+        closing = false;
+        if (!dlg.open) dlg.showModal();
+        $('b-scan').focus();
+        if (draftMode()) {
+            if (saved !== 'saved') scheduleSave();
+            scheduleCheck(0);
+        }
+    }
+
+    const CLOSE_TEXT = "The hub can't be reached, so the draft is not saved. Close without saving keeps a copy " +
+                       'in this tab: the builder offers it back when you open it again.';
+
+    /** Close; a change waiting to be saved (the page unlocked) is saved first. A save
+        that fails keeps the sheet open once, saying so, with Save again and "Close
+        without saving"; a second × or Escape closes too: never a sheet that can't close. */
+    async function close() {
+        if (offerClose) { closeWithoutSaving(); return; }
+        if (draftMode() && (savePending || saving)) {
+            clearTimeout(saveTimer);
+            const ok = saving ? await saving : (unlocked() ? await saveDraft() : true);
+            if (!ok && saved === 'error') {
+                offerClose = true;
+                problems = [CLOSE_TEXT];
+                render();
+                return;
+            }
+        }
+        closing = true;
+        if (dlg.open) dlg.close();
+    }
+
+    /** Close as it is: this tab's copy (sessionStorage) keeps the rows for next time. */
+    function closeWithoutSaving() {
+        clearTimeout(saveTimer);
+        clearTimeout(checkTimer);
+        writeCopy();
+        closing = true;
+        if (dlg.open) dlg.close();
+    }
+
+    // ── render ──────────────────────────────────────────────────────────────
+    function renderMethod() {
+        const sel = $('b-method');
+        const list = methods.slice();
+        if (method && !list.includes(method)) list.unshift(method);
+        if (!list.length) {
+            sel.replaceChildren(h('option', { value: '', text: "No methods from the GC PC yet" }));
+            sel.disabled = true;
+            return;
+        }
+        sel.disabled = !draftMode();
+        sel.replaceChildren(...list.map(n => h('option', { value: n, text: n })));
+        if (!method) method = list[0];
+        sel.value = method;
+    }
+
+    function renderLegend() {
+        const items = [['empty', 'Empty'], ['loaded', 'Sample / test'], ['blank', 'Blank'], ['qc', 'QC'], ['cal', 'CAL'], ['clash', 'Two runs, one vial']];
+        $('b-legend').replaceChildren(...items.map(([state, label]) => h('li', {},
+            h('span', { className: 'vial', 'data-state': state, 'aria-hidden': 'true' }), h('span', { text: label }))));
+        const s = o.settings;
+        $('b-help').textContent = (draftMode()
+            ? 'CSV: one Lab ID per line, or columns Lab ID with optional Vial and Kind. '
+            : 'Vials are frozen once a sequence starts: a new run takes a vial no run of it has used. ') +
+            'Blank, QC and CAL use ' + o.gcName + "'s saved vials (" + s.blank_vial + ', ' + s.qc_vial + ', ' + s.cal_vial + ').';
+    }
+
+    function kindSelect(kind, i) {
+        return h('select', { className: 'kind-sel', 'data-k': i, 'aria-label': 'Kind of row ' + (i + 1) },
+            ...KIND_OPTIONS.map(([k, label]) => h('option', { value: k, text: label, selected: k === kind ? true : null })));
+    }
+
+    function markerRow(middle) {
+        return h('tr', { className: 'marker' }, h('td', { colspan: 8 }, h('div', { className: 'marker-line' },
+            h('span', { text: '▸ New rows go here' }),
+            middle ? h('button', { type: 'button', 'data-end': '1', text: 'add at the end instead' }) : null)));
+    }
+
+    function rowEl(r, i, a, note) {
+        const pinned = SL.isVial(r.vial);
+        const bad = !!(a && a.problem);
+        return h('tr', { 'data-i': i, 'data-vial': a && SL.isVial(a.vial) ? a.vial : null, 'data-testid': 'builder-row' },
+            h('td', {}, h('button', { type: 'button', className: 'grip', 'data-grip': i, draggable: 'true',
+                                      'aria-label': 'Move row ' + (i + 1) + ' (arrow keys)', title: 'Drag, or use the arrow keys, to move it', text: '⋮⋮' })),
+            h('td', { className: 'num', text: String(i + 1) }),
+            h('td', {}, h('input', { type: 'text', inputmode: 'numeric', 'data-v': i, 'data-testid': 'builder-vial',
+                                     className: 'vial-in' + (pinned ? ' set' : '') + (bad ? ' clash' : ''),
+                                     value: a && a.vial !== null && a.vial !== undefined ? String(a.vial) : '',
+                                     'aria-label': 'Vial for row ' + (i + 1),
+                                     title: pinned ? 'Pinned: clear it to follow the run order' : 'Follows the run order: type a number to pin it' })),
+            h('td', { className: 'lab', text: SL.nameFor(r, ctx()) || '—' }),
+            h('td', {}, kindSelect(r.kind, i)),
+            h('td', { className: 'b-note' + (note.bad ? ' bad' : ''), text: note.text }),
+            h('td', {}, h('button', { type: 'button', className: 'icon', 'data-ins': i, 'aria-label': 'Add below row ' + (i + 1), title: 'Add below this row', text: '+' })),
+            h('td', {}, h('button', { type: 'button', className: 'icon', 'data-del': i, 'aria-label': 'Remove row ' + (i + 1), title: 'Remove', text: '×' })));
+    }
+
+    function render() {
+        const a = assigned();
+        const notes = SL.rowNotes(rows, a, o.settings, check, ctx());
+        const body = [];
+        rows.forEach((r, i) => {
+            if (at !== null && i === at) body.push(markerRow(true));
+            body.push(rowEl(r, i, a[i], notes[i]));
+        });
+        if (at === null) body.push(markerRow(false));
+        $('b-rows').replaceChildren(...body);
+        const where = [h('span', { text: SL.markerText(at) })];
+        if (at !== null) where.push(h('button', { type: 'button', 'data-end': '1', text: 'Back to the end' }));
+        $('b-where').replaceChildren(...where);
+        $('b-count').textContent = SL.countText(rows, o.settings);
+        renderTray(a);
+        renderDuration();
+        renderProblems();
+        renderSaved();
+    }
+
+    function renderTray(a) {
+        const cells = SL.builderTray(rows, a, o.settings, ctx());
+        const used = new Set(draftMode() ? [] : o.used);
+        $('b-tray').replaceChildren(...cells.map(c => {
+            const loadedBefore = c.state === 'empty' && used.has(c.vial);
+            const state = loadedBefore ? 'loaded' : c.state;
+            const title = loadedBefore ? 'Vial ' + c.vial + ': a run of this sequence' : c.title;
+            return h('li', { className: 'vial' + (hlVial === c.vial ? ' hl' : ''), 'data-vial': c.vial, 'data-state': state,
+                             title, 'aria-label': title, text: String(c.vial) });
+        }));
+    }
+
+    function renderDuration() {
+        const cyc = cycleMin !== null ? cycleMin : (check && typeof check.cycle_minutes === 'number' ? check.cycle_minutes : null);
+        if (draftMode()) {
+            const d = SL.buildDuration(rows.length, cyc, Date.now());
+            $('b-dur').textContent = d.big;
+            $('b-dur-small').textContent = d.small;
+        } else {
+            $('b-dur').textContent = rows.length ? SL.durationText(rows.length * SL.cycleOf(cyc)) : '';
+            $('b-dur-small').textContent = rows.length + ' new run' + (rows.length === 1 ? '' : 's');
+        }
+    }
+
+    function renderProblems() {
+        const global = draftMode() && check && Array.isArray(check.errors)
+            ? check.errors.filter(e => e && !Number.isInteger(e.row)).map(e => String(e.message)) : [];
+        const all = problems.concat(global.filter(g => !problems.includes(g)));
+        $('b-problems').hidden = !all.length;
+        $('b-problems').replaceChildren(...all.map(p => h('li', { text: p })));
+    }
+
+    function renderSaved() {
+        if (!draftMode()) { $('b-saved').textContent = ''; return; }
+        const words = { saved: 'Saved to the hub', saving: 'Saving…',
+                        local: fromCopy ? "This tab's copy: not saved to the hub yet" : 'Not saved to the hub yet',
+                        error: 'Not saved: ' + saveError };
+        $('b-saved').textContent = words[saved] || '';
+        $('b-save').hidden = saved === 'saved' || saved === 'saving';
+        $('b-save').textContent = saved === 'error' ? 'Save again' : 'Save draft';
+        $('b-close-anyway').hidden = !offerClose;
+    }
+
+    function highlight(vial) {
+        if (vial === hlVial) return;
+        hlVial = vial;
+        $('b-tray').querySelectorAll('.vial.hl').forEach(v => v.classList.remove('hl'));
+        if (vial !== null) { const v = $('b-tray').querySelector('[data-vial="' + vial + '"]'); if (v) v.classList.add('hl'); }
+    }
+
+    // ── changes ─────────────────────────────────────────────────────────────
+    function changed() {
+        problems = offerClose ? [CLOSE_TEXT] : [];
+        writeCopy();
+        render();
+        scheduleSave();
+        scheduleCheck();
+    }
+
+    /** true when the rows were added. */
+    function addRows(newRows, what) {
+        if (!newRows.length) return false;
+        if (rows.length + newRows.length > SL.MAX_RUNS) {
+            problems = ['A sequence holds at most ' + SL.MAX_RUNS + ' runs: nothing was added.'];
+            render();
+            return false;
+        }
+        const next = SL.addRows(rows, newRows, at);
+        rows = next.rows;
+        at = next.at;
+        S.toast(what || ('Added ' + newRows.length + ' run' + (newRows.length === 1 ? '' : 's') + '.'));
+        changed();
+        return true;
+    }
+
+    function addNames(names) {
+        addRows(names.map(n => ({ typed: n, kind: 'sample', vial: null })));
+    }
+
+    const unlocked = () => !!(window.GCAdminUnlock && window.GCAdminUnlock.page && window.GCAdminUnlock.page.get());
+
+    function scheduleSave() {
+        if (!draftMode()) return;
+        saved = 'local';
+        savePending = true;
+        renderSaved();
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(() => { if (unlocked()) saveDraft(); }, 800);
+    }
+
+    /** One save at a time: a second call while one is out waits for it, then saves again. */
+    function saveDraft() {
+        const run = async () => {
+            if (saving) await saving;
+            clearTimeout(saveTimer);
+            savePending = false;
+            saved = 'saving';
+            renderSaved();
+            return postDraft();
+        };
+        const p = run();
+        saving = p;
+        p.finally(() => { if (saving === p) saving = null; });
+        return p;
+    }
+
+    async function postDraft() {
+        let r;
+        try {
+            r = await S.adminPost('/api/admin/instruments/' + enc(o.iid) + '/draft',
+                                  { runs: SL.draftRuns(rows, ctx()), method: method || null }, { quiet: true });
+        } catch (_e) {
+            saved = 'error';
+            saveError = "the hub can't be reached.";
+            savePending = true;
+            renderSaved();
+            return false;
+        }
+        if (!r || r.status === 403) { saved = 'local'; savePending = true; renderSaved(); return false; }
+        if (r.status === 200) {
+            saved = 'saved';
+            fromCopy = false;
+            if (offerClose) { offerClose = false; problems = problems.filter(x => x !== CLOSE_TEXT); render(); }
+            if (r.body && r.body.sequence && Number.isInteger(r.body.sequence.id)) o.draftId = r.body.sequence.id;
+            dropCopy();
+            renderSaved();
+            return true;
+        }
+        saved = 'error';
+        saveError = r.status === 409 ? RV.refusalText(r.body) : ((r.body && r.body.error) || ('the hub answered HTTP ' + r.status));
+        savePending = true;
+        renderSaved();
+        return false;
+    }
+
+    function scheduleCheck(ms) {
+        if (!draftMode() && !rows.length) return;
+        clearTimeout(checkTimer);
+        checkTimer = setTimeout(runCheck, ms === undefined ? 500 : ms);
+    }
+
+    /** What /api/sequences/check is asked: the draft's rows; for "Add runs", the
+        sequence's runs (o.existing, their own vials) with the new ones in their
+        place (offset), each new row on the vial it will get. */
+    function checkPayload() {
+        if (draftMode()) return { body: SL.checkBody(o.iid, rows, method, ctx()), offset: 0 };
+        const ex = o.existing || [];
+        const firstWaiting = ex.findIndex(r => r.state === 'waiting');
+        const at = $('b-place').value === 'front' && firstWaiting >= 0 ? firstWaiting : ex.length;
+        const a = assigned();
+        const fresh = rows.map((r, i) => ({ name: SL.nameFor(r, ctx()), kind: r.kind, vial: a[i] && SL.isVial(a[i].vial) ? a[i].vial : null }));
+        const old = ex.map(r => ({ name: r.name, kind: r.kind, vial: SL.isVial(r.vial) ? r.vial : null }));
+        return { body: { instrument_id: o.iid, method: o.method || null, runs: old.slice(0, at).concat(fresh, old.slice(at)) }, offset: at };
+    }
+
+    /** "Add runs": only what the check says about the new rows (renumbered from 0). */
+    function newRowsOnly(res, offset) {
+        const n = rows.length;
+        const pick = (list) => (Array.isArray(list) ? list : [])
+            .filter(e => e && Number.isInteger(e.row) && e.row >= offset && e.row < offset + n)
+            .map(e => ({ row: e.row - offset, message: e.message }));
+        const errors = pick(res.errors);
+        return { ok: !errors.length, errors, notes: pick(res.notes) };
+    }
+
+    async function runCheck() {
+        const mine = ++checkSeq;
+        const ask = checkPayload();
+        try {
+            const r = await fetch('/api/sequences/check', {
+                method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                body: JSON.stringify(ask.body) });
+            const res = await window.GCSession.readJson(r);
+            if (mine !== checkSeq || !o) return;
+            check = res.status === 200 && res.body ? (draftMode() ? res.body : newRowsOnly(res.body, ask.offset)) : null;
+            if (!check && res.body && res.body.error) problems = [String(res.body.error)];
+        } catch (_e) {
+            if (mine !== checkSeq) return;
+            check = null;
+        }
+        render();
+    }
+
+    async function startSequence() {
+        problems = [];
+        const local = SL.canStart(rows, assigned(), method, null, ctx());
+        if (!local.ok) { problems = [local.why]; render(); return; }
+        clearTimeout(checkTimer);
+        await runCheck();
+        const c = SL.canStart(rows, assigned(), method, check, ctx());
+        if (!c.ok) { problems = [c.why]; render(); return; }
+        if (saved !== 'saved' && !(await saveDraft())) {
+            if (saved === 'error') { problems = ['Not saved: ' + saveError]; render(); }
+            return;
+        }
+        const r = await S.adminPost('/api/admin/instruments/' + enc(o.iid) + '/draft/start', {}, { quiet: true });
+        if (!r || r.status === 403) return;
+        if (r.status === 200) {
+            dropCopy();
+            S.toast('Started: ' + o.gcName + "'s PC asks for the first vial within a minute.");
+            close();
+            return;
+        }
+        problems = [r.status === 409 ? RV.refusalText(r.body) : ((r.body && r.body.error) || ('The hub answered HTTP ' + r.status + '.'))];
+        render();
+    }
+
+    async function addToSequence() {
+        problems = [];
+        const a = assigned();
+        if (!rows.length) { problems = ['Add at least one run.']; render(); return; }
+        if (a.some(x => x.problem)) { problems = ['Fix the vials marked in red first.']; render(); return; }
+        const blank = rows.findIndex(r => (r.kind === 'sample' || r.kind === 'test') && !String(r.typed || '').trim());
+        if (blank >= 0) { problems = ['Row ' + (blank + 1) + ' has no name.']; render(); return; }
+        const noQc = SL.canStart(rows, a, o.method || 'method', null, ctx());
+        if (!noQc.ok) { problems = [noQc.why]; render(); return; }
+        // the hub's check first: a problem shows on its row and nothing is sent
+        clearTimeout(checkTimer);
+        await runCheck();
+        if (check && check.errors.length) {
+            const e = check.errors[0];
+            problems = ['Row ' + (e.row + 1) + ': ' + e.message];
+            render();
+            return;
+        }
+        const r = await S.adminPost('/api/admin/sequences/' + o.seqId + '/runs',
+            { insert: { rows: SL.draftRuns(rows, ctx()), front: $('b-place').value === 'front' } }, { quiet: true });
+        if (!r || r.status === 403) return;
+        if (r.status === 200) {
+            S.toast(rows.length + ' run' + (rows.length === 1 ? '' : 's') + ' added.');
+            close();
+            return;
+        }
+        problems = [r.status === 409 ? RV.refusalText(r.body) : ((r.body && r.body.error) || ('The hub answered HTTP ' + r.status + '.'))];
+        render();
+    }
+
+    async function discard() {
+        const a = await C.ask({ title: 'Discard this draft?', danger: true, ok: 'Discard', text: 'Its runs are deleted. Nothing has run.' });
+        if (!a) return;
+        // no save may follow (or race) a discard: it would bring the draft back
+        clearTimeout(saveTimer);
+        savePending = false;
+        if (saving) await saving;
+        dropCopy();
+        if (o.draftId !== null && o.draftId !== undefined) {
+            let r;
+            try {
+                r = await S.adminPost('/api/admin/instruments/' + enc(o.iid) + '/draft/discard', {}, { quiet: true });
+            } catch (e) {
+                problems = ["Not discarded: the hub can't be reached (" + ((e && e.message) || 'no answer') + ').'];
+                render();
+                return;
+            }
+            if (!r || r.status === 403) return;
+            if (r.status !== 200 && r.status !== 404) {
+                problems = [(r.body && r.body.error) || ('The hub answered HTTP ' + r.status + '.')];
+                render();
+                return;
+            }
+        }
+        S.toast('Draft discarded.');
+        offerClose = false;
+        closing = true;
+        if (dlg.open) dlg.close();
+    }
+
+    // ── LabVision by date ───────────────────────────────────────────────────
+    function today() {
+        const t = window.GCLive && window.GCLive.serverToday && window.GCLive.serverToday();
+        if (t) return t;
+        const d = new Date();
+        return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    }
+
+    async function loadLabVision() {
+        const list = $('lv-list');
+        list.replaceChildren(h('li', { className: 'empty', text: 'Asking LabVision…' }));
+        let r;
+        try {
+            r = await S.getJSON('/api/labvision/samples?date=' + enc($('lv-date').value || today()));
+        } catch (e) {
+            list.replaceChildren(h('li', { className: 'empty', text: "The hub can't be reached (" + ((e && e.message) || 'no answer') +
+                                                                      '). Scan or paste the Lab IDs instead.' }));
+            return;
+        }
+        const body = r.body || {};
+        if (r.status !== 200 || body.error) {
+            list.replaceChildren(h('li', { className: 'empty', text: body.error ? String(body.error)
+                : "LabVision didn't answer (HTTP " + r.status + '). Scan or paste the Lab IDs instead.' }));
+            return;
+        }
+        const items = SL.labvisionItems(body.samples, rows);
+        if (!items.length) { list.replaceChildren(h('li', { className: 'empty', text: 'No D2887 samples were logged that day.' })); return; }
+        list.replaceChildren(...items.map(it => h('li', {}, h('label', { className: it.off ? 'off' : null },
+            h('input', { type: 'checkbox', 'data-lv': it.lab_id, disabled: it.off ? true : null }),
+            h('span', {}, h('b', { text: it.lab_id }), it.customer ? ' · ' + it.customer : '',
+                h('span', { className: 'sub', text: (it.logged ? 'logged ' + it.logged : '') + (it.off ? (it.logged ? ' · ' : '') + it.off : '') }))))));
+    }
+
+    function openLabVision() {
+        if (!$('lv-date').value) $('lv-date').value = today();
+        $('lv-all').checked = false;
+        $('b-drawer').hidden = false;
+        loadLabVision();
+        $('lv-date').focus();
+    }
+
+    // ── wiring ──────────────────────────────────────────────────────────────
+    const scan = $('b-scan');
+    scan.addEventListener('keydown', (ev) => {
+        if (ev.key !== 'Enter') return;
+        ev.preventDefault();
+        const names = SL.splitPaste(scan.value);
+        scan.value = '';
+        addNames(names);
+    });
+    scan.addEventListener('paste', (ev) => {
+        const text = (ev.clipboardData && ev.clipboardData.getData('text/plain')) || '';
+        if (!/[\r\n,;\t]/.test(text)) return;
+        ev.preventDefault();
+        addNames(SL.splitPaste(text));
+    });
+
+    $('b-csv-btn').addEventListener('click', () => $('b-csv').click());
+    $('b-csv').addEventListener('change', () => {
+        const input = $('b-csv');
+        const file = input.files && input.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = () => {
+            // parseCsv refuses a whole file (over 200 rows, a cell over 1000 characters, too
+            // large) with rows [] and one error, and drops a bad row with its own error
+            const parsed = SL.parseCsv(String(reader.result || ''));
+            const errs = parsed.errors.map(e => file.name + ': ' + e);
+            if (!parsed.rows.length) {
+                problems = errs.length ? errs : [file.name + ': no Lab IDs were found.'];
+                render();
+            } else if (addRows(parsed.rows.map(r => ({ typed: r.name, kind: r.kind || 'sample', vial: r.vial })),
+                               'CSV ' + file.name + ': ' + parsed.rows.length + ' row' + (parsed.rows.length === 1 ? '' : 's') + ' added.')
+                       && errs.length) {
+                problems = errs;
+                render();
+            }
+            input.value = '';
+        };
+        reader.readAsText(file);
+    });
+
+    $('b-lv-btn').addEventListener('click', openLabVision);
+    $('lv-date').addEventListener('change', loadLabVision);
+    for (const id of ['lv-close', 'lv-cancel']) $(id).addEventListener('click', () => { $('b-drawer').hidden = true; $('b-lv-btn').focus(); });
+    $('lv-all').addEventListener('change', () => {
+        $('lv-list').querySelectorAll('input[data-lv]:not([disabled])').forEach(b => { b.checked = $('lv-all').checked; });
+    });
+    $('lv-add').addEventListener('click', () => {
+        const pick = Array.from($('lv-list').querySelectorAll('input[data-lv]:checked')).map(b => b.dataset.lv);
+        $('b-drawer').hidden = true;
+        addNames(pick);
+    });
+
+    const tbody = $('b-rows');
+    tbody.addEventListener('click', (ev) => {
+        const t = ev.target.closest('button');
+        if (!t) return;
+        if (t.dataset.del !== undefined) {
+            const next = SL.removeRow(rows, +t.dataset.del, at);
+            rows = next.rows;
+            at = next.at;
+            changed();
+        } else if (t.dataset.ins !== undefined) {
+            at = SL.insertBelow(+t.dataset.ins, rows.length);
+            render();
+            scan.focus();
+        } else if (t.dataset.end !== undefined) {
+            at = null;
+            render();
+        }
+    });
+    $('b-where').addEventListener('click', (ev) => { if (ev.target.closest('button[data-end]')) { at = null; render(); } });
+    tbody.addEventListener('change', (ev) => {
+        const t = ev.target;
+        if (t.dataset.v !== undefined) {
+            const i = +t.dataset.v;
+            const p = SL.parseVialInput(t.value, o.settings.tray_size);
+            if (p.error) { problems = ['Row ' + (i + 1) + ': ' + p.error]; render(); return; }
+            rows[i] = Object.assign({}, rows[i], { vial: p.vial });
+            changed();
+        } else if (t.dataset.k !== undefined) {
+            const i = +t.dataset.k;
+            rows[i] = Object.assign({}, rows[i], { kind: t.value });
+            changed();
+        }
+    });
+    tbody.addEventListener('mouseover', (ev) => {
+        const tr = ev.target.closest('tr[data-i]');
+        if (tr) highlight(tr.dataset.vial ? +tr.dataset.vial : null);
+    });
+    tbody.addEventListener('mouseleave', () => highlight(null));
+    tbody.addEventListener('focusin', (ev) => {
+        const tr = ev.target.closest('tr[data-i]');
+        if (tr) highlight(tr.dataset.vial ? +tr.dataset.vial : null);
+        if (ev.target.classList && ev.target.classList.contains('vial-in')) ev.target.select();
+    });
+    tbody.addEventListener('keydown', (ev) => {
+        const g = ev.target.closest('.grip');
+        if (!g || (ev.key !== 'ArrowUp' && ev.key !== 'ArrowDown')) return;
+        ev.preventDefault();
+        const from = +g.dataset.grip;
+        const to = from + (ev.key === 'ArrowUp' ? -1 : 1);
+        if (to < 0 || to >= rows.length) return;
+        const next = SL.moveRow(rows, from, to, at);
+        rows = next.rows;
+        at = next.at;
+        changed();
+        const moved = tbody.querySelector('[data-grip="' + to + '"]');
+        if (moved) moved.focus();
+    });
+    tbody.addEventListener('dragstart', (ev) => {
+        const g = ev.target.closest('.grip');
+        if (!g) { ev.preventDefault(); return; }
+        dragFrom = +g.dataset.grip;
+        ev.dataTransfer.effectAllowed = 'move';
+        ev.dataTransfer.setData('text/plain', String(dragFrom));
+        g.closest('tr').classList.add('dragging');
+    });
+    tbody.addEventListener('dragover', (ev) => {
+        const tr = ev.target.closest('tr[data-i]');
+        if (dragFrom === null || !tr) return;
+        ev.preventDefault();
+        tbody.querySelectorAll('tr.drop-above').forEach(x => x.classList.remove('drop-above'));
+        tr.classList.add('drop-above');
+    });
+    tbody.addEventListener('drop', (ev) => {
+        const tr = ev.target.closest('tr[data-i]');
+        if (dragFrom === null || !tr) return;
+        ev.preventDefault();
+        const next = SL.moveRow(rows, dragFrom, +tr.dataset.i, at);
+        dragFrom = null;
+        rows = next.rows;
+        at = next.at;
+        changed();
+    });
+    tbody.addEventListener('dragend', () => { dragFrom = null; render(); });
+
+    $('b-method').addEventListener('change', () => { method = $('b-method').value || null; changed(); });
+    $('b-place').addEventListener('change', () => scheduleCheck(0));      // the new rows' place changes what the check sees
+    $('b-clear').addEventListener('click', () => { rows = rows.filter(r => r.kind !== 'sample'); at = null; changed(); });
+    $('b-save').addEventListener('click', () => saveDraft());
+    $('b-close-anyway').addEventListener('click', closeWithoutSaving);
+    $('b-start').addEventListener('click', () => (draftMode() ? startSequence() : addToSequence()));
+    $('b-discard').addEventListener('click', discard);
+    $('b-close').addEventListener('click', () => close());
+    // Escape: the same close (a pending save first), never the dialog's own
+    dlg.addEventListener('cancel', (ev) => { ev.preventDefault(); close(); });
+    dlg.addEventListener('close', () => {
+        clearTimeout(saveTimer);
+        clearTimeout(checkTimer);
+        const done = o && o.onDone;
+        if (done) done(closing ? 'closed' : 'escape');
+    });
+
+    window.GCBuilder = { open, close };
+})();

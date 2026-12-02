@@ -10,6 +10,13 @@
     const h = S.h;
     const $ = (id) => document.getElementById(id);
     const enc = encodeURIComponent;
+    const RV = window.GCRunView;
+
+    // v9 lane U: a GC's run line, from /api/live's ChemStation summary (GCLive.chemstation())
+    function runText(id) {
+        const all = window.GCLive && typeof window.GCLive.chemstation === 'function' ? window.GCLive.chemstation() : {};
+        return RV ? RV.cardText(all[id], Date.now()) : '';
+    }
 
     let instruments = [];
     const agents = {};                  // instrument_id -> {last_seen, version, host, state, last_error}
@@ -41,6 +48,9 @@
             h('div', { className: 'stats' },
                 stat(inst.today, 'samples today', 'stat-today'), stat(inst.held, 'held', 'stat-held'),
                 stat(inst.export_pending, 'waiting to export', 'stat-export')),
+            h('div', { className: 'run-row', 'data-testid': 'card-run' },
+                h('span', { 'data-role': 'card-run-text', text: runText(inst.id) }),
+                h('a', { className: 'link', href: '/instruments/' + enc(inst.id) + '/run', text: 'Run page' })),
             h('div', { className: 'setup-row' },
                 h('span', { text: 'Setup' }),
                 h('b', { 'data-testid': 'setup-label', text: U.setupLabel(setup) || '—' })),
@@ -72,6 +82,8 @@
             }
             const since = el.querySelector('[data-role="agent-since"]');
             if (since && st.since) since.textContent = st.since;
+            const run = el.querySelector('[data-role="card-run-text"]');
+            if (run) run.textContent = runText(inst.id);
         });
         document.querySelectorAll('#feed [data-at]').forEach(el => {
             el.textContent = U.relTime(el.dataset.at, now) || '';

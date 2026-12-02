@@ -205,23 +205,16 @@
     },
     {
      "image": "shots/upload-2.webp",
-     "caption": "Check the QBench sign-in, type the password if asked, then click Start upload.",
-     "box": [0.218, 0.3781, 0.5625, 0.1794],
-     "image_dark": "shots/dark/upload-2.webp",
-     "box_dark": [0.218, 0.3781, 0.5625, 0.1794]
-    },
-    {
-     "image": "shots/upload-3.webp",
      "caption": "Watch each report's progress; click Skip to leave one out, or Stop to end the upload.",
      "box": [0.218, 0.3781, 0.5625, 0.2362],
-     "image_dark": "shots/dark/upload-3.webp",
+     "image_dark": "shots/dark/upload-2.webp",
      "box_dark": [0.218, 0.3781, 0.5625, 0.2362]
     },
     {
-     "image": "shots/upload-4.webp",
+     "image": "shots/upload-3.webp",
      "caption": "Look for Sent to QBench on each report once the upload has finished.",
      "box": [0.218, 0.1631, 0.5625, 0.21],
-     "image_dark": "shots/dark/upload-4.webp",
+     "image_dark": "shots/dark/upload-3.webp",
      "box_dark": [0.218, 0.1631, 0.5625, 0.21]
     }
    ]

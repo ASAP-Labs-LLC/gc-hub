@@ -1002,6 +1002,120 @@ version: the updater refuses it and the hub restarts as it is. Rolling back to
 a version before v9.0.0 also takes the button away (that version doesn't have
 it); the command line still works.
 
+## ChemStation bridge and sequences (v9.0)
+
+v9.0.0 lets the hub read each GC's ChemStation and, once a GC's run setup
+checklist is done, run sequences on it one vial at a time. Nothing controls a
+GC after the upgrade: control is off on every GC until its checklist (Run
+setup page) is finished, and the PC's own **Allow remote control** is off.
+
+**Before the upgrade:** copy the new updater to ASAPSV1 once, as
+[Roll back from the browser (v9.0.0)](#roll-back-from-the-browser-v900)
+says. Without it the hub still upgrades and runs; only the Roll back button
+stays greyed out.
+
+**On the upgrade:** the database is migrated to schema v5 (new tables and
+columns, nothing existing changed) after a copy to
+`data\backups\pre-migrate-4-<time>.db`. The agents update themselves within
+the hour. Rolling back to v8.3.0 (the Roll back button, or
+`updater.py rollback --app gc`) is safe for the database. A GC mid-sequence
+stops after its current run, because the old hub never says "go" (and its
+answer ends the GC's lease, below). After a rollback, v8.3.0's **Purge**
+refuses the v5 database (it finds tables it doesn't know that refer to
+samples); upgrade again before purging.
+
+**When the hub can't be reached** (the server down, the network out) while
+a sequence runs, the GC runs on through the runs the hub already approved,
+up to and including the next QC, then waits for the hub to judge that QC.
+No customer sample starts after a QC nobody has judged. Results wait on the
+PC and are sent when the hub is back; the PC sends no phone alerts.
+
+### Phase 0 on a GC PC (once per GC, with ChemStation idle)
+
+1. On the GC PC, open a Command Prompt in the agent's running version
+   (`%LOCALAPPDATA%\ASAPLabs\gc-agent\versions\<the version in current.txt>`)
+   and run `python -m gc_agent.chemstation.probe`, with the Python that runs
+   the agent (the `python.exe` beside the `pythonw.exe` named in
+   `agent.json`). It only reads; it never sends a command to the instrument.
+2. Read the report. It lists the DDE service name from `win.ini`, whether
+   ChemStation answered, the status variables it read (the method and data
+   folders among them), and the instrument name. Send the report to whoever
+   maintains the hub: it answers the spec's open question 1 and the folder
+   half of question 4. Open questions 2 (the vial variable) and 3 (the abort
+   command) are answered with someone at the PC during a supervised try,
+   then shipped as a v9.0.x patch. Until then, **Run vial** and **Abort**
+   refuse with "not confirmed on this ChemStation yet (phase 0)", run setup
+   item 9 shows "Blocked by phase 0", and remote control can't be turned on.
+
+### The hook macro (optional, read-only)
+
+`gc_agent\chemstation\hooks\asap_hooks.mac` (in the agent's version folder)
+adds one log line per run start, run end, method load and ChemStation close
+to `cs_events.log` in the agent's folder (`%LOCALAPPDATA%\ASAPLabs\gc-agent\`).
+The agent reads it if it is there and works without it. To install, at the
+GC PC:
+
+1. Copy the file into ChemStation's `CORE` folder.
+2. In the copy, set `ASAP_LogFile$` to the full path of `cs_events.log` for
+   the Windows user the agent runs as (ChemStation macros don't expand
+   `%LOCALAPPDATA%`), e.g.
+   `C:\Users\<user>\AppData\Local\ASAPLabs\gc-agent\cs_events.log`.
+3. Add the line `MACRO "asap_hooks.mac", GO` to ChemStation's `user.mac`,
+   then restart ChemStation.
+
+Remove that line to uninstall. The hook names and file syntax are checked in
+phase 0 on GC-2 before anyone relies on the macro.
+
+### Run setup, per GC (Instruments > GC > Run setup)
+
+1. **Bridge on** (admin): sends the bridge settings to the GC's agent.
+2. **ChemStation found**: automatic, once the agent reaches ChemStation and
+   ChemStation's instrument name matches the one the hub sends (the page
+   offers "Use '<name>'" when they differ; the PC refuses every vial until
+   they match).
+3. **Status reads right**: automatic, once the status reads and the
+   timeline holds a run start and end.
+4. **Tray and vials** (admin): tray size, Blank / QC / CAL vials, the CAL
+   name ChemStation will use, the default method.
+5. **QC check matches LEM**: automatic once the GC's LEM machine is chosen
+   on its page, LEM names the QC sample, and one AF26 has been read by both
+   LEM and the hub.
+6. **Alerts** (admin, Settings > Alerts): pick the ntfy topic, subscribe on
+   each phone (the ntfy app, or the QR code), and send a test.
+7. **A week of runs watched** (admin tick): compare the hub's timeline with
+   ChemStation's logbook.
+8. **Allowed at the PC**: at the GC PC, tray icon > **Allow remote control**.
+   Turning it off there stops control at once.
+9. **Each control tried once** (admin tick): with someone at the PC and a
+   blank vial, open the 60-minute trial and try load method, run vial,
+   pause before next, and abort. Blocked by phase 0 in v9.0.0 (above).
+10. **Remote control on** (admin): the switch unlocks when items 1–9 are done.
+
+Any of items 1, 2, 3, 5 or 8 failing later takes control away at once; the
+run page says which.
+
+### The QC check
+
+Every QC is judged against LEM's limits as soon as its result is final. A
+sequence needs a QC before its first sample, and a sample runs only after
+the QC before it passed. A failed QC holds the next vial, pauses the
+sequence, turns on **QC only** and sends an urgent alert; a QC run can't be
+skipped or passed by hand (re-run it, or treat it as failed). A person ends
+QC only after a batch of QCs all passed.
+
+### Alerts (ntfy)
+
+Settings > Alerts holds the ntfy server (default `https://ntfy.sh`), the topic
+(generated; treat it like a password, anyone with it can read the alerts),
+and an optional access token. Alert text never contains customer names or
+Lab IDs. The diagnostics bundle redacts the topic and token.
+
+### LabVision picker
+
+The sequence builder's **From LabVision** reads
+`https://labvision.asaplabs.net/api/samples` (read-only). To point it
+elsewhere, set `labvision_url` with the admin password, like `lem_url`.
+
 ## After setup
 
 - Everyday releases: [`RELEASING.md`](RELEASING.md).

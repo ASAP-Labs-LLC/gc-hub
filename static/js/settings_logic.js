@@ -49,8 +49,12 @@
           intro: 'The picker offers a run\'s own GC\'s standards first. Add one from a sample.' },
         { id: 'qbench', title: 'QBench', audience: 'operator',
           intro: 'The API key finds samples in QBench; the web login attaches report PDFs.' },
-        { id: 'lem', title: 'LEM address', audience: 'admin',
-          intro: 'Where the hub reads LEM\'s machine list for the Instruments pages. Read-only on LEM\'s side.' },
+        { id: 'lem', title: 'LEM and LabVision', audience: 'admin',
+          intro: 'Where the hub reads LEM\'s machine list (the Instruments pages) and LabVision\'s samples for a day ' +
+                 '(the sequence builder\'s From LabVision). Read-only on their side.' },
+        { id: 'alerts', title: 'Alerts', audience: 'admin',
+          intro: 'Pushes to phones through ntfy when a QC fails, a sequence pauses or a GC PC stops answering. ' +
+                 'They never name a customer or a Lab ID.' },
         { id: 'server', title: 'Server', audience: 'readonly',
           intro: 'Where the hub keeps things on ASAPSV1. Set on the server; shown here for reference.' },
     ];
@@ -77,6 +81,7 @@
         { key: 'analysis_x_max_min', section: 'compare', kind: 'number', label: 'Chart ends at', unit: 'min', min: 0, def: '7.0' },
 
         { key: 'lem_url', section: 'lem', kind: 'url', label: 'LEM address', unit: 'http(s)://host[:port]', def: 'https://lem.asaplabs.net' },
+        { key: 'labvision_url', section: 'lem', kind: 'url', label: 'LabVision address', unit: 'http(s)://host[:port]', def: 'https://labvision.asaplabs.net' },
     ];
 
     function section(id) { return SECTIONS.find((s) => s.id === id) || null; }

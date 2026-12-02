@@ -218,6 +218,7 @@ routes also need the admin password in the body, as before. `—` = removed.
 | `/instruments/<iid>/run` | GET | new | session | v9 `sequences_api`: the run page (`run.html`: `instrument_id`, `instrument_name`, `page`); 404 `instrument_missing.html` |
 | `/instruments/<iid>/run-setup` | GET | new | session | v9 `sequences_api`: the run setup page (`run_setup.html`); 404 `instrument_missing.html` |
 | `/api/instruments/<iid>/chemstation` | GET | new | session | v9 `sequences_api` → `cs_status.status`: `{block, seen, age_s, live, state, since, time_in_state_s}` |
+| `/api/instruments/<iid>/chemstation/methods` | GET | new | session | v9 lane U `sequences_api`: the GC PC's method names (`cs_inventory`, sorted) and `cs_settings.RESULT_COLUMNS`, for the builder's and run setup's selects → `{instrument_id, methods, result_columns}`; 404 unknown id |
 | `/api/instruments/<iid>/chemstation/timeline` | GET | new | session | v9 `sequences_api`: `?since=<local time>&limit=` → `{events}` (`cs_timeline`) |
 | `/api/instruments/<iid>/chemstation/requests` | GET | new | session | v9 `sequences_api`: `?limit=` → `{requests}` (`cs_requests`, newest first) |
 | `/api/instruments/<iid>/sequences` | GET | new | session | v9 `sequences_api`: `?state=a,b&limit=` → `{sequences, draft_id, active_id}` |

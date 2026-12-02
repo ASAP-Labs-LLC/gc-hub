@@ -1,6 +1,6 @@
 {% extends "_layout.html" %}
 {% block title %}Instrument{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/gc_pages.css') }}?v=3">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/gc_pages.css') }}?v=4">{% endblock %}
 {% block topbar %}
   <nav class="crumbs" aria-label="Breadcrumb">
     <a href="/instruments">Instruments</a><span class="sep ico ico-chev" aria-hidden="true"></span>
@@ -8,6 +8,8 @@
   </nav>
   <span class="spacer"></span>
   <a class="btn btn-ghost btn-sm" id="open-guide" href="/setup?instrument={{ instrument_id|urlencode }}">Open the setup guide</a>
+  <a class="btn btn-sm" id="open-run" data-testid="open-run" href="/instruments/{{ instrument_id|urlencode }}/run">Run</a>
+  <a class="btn btn-ghost btn-sm" id="open-run-setup" data-testid="open-run-setup" href="/instruments/{{ instrument_id|urlencode }}/run-setup">Run setup</a>
   <button type="button" class="btn btn-sm" id="edit-details" data-testid="edit-details">Edit details</button>
 {% endblock %}
 {% block content %}
@@ -68,5 +70,7 @@
 <script src="{{ url_for('static', filename='js/instruments_logic.js') }}?v=5"></script>
 <script src="{{ url_for('static', filename='js/instrument_actions.js') }}?v=3"></script>
 <script src="{{ url_for('static', filename='js/backfill_logic.js') }}?v=1"></script>
-<script src="{{ url_for('static', filename='js/instrument_detail.js') }}?v=6"></script>
+<script src="{{ url_for('static', filename='js/sequence_logic.js') }}?v=1"></script>
+<script src="{{ url_for('static', filename='js/run_setup_logic.js') }}?v=1"></script>
+<script src="{{ url_for('static', filename='js/instrument_detail.js') }}?v=7"></script>
 {% endblock %}

@@ -723,7 +723,7 @@ def _batch_view(conn, iid: str, since: Optional[str]) -> list:
         rev = store.get_revision(r["sample_id"], db=conn) if r.get("sample_id") else None
         cal = _results_of(rev.get("calibration_used")) if rev else None
         out.append({"run_id": r["id"], "state": r["state"], "vial": r["vial"],
-                    "batch_id": r.get("batch_id"),
+                    "batch_id": r.get("batch_id"), "started_at": r.get("started_at"),
                     "verdict": _brief(sequences.run_verdict(conn, r)),
                     "calibration": Path(str(cal["cdf"])).name if cal and cal.get("cdf") else None,
                     "corrections": _results_of(rev.get("corrections_used")) if rev else None})
@@ -763,8 +763,15 @@ def view(iid: str, *, db=None, now=None) -> dict:
         before = samples_before_fail(iid, failed, db=conn) if failed else []
         batch = _batch_view(conn, iid, on["since"]) if on else []
         cal_runs = _cal_runs(conn, iid, on["since"]) if on else []
-    saved = store.instrument_events.latest_by_kind(iid, db=db).get("calibration_saved")
+    events = store.instrument_events.latest_by_kind(iid, db=db)
+    saved = events.get("calibration_saved")
     row = store.instruments.get(iid, db=db) or {}
+    cdf_name = Path(str(row["calibration_cdf"])).name if row.get("calibration_cdf") else None
+    # v9 lane U: the run the calibration CDF came from (the run page's CAL rows, the
+    # Calibration page's ?sample=): the newest calibration_cdf event, when it names this file
+    cdf_event = (events.get("calibration_cdf") or {}).get("detail")
+    cdf_event = cdf_event if isinstance(cdf_event, dict) else {}
+    cal_sid = cdf_event.get("sample_id") if cdf_name and cdf_event.get("file") == cdf_name else None
     return {
         "instrument_id": iid, "instrument_name": inst.get("name") or iid, "qc_only": on,
         "qc_only_ended_at": inst.get("qc_only_ended_at"),
@@ -776,7 +783,6 @@ def view(iid: str, *, db=None, now=None) -> dict:
             "age_minutes": round((now - specs.fetched_at).total_seconds() / 60, 1),
             "qc_name": specs.names.get(qc_cf) if qc_cf else None, "tests": tests},
         "batch": batch, "cal_runs": cal_runs,
-        "calibration": {"cdf": Path(str(row["calibration_cdf"])).name
-                        if row.get("calibration_cdf") else None,
+        "calibration": {"cdf": cdf_name, "sample_id": cal_sid if isinstance(cal_sid, int) else None,
                         "saved_by": (saved or {}).get("by"), "saved_at": (saved or {}).get("at")},
     }
