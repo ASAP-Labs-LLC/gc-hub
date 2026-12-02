@@ -434,10 +434,23 @@ def _item(drv, n, script):
 def _type_field(drv, el_id, text):
     """Type into a field as a person does (trusted input events): the item being
     edited is never redrawn by a live reload or the 15 s redraw meanwhile."""
+    from selenium.common.exceptions import (ElementNotInteractableException,
+                                            StaleElementReferenceException)
     from selenium.webdriver.common.keys import Keys
-    el = drv.find_element("id", el_id)
-    el.send_keys(Keys.COMMAND if sys.platform == "darwin" else Keys.CONTROL, "a")
-    el.send_keys(text)
+    from selenium.webdriver.support import expected_conditions as EC
+    from selenium.webdriver.support.ui import WebDriverWait
+    # after a save the item is redrawn: wait for the new field to take input, and
+    # type again once if the redraw swapped it out mid-way (it did ~1 run in 4)
+    for attempt in range(3):
+        el = WebDriverWait(drv, 10, ignored_exceptions=(StaleElementReferenceException,)).until(
+            EC.element_to_be_clickable(("id", el_id)))
+        try:
+            el.send_keys(Keys.COMMAND if sys.platform == "darwin" else Keys.CONTROL, "a")
+            el.send_keys(text)
+            return
+        except (ElementNotInteractableException, StaleElementReferenceException):
+            if attempt == 2:
+                raise
 
 
 def test_run_setup_page_checklist_settings_ticks_trial_switch(hub):
