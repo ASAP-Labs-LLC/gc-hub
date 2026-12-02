@@ -20,6 +20,7 @@
 .run-eta .big { font-size: var(--fs-lg); font-weight: 620; }
 .run-eta .sm { font-size: var(--fs-xs); color: var(--text-muted); }
 .run-actions { display: flex; flex-wrap: wrap; gap: var(--s2); }
+.run-bar .card-msg { flex-basis: 100%; }      /* a refused bar action, in words, until the next one */
 
 /* one line that says why the next vial waits, and the way out */
 .run-note {

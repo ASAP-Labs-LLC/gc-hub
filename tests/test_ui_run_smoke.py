@@ -211,6 +211,29 @@ def test_run_page_idle_running_and_qc_only(hub):
     assert _errors(drv) == []
 
 
+def test_a_refused_bar_action_stays_in_the_bar(hub):
+    """Lane U contract note 4: a 409 from the run bar's own actions (here a Resume
+    that raced another person's) is shown in the bar, in words, until the next
+    action; never only in a toast."""
+    drv, port, demo, pw = hub
+    _open(drv, port, "/instruments/gc2/run")
+    assert _run_ready(drv)
+    _js(drv, "window.GCRunPage.state.view.sequence.state = 'paused'; window.GCRunPage.render();")
+    click_when_ready(drv, "[data-testid=resume]")
+    _unlock(drv, pw)
+    assert _wait(lambda: _text(drv, "bar-msg") == "Only a paused sequence can be resumed.", timeout=30)
+    assert _js(drv, "return document.getElementById('bar-msg').hidden;") is False
+    time.sleep(6)                                   # a toast would have gone by now
+    assert _text(drv, "bar-msg") == "Only a paused sequence can be resumed."
+    assert _wait(lambda: _text(drv, "state-pill") == "Running vial 9", timeout=30)
+    click_when_ready(drv, "[data-testid=pause]")
+    assert _wait(lambda: _text(drv, "state-pill") == "Paused", timeout=30)
+    assert _js(drv, "return document.getElementById('bar-msg').hidden;") is True
+    click_when_ready(drv, "[data-testid=resume]")
+    assert _wait(lambda: _text(drv, "state-pill") == "Running vial 9", timeout=30)
+    assert [e for e in _page_errors(drv) if "/resume" not in e] == []      # the refused resume's 409 only
+
+
 def test_lease_banner_and_offline_marks(hub):
     """D17 on the page, from a sequence view carrying a lease (the page's own
     model: lane H shows `lease` only while the GC PC is silent and its lease

@@ -363,6 +363,7 @@
         };
     }
     const listMsg = say('list-msg');
+    const barMsg = say('bar-msg');
     const qcMsg = say('qc-msg');
 
     async function post(path, body, okText, where) {
@@ -380,25 +381,25 @@
     }
 
     const seqPath = () => '/api/admin/sequences/' + st.view.sequence.id;
-    function pause() { return post(seqPath() + '/pause', {}, 'Pausing: the run in progress finishes, the next vial waits.'); }
-    function resume() { return post(seqPath() + '/resume', {}, 'Resumed.'); }
+    function pause() { return post(seqPath() + '/pause', {}, 'Pausing: the run in progress finishes, the next vial waits.', barMsg); }
+    function resume() { return post(seqPath() + '/resume', {}, 'Resumed.', barMsg); }
 
     async function cancelSeq() {
         const a = await C.ask({ title: 'Cancel this sequence?', danger: true, typed: NAME, ok: 'Cancel the sequence',
                                 text: 'Nothing more starts on ' + NAME + '. The run in progress finishes. This is logged with your name.' });
-        if (a) await post(seqPath() + '/cancel', { confirm: a.typed }, 'Sequence cancelled.');
+        if (a) await post(seqPath() + '/cancel', { confirm: a.typed }, 'Sequence cancelled.', barMsg);
     }
 
     async function abortRun() {
         const a = await C.ask({ title: 'Abort the run in progress?', danger: true, typed: NAME, ok: 'Abort the run',
                                 text: 'ChemStation stops the run injecting now on ' + NAME + '; its result is lost. Pause first if you only want the next vial to wait.' });
-        if (a) await post(ADMIN + '/chemstation/abort', { confirm: a.typed }, 'Abort sent to the GC PC.');
+        if (a) await post(ADMIN + '/chemstation/abort', { confirm: a.typed }, 'Abort sent to the GC PC.', barMsg);
     }
 
     async function startQcOnly() {
         const a = await C.ask({ title: 'Turn on QC only?', input: 'Why', inputRequired: true, ok: 'Turn on QC only',
                                 text: 'Only blanks, CAL, QC and test runs may start on ' + NAME + '; customer samples wait until someone ends it.' });
-        if (a) await post(ADMIN + '/qc-only/start', { reason: a.input }, NAME + ' is QC only.');
+        if (a) await post(ADMIN + '/qc-only/start', { reason: a.input }, NAME + ' is QC only.', barMsg);
     }
 
     async function endQcOnly(resumeAfter) {
@@ -411,7 +412,7 @@
 
     async function discardDraft() {
         const a = await C.ask({ title: 'Discard the draft?', danger: true, ok: 'Discard', text: 'Its runs are deleted. Nothing has run.' });
-        if (a) await post(ADMIN + '/draft/discard', {}, 'Draft discarded.');
+        if (a) await post(ADMIN + '/draft/discard', {}, 'Draft discarded.', barMsg);
     }
 
     const RESOLVED = { retry: 'Sent back to the front of the queue.', skip: 'Skipped.', ran: 'Marked as run.',
