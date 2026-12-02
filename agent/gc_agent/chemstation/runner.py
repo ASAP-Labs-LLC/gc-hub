@@ -146,7 +146,11 @@ class Runner:
     a wake arrived (wake), no run is held or in flight, and every queued
     outbox item was delivered first. Again every 5 s while the answer is
     hold; after an error or a bad answer, 5 s doubling to 60 s. stop ends
-    the asking until the heartbeat names another sequence or a wake comes."""
+    the asking until the heartbeat names another sequence or a wake comes.
+    With a lease waiting (spec D17) it tries the outbox and then /next even
+    while the outbox waits to retry: a lease run starts only after two
+    unreachable /next tries made at least LEASE_WAIT_S after the previous run
+    ended, the second right before the start."""
 
     def __init__(self, outbox, runs, client_fn, transport_fn, consent_fn, block_fn,
                  busy_for_fn=None, clock=time.time, next_timeout=NEXT_TIMEOUT):
@@ -179,6 +183,7 @@ class Runner:
         self.lease_expires = None
         self.last_end_ts = None
         self.hub_unreachable = False
+        self.next_unreachable_ts = None     # the latest unreachable /next try
         if self.ledger.get_kv(LEASE_KEY):
             log.info("dropping the lease kept before the agent restarted")
         self.ledger.set_kv(LEASE_KEY, "")
@@ -254,28 +259,35 @@ class Runner:
     def _maybe_ask(self, now):
         if self.seq_id is None or self.seq_id == self.stopped_seq:
             return
-        if self._lease_due(now):
-            return
         if now < self.next_ask:
             return
         client = self.client_fn()
         if client is None:
             return
+        if self._lease_waiting(now):
+            self._lease_try(client, now)
+            return
         if self.outbox.deliver(client) > 0:
             return
+        self._ask(client, now)
+
+    def _ask(self, client, now):
+        """One POST /next. Returns 'unreachable' (a network error, a timeout,
+        a 5xx or a Cloudflare block, on both addresses) or 'answered'."""
         seq = self.seq_id
         body = {"restarted": self.restarted, "status": self.block_fn()}
         try:
             resp = client.cs_next(seq, body, timeout=self.next_timeout)
         except NetworkError as exc:
-            self.note_try("unreachable")
+            self._next_unreachable(now)
             self._back_off(now, "network error: %s" % exc)
-            return
+            return "unreachable"
         if unreachable(resp):
-            self.note_try("unreachable")
+            self._next_unreachable(now)
             self._back_off(now, "HTTP %d, the hub is unreachable" % resp.status)
-            return
+            return "unreachable"
         self.hub_unreachable = False
+        self.next_unreachable_ts = None
         if resp.status == 200:
             self.restarted = False
         decision, run, why = parse_next(resp)
@@ -288,7 +300,7 @@ class Runner:
                 self._store_lease(seq, lease, expires)
             else:
                 self._back_off(now, "the hub named a data file this PC already used")
-            return
+            return "answered"
         self.void_lease("the hub answered: %s" % (why or decision))
         if decision == "hold":
             self.backoff = 0
@@ -300,6 +312,11 @@ class Runner:
         else:
             log.warning("sequence %d: starting nothing (%s)", seq, why)
             self._back_off(now, why)
+        return "answered"
+
+    def _next_unreachable(self, now):
+        self.note_try("unreachable")
+        self.next_unreachable_ts = now
 
     def _back_off(self, now, why):
         self.backoff = BACKOFF_START if not self.backoff else min(self.backoff * 2, BACKOFF_MAX)
@@ -529,19 +546,31 @@ class Runner:
         elif not self.consent_fn():
             self.void_lease("remote control was turned off at this PC")
 
-    def _lease_due(self, now):
-        """Start the lease's next run: the previous run ended at least
-        LEASE_WAIT_S ago and the latest try at the hub was unreachable."""
-        if not self.lease or self.last_end_ts is None or not self.hub_unreachable:
-            return False
-        if now - self.last_end_ts < LEASE_WAIT_S:
-            return False
+    def _lease_waiting(self, now):
+        """A lease run is waiting and the previous run ended LEASE_WAIT_S ago."""
+        return (bool(self.lease) and self.last_end_ts is not None
+                and now - self.last_end_ts >= LEASE_WAIT_S)
+
+    def _lease_try(self, client, now):
+        """Spec D17: the outbox goes first even while it waits to retry, then
+        /next is asked. The lease's next run starts only when this /next try
+        is unreachable AND an earlier /next try, made at least LEASE_WAIT_S
+        after the previous run ended, was unreachable too. Any answer (to a
+        report or to /next) ends the lease."""
+        confirmed = (self.next_unreachable_ts is not None
+                     and self.next_unreachable_ts >= self.last_end_ts + LEASE_WAIT_S)
+        left = self.outbox.deliver(client, force=True)
+        if not self.lease:                       # the hub answered a report
+            if left == 0:
+                self._ask(client, now)
+            return
+        if self._ask(client, now) != "unreachable" or not confirmed:
+            return
         run = self.lease.pop(0)
         seq = self.lease_seq
         self._save_lease()
         if not self._accept(seq, run, offline=True):
             self.void_lease("a lease run's data file was already used")
-            return False
+            return
         log.warning("the hub has been unreachable for %d s: run %d (vial %d) starts from the"
                     " lease", int(now - self.last_end_ts), run["id"], run["vial"])
-        return True

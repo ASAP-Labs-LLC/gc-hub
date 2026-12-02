@@ -174,3 +174,75 @@ def test_a_go_replaces_the_lease(kit, hub, cs):
                                    expires=iso(kit.clock() + 3600)))]
     assert kit.run_until(lambda: len(started(cs)) == 2)
     assert [r["id"] for r in kit.runner.lease] == [431]
+
+
+# ── review fix 2: a lease run starts only after fresh unreachable /next tries ─
+NEXT_PATH = "/api/agent/chemstation/sequences/5/next"
+ON = {"enabled": True, "dde_service": "HPCORE", "control_enabled": True}
+
+
+def test_the_hub_back_while_the_outbox_waits_voids_the_lease_at_the_kit(kit, hub, clock, cs):
+    _go_with_lease(kit, [L1, QC])
+    hub.go_down("502")
+    assert kit.run_until(lambda: kit.runs.in_flight() is None)
+    kit.step()                                   # the reports fail: the latest try was unreachable
+    assert kit.runner.hub_unreachable and kit.outbox.pending()
+    kit.outbox.backoff = 300                     # as after many failed tries during a long run
+    kit.outbox.backoff_until = clock() + 300
+    hub.come_back()
+    hub.cs_next_default = (200, dict(HOLD, reason="paused"))
+    kit.step(60, dt=5)
+    assert started(cs) == ["GC2_R000417"] and kit.runner.lease == []
+
+
+def _agent_with_lease(tmp_path, hub, clock, cs):
+    from cs_kit import agent_root, cycle, make_agent
+    hub.cs_sequence = {"id": 5}
+    hub.cs_next_script = [(200, go(lease=[L1, QC], expires=iso(clock() + 3600)))]
+    a = make_agent(agent_root(tmp_path, hub, ON), clock, cs)
+    cycle(a, clock, 2)
+    assert a.bridge.runner.busy() and a.bridge.runner.lease
+    return a, cycle
+
+
+def test_the_hub_back_when_the_run_ends_starts_no_lease_run(tmp_path, hub, clock, cs,
+                                                            phase0_done):
+    """The reviewer's S2b: the hub answers 502 during run 417, so the outbox's
+    retry wait grows to 300 s; the hub is back (answering hold) when 417 ends."""
+    a, cycle = _agent_with_lease(tmp_path, hub, clock, cs)
+    hub.go_down("502")
+    n = 0
+    while a.bridge.runner.busy() and n < 400:
+        cycle(a, clock, 1)
+        n += 1
+    assert not a.bridge.runner.busy()
+    assert a.bridge.outbox.backoff_until - clock() > 120   # its next retry is past end + 120 s
+    hub.come_back()
+    hub.cs_next_default = (200, dict(HOLD, reason="paused"))
+    cycle(a, clock, 60)
+    assert started(cs) == ["GC2_R000417"]
+    assert a.bridge.runner.lease == []
+
+
+def test_the_lease_runs_through_the_agent_while_the_outbox_waits(tmp_path, hub, clock, cs,
+                                                                 phase0_done):
+    """The real path (agent, bridge, outbox with its retry wait): with the hub
+    down the lease run starts only after two unreachable /next tries made at
+    least 120 s after the previous run ended."""
+    a, cycle = _agent_with_lease(tmp_path, hub, clock, cs)
+    hub.go_down("502")
+    n = 0
+    while a.bridge.runner.busy() and n < 400:
+        cycle(a, clock, 1)
+        n += 1
+    t_end = clock()
+    mark = len(hub.by_path(NEXT_PATH))
+    for _ in range(100):
+        cycle(a, clock, 1)
+        if "GC2_R000418" in started(cs):
+            break
+    assert started(cs) == ["GC2_R000417", "GC2_R000418"]
+    assert a.bridge.outbox.backoff > 0 and a.bridge.outbox.pending()
+    tries = [r for r in hub.by_path(NEXT_PATH)[mark:]]
+    assert len(tries) >= 2
+    assert clock() - t_end >= 120

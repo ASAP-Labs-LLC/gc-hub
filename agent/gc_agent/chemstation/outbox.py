@@ -133,12 +133,14 @@ class Outbox:
         return [(k, p, json.loads(b)) for k, p, b in rows]
 
     # ── delivery ──────────────────────────────────────────────────────────
-    def deliver(self, client, max_items=600):
+    def deliver(self, client, max_items=600, force=False):
         """Send queued items oldest first until none is left, one is kept for
-        a retry, or *max_items* were tried. Returns how many are still queued."""
+        a retry, or *max_items* were tried. Returns how many are still queued.
+        *force* skips the retry wait (the runner's offline lease checks the
+        hub now)."""
         if client is None:
             return self.pending()
-        if self.backoff and self.clock() < self.backoff_until:
+        if not force and self.backoff and self.clock() < self.backoff_until:
             return self.pending()
         tried = 0
         while tried < max_items:
