@@ -295,6 +295,8 @@ tr.drop-above td { box-shadow: inset 0 2px 0 var(--ink); }
 .rs-msg { font-size: var(--fs-sm); margin: 0; color: var(--text-muted); }
 .rs-msg.err { color: var(--st-error); }
 .rs-msg.ok { color: var(--pill-final-fg); }
+.rs-problem { display: grid; gap: var(--s2); justify-items: start; margin-top: var(--s3); }
+.rs-problem[hidden] { display: none; }
 .rs-timeline { max-height: 280px; overflow: auto; }
 
 /* the requeue chooser and the confirm dialog */

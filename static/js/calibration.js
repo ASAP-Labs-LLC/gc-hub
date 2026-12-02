@@ -316,8 +316,16 @@
     let gcName = null;
     async function preselectRun(sid) {
         const json = (path) => fetch(path, { headers: { Accept: 'application/json' } }).then(r => root.GCSession.readJson(r));
-        const [meta, qc] = await Promise.all([json('/api/samples/' + sid + '/metadata'),
-                                              json('/api/instruments/' + encodeURIComponent(INSTRUMENT) + '/qc')]);
+        let meta, qc;
+        try {
+            [meta, qc] = await Promise.all([json('/api/samples/' + sid + '/metadata'),
+                                            json('/api/instruments/' + encodeURIComponent(INSTRUMENT) + '/qc')]);
+        } catch (e) {
+            $('cal-run').hidden = false;
+            $('cal-run-text').textContent = "That CAL run could not be read: the hub can't be reached (" + ((e && e.message) || 'no answer') + ').';
+            $('cal-run-use').hidden = true;
+            return;
+        }
         const cal = qc.status === 200 && qc.body && qc.body.calibration && typeof qc.body.calibration === 'object' ? qc.body.calibration : null;
         // the GC's display name from the QC view (the crumb may still read the id while the list loads)
         if (qc.status === 200 && qc.body && typeof qc.body.instrument_name === 'string' && qc.body.instrument_name) gcName = qc.body.instrument_name;

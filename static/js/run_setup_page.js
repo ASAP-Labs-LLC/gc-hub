@@ -35,18 +35,33 @@
     const OPEN = new Set();           // the <details> a person opened (data-key): kept open across redraws
 
     // ── load ────────────────────────────────────────────────────────────────
+    /** A load that failed: a line with Try again; the items already drawn stay. */
+    function problem(text) {
+        $('rs-problem').hidden = !text;
+        $('rs-problem-text').textContent = text || '';
+        if (text && !st.loaded) $('rs-list').replaceChildren();
+    }
+
+    let loadSeq = 0;
     async function load(background) {
         const bg = background === true;
-        const [cl, qc, cs, m] = await Promise.all([
-            S.getJSON(BASE + '/run-setup', bg), S.getJSON(BASE + '/qc', bg),
-            S.getJSON(BASE + '/chemstation', bg), S.getJSON(BASE + '/chemstation/methods', bg)]);
-        st.loadedAt = Date.now();
-        if (cl.status !== 200 || !cl.body) {
-            $('rs-list').replaceChildren(h('li', { className: 'rs-item' }, h('span'),
-                h('p', { className: 'rs-msg err', text: (cl.body && cl.body.error) || ('The hub answered HTTP ' + cl.status + '.') }),
-                h('button', { type: 'button', className: 'btn btn-sm', text: 'Try again', onclick: () => load(false) })));
+        const mine = ++loadSeq;
+        let cl, qc, cs, m;
+        try {
+            [cl, qc, cs, m] = await Promise.all([
+                S.getJSON(BASE + '/run-setup', bg), S.getJSON(BASE + '/qc', bg),
+                S.getJSON(BASE + '/chemstation', bg), S.getJSON(BASE + '/chemstation/methods', bg)]);
+        } catch (e) {
+            if (mine === loadSeq) problem("The hub can't be reached (" + ((e && e.message) || 'no answer') + '). What you see may be out of date.');
             return;
         }
+        if (mine !== loadSeq) return;
+        st.loadedAt = Date.now();
+        if (cl.status !== 200 || !cl.body) {
+            problem((cl.body && cl.body.error) || ('The hub answered HTTP ' + cl.status + '.'));
+            return;
+        }
+        problem('');
         st.cl = RS.fromChecklist(cl.body, st.loadedAt);
         st.qc = qc.status === 200 ? RV.fromQcView(qc.body) : null;
         st.cs = cs.status === 200 ? RV.fromChemstation(cs.body, st.loadedAt) : null;
@@ -328,8 +343,11 @@
     if (window.GCLiveAdapter) {
         window.GCLiveAdapter.subscribe((u) => { if (u.reset || (u.instruments || []).includes(IID)) reloadSoon(); });
     }
-    setInterval(() => { if (st.loaded) render(); }, 15000);
-    setInterval(() => load(true), 60000);
+    // the 15 s redraw and the 60 s reload rest while the tab is hidden; showing it reloads
+    setInterval(() => { if (st.loaded && !document.hidden) render(); }, 15000);
+    setInterval(() => { if (!document.hidden) load(true); }, 60000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) reloadSoon(); });
+    $('rs-retry').addEventListener('click', () => load(false));
     S.addRecent({ href: location.pathname, label: NAME + ' · Run setup' });
     load(false);
 

@@ -28,6 +28,9 @@
         Items with a check are proven by the GC itself and re-checked all the time; items 7 and 9 are a person's tick.</p>
       <div class="progress" id="rs-bar" role="progressbar" aria-label="Run setup progress" aria-valuemin="0" aria-valuemax="10" aria-valuenow="0"><span id="rs-bar-fill"></span></div>
       <p id="rs-summary" data-testid="setup-summary"></p>
+      <div class="rs-problem" id="rs-problem" role="alert" hidden>
+        <p class="rs-msg err" id="rs-problem-text" data-testid="setup-problem"></p>
+        <button type="button" class="btn btn-sm" id="rs-retry">Try again</button></div>
     </div>
     <ol class="card rs-list" id="rs-list" data-testid="setup-items" aria-label="Run setup, item by item"></ol>
   </div>

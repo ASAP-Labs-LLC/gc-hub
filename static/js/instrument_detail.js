@@ -21,7 +21,8 @@
     // v9 lane U: "Run setup · 6 of 10" (GET /api/instruments/<id>/run-setup)
     async function loadRunSetup(background) {
         if (!RS) return;
-        const r = await S.getJSON('/api/instruments/' + enc(IID) + '/run-setup', background === true);
+        let r;
+        try { r = await S.getJSON('/api/instruments/' + enc(IID) + '/run-setup', background === true); } catch (_e) { return; }   // the link stays "Run setup"
         if (r.status === 200 && r.body) $('open-run-setup').textContent = RS.navText(RS.fromChecklist(r.body, Date.now()));
     }
 

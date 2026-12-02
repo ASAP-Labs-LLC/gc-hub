@@ -617,20 +617,27 @@
         clearTimeout(reloadTimer);
         reloadTimer = setTimeout(() => load(true), ms === undefined ? 300 : ms);
     }
+    // lane H names the GC in `instruments` for its own sequence and qc events too:
+    // another GC's change never reloads this page
     function onLive(u) {
-        if (u.reset || (u.instruments || []).includes(IID) || (u.kinds || []).some(k => k === 'sequence' || k === 'qc')) reloadSoon();
+        if (u.reset || (u.instruments || []).includes(IID)) reloadSoon();
     }
     if (window.GCLiveAdapter) window.GCLiveAdapter.subscribe(onLive);
-    setInterval(() => {
-        if (!st.loaded) return;
+    // times ("N min left", countdowns) every 15 s and a reload every 60 s as a safety
+    // net; both rest while the tab is hidden, and showing it again reloads at once
+    function tick() {
+        if (document.hidden || !st.loaded) return;
         renderBar();
         renderNotes();
         renderIdle();
         if (st.view) { renderTimeline(); renderList(); }
         renderQcCard();
-    }, 15000);
-    setInterval(() => load(true), 60000);
+    }
+    function safetyNet() { if (!document.hidden) load(true); }
+    setInterval(tick, 15000);
+    setInterval(safetyNet, 60000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) reloadSoon(0); });
     load(false);
 
-    window.GCRunPage = { state: st, render, reload: () => load(false), openBuilder };
+    window.GCRunPage = { state: st, render, reload: () => load(false), openBuilder, tick, safetyNet };
 })();

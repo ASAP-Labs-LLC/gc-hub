@@ -179,7 +179,11 @@
     }
 
     async function load() {
-        const r = await root.GCShell.getJSON('/api/alerts/settings');
+        let r;
+        try { r = await root.GCShell.getJSON('/api/alerts/settings'); } catch (e) {
+            msg("Alert settings could not be loaded: the hub can't be reached (" + ((e && e.message) || 'no answer') + ').', 'err');
+            return;
+        }
         if (r.status === 200 && r.body) { cur = r.body; render(); return; }
         msg((r.body && r.body.error) || ('Alert settings could not be loaded (HTTP ' + r.status + ').'), 'err');
     }

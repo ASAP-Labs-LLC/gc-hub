@@ -90,11 +90,19 @@
         $('b-gc-state').textContent = opts.gcState ? opts.gcState.text : '';
         $('b-gc-state').title = opts.gcState ? opts.gcState.text : '';
         $('b-drawer').hidden = true;
-        const m = await S.getJSON('/api/instruments/' + enc(opts.iid) + '/chemstation/methods');
+        // a GET that can't reach the hub: the sheet still opens, and says what it could not read
+        const unread = [];
+        const getOr = async (path, what) => {
+            try { return await S.getJSON(path); } catch (e) {
+                unread.push(what + " could not be read: the hub can't be reached (" + ((e && e.message) || 'no answer') + ').');
+                return { status: 0, body: null };
+            }
+        };
+        const m = await getOr('/api/instruments/' + enc(opts.iid) + '/chemstation/methods', "The GC's methods");
         methods = m.status === 200 && m.body && Array.isArray(m.body.methods) ? m.body.methods : [];
         if (draftMode()) {
             if (opts.draftId !== null && opts.draftId !== undefined) {
-                const d = await S.getJSON('/api/sequences/' + opts.draftId);
+                const d = await getOr('/api/sequences/' + opts.draftId, 'The saved draft');
                 if (d.status === 200 && d.body) {
                     rows = SL.rowsFromRuns(d.body.runs);
                     // no QC name from LEM now: keep the one the draft was saved with
@@ -109,6 +117,7 @@
                 if (copy) { rows = copy.rows; method = copy.method || method; } else rows = SL.startRows(ctx());
             }
         }
+        problems = unread;
         renderMethod();
         renderLegend();
         render();
@@ -435,7 +444,14 @@
     async function loadLabVision() {
         const list = $('lv-list');
         list.replaceChildren(h('li', { className: 'empty', text: 'Asking LabVision…' }));
-        const r = await S.getJSON('/api/labvision/samples?date=' + enc($('lv-date').value || today()));
+        let r;
+        try {
+            r = await S.getJSON('/api/labvision/samples?date=' + enc($('lv-date').value || today()));
+        } catch (e) {
+            list.replaceChildren(h('li', { className: 'empty', text: "The hub can't be reached (" + ((e && e.message) || 'no answer') +
+                                                                      '). Scan or paste the Lab IDs instead.' }));
+            return;
+        }
         const body = r.body || {};
         if (r.status !== 200 || body.error) {
             list.replaceChildren(h('li', { className: 'empty', text: body.error ? String(body.error)

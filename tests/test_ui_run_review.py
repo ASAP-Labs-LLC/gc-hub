@@ -337,3 +337,79 @@ def test_the_builder_says_when_a_save_failed_and_saves_before_it_closes(hub):
     click_when_ready(drv, "[data-testid=confirm-ok]")
     assert _wait(lambda: _gc1_draft_names(port) is None, timeout=30)
     assert [e for e in _page_errors(drv) if "Failed to fetch" not in e] == []
+
+
+COUNT_LOADS_JS = """
+window.__loads = 0;
+const f0 = window.fetch;
+window.fetch = function (u, o) {
+    if (/\\/api\\/instruments\\/gc2\\/sequences/.test(String(u))) window.__loads++;
+    return f0(u, o);
+};
+"""
+
+
+def test_live_refreshes_only_for_this_gc_and_timers_rest_in_a_hidden_tab(hub):
+    from bootapp import post
+    drv, port, demo, pw = hub
+    _open(drv, port, "/instruments/gc2/run")
+    assert _run_ready(drv)
+    _js(drv, COUNT_LOADS_JS)
+    time.sleep(4)                                         # the live poller's first answer (a reset) reloads once
+    _js(drv, "window.__loads = 0;")
+    # another GC's sequence changes (a 'sequence' event for GC-3): GC-2's page stays put
+    seq3 = demo.seq["gc3"]
+    assert post(port, f"/api/admin/sequences/{seq3}/pause", {"password": pw})[0] == 200
+    try:
+        time.sleep(7)                                     # two live polls at least
+        assert _js(drv, "return window.__loads;") == 0
+    finally:
+        assert post(port, f"/api/admin/sequences/{seq3}/resume", {"password": pw})[0] == 200
+    # this GC's change reloads it
+    seq2 = demo.seq["gc2"]
+    assert post(port, f"/api/admin/sequences/{seq2}/pause", {"password": pw})[0] == 200
+    try:
+        assert _wait(lambda: _js(drv, "return window.__loads;") >= 1, timeout=15)
+        assert _wait(lambda: _text(drv, "state-pill") == "Paused", timeout=15)
+    finally:
+        assert post(port, f"/api/admin/sequences/{seq2}/resume", {"password": pw})[0] == 200
+    assert _wait(lambda: _text(drv, "state-pill") == "Running", timeout=15)
+    # a hidden tab: the 15 s redraw and the 60 s reload rest; showing it again reloads at once
+    _js(drv, "Object.defineProperty(document, 'hidden', {configurable: true, get: () => true});"
+             "Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'hidden'});"
+             "document.dispatchEvent(new Event('visibilitychange'));")
+    _js(drv, "window.__loads = 0; document.getElementById('eta-big').textContent = 'X';"
+             "window.GCRunPage.tick(); window.GCRunPage.safetyNet();")
+    time.sleep(1.0)
+    assert _js(drv, "return [document.getElementById('eta-big').textContent, window.__loads];") == ["X", 0]
+    _js(drv, "Object.defineProperty(document, 'hidden', {configurable: true, get: () => false});"
+             "Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'visible'});"
+             "document.dispatchEvent(new Event('visibilitychange'));")
+    assert _wait(lambda: _js(drv, "return window.__loads;") >= 1, timeout=10)
+    assert _wait(lambda: _js(drv, "return document.getElementById('eta-big').textContent;") != "X")
+    assert _page_errors(drv) == []
+
+
+def test_run_setup_and_the_builder_say_when_the_hub_cant_be_reached(hub):
+    drv, port, demo, _pw = hub
+    _open(drv, port, "/instruments/gc2/run-setup")
+    assert _wait(lambda: _js(drv, "return document.querySelectorAll('[data-testid=setup-item]').length;") == 10)
+    _js(drv, "window.__f0 = window.fetch; window.fetch = () => Promise.reject(new TypeError('Failed to fetch'));"
+             "window.GCRunSetupPage.reload();")
+    assert _wait(lambda: (_text(drv, "setup-problem") or "").startswith("The hub can't be reached"))
+    assert _js(drv, "return document.querySelectorAll('[data-testid=setup-item]').length;") == 10   # kept
+    _js(drv, "window.fetch = window.__f0; window.GCRunSetupPage.reload();")
+    assert _wait(lambda: _js(drv, "return document.getElementById('rs-problem').hidden;"))
+    # the builder opens even when the GC's method list can't be read, and says so
+    _open(drv, port, "/instruments/gc1/run")
+    assert _run_ready(drv)
+    _js(drv, "window.__f0 = window.fetch; window.fetch = (u, o) => /chemstation\\/methods/.test(String(u))"
+             " ? Promise.reject(new TypeError('Failed to fetch')) : window.__f0(u, o);")
+    click_when_ready(drv, "[data-testid=new-sequence]")
+    assert _wait(lambda: _js(drv, "return document.getElementById('builder').open;"))
+    assert _wait(lambda: (_text(drv, "builder-problems") or "").startswith("The GC's methods could not be read"))
+    _js(drv, "window.fetch = window.__f0;")
+    click_when_ready(drv, "[data-testid=builder-discard]")
+    click_when_ready(drv, "[data-testid=confirm-ok]")
+    assert _wait(lambda: not _js(drv, "return document.getElementById('builder').open;"))
+    assert [e for e in _page_errors(drv) if "Failed to fetch" not in e] == []
