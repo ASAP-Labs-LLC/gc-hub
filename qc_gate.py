@@ -164,6 +164,8 @@ def judge(row: Mapping[str, Any], qc_name: str, specs: QcSpecs | None,
     """
     if specs is None:
         return _no_verdict("LEM's limits are not available.")
+    if specs.fetched_at > now:
+        return _no_verdict("LEM's limits have a time in the future.")
     if now - specs.fetched_at > max_age:
         hours = int(max_age.total_seconds() // 3600)
         return _no_verdict(f"LEM's limits are more than {hours} hours old.")

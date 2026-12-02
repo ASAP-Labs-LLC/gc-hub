@@ -438,3 +438,13 @@ def test_samples_before_bounds_mixes_t_and_space_forms():
 def test_samples_before_bounds_refuses_aware_times():
     with pytest.raises(ValueError):
         qc_gate.samples_before_bounds("2026-12-01T14:00:00+00:00", None, None)
+
+
+def test_limits_fetched_in_the_future_give_no_verdict():
+    specs = gc2()
+    future = qc_gate.judge(lem_row(GC2), "AF26", specs, COLUMNS, {},
+                           specs.fetched_at - timedelta(seconds=1))
+    assert (future.outcome, future.reason) == ("no-verdict",
+                                               "LEM's limits have a time in the future.")
+    same = qc_gate.judge(lem_row(GC2), "AF26", specs, COLUMNS, {}, specs.fetched_at)
+    assert same.outcome == "pass"
