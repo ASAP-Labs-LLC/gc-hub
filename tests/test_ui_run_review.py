@@ -212,3 +212,36 @@ def test_a_hub_out_of_reach_is_said_in_words(hub):
     _js(drv, "window.fetch = window.__f0; document.querySelector('#gate-way button').click();")
     assert _wait(lambda: not (_text(drv, "run-gate") or "").startswith("The hub can't be reached"))
     assert [e for e in _page_errors(drv) if "Failed to fetch" not in e] == []
+
+
+def _buttons(drv, rid):
+    return _js(drv, "return Array.from(document.querySelectorAll('#run-rows tr[data-run=\"' + arguments[0] + '\"] [data-action]'))"
+                    ".map(b => b.textContent);", rid)
+
+
+def test_the_resolve_buttons_are_what_the_hub_accepts(hub):
+    """A QC that did not start offers Retry only (never Re-run QC or Treat as
+    failed, which the hub refuses for it); a QC that ended without a verdict
+    offers Re-run QC and Treat as failed; each button the page shows works."""
+    import cs_store
+    drv, port, demo, pw = hub
+    ids = demo.runs["gc2"]
+    failed_qc, ended_qc = ids[23], ids[39]                     # AF26 at runs 24 and 40, waiting
+    cs_store.runs.update(failed_qc, state="failed", attempt=1, data_file="GC2_R999024",
+                         state_detail="vial not found", db=demo.db)
+    cs_store.runs.update(ended_qc, state="ended", attempt=1, data_file="GC2_R999040",
+                         started_at="2026-12-02T08:00:00+00:00", ended_at="2026-12-02T08:17:00+00:00", db=demo.db)
+    _open(drv, port, "/instruments/gc2/run")
+    assert _run_ready(drv)
+    assert _buttons(drv, failed_qc) == ["Retry"]
+    assert _buttons(drv, ended_qc) == ["Re-run QC", "Treat as failed"]
+    click_when_ready(drv, f'#run-rows tr[data-run="{failed_qc}"] [data-action=retry]')
+    _unlock(drv, pw)
+    assert _wait(lambda: next(r for r in _seq(port, demo)["runs"] if r["id"] == failed_qc)["state"] == "waiting",
+                 timeout=30)
+    click_when_ready(drv, f'#run-rows tr[data-run="{ended_qc}"] [data-action=rerun-qc]')
+    assert _wait(lambda: next(r for r in _seq(port, demo)["runs"] if r["id"] == ended_qc)["resolution"] == "rerun-qc",
+                 timeout=30)
+    assert _wait(lambda: _buttons(drv, ended_qc) == [])
+    assert _text(drv, "list-msg") in (None, "")
+    assert _page_errors(drv) == []

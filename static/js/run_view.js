@@ -361,7 +361,7 @@
                      tone: 'info', action: null };
         case 'needs-a-person':
             return { text: cap(which) + ' needs a person: ' + problemWords(run) + '. ' +
-                           (run && run.kind === 'qc' ? 'Retry it, re-run the QC, ' + (run.state === 'unknown' ? 'treat it as failed, or say it ran.' : 'or treat it as failed.')
+                           (run && run.kind === 'qc' ? (run.state === 'unknown' ? 'Retry it, or say it ran.' : 'Retry it.')
                             : run && run.state === 'unknown' ? 'Retry it, skip it, or say it ran.' : 'Retry it or skip it.'),
                      tone: 'bad', action: 'resolve' };
         case 'waiting-qc':
@@ -429,26 +429,24 @@
     }
 
     /** The row's way out (spec §10): [{action, label, confirm?, disabled?, why?}].
-        ctx = {seqState, gate, lease}. A QC is never passed by hand. */
+        ctx = {seqState, gate, lease}. A QC is never passed by hand. Exactly what
+        sequences.resolve_run accepts (tests/fixtures/chemstation/resolve_cases.json):
+        a run that did not run (failed, refused, unknown) is retried or skipped, and
+        "it ran" when unknown; a QC is never skipped; re-run and treat-as-failed are
+        for a QC that ENDED without a pass or fail verdict. */
     function runActions(run, ctx) {
         const c = ctx || {};
         if (!run || run.resolution) return [];
         if (NEEDS_PERSON.includes(run.state)) {
-            // a QC run can't be skipped: it is re-run, or treated as failed
-            const out = run.kind === 'qc'
-                ? [{ action: 'retry', label: 'Retry' }, { action: 'rerun-qc', label: 'Re-run QC' },
-                   { action: 'treat-as-failed', label: 'Treat as failed', confirm: true }]
+            const out = run.kind === 'qc' ? [{ action: 'retry', label: 'Retry' }]
                 : [{ action: 'retry', label: 'Retry' }, { action: 'skip', label: 'Skip' }];
             if (run.state === 'unknown') out.push({ action: 'ran', label: 'It ran' });
             return out;
         }
         if (run.kind === 'qc' && run.state === 'ended') {
             const v = verdictOf(run);
-            const late = v === null && c.gate && c.gate.late && c.gate.run_id === run.id;
-            if (v === 'no-verdict' || late) {
-                return [{ action: 'rerun-qc', label: 'Re-run QC' }, { action: 'treat-as-failed', label: 'Treat as failed', confirm: true }];
-            }
-            return [];
+            if (v === 'pass' || v === 'fail') return [];
+            return [{ action: 'rerun-qc', label: 'Re-run QC' }, { action: 'treat-as-failed', label: 'Treat as failed', confirm: true }];
         }
         if (run.state === 'waiting' && isActive(c.seqState)) {
             return isLeased(run, c.lease) ? [{ action: 'remove', label: 'Remove', disabled: true, why: LEASED_WHY }]

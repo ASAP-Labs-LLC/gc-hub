@@ -1,0 +1,190 @@
+{
+ "_doc": "Lane U review: which resolve actions sequences.resolve_run accepts for a run in each state (kind, state, its current attempt's verdict, resolution), in the order the run page offers them. Pinned by tests/chemstation/test_resolve_cases.py (the hub) and tests/js/run_view.test.js (GCRunView.runActions).",
+ "cases": [
+  {
+   "name": "a failed sample",
+   "kind": "sample",
+   "state": "failed",
+   "verdict": null,
+   "resolution": null,
+   "actions": [
+    "retry",
+    "skip"
+   ]
+  },
+  {
+   "name": "a refused sample",
+   "kind": "sample",
+   "state": "refused",
+   "verdict": null,
+   "resolution": null,
+   "actions": [
+    "retry",
+    "skip"
+   ]
+  },
+  {
+   "name": "a sample whose outcome is unknown",
+   "kind": "sample",
+   "state": "unknown",
+   "verdict": null,
+   "resolution": null,
+   "actions": [
+    "retry",
+    "skip",
+    "ran"
+   ]
+  },
+  {
+   "name": "a failed blank",
+   "kind": "blank",
+   "state": "failed",
+   "verdict": null,
+   "resolution": null,
+   "actions": [
+    "retry",
+    "skip"
+   ]
+  },
+  {
+   "name": "a test run whose outcome is unknown",
+   "kind": "test",
+   "state": "unknown",
+   "verdict": null,
+   "resolution": null,
+   "actions": [
+    "retry",
+    "skip",
+    "ran"
+   ]
+  },
+  {
+   "name": "a refused CAL run",
+   "kind": "cal",
+   "state": "refused",
+   "verdict": null,
+   "resolution": null,
+   "actions": [
+    "retry",
+    "skip"
+   ]
+  },
+  {
+   "name": "a failed QC (never skipped, never re-run before it ran)",
+   "kind": "qc",
+   "state": "failed",
+   "verdict": null,
+   "resolution": null,
+   "actions": [
+    "retry"
+   ]
+  },
+  {
+   "name": "a refused QC",
+   "kind": "qc",
+   "state": "refused",
+   "verdict": null,
+   "resolution": null,
+   "actions": [
+    "retry"
+   ]
+  },
+  {
+   "name": "a QC whose outcome is unknown",
+   "kind": "qc",
+   "state": "unknown",
+   "verdict": null,
+   "resolution": null,
+   "actions": [
+    "retry",
+    "ran"
+   ]
+  },
+  {
+   "name": "a QC that ended with no verdict yet",
+   "kind": "qc",
+   "state": "ended",
+   "verdict": null,
+   "resolution": null,
+   "actions": [
+    "rerun-qc",
+    "treat-as-failed"
+   ]
+  },
+  {
+   "name": "a QC that ended with no verdict (LEM's limits missing)",
+   "kind": "qc",
+   "state": "ended",
+   "verdict": "no-verdict",
+   "resolution": null,
+   "actions": [
+    "rerun-qc",
+    "treat-as-failed"
+   ]
+  },
+  {
+   "name": "a QC that passed (never resolved by hand)",
+   "kind": "qc",
+   "state": "ended",
+   "verdict": "pass",
+   "resolution": null,
+   "actions": []
+  },
+  {
+   "name": "a QC that failed (QC only does the rest)",
+   "kind": "qc",
+   "state": "ended",
+   "verdict": "fail",
+   "resolution": null,
+   "actions": []
+  },
+  {
+   "name": "a QC already re-run",
+   "kind": "qc",
+   "state": "ended",
+   "verdict": null,
+   "resolution": "rerun-qc",
+   "actions": []
+  },
+  {
+   "name": "a QC treated as failed",
+   "kind": "qc",
+   "state": "ended",
+   "verdict": null,
+   "resolution": "treat-as-failed",
+   "actions": []
+  },
+  {
+   "name": "a QC injecting now",
+   "kind": "qc",
+   "state": "running",
+   "verdict": null,
+   "resolution": null,
+   "actions": []
+  },
+  {
+   "name": "a sample that ended",
+   "kind": "sample",
+   "state": "ended",
+   "verdict": null,
+   "resolution": null,
+   "actions": []
+  },
+  {
+   "name": "a waiting sample (Remove is a run edit, not a resolve)",
+   "kind": "sample",
+   "state": "waiting",
+   "verdict": null,
+   "resolution": null,
+   "actions": []
+  },
+  {
+   "name": "a skipped sample",
+   "kind": "sample",
+   "state": "skipped",
+   "verdict": null,
+   "resolution": "skip",
+   "actions": []
+  }
+ ]
+}

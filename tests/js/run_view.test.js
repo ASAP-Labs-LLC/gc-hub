@@ -246,7 +246,8 @@ module.exports = (t) => {
     const rerun = [{ action: 'rerun-qc', label: 'Re-run QC' }, { action: 'treat-as-failed', label: 'Treat as failed', confirm: true }];
     t.eq(RV.runActions(run(12, 12, 'qc', 'ended', 2, { verdict: { outcome: 'no-verdict' } }), actx), rerun);
     t.eq(RV.runActions(run(12, 12, 'qc', 'ended', 2), actx), rerun);                         // late
-    t.eq(RV.runActions(run(13, 13, 'qc', 'ended', 2), actx), []);                            // not late yet
+    // lane U review: the hub accepts these on any QC that ended without a pass/fail verdict
+    t.eq(RV.runActions(run(13, 13, 'qc', 'ended', 2), actx), rerun);                         // not late yet
     t.eq(RV.runActions(A[1], actx), []);                                                     // a passed QC is never resolved by hand
     t.eq(RV.runActions(A[4], actx), [{ action: 'remove', label: 'Remove' }]);
     t.eq(RV.runActions(A[4], Object.assign({}, actx, { lease: { run_ids: [5] } })),
@@ -457,19 +458,28 @@ module.exports = (t) => {
     t.eq(RV.vialStates(G, S, {})[0].state, 'problem');
     t.eq(RV.vialStates([run(1, 1, 'qc', 'waiting', 2), run(2, 2, 'qc', 'waiting', 2)], S, {})[1].state, 'waiting');
     t.eq(RV.vialStates([run(1, 1, 'qc', 'ended', 2, { verdict: pass }), run(2, 2, 'qc', 'waiting', 2)], S, {})[1].state, 'done');
-    // a QC run can't be skipped (spec §10): retry, re-run, treat as failed (and "it ran" when unknown)
-    const qcActs = [{ action: 'retry', label: 'Retry' }, { action: 'rerun-qc', label: 'Re-run QC' },
-                    { action: 'treat-as-failed', label: 'Treat as failed', confirm: true }];
+    // a QC run can't be skipped (spec §10); one that did not run is retried (and "it ran" when
+    // unknown); re-run and treat-as-failed are for a QC that ENDED without a verdict (lane U review)
+    const qcActs = [{ action: 'retry', label: 'Retry' }];
     for (const st of ['failed', 'refused']) t.eq(RV.runActions(run(20, 20, 'qc', st, 2), actx), qcActs);
     t.eq(RV.runActions(run(21, 21, 'qc', 'unknown', 2), actx), qcActs.concat([{ action: 'ran', label: 'It ran' }]));
+    // every case the hub's resolve_run is pinned with (tests/chemstation/test_resolve_cases.py)
+    const RESOLVE = require('../fixtures/chemstation/resolve_cases.json').cases;
+    for (const c of RESOLVE) {
+        const r = run(40, 40, c.kind, c.state, 3, { verdict: c.verdict ? { outcome: c.verdict, reason: '', cuts: [] } : null,
+                                                    resolution: c.resolution });
+        const offered = RV.runActions(r, { seqState: 'paused', gate: null, lease: null }).map(a => a.action).filter(a => a !== 'remove');
+        t.eq(offered, c.actions, c.name);
+    }
     for (const st of ['failed', 'refused', 'unknown']) {
         t.eq(RV.runActions(run(22, 22, 'qc', st, 2), actx).some(a => a.action === 'skip'), false);
     }
     t.eq(RV.runActions(run(23, 23, 'sample', 'failed', 6), actx).some(a => a.action === 'skip'), true);   // others keep Skip
     t.eq(RV.refusalText({ error: 'x', reason: 'qc-skip' }), "A QC run can't be skipped: re-run it, or treat it as failed.");
     t.eq(/skip/i.test(RV.gateSentence({ reason: 'needs-a-person', run_id: 30 }, { gcName: 'GC-2', runs: [run(30, 30, 'qc', 'failed', 2)] }).text), false);
-    t.eq(RV.gateSentence({ reason: 'needs-a-person', run_id: 30 }, { gcName: 'GC-2', runs: [run(30, 30, 'qc', 'failed', 2)] }).text.endsWith('Retry it, re-run the QC, or treat it as failed.'), true);
-    t.eq(RV.gateSentence({ reason: 'needs-a-person', run_id: 31 }, { gcName: 'GC-2', runs: [run(31, 31, 'qc', 'unknown', 2)] }).text.endsWith('Retry it, re-run the QC, treat it as failed, or say it ran.'), true);
+    // the sentence names only what the row offers (a QC that did not run is retried)
+    t.eq(RV.gateSentence({ reason: 'needs-a-person', run_id: 30 }, { gcName: 'GC-2', runs: [run(30, 30, 'qc', 'failed', 2)] }).text.endsWith('it did not start. Retry it.'), true);
+    t.eq(RV.gateSentence({ reason: 'needs-a-person', run_id: 31 }, { gcName: 'GC-2', runs: [run(31, 31, 'qc', 'unknown', 2)] }).text.endsWith('Retry it, or say it ran.'), true);
     t.eq(RV.refusalText({ error: 'x', reason: 'qc-first' }), 'Keep a QC before the samples: this would leave a sample with no QC before it.');
     // J6 and J7 add their blocks above this line
 };
