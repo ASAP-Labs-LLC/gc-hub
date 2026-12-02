@@ -265,5 +265,147 @@ module.exports = (t) => {
         { test: 'FBP', value: 'no value', limits: '358.96 – 368.20', ok: false }]);
     t.eq(RV.cutRows(null), []);
 
+    // ── J7: GET /api/instruments/<iid>/qc's adapter ──────────────────────
+    const cut = (test, value, ok) => ({ test, value, low: 331.48, high: 338.32, ok });
+    const trig = { outcome: 'fail', qc_name: 'AF26', injection_dt: '2026-12-01 13:05:00', at: iso(NOW),
+                   cuts: [cut('IBP', 154.8, true), cut('90% Recovery', 329.1, false)] };
+    const q = (id, outcome, extra) => run(id, id, 'qc', outcome ? 'ended' : 'running', 2,
+        Object.assign({ batch_id: 'b1', started_at: iso(NOW - (60 - id) * MIN),
+                        verdict: outcome ? { outcome, cuts: [cut('90% Recovery', outcome === 'pass' ? 334.8 + (id - 41) * 0.3 : 329.0, outcome === 'pass')] } : null },
+                      extra || {}));
+    const before = Array.from({ length: 9 }, (_, i) => ({ sample_id: 200 + i, lab_id: '26-' + (1183 + i), injection_dt: '2026-12-01 11:0' + i + ':00' }));
+    const qcBody = {
+        qc_only: { since: iso(NOW - 90 * MIN), by: 'QC check', reason: 'qc-failed' }, qc_only_ended_at: null,
+        lem_uid: 'gc2-agilent-8890', limits: { fetched_at: iso(NOW), age_s: 30, source: 'live' },
+        failed: trig,
+        verdicts: [trig, { outcome: 'pass', qc_name: 'AF26', injection_dt: '2026-12-01 10:41:00' },
+                   { outcome: 'pass', qc_name: 'AF26', injection_dt: '2026-12-01 08:02:00' }],
+        batch: { batch_id: 'b1', runs: [q(41, 'pass'), q(42, 'pass'), q(43, null, { started_at: iso(NOW - 9 * MIN) })] },
+        cal_runs: [run(31, 31, 'cal', 'ended', 100, { started_at: iso(NOW - 80 * MIN), sample_id: 501 }),
+                   run(32, 32, 'cal', 'ended', 100, { started_at: iso(NOW - 60 * MIN), sample_id: 502 }),
+                   run(33, 33, 'cal', 'waiting', 100)],
+        calibration: { sample_id: 502, saved_by: 'Ryan C (10.0.0.5)', saved_at: iso(NOW - 40 * MIN) },
+        samples_before_fail: before, pairing: [], can_end: false, end_reason: 'every QC in the batch has to pass' };
+    const qv = RV.fromQcView(qcBody);
+    t.eq(qv.qcOnly, { since: iso(NOW - 90 * MIN), by: 'QC check', reason: 'qc-failed' });
+    t.eq([qv.qcName, qv.lemUid, qv.lastPassAt, qv.canEnd], ['AF26', 'gc2-agilent-8890', '2026-12-01 10:41:00', false]);
+    t.eq(qv.batch.id, 'b1');
+    t.eq(qv.batch.runs.length, 3);
+    t.eq(qv.calRuns.map(r => r.id), [31, 32, 33]);
+    t.eq(qv.calibration.sample_id, 502);
+    t.eq(qv.samplesBefore.length, 9);
+    t.eq(qv.trigger, trig);
+    // the other spellings (a batch as a bare list, trigger, samples_before, qc_name, last_pass_at) read the same
+    const alt = RV.fromQcView({ batch: [q(41, 'pass')], trigger: trig, samples_before: before.slice(0, 1),
+                                qc_name: 'XQ', last_pass_at: '2026-12-01 09:00:00',
+                                calibration: { sample_id: 7, by: 'Ryan C (10.0.0.5)', at: iso(NOW) } });
+    t.eq([alt.batch.runs.length, alt.batch.id, alt.qcName, alt.lastPassAt, alt.samplesBefore.length],
+        [1, null, 'XQ', '2026-12-01 09:00:00', 1]);
+    t.eq(alt.calibration, { sample_id: 7, saved_by: 'Ryan C (10.0.0.5)', saved_at: iso(NOW) });
+    t.eq(RV.fromQcView(null), { qcOnly: null, qcOnlyEndedAt: null, qcName: null, lemUid: null, limits: null, trigger: null,
+        lastPassAt: null, batch: null, calRuns: [], calibration: null, samplesBefore: [], pairing: [], canEnd: false, endReason: null });
+
+    // ── the banner: the failed cuts against LEM's limits (spec §11) ───────
+    t.eq(RV.bannerView(qv, { gcName: 'GC-2' }), {
+        title: 'AF26 failed (90% cut): GC-2 is QC only until someone ends it',
+        body: 'Only blanks, CAL, QC and test runs can run; customer samples wait. The 9 samples run between the last good QC (10:41 am) and this one need checking.',
+        cutsHead: 'AF26 · 1:05 pm', cuts: RV.cutRows(trig) });
+    const two = Object.assign({}, qv, { trigger: Object.assign({}, trig, { cuts: [cut('90% Recovery', 1, false), cut('FBP', 1, false)] }),
+                                        samplesBefore: before.slice(0, 1), lastPassAt: null });
+    t.eq(RV.bannerView(two, { gcName: 'GC-2' }).title, 'AF26 failed (90% and FBP cuts): GC-2 is QC only until someone ends it');
+    t.eq(RV.bannerView(two, { gcName: 'GC-2' }).body,
+        'Only blanks, CAL, QC and test runs can run; customer samples wait. The 1 sample run between the last good QC and this one needs checking.');
+    const byHand = Object.assign({}, qv, { trigger: null, qcOnly: { since: iso(NOW), by: 'Ryan C (10.0.0.5)', reason: 'oven drift' } });
+    t.eq(RV.bannerView(byHand, { gcName: 'GC-2' }), { title: 'GC-2 is QC only until someone ends it',
+        body: 'Only blanks, CAL, QC and test runs can run; customer samples wait. Started by Ryan C: oven drift.', cutsHead: '', cuts: [] });
+    t.eq(RV.bannerView(Object.assign({}, qv, { qcOnly: null }), { gcName: 'GC-2' }), null);
+    t.eq(RV.focusTest(qv), '90% Recovery');
+    t.eq(RV.focusTest(byHand), null);
+
+    // ── "Get GC-2 back to green": calibrate (optional) → QC → end ─────────
+    // CAL 3 waiting keeps stage 1 "on"; with only the two ended CALs it is done
+    t.eq(RV.stagesView(qv).map(s => s.state), ['on', 'on', 'todo']);
+    const qv2 = Object.assign({}, qv, { calRuns: qv.calRuns.slice(0, 2) });
+    t.eq(RV.stagesView(qv2), [{ n: 1, label: 'Calibrate', note: 'optional, repeat', state: 'done' },
+                             { n: 2, label: 'QC', note: '', state: 'on' }, { n: 3, label: 'End QC only', note: '', state: 'todo' }]);
+    const fresh = Object.assign({}, qv, { calRuns: [], batch: null });
+    t.eq(RV.stagesView(fresh).map(s => s.state), ['todo', 'on', 'todo']);
+    t.eq(RV.stagesView(Object.assign({}, fresh, { calRuns: [run(33, 33, 'cal', 'running', 100)] })).map(s => s.state), ['on', 'todo', 'todo']);
+    const allPass = Object.assign({}, qv2, { batch: { id: 'b1', runs: [q(41, 'pass'), q(42, 'pass'), q(43, 'pass')] } });
+    t.eq(RV.stagesView(allPass).map(s => s.state), ['done', 'done', 'on']);
+
+    t.eq(RV.endView(qv), { ok: false, text: 'Every QC in the last batch has to pass: 2 of 3 so far. Ending it is logged with your name.' });
+    t.eq(RV.endView(fresh), { ok: false, text: 'Run a QC batch first: every QC in it has to pass.' });
+    t.eq(RV.endView(Object.assign({}, qv, { batch: { id: 'b1', runs: [q(41, 'pass'), q(42, 'fail')] } })),
+        { ok: false, text: 'A QC in the last batch did not pass: calibrate or run another batch.' });
+    t.eq(RV.endView(allPass), { ok: true, text: 'All 3 QCs in the last batch passed. Ending it is logged with your name.' });
+    t.eq(RV.endView(Object.assign({}, qv, { batch: { id: 'b2', runs: [q(41, 'pass')] } })),
+        { ok: true, text: 'The QC in the last batch passed. Ending it is logged with your name.' });
+
+    // the CAL runs: time, peaks, which is the GC's calibration now, Open on the Calibration page
+    t.eq(RV.calRowsView(qv, { iid: 'gc2', gcName: 'GC-2', nowMs: NOW }), [
+        { label: 'CAL 1', time: RV.clock12(NOW - 80 * MIN), peaks: 'peaks not saved', current: false, href: '/calibration?instrument=gc2&sample=501' },
+        { label: 'CAL 2', time: RV.clock12(NOW - 60 * MIN), peaks: 'saved ' + RV.clock12(NOW - 40 * MIN) + " by Ryan C · GC-2's calibration now",
+          current: true, href: '/calibration?instrument=gc2&sample=502' },
+        { label: 'CAL 3', time: '', peaks: 'waiting', current: false, href: null }]);
+    t.eq(RV.calRowsView(Object.assign({}, qv, { calRuns: [run(34, 34, 'cal', 'ended', 100)] }), { iid: 'gc 2', gcName: 'GC-2', nowMs: NOW }),
+        [{ label: 'CAL 1', time: '', peaks: 'result not in the hub yet', current: false, href: null }]);
+
+    // the QC batch: each run's result, the cut that failed before shown
+    t.eq(RV.batchRowsView(qv, { qcName: 'AF26', nowMs: NOW, cycleMin: 18, focusTest: '90% Recovery' }), [
+        { label: 'AF26 1', time: RV.clock12(NOW - 19 * MIN), result: 'passed · 90% 334.8', tone: 'final' },
+        { label: 'AF26 2', time: RV.clock12(NOW - 18 * MIN), result: 'passed · 90% 335.1', tone: 'final' },
+        { label: 'AF26 3', time: 'running', result: '~9 min left', tone: 'run' }]);
+    t.eq(RV.batchRowsView(Object.assign({}, qv, { batch: { id: 'b', runs: [q(41, 'fail'), q(42, 'no-verdict'), run(44, 44, 'qc', 'ended', 2), run(45, 45, 'qc', 'waiting', 2)] } }),
+                          { qcName: 'AF26', nowMs: NOW, cycleMin: 18, focusTest: null }).map(r => [r.result, r.tone]),
+        [['failed', 'error'], ['no verdict', 'error'], ['waiting for its result', 'held'], ['waiting', '']]);
+    t.eq(RV.batchRowsView(fresh, { qcName: 'AF26', nowMs: NOW }), []);
+
+    // the samples that ran before the failed QC (the hub's list, spec §9)
+    t.eq(RV.beforeView(qv), { count: 9, title: 'The 9 samples before the failed QC',
+        text: '26-1183 … 26-1191 · their results are kept and marked "ran before a failed QC".' });
+    t.eq(RV.beforeView(Object.assign({}, qv, { samplesBefore: before.slice(0, 2) })).text,
+        '26-1183, 26-1184 · their results are kept and marked "ran before a failed QC".');
+    t.eq(RV.beforeView(Object.assign({}, qv, { samplesBefore: before.slice(0, 1) })).title, 'The sample before the failed QC');
+    t.eq(RV.beforeView(Object.assign({}, qv, { samplesBefore: [] })),
+        { count: 0, title: 'No samples before the failed QC', text: 'No customer samples ran between the last good QC and the failed one.' });
+
+    // ── the GC's live state (GET /api/instruments/<iid>/chemstation) ──────
+    const csBody = { instrument_id: 'gc2', block: { bridge: 'ok', acq_status: 'STANDBY', method: 'SIMDISB.M', sample: null, abort_supported: false },
+                     seen: iso(NOW), age_s: 4, live: true, state: 'STANDBY', since: '2026-12-01 11:22:00', time_in_state_s: 700 };
+    const ON = { bridge_enabled: true };
+    const cs = RV.fromChemstation(csBody, NOW);
+    t.eq([cs.abortSupported, cs.live, cs.ageS, cs.timeInStateS, cs.state, cs.since],
+        [false, true, 4, 700, 'STANDBY', '2026-12-01 11:22:00']);
+    t.eq(RV.fromChemstation(null, NOW), { block: null, ageS: null, live: null, state: null, since: null,
+                                          timeInStateS: null, abortSupported: false, readAt: NOW });
+    t.eq(RV.durationWords(42), '42 s');
+    t.eq(RV.durationWords(700), '11 min');
+    t.eq(RV.durationWords(7500), '2 h 05 min');
+    // settings = the GC's cs_settings (from GET …/run-setup); null = not known yet (no bridge check)
+    t.eq(RV.gcStateText(cs, NOW + 20000, ON), { text: 'ChemStation STANDBY · method SIMDISB.M · for 12 min', tone: 'final' });
+    t.eq(RV.gcStateText(cs, NOW + 20000, null).text, 'ChemStation STANDBY · method SIMDISB.M · for 12 min');
+    t.eq(RV.gcStateText(RV.fromChemstation(Object.assign({}, csBody, { block: Object.assign({}, csBody.block, { acq_status: 'RUN', sample: '26-1187' }) }), NOW), NOW, ON),
+        { text: 'ChemStation RUN · method SIMDISB.M · for 11 min · sample 26-1187', tone: 'final' });
+    t.eq(RV.gcStateText(RV.fromChemstation(Object.assign({}, csBody, { block: Object.assign({}, csBody.block, { acq_status: 'ERROR' }) }), NOW), NOW, ON).tone, 'error');
+    t.eq(RV.gcStateText(null, NOW, ON), { text: "No word yet from this GC's PC about ChemStation.", tone: 'held' });
+    t.eq(RV.gcStateText(cs, NOW, { bridge_enabled: false }),
+        { text: 'The ChemStation bridge is off for this GC: turn it on in Run setup.', tone: '' });
+    t.eq(RV.gcStateText(RV.fromChemstation(Object.assign({}, csBody, { block: null }), NOW), NOW, ON),
+        { text: "The GC PC hasn't reported ChemStation yet.", tone: 'held' });
+    t.eq(RV.gcStateText(RV.fromChemstation(Object.assign({}, csBody, { live: false, age_s: 190 }), NOW), NOW, ON),
+        { text: 'No word from the GC PC for 3 min.', tone: 'error' });
+    t.eq(RV.gcStateText(RV.fromChemstation(Object.assign({}, csBody, { block: { bridge: 'no-chemstation' } }), NOW), NOW, ON),
+        { text: 'ChemStation is not running on the GC PC.', tone: 'error' });
+
+    // ── the instrument card's run line (an /api/instruments row's `chemstation`) ──
+    t.eq(RV.cardText({ state: 'RUN', sequence_id: 7, gate_reason: 'run-in-progress', qc_only: false,
+                       eta: { finish_at: iso(NOW + 60 * MIN) } }, NOW), 'sequence running · done ~12:34 pm');
+    t.eq(RV.cardText({ sequence_id: 7, gate_reason: 'qc-only', qc_only: true, eta: { on_hold: true } }, NOW), 'QC only · samples wait');
+    t.eq(RV.cardText({ sequence_id: 7, gate_reason: 'paused', qc_only: false, eta: { on_hold: true } }, NOW), 'held · paused');
+    t.eq(RV.cardText({ state: 'STANDBY', sequence_id: null, qc_only: false }, NOW), 'ChemStation STANDBY · no sequence');
+    t.eq(RV.cardText({}, NOW), 'no sequence');
+    t.eq(RV.cardText(null, NOW), '');
+
     // J6 and J7 add their blocks above this line
 };

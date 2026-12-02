@@ -471,12 +471,245 @@
         });
     }
 
+    // ── the QC view (GET /api/instruments/<iid>/qc) and the QC-only card ───
+    const strOrNull = (v) => (typeof v === 'string' && v ? v : null);
+    const objOrNull = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : null);
+    const arrOf = (v) => (Array.isArray(v) ? v.filter(x => x && typeof x === 'object') : []);
+
+    /** GET /api/instruments/<iid>/qc -> the card's model. Reads (lane H qc_check.view):
+        qc_only.{since, by, reason}|null, qc_only_ended_at, failed (the verdict that
+        started QC only: {outcome, qc_name, injection_dt, at, cuts}), verdicts[] (newest
+        first: the last passing QC before `failed` and the QC's name come from them),
+        samples_before_fail[].{sample_id, lab_id, injection_dt}, batch ({batch_id, runs}
+        or a list of runs), cal_runs[] (runs with sample_id), calibration.{sample_id,
+        saved_by|by, saved_at|at}, pairing[], limits, can_end?, end_reason?. Also takes
+        trigger, samples_before, qc_name, last_pass_at, lem_uid when present. */
+    function fromQcView(body) {
+        const b = objOrNull(body) || {};
+        const verdicts = arrOf(b.verdicts);
+        const trigger = objOrNull(b.failed) || objOrNull(b.trigger);
+        const raw = b.batch;
+        const batch = Array.isArray(raw) ? { id: null, runs: arrOf(raw) }
+            : objOrNull(raw) ? { id: raw.batch_id === undefined ? null : raw.batch_id, runs: arrOf(raw.runs) } : null;
+        let lastPass = strOrNull(b.last_pass_at);
+        if (!lastPass && trigger && typeof trigger.injection_dt === 'string') {
+            const p = verdicts.find(v => v.outcome === 'pass' && typeof v.injection_dt === 'string' && v.injection_dt < trigger.injection_dt);
+            lastPass = p ? p.injection_dt : null;
+        }
+        const cal = objOrNull(b.calibration);
+        return {
+            qcOnly: objOrNull(b.qc_only), qcOnlyEndedAt: strOrNull(b.qc_only_ended_at),
+            qcName: strOrNull(b.qc_name) || (trigger && strOrNull(trigger.qc_name)) || (verdicts[0] && strOrNull(verdicts[0].qc_name)) || null,
+            lemUid: strOrNull(b.lem_uid), limits: objOrNull(b.limits), trigger, lastPassAt: lastPass,
+            batch, calRuns: arrOf(b.cal_runs),
+            calibration: cal ? { sample_id: Number.isInteger(cal.sample_id) ? cal.sample_id : null,
+                                 saved_by: strOrNull(cal.saved_by) || strOrNull(cal.by),
+                                 saved_at: strOrNull(cal.saved_at) || strOrNull(cal.at) } : null,
+            samplesBefore: arrOf(b.samples_before_fail || b.samples_before), pairing: arrOf(b.pairing),
+            canEnd: b.can_end === true, endReason: strOrNull(b.end_reason),
+        };
+    }
+
+    function _failedCuts(verdict) {
+        return (verdict && Array.isArray(verdict.cuts) ? verdict.cuts : []).filter(c => c && c.ok !== true);
+    }
+
+    /** The test that failed in the verdict that started QC only (the batch rows show it). */
+    function focusTest(qc) {
+        const bad = qc && qc.trigger && qc.trigger.outcome === 'fail' ? _failedCuts(qc.trigger) : [];
+        return bad.length ? String(bad[0].test) : null;
+    }
+
+    /** The QC-only banner: {title, body, cutsHead, cuts} or null when QC only is off. */
+    function bannerView(qc, ctx) {
+        if (!qc || !qc.qcOnly) return null;
+        const gc = (ctx && ctx.gcName) || 'This GC';
+        const body = 'Only blanks, CAL, QC and test runs can run; customer samples wait.';
+        const t = qc.trigger;
+        if (t && t.outcome === 'fail') {
+            const name = qc.qcName || 'The QC';
+            const bad = _failedCuts(t).map(c => shortCut(c.test));
+            const n = qc.samplesBefore.length;
+            const lastPass = SL.hubClock(qc.lastPassAt);
+            const since = lastPass ? 'the last good QC (' + lastPass + ')' : 'the last good QC';
+            return {
+                title: name + ' failed' + (bad.length ? ' (' + RS.listText(bad) + ' cut' + (bad.length === 1 ? '' : 's') + ')' : '') +
+                       ': ' + gc + ' is QC only until someone ends it',
+                body: body + (n ? ' The ' + n + ' sample' + (n === 1 ? '' : 's') + ' run between ' + since + ' and this one need' +
+                                  (n === 1 ? 's' : '') + ' checking.' : ''),
+                cutsHead: name + ' · ' + (SL.hubClock(t.injection_dt) || clock12(ms(t.at))),
+                cuts: cutRows(t),
+            };
+        }
+        const who = U.actorName(qc.qcOnly.by) || 'someone';
+        const why = pauseReasonText(qc.qcOnly.reason);
+        return { title: gc + ' is QC only until someone ends it',
+                 body: body + ' Started by ' + who + (why ? ': ' + why : '') + '.', cutsHead: '', cuts: [] };
+    }
+
+    const BUSY = ['waiting', 'starting', 'running'];
+
+    /** {ok, text}: QC only ends only when every QC in the newest batch passed (spec §11). */
+    function endView(qc) {
+        const runs = qc && qc.batch ? qc.batch.runs : [];
+        const n = runs.length;
+        if (!n) return { ok: false, text: 'Run a QC batch first: every QC in it has to pass.' };
+        const passed = runs.filter(r => verdictOf(r) === 'pass').length;
+        if (passed === n) {
+            return { ok: true, text: (n === 1 ? 'The QC in the last batch passed.' : 'All ' + n + ' QCs in the last batch passed.') +
+                                     ' Ending it is logged with your name.' };
+        }
+        if (runs.some(r => verdictOf(r) === 'fail' || verdictOf(r) === 'no-verdict')) {
+            return { ok: false, text: 'A QC in the last batch did not pass: calibrate or run another batch.' };
+        }
+        return { ok: false, text: 'Every QC in the last batch has to pass: ' + passed + ' of ' + n + ' so far. Ending it is logged with your name.' };
+    }
+
+    /** The card's three stages: done | on | todo. */
+    function stagesView(qc) {
+        const cal = qc ? qc.calRuns : [];
+        const batch = qc && qc.batch ? qc.batch.runs : [];
+        const calBusy = cal.some(r => BUSY.includes(r.state));
+        const calDone = cal.some(r => r.state === 'ended');
+        const end = endView(qc);
+        return [
+            { n: 1, label: 'Calibrate', note: 'optional, repeat', state: calBusy ? 'on' : (calDone ? 'done' : 'todo') },
+            { n: 2, label: 'QC', note: '', state: end.ok ? 'done' : ((batch.length || !calBusy) ? 'on' : 'todo') },
+            { n: 3, label: 'End QC only', note: '', state: end.ok ? 'on' : 'todo' },
+        ];
+    }
+
+    /** The CAL runs since QC only began: time, peaks, the GC's calibration now, Open. */
+    function calRowsView(qc, ctx) {
+        const c = ctx || {};
+        const cal = qc && qc.calibration;
+        return (qc ? qc.calRuns : []).map((r, i) => {
+            const start = ms(r.started_at);
+            const isNow = !!(cal && r.sample_id !== null && r.sample_id !== undefined && cal.sample_id === r.sample_id);
+            let peaks;
+            if (isNow) {
+                const who = U.actorName(cal.saved_by);
+                peaks = 'saved ' + clock12(ms(cal.saved_at)) + (who ? ' by ' + who : '') + ' · ' + (c.gcName || 'this GC') + "'s calibration now";
+            } else if (r.state === 'ended') peaks = Number.isInteger(r.sample_id) ? 'peaks not saved' : 'result not in the hub yet';
+            else peaks = BUSY.includes(r.state) ? (r.state === 'waiting' ? 'waiting' : 'running') : String(r.state);
+            return { label: 'CAL ' + (i + 1), time: start !== null ? clock12(start) : '', peaks, current: isNow,
+                     href: Number.isInteger(r.sample_id)
+                         ? '/calibration?instrument=' + encodeURIComponent(c.iid || '') + '&sample=' + r.sample_id : null };
+        });
+    }
+
+    /** The newest QC batch: each run's time and result (the cut that failed before, when known). */
+    function batchRowsView(qc, ctx) {
+        const c = ctx || {};
+        const name = c.qcName || 'QC';
+        return (qc && qc.batch ? qc.batch.runs : []).map((r, i) => {
+            const label = name + ' ' + (i + 1);
+            const start = ms(r.started_at);
+            if (IN_FLIGHT.includes(r.state)) {
+                const left = start === null ? null : Math.round(SL.cycleOf(c.cycleMin) - (c.nowMs - start) / 60000);
+                return { label, time: 'running', result: left !== null && left > 0 ? '~' + left + ' min left' : 'ending soon', tone: 'run' };
+            }
+            const time = start !== null ? clock12(start) : '';
+            if (r.state === 'waiting') return { label, time, result: 'waiting', tone: '' };
+            const v = verdictOf(r);
+            const focus = c.focusTest && r.verdict && Array.isArray(r.verdict.cuts)
+                ? r.verdict.cuts.find(x => x && x.test === c.focusTest) : null;
+            const tail = focus && typeof focus.value === 'number' ? ' · ' + shortCut(focus.test) + ' ' + focus.value.toFixed(1) : '';
+            if (v === 'pass') return { label, time, result: 'passed' + tail, tone: 'final' };
+            if (v === 'fail') return { label, time, result: 'failed' + tail, tone: 'error' };
+            if (v === 'no-verdict') return { label, time, result: 'no verdict', tone: 'error' };
+            return { label, time, result: 'waiting for its result', tone: 'held' };
+        });
+    }
+
+    /** The samples that ran before the failed QC (the hub's list). */
+    function beforeView(qc) {
+        const list = qc ? qc.samplesBefore : [];
+        const n = list.length;
+        if (!n) return { count: 0, title: 'No samples before the failed QC', text: 'No customer samples ran between the last good QC and the failed one.' };
+        const ids = list.map(s => String(s.lab_id || s.sample_id));
+        const span = n <= 3 ? ids.join(', ') : ids[0] + ' … ' + ids[n - 1];
+        return { count: n, title: n === 1 ? 'The sample before the failed QC' : 'The ' + n + ' samples before the failed QC',
+                 text: span + ' · their results are kept and marked "ran before a failed QC".' };
+    }
+
+    // ── the GC's live state (GET /api/instruments/<iid>/chemstation) ──────
+    /** -> {block, ageS, live, state, since, timeInStateS, abortSupported, readAt}.
+        Reads (lane H): block (the agent's chemstation block), age_s, live, state,
+        since, time_in_state_s. The GC's cs_settings come from GET …/run-setup. */
+    function fromChemstation(body, readAtMs) {
+        const b = objOrNull(body) || {};
+        const block = objOrNull(b.block);
+        const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+        return {
+            block, ageS: num(b.age_s), live: b.live === true ? true : (b.live === false ? false : null),
+            state: strOrNull(b.state), since: strOrNull(b.since), timeInStateS: num(b.time_in_state_s),
+            abortSupported: !!(block && block.abort_supported === true), readAt: readAtMs,
+        };
+    }
+
+    function durationWords(seconds) {
+        const s = Math.max(0, Math.round(seconds));
+        if (s < 60) return s + ' s';
+        const m = Math.floor(s / 60);
+        if (m < 60) return m + ' min';
+        return Math.floor(m / 60) + ' h ' + String(m % 60).padStart(2, '0') + ' min';
+    }
+
+    const BRIDGE_WORDS = {
+        disabled: "The bridge is off on the GC PC (its agent.json).", 'no-chemstation': 'ChemStation is not running on the GC PC.',
+        'dde-error': "The GC PC can't talk to ChemStation (a DDE error).", 'cp-busy-stuck': 'ChemStation has been busy for over a minute.',
+    };
+
+    /** The GC's live state in one line: {text, tone: ''|final|held|error}.
+        settings: the GC's cs_settings (null when not known yet: no bridge check). */
+    function gcStateText(cs, nowMs, settings) {
+        if (settings && settings.bridge_enabled !== true) {
+            return { text: 'The ChemStation bridge is off for this GC: turn it on in Run setup.', tone: '' };
+        }
+        if (!cs) return { text: "No word yet from this GC's PC about ChemStation.", tone: 'held' };
+        const b = cs.block;
+        if (!b) return { text: "The GC PC hasn't reported ChemStation yet.", tone: 'held' };
+        if (cs.live === false) return { text: 'No word from the GC PC for ' + durationWords(cs.ageS || 0) + '.', tone: 'error' };
+        if (b.bridge !== 'ok') return { text: BRIDGE_WORDS[b.bridge] || 'The bridge reports ' + String(b.bridge) + '.', tone: 'error' };
+        const parts = ['ChemStation ' + (b.acq_status || 'status unknown')];
+        if (b.method) parts.push('method ' + b.method);
+        if (cs.timeInStateS !== null) {
+            const extra = typeof cs.readAt === 'number' ? Math.max(0, (nowMs - cs.readAt) / 1000) : 0;
+            parts.push('for ' + durationWords(cs.timeInStateS + extra));
+        }
+        if (b.sample) parts.push('sample ' + b.sample);
+        return { text: parts.join(' · '), tone: b.acq_status === 'ERROR' || b.acq_status === 'BREAK' ? 'error' : 'final' };
+    }
+
+    /** An instrument card's run line from its /api/instruments row's `chemstation`
+        (cs_status.live_summary: {state, since, sequence_id, gate_reason, eta, qc_only}). */
+    function cardText(s, nowMs) {
+        if (!s || typeof s !== 'object') return '';
+        const parts = [];
+        if (s.qc_only) parts.push('QC only');
+        if (s.sequence_id !== null && s.sequence_id !== undefined) {
+            const r = s.gate_reason;
+            if (!r || r === 'go' || r === 'run-in-progress') parts.push('sequence running');
+            else if (r === 'qc-only') parts.push('samples wait');
+            else parts.push('held · ' + (HOLD_WORDS[r] || String(r)));
+            const fin = s.eta && !s.eta.on_hold ? ms(s.eta.finish_at) : null;
+            if (fin !== null) parts.push('done ~' + SL.whenText(fin, nowMs));
+        } else {
+            if (s.state) parts.push('ChemStation ' + s.state);
+            parts.push('no sequence');
+        }
+        return parts.join(' · ');
+    }
+
     const api = {
         ACTIVE, IN_FLIGHT, NEEDS_PERSON, LEGEND, STATE_WORDS, MARK_WORDS, HOLD_WORDS, REASONS,
         clock12, kindLabel, isActive, verdictOf, fromSequenceView, beforeFailIds, vialStates,
         plannedStarts, isLeased, timelineBlocks, timelineCaption, progress, progressText, etaText,
         statePill, runningPill, leaseText, cycleFromEta,
         pauseReasonText, gateSentence, runMarks, runStatus, runActions, canMove, refusalText, shortCut, cutRows,
+        fromQcView, focusTest, bannerView, endView, stagesView, calRowsView, batchRowsView, beforeView,
+        fromChemstation, durationWords, gcStateText, cardText,
     };
     root.GCRunView = api;
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
