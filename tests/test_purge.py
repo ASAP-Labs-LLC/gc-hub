@@ -627,3 +627,50 @@ def test_a_crash_inside_the_transaction_keeps_the_run_linked_and_the_verdict(h):
                             (rows["final"]["run"],)).fetchone()[0] == rows["final"]["sample"]
         assert conn.execute("SELECT COUNT(*) FROM qc_verdicts").fetchone()[0] == 2
     _fk_and_integrity(h.db)
+
+
+def _link_run(h, key: str) -> tuple:
+    """A finished gc1 sequence with one run linked to sample ``h.ids[key]``."""
+    now = store.now_iso()
+    with store.connection(h.db) as conn:
+        with store.write_txn(conn):
+            seq = conn.execute("INSERT INTO sequences(instrument_id, state, created_at) "
+                               "VALUES ('gc1', 'finished', ?)", (now,)).lastrowid
+            run = conn.execute("INSERT INTO sequence_runs(sequence_id, position, name, kind, "
+                               "state, sample_id) VALUES (?, 1, 'X', 'sample', 'ended', ?)",
+                               (seq, h.ids[key])).lastrowid
+    return run, h.ids[key]
+
+
+def _run_sample(h, run: int):
+    with store.connection(h.db) as conn:
+        return conn.execute("SELECT sample_id FROM sequence_runs WHERE id=?", (run,)).fetchone()[0]
+
+
+def test_a_backfill_purge_keeps_a_run_linked_to_a_live_sample(h):
+    """The unlink goes by the sample, never by the instrument: gc1's live
+    sample is not purged, so its run keeps the link; the purged one's goes."""
+    bf = ph.instrument_sample_ids(h.db, "gc1", backfill_only=True)
+    assert h.ids["live_on_bf"] not in bf and h.ids["bf_blank"] in bf
+    live_run, live_sample = _link_run(h, "live_on_bf")
+    purged_ids = bf - {h.ids["bf_blank"]}
+    purged_key = next(k for k, v in h.ids.items() if v in purged_ids)
+    purged_run, _ = _link_run(h, purged_key)
+    pv = h.preview(scope="backfill")
+    assert pv["unlinked"] == {"sequence_runs": 1}
+    h.run(scope="backfill")
+    assert _run_sample(h, live_run) == live_sample
+    assert _run_sample(h, purged_run) is None
+    _fk_and_integrity(h.db)
+
+
+def test_a_purge_keeps_a_run_linked_to_the_blank_it_keeps(h):
+    """A blank a live sample used is kept: a run linked to that blank keeps
+    its link too."""
+    blank_run, blank = _link_run(h, "bf_blank")
+    pv = h.preview(scope="backfill")
+    assert {k["id"] for k in pv["kept_samples"]} == {blank}
+    assert pv["unlinked"] == {"sequence_runs": 0}
+    h.run(scope="backfill")
+    assert _run_sample(h, blank_run) == blank
+    _fk_and_integrity(h.db)
