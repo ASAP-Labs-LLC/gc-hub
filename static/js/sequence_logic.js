@@ -18,6 +18,7 @@
     const DEFAULT_CYCLE_MIN = 20;                 // eta.DEFAULT_CYCLE_MIN
     const SETTINGS_DEFAULTS = { tray_size: 100, blank_vial: 1, qc_vial: 2, cal_vial: 100 };
     const HEADER_NAMES = ['lab id', 'labid', 'lab_id', 'sample id', 'sample'];
+    const COLUMN_NAMES = HEADER_NAMES.concat(['vial', 'kind']);
 
     function isVial(v) { return typeof v === 'number' && Number.isInteger(v); }
 
@@ -161,7 +162,8 @@
         let body = recs;
         if (recs.length) {
             const head = recs[0].cells.map(c => c.trim().toLowerCase());
-            const at = head.findIndex(c => HEADER_NAMES.includes(c));
+            // a header: the first cell is a known column name AND some cell names the Lab ID
+            const at = COLUMN_NAMES.includes(head[0]) ? head.findIndex(c => HEADER_NAMES.includes(c)) : -1;
             if (at >= 0) {
                 nameAt = at;
                 vialAt = head.indexOf('vial');
@@ -175,21 +177,24 @@
             if (!name) { errors.push('Line ' + r.line + ': no Lab ID.'); continue; }
             let vial = null;
             const vt = cell(vialAt);
+            let bad = false;
             if (vt) {
                 if (/^\d+$/.test(vt) && parseInt(vt, 10) >= 1) vial = parseInt(vt, 10);
-                else errors.push('Line ' + r.line + ': vial "' + vt + '" is not a whole number from 1 up.');
+                else { errors.push('Line ' + r.line + ': vial "' + vt + '" is not a whole number from 1 up.'); bad = true; }
             }
             let kind = null;
             const kt = cell(kindAt);
             if (kt) {
                 if (RUN_KINDS.includes(kt.toLowerCase())) kind = kt.toLowerCase();
-                else errors.push('Line ' + r.line + ': kind "' + kt + '" is not one of ' + RUN_KINDS.join(', ') + '.');
+                else { errors.push('Line ' + r.line + ': kind "' + kt + '" is not one of ' + RUN_KINDS.join(', ') + '.'); bad = true; }
             }
+            if (bad) continue;          // Python's parse_csv drops the row with its error
             rows.push({ name, vial, kind });
         }
         if (!rows.length && !errors.length) errors.push('The file has no Lab IDs.');
         if (rows.length > MAX_RUNS) {
             errors.push('The file has ' + rows.length + ' rows; a sequence holds at most ' + MAX_RUNS + '.');
+            return { rows: [], errors };
         }
         return { rows, errors };
     }

@@ -90,7 +90,7 @@ module.exports = (t) => {
         { rows: [{ name: '26-1183', vial: null, kind: null }, { name: '26-1184', vial: null, kind: null },
                  { name: '26-1185', vial: null, kind: null }], errors: [] });
     // a header row: the Lab ID column by name (any of five spellings), optional Vial and Kind
-    t.eq(SL.parseCsv('Customer,Lab ID,Vial,Kind\nAcme,26-1183,,\nAcme,26-1184,20,sample\nX,AF26,,QC\n'),
+    t.eq(SL.parseCsv('Lab ID,Customer,Vial,Kind\n26-1183,Acme,,\n26-1184,Acme,20,sample\nAF26,X,,QC\n'),
         { rows: [{ name: '26-1183', vial: null, kind: null }, { name: '26-1184', vial: 20, kind: 'sample' },
                  { name: 'AF26', vial: null, kind: 'qc' }], errors: [] });
     for (const h of ['lab id', 'LabID', 'LAB_ID', ' Sample ID ', 'sample']) {
@@ -99,16 +99,15 @@ module.exports = (t) => {
     // RFC 4180 quotes: commas and line breaks inside quotes, "" for a quote; a BOM is dropped
     t.eq(SL.parseCsv('﻿Lab ID,Note\n"26-1183","a, b"\n"26-""9""","line\nbreak"\n').rows,
         [{ name: '26-1183', vial: null, kind: null }, { name: '26-"9"', vial: null, kind: null }]);
-    // errors name the line; a line with no Lab ID is dropped, a bad cell becomes null
+    // errors name the line; a line with no Lab ID, a bad vial or a bad kind is dropped
     t.eq(SL.parseCsv('Lab ID,Vial,Kind\n,4,\n26-1,0,\n26-2,x7,\n26-3,,standard\n'), {
-        rows: [{ name: '26-1', vial: null, kind: null }, { name: '26-2', vial: null, kind: null },
-               { name: '26-3', vial: null, kind: null }],
+        rows: [],
         errors: ['Line 2: no Lab ID.', 'Line 3: vial "0" is not a whole number from 1 up.',
                  'Line 4: vial "x7" is not a whole number from 1 up.',
                  'Line 5: kind "standard" is not one of sample, test, qc, blank, cal.'] });
     // more than 200 rows: every row comes back, with an error the builder refuses on
     const big = SL.parseCsv(Array.from({ length: 201 }, (_, i) => 'S' + i).join('\n'));
-    t.eq(big.rows.length, 201);
+    t.eq(big.rows.length, 0);
     t.eq(big.errors, ['The file has 201 rows; a sequence holds at most 200.']);
     t.eq(SL.parseCsv(''), { rows: [], errors: ['The file has no Lab IDs.'] });
     t.eq(SL.parseCsv('Lab ID\n'), { rows: [], errors: ['The file has no Lab IDs.'] });
@@ -251,6 +250,21 @@ module.exports = (t) => {
         { lab_id: '26-1189', customer: 'Coastal', logged: '8:12 am', off: null },
         { lab_id: '26-1186', customer: 'North', logged: '10:05 am', off: 'already on this rack' },
         { lab_id: '26-1180', customer: 'Harbor', logged: '7:55 am', off: 'run on GC-1 today 10:14' }]);
+
+    // review fixes: a bad Vial/Kind cell drops the row (as Python's parse_csv does)
+    t.eq(SL.parseCsv('Lab ID,Vial,Kind\nAF26,x,qc\nAF27,3,bogus\n26-5,4,sample\n'), {
+        rows: [{ name: '26-5', vial: 4, kind: 'sample' }],
+        errors: ['Line 2: vial "x" is not a whole number from 1 up.',
+                 'Line 3: kind "bogus" is not one of sample, test, qc, blank, cal.'] });
+    // header rule: the FIRST cell must be a known column name, and some cell a Lab ID name
+    t.eq(SL.parseCsv('26-1183,sample\n26-1184,qc\n').rows,
+        [{ name: '26-1183', vial: null, kind: null }, { name: '26-1184', vial: null, kind: null }]);
+    t.eq(SL.parseCsv('Sample,Vial\n26-1,5\n').rows, [{ name: '26-1', vial: 5, kind: null }]);
+    t.eq(SL.parseCsv('Vial,Lab ID\n5,26-1\n').rows, [{ name: '26-1', vial: 5, kind: null }]);
+    t.eq(SL.parseCsv('Vial,Kind\n5,qc\n').rows.length, 2);   // no Lab-ID column: not a header
+    // over 200 rows: no rows, only the error
+    t.eq(SL.parseCsv(Array.from({ length: 201 }, (_, i) => 'S' + i).join('\n')),
+        { rows: [], errors: ['The file has 201 rows; a sequence holds at most 200.'] });
 
     // ── the shared case file (lane P): Python and JS agree on every case ──
     if (!fs.existsSync(CASES)) {
