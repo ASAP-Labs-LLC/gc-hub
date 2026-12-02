@@ -154,5 +154,116 @@ module.exports = (t) => {
     t.eq(RV.isLeased(A[4], lease), true);
     t.eq(RV.isLeased(A[6], lease), false);
     t.eq(RV.isLeased(A[4], null), false);
+    // ── J6: every Decision.reason (master §3.4) in a plain sentence, with its way out ──
+    t.eq(RV.REASONS, ['stopped', 'control-off', 'paused', 'run-in-progress', 'needs-a-person',
+                      'waiting-qc', 'no-limits', 'qc-only', 'nothing-to-run', 'go']);
+    const RA = A.concat([run(9, 9, 'sample', 'failed', 6, { state_detail: 'not ready for 12 min' }),
+                         run(10, 10, 'sample', 'unknown', 8)]);
+    const ctxG = { gcName: 'GC-2', runs: RA, nowMs: NOW,
+                   sequence: { state: 'paused', paused_by: 'Ryan C (10.0.0.5)', paused_at: iso(NOW - 28 * MIN), pause_reason: 'qc-failed' } };
+    for (const reason of RV.REASONS) {
+        const g = RV.gateSentence({ decision: reason === 'go' ? 'go' : 'hold', reason, run_id: 2, item: 5 }, ctxG);
+        if (!g.text) throw new Error('no sentence for ' + reason);
+    }
+    t.eq(RV.gateSentence({ reason: 'qc-only' }, ctxG), { text: 'Customer samples wait: GC-2 is QC only', tone: 'bad', action: 'qc-only' });
+    t.eq(RV.gateSentence({ reason: 'go', run_id: 5 }, ctxG), { text: 'Starting the next vial.', tone: 'info', action: null });
+    t.eq(RV.gateSentence({ reason: 'stopped' }, ctxG), { text: 'This sequence has ended: nothing more will start.', tone: 'info', action: null });
+    t.eq(RV.gateSentence({ reason: 'control-off', item: 5 }, ctxG),
+        { text: 'Remote control is off for GC-2: run setup item 5 (QC check matches LEM) is not done.', tone: 'warn', action: 'setup' });
+    t.eq(RV.gateSentence({ reason: 'control-off', item: null }, ctxG),
+        { text: 'Remote control is off for GC-2. Turn it on in Run setup.', tone: 'warn', action: 'setup' });
+    t.eq(RV.gateSentence({ reason: 'paused' }, ctxG),
+        { text: 'Paused by Ryan C at ' + RV.clock12(NOW - 28 * MIN) + ': a QC failed. Resume when the cause is cleared.', tone: 'warn', action: 'resume' });
+    t.eq(RV.gateSentence({ reason: 'paused' }, Object.assign({}, ctxG, { sequence: { state: 'paused', pause_reason: 'changing the liner' } })).text,
+        'Paused: changing the liner. Resume when the cause is cleared.');
+    t.eq(RV.gateSentence({ reason: 'run-in-progress', run_id: 4 }, ctxG),
+        { text: 'Vial 4 (26-4) is running. The next vial starts when it ends.', tone: 'info', action: null });
+    t.eq(RV.gateSentence({ reason: 'run-in-progress', run_id: null }, ctxG).text, 'A run is in progress. The next vial starts when it ends.');
+    t.eq(RV.gateSentence({ reason: 'needs-a-person', run_id: 9 }, ctxG),
+        { text: 'Vial 6 (26-9) needs a person: it did not start (not ready for 12 min). Retry it or skip it.', tone: 'bad', action: 'resolve' });
+    t.eq(RV.gateSentence({ reason: 'needs-a-person', run_id: 10 }, ctxG).text,
+        'Vial 8 (26-10) needs a person: its outcome is unknown (the GC PC restarted while it ran). Retry it, skip it, or say it ran.');
+    t.eq(RV.gateSentence({ reason: 'waiting-qc', run_id: 2, late: false }, ctxG),
+        { text: 'Waiting for the QC result of vial 2 (AF26) before the next vial.', tone: 'info', action: null });
+    t.eq(RV.gateSentence({ reason: 'waiting-qc', run_id: 2, late: true }, ctxG),
+        { text: 'The QC result of vial 2 (AF26) is late. Re-run QC or treat it as failed.', tone: 'bad', action: 'resolve' });
+    t.eq(RV.gateSentence({ reason: 'no-limits', run_id: 2 }, ctxG),
+        { text: "Can't judge the QC of vial 2 (AF26): LEM's limits are missing, incomplete or over 24 hours old. Re-run QC or treat it as failed.",
+          tone: 'bad', action: 'resolve' });
+    t.eq(RV.gateSentence({ reason: 'nothing-to-run' }, ctxG), { text: 'Nothing left to run.', tone: 'info', action: null });
+    t.eq(RV.gateSentence({ reason: 'mystery' }, ctxG), { text: 'The hub is holding the next vial (mystery).', tone: 'warn', action: null });
+    t.eq(RV.gateSentence({ reason: 'waiting-qc', run_id: 99 }, ctxG).text, 'Waiting for the QC result of a run before the next vial.');
+    t.eq(RV.gateSentence(null, ctxG), { text: '', tone: '', action: null });
+
+    // why a sequence paused: the hub's codes in words; a person's own reason as typed
+    t.eq(RV.pauseReasonText('stuck'), 'the GC was stuck');
+    t.eq(RV.pauseReasonText('external-run'), 'a run was started at the PC');
+    t.eq(RV.pauseReasonText('agent-offline'), 'the GC PC stopped answering');
+    t.eq(RV.pauseReasonText('changing the liner'), 'changing the liner');
+    t.eq(RV.pauseReasonText(null), '');
+
+    // ── a run row's status (the run list) ─────────────────────────────────
+    const rctx = { nowMs: NOW, starts: RV.plannedStarts(A, { nowMs: NOW, cycleMin: 18 }), cycleMin: 18, qcOnly: false,
+                   gate: { reason: 'waiting-qc', run_id: 12, late: true }, lease: null };
+    t.eq(RV.runStatus(A[4], rctx), { text: 'starts ~' + RV.clock12(NOW + 6 * MIN), tone: '', marks: [] });
+    t.eq(RV.runStatus(run(11, 11, 'sample', 'waiting', 9), Object.assign({}, rctx, { qcOnly: true })),
+        { text: 'waits (QC only)', tone: 'held', marks: [] });
+    t.eq(RV.runStatus(run(11, 11, 'sample', 'waiting', 9), rctx).text, 'waiting');
+    t.eq(RV.runStatus(A[3], rctx), { text: 'running · 6 min left', tone: 'run', marks: [] });
+    t.eq(RV.runStatus(run(4, 4, 'sample', 'running', 4, { started_at: iso(NOW - 40 * MIN) }), rctx).text, 'running · ending soon');
+    t.eq(RV.runStatus(run(4, 4, 'sample', 'starting', 4), rctx), { text: 'starting', tone: 'run', marks: [] });
+    t.eq(RV.runStatus(A[2], rctx), { text: 'done ' + RV.clock12(NOW - 12 * MIN), tone: '', marks: [] });
+    t.eq(RV.runStatus(A[1], rctx), { text: 'passed', tone: 'final', marks: [] });
+    t.eq(RV.runStatus(B[4], rctx), { text: 'failed · 90% Recovery read 329.1, limits 331.5-338.3', tone: 'error', marks: [] });
+    t.eq(RV.runStatus(run(12, 12, 'qc', 'ended', 2, { verdict: { outcome: 'no-verdict', reason: "LEM's limits for AF26 are incomplete" } }), rctx),
+        { text: "no verdict · LEM's limits for AF26 are incomplete", tone: 'error', marks: [] });
+    t.eq(RV.runStatus(run(12, 12, 'qc', 'ended', 2), rctx), { text: 'result late', tone: 'error', marks: [] });
+    t.eq(RV.runStatus(run(13, 13, 'qc', 'ended', 2), rctx), { text: 'waiting for its result', tone: 'held', marks: [] });
+    t.eq(RV.runStatus(RA[8], rctx), { text: 'it did not start (not ready for 12 min)', tone: 'error', marks: [] });
+    t.eq(RV.runStatus(run(9, 9, 'sample', 'failed', 6, { resolution: 'skip', resolved_by: 'Ryan C (10.0.0.5)' }), rctx).text, 'skipped by Ryan C');
+    t.eq(RV.runStatus(run(9, 9, 'sample', 'unknown', 6, { resolution: 'ran', resolved_by: 'Ryan C (10.0.0.5)' }), rctx).text, 'ran (marked by Ryan C)');
+    t.eq(RV.runStatus(run(9, 9, 'qc', 'ended', 2, { resolution: 'rerun-qc' }), rctx).text, 'no result · QC re-run');
+    t.eq(RV.runStatus(run(9, 9, 'qc', 'ended', 2, { resolution: 'treat-as-failed', resolved_by: 'Ryan C (10.0.0.5)' }), rctx).text,
+        'treated as failed by Ryan C');
+    t.eq(RV.runStatus(run(9, 9, 'sample', 'skipped', 6), rctx).text, 'skipped');
+    // D17 marks: ran offline; may run on its own under the lease
+    t.eq(RV.runStatus(Object.assign({}, A[2], { offline: true }), rctx).marks, ['ran while the hub was unreachable']);
+    t.eq(RV.runStatus(A[4], Object.assign({}, rctx, { lease: { run_ids: [5] } })).marks, ['may run on its own']);
+
+    // ── the way out on a row (spec §10: every hold has one) ───────────────
+    const actx = { seqState: 'running', gate: { reason: 'waiting-qc', run_id: 12, late: true }, lease: null };
+    t.eq(RV.runActions(RA[8], actx), [{ action: 'retry', label: 'Retry' }, { action: 'skip', label: 'Skip' }]);
+    t.eq(RV.runActions(RA[9], actx), [{ action: 'retry', label: 'Retry' }, { action: 'skip', label: 'Skip' }, { action: 'ran', label: 'It ran' }]);
+    const rerun = [{ action: 'rerun-qc', label: 'Re-run QC' }, { action: 'treat-as-failed', label: 'Treat as failed', confirm: true }];
+    t.eq(RV.runActions(run(12, 12, 'qc', 'ended', 2, { verdict: { outcome: 'no-verdict' } }), actx), rerun);
+    t.eq(RV.runActions(run(12, 12, 'qc', 'ended', 2), actx), rerun);                         // late
+    t.eq(RV.runActions(run(13, 13, 'qc', 'ended', 2), actx), []);                            // not late yet
+    t.eq(RV.runActions(A[1], actx), []);                                                     // a passed QC is never resolved by hand
+    t.eq(RV.runActions(A[4], actx), [{ action: 'remove', label: 'Remove' }]);
+    t.eq(RV.runActions(A[4], Object.assign({}, actx, { lease: { run_ids: [5] } })),
+        [{ action: 'remove', label: 'Remove', disabled: true, why: 'The GC may run this on its own until it checks in.' }]);
+    t.eq(RV.runActions(A[4], Object.assign({}, actx, { seqState: 'finished' })), []);
+    t.eq(RV.runActions(run(9, 9, 'sample', 'failed', 6, { resolution: 'skip' }), actx), []);
+    t.eq(RV.canMove(A[4], actx), { ok: true, why: '' });
+    t.eq(RV.canMove(A[4], Object.assign({}, actx, { lease: { run_ids: [5] } })),
+        { ok: false, why: 'The GC may run this on its own until it checks in.' });
+    t.eq(RV.canMove(A[3], actx), { ok: false, why: 'Only waiting runs move.' });
+
+    // a refused edit: the reason code in words (D17's "leased"), else the hub's own words
+    t.eq(RV.refusalText({ error: 'run 5 is leased', reason: 'leased' }), 'The GC may already be running this; wait until it checks in.');
+    t.eq(RV.refusalText({ error: 'Nothing to move.', reason: 'bad' }), 'Nothing to move.');
+    t.eq(RV.refusalText(null), 'The hub refused that.');
+
+    // ── QC cuts against LEM's limits ──────────────────────────────────────
+    t.eq(['IBP', '90% Recovery', 'AF26, 90% Recovery', 'FBP', '5 % recovery', 'Density'].map(RV.shortCut),
+        ['IBP', '90%', '90%', 'FBP', '5%', 'Density']);
+    t.eq(RV.cutRows({ cuts: [{ test: 'IBP', value: 154.8, low: 148.15, high: 161.87, ok: true },
+                             { test: '90% Recovery', value: 329.1, low: 331.48, high: 338.32, ok: false },
+                             { test: 'FBP', value: null, raw: null, low: 358.96, high: 368.2, ok: false }] }), [
+        { test: 'IBP', value: '154.8', limits: '148.15 – 161.87', ok: true },
+        { test: '90%', value: '329.1', limits: '331.48 – 338.32', ok: false },
+        { test: 'FBP', value: 'no value', limits: '358.96 – 368.20', ok: false }]);
+    t.eq(RV.cutRows(null), []);
+
     // J6 and J7 add their blocks above this line
 };

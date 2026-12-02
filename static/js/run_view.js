@@ -289,11 +289,194 @@
         return (gcName || 'This GC') + " can't reach the hub. It may run on its own up to " + upTo + ', then waits.';
     }
 
+    // ── the gate in plain sentences (master §3.4 Decision.reason) ──────────
+    const REASONS = ['stopped', 'control-off', 'paused', 'run-in-progress', 'needs-a-person',
+                     'waiting-qc', 'no-limits', 'qc-only', 'nothing-to-run', 'go'];
+    const PAUSE_WORDS = {
+        'qc-failed': 'a QC failed', stuck: 'the GC was stuck', error: 'ChemStation reported an error',
+        'no-injection': 'a vial did not inject', 'external-run': 'a run was started at the PC',
+        restarted: "the GC PC's agent restarted mid-run", refused: 'the GC PC refused to start a vial',
+        failed: 'a vial did not start', unknown: "a run's outcome is unknown",
+        'agent-offline': 'the GC PC stopped answering', 'no-chemstation': 'ChemStation was closed', person: 'paused by hand',
+    };
+    const LEASED_WHY = 'The GC may run this on its own until it checks in.';
+
+    function pauseReasonText(code) {
+        if (code === null || code === undefined || code === '') return '';
+        return PAUSE_WORDS[code] || String(code);
+    }
+
+    function cap(s) { return s ? s[0].toUpperCase() + s.slice(1) : s; }
+
+    function problemWords(run) {
+        const base = !run ? 'it needs a decision'
+            : run.state === 'refused' ? 'the GC PC refused to start it'
+            : run.state === 'unknown' ? 'its outcome is unknown (the GC PC restarted while it ran)'
+            : 'it did not start';
+        return base + (run && run.state_detail ? ' (' + run.state_detail + ')' : '');
+    }
+
+    /** {text, tone: info|warn|bad, action: null|setup|resume|resolve|qc-only}.
+        ctx = {gcName, runs, sequence, nowMs}. */
+    function gateSentence(gate, ctx) {
+        if (!gate || typeof gate !== 'object') return { text: '', tone: '', action: null };
+        const c = ctx || {};
+        const gc = c.gcName || 'this GC';
+        const run = gate.run_id !== null && gate.run_id !== undefined ? (c.runs || []).find(r => r.id === gate.run_id) : null;
+        const which = run ? 'vial ' + run.vial + ' (' + run.name + ')' : 'a run';
+        switch (gate.reason) {
+        case 'go': return { text: 'Starting the next vial.', tone: 'info', action: null };
+        case 'stopped': return { text: 'This sequence has ended: nothing more will start.', tone: 'info', action: null };
+        case 'control-off': {
+            const item = Number.isInteger(gate.item) ? gate.item : null;
+            return { text: item ? 'Remote control is off for ' + gc + ': run setup item ' + item + ' (' + RS.itemTitle(item) + ') is not done.'
+                                : 'Remote control is off for ' + gc + '. Turn it on in Run setup.',
+                     tone: 'warn', action: 'setup' };
+        }
+        case 'paused': {
+            const s = c.sequence || {};
+            const who = U.actorName(s.paused_by);
+            const at = ms(s.paused_at);
+            const why = pauseReasonText(s.pause_reason);
+            return { text: 'Paused' + (who ? ' by ' + who : '') + (at !== null ? ' at ' + clock12(at) : '') + (why ? ': ' + why : '') +
+                           '. Resume when the cause is cleared.', tone: 'warn', action: 'resume' };
+        }
+        case 'run-in-progress':
+            return { text: (run ? cap(which) + ' is running.' : 'A run is in progress.') + ' The next vial starts when it ends.',
+                     tone: 'info', action: null };
+        case 'needs-a-person':
+            return { text: cap(which) + ' needs a person: ' + problemWords(run) + '. ' +
+                           (run && run.state === 'unknown' ? 'Retry it, skip it, or say it ran.' : 'Retry it or skip it.'),
+                     tone: 'bad', action: 'resolve' };
+        case 'waiting-qc':
+            return gate.late
+                ? { text: 'The QC result of ' + which + ' is late. Re-run QC or treat it as failed.', tone: 'bad', action: 'resolve' }
+                : { text: 'Waiting for the QC result of ' + which + ' before the next vial.', tone: 'info', action: null };
+        case 'no-limits':
+            return { text: "Can't judge the QC of " + which + ": LEM's limits are missing, incomplete or over 24 hours old. " +
+                           'Re-run QC or treat it as failed.', tone: 'bad', action: 'resolve' };
+        case 'qc-only': return { text: 'Customer samples wait: ' + gc + ' is QC only', tone: 'bad', action: 'qc-only' };
+        case 'nothing-to-run': return { text: 'Nothing left to run.', tone: 'info', action: null };
+        default: return { text: 'The hub is holding the next vial (' + String(gate.reason) + ').', tone: 'warn', action: null };
+        }
+    }
+
+    const RESOLVED_WORDS = { retry: 'sent back to retry', skip: 'skipped', ran: 'ran (marked by %)',
+                             'rerun-qc': 'no result · QC re-run', 'treat-as-failed': 'treated as failed' };
+
+    function _resolvedText(run) {
+        const who = U.actorName(run.resolved_by);
+        const words = RESOLVED_WORDS[run.resolution] || String(run.resolution);
+        if (words.includes('%')) return who ? words.replace('%', who) : words.replace(' (marked by %)', '');
+        return words + (who ? ' by ' + who : '');
+    }
+
+    function runMarks(run, lease) {
+        const out = [];
+        if (run.offline) out.push(MARK_WORDS.offline);
+        if (isLeased(run, lease)) out.push(MARK_WORDS.leased);
+        return out;
+    }
+
+    /** A run row's status: {text, tone: ''|run|final|held|error, marks: [str]}.
+        ctx = {nowMs, starts (plannedStarts), cycleMin, qcOnly, gate, lease}. */
+    function runStatus(run, ctx) {
+        const c = ctx || {};
+        const marks = runMarks(run, c.lease);
+        const out = (text, tone) => ({ text, tone, marks });
+        if (run.state === 'waiting') {
+            if (c.starts && c.starts.has(run.id)) return out('starts ~' + clock12(c.starts.get(run.id)), '');
+            if (c.qcOnly && run.kind === 'sample') return out('waits (QC only)', 'held');
+            return out('waiting', '');
+        }
+        if (run.state === 'starting') return out('starting', 'run');
+        if (run.state === 'running') {
+            const st = ms(run.started_at);
+            if (st === null) return out('running', 'run');
+            const left = Math.round(SL.cycleOf(c.cycleMin) - (c.nowMs - st) / 60000);
+            return out(left > 0 ? 'running · ' + left + ' min left' : 'running · ending soon', 'run');
+        }
+        if (run.resolution) return out(_resolvedText(run), '');
+        if (NEEDS_PERSON.includes(run.state)) return out(problemWords(run), 'error');
+        if (run.state === 'skipped') return out('skipped', '');
+        if (run.state === 'removed') return out('removed', '');
+        if (run.kind === 'qc') {
+            const v = verdictOf(run);
+            if (v === 'pass') return out('passed', 'final');
+            if (v === 'fail') return out('failed · ' + (run.verdict.reason || 'outside LEM\'s limits'), 'error');
+            if (v === 'no-verdict') return out('no verdict · ' + (run.verdict.reason || "LEM's limits are missing"), 'error');
+            const late = c.gate && c.gate.late && c.gate.run_id === run.id;
+            return late ? out('result late', 'error') : out('waiting for its result', 'held');
+        }
+        const end = ms(run.ended_at);
+        return out(end !== null ? 'done ' + clock12(end) : 'done', '');
+    }
+
+    /** The row's way out (spec §10): [{action, label, confirm?, disabled?, why?}].
+        ctx = {seqState, gate, lease}. A QC is never passed by hand. */
+    function runActions(run, ctx) {
+        const c = ctx || {};
+        if (!run || run.resolution) return [];
+        if (NEEDS_PERSON.includes(run.state)) {
+            const out = [{ action: 'retry', label: 'Retry' }, { action: 'skip', label: 'Skip' }];
+            if (run.state === 'unknown') out.push({ action: 'ran', label: 'It ran' });
+            return out;
+        }
+        if (run.kind === 'qc' && run.state === 'ended') {
+            const v = verdictOf(run);
+            const late = v === null && c.gate && c.gate.late && c.gate.run_id === run.id;
+            if (v === 'no-verdict' || late) {
+                return [{ action: 'rerun-qc', label: 'Re-run QC' }, { action: 'treat-as-failed', label: 'Treat as failed', confirm: true }];
+            }
+            return [];
+        }
+        if (run.state === 'waiting' && isActive(c.seqState)) {
+            return isLeased(run, c.lease) ? [{ action: 'remove', label: 'Remove', disabled: true, why: LEASED_WHY }]
+                : [{ action: 'remove', label: 'Remove' }];
+        }
+        return [];
+    }
+
+    /** May a waiting run be dragged to a new place? */
+    function canMove(run, ctx) {
+        const c = ctx || {};
+        if (!run || run.state !== 'waiting' || !isActive(c.seqState)) return { ok: false, why: 'Only waiting runs move.' };
+        if (isLeased(run, c.lease)) return { ok: false, why: LEASED_WHY };
+        return { ok: true, why: '' };
+    }
+
+    /** A 409 {error, reason} from a run edit, in words. */
+    function refusalText(body) {
+        if (body && body.reason === 'leased') return 'The GC may already be running this; wait until it checks in.';
+        return body && body.error ? String(body.error) : 'The hub refused that.';
+    }
+
+    /** "90% Recovery" -> "90%"; the part after the last comma; others as they are. */
+    function shortCut(test) {
+        const tail = String(test || '').split(',').pop().trim();
+        const m = /^(\d+)\s*%\s*recovery$/i.exec(tail);
+        return m ? m[1] + '%' : tail;
+    }
+
+    function _num(v, digits) { return typeof v === 'number' && Number.isFinite(v) ? v.toFixed(digits) : null; }
+
+    /** A verdict's cuts for the banner: [{test, value, limits, ok}]. */
+    function cutRows(verdict) {
+        const cuts = verdict && Array.isArray(verdict.cuts) ? verdict.cuts : [];
+        return cuts.filter(c => c && typeof c === 'object').map(c => {
+            const low = _num(c.low, 2);
+            const high = _num(c.high, 2);
+            return { test: shortCut(c.test), value: _num(c.value, 1) || 'no value',
+                     limits: low !== null && high !== null ? low + ' – ' + high : '—', ok: c.ok === true };
+        });
+    }
+
     const api = {
-        ACTIVE, IN_FLIGHT, NEEDS_PERSON, LEGEND, STATE_WORDS, MARK_WORDS, HOLD_WORDS,
+        ACTIVE, IN_FLIGHT, NEEDS_PERSON, LEGEND, STATE_WORDS, MARK_WORDS, HOLD_WORDS, REASONS,
         clock12, kindLabel, isActive, verdictOf, fromSequenceView, beforeFailIds, vialStates,
         plannedStarts, isLeased, timelineBlocks, timelineCaption, progress, progressText, etaText,
         statePill, runningPill, leaseText, cycleFromEta,
+        pauseReasonText, gateSentence, runMarks, runStatus, runActions, canMove, refusalText, shortCut, cutRows,
     };
     root.GCRunView = api;
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
