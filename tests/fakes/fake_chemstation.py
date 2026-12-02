@@ -1,0 +1,187 @@
+"""An in-memory ChemStation behind the Transport interface (spec §19).
+
+Time is virtual: the fake reads ``clock()`` on every call and moves a run
+through PRERUN -> INJECTING -> RUN -> POSTRUN -> cooldown NOTREADY -> STANDBY
+by the elapsed time (``Timing``). It accepts only the command strings ops.py
+may send and raises ``FakeRejected`` for anything else, so a test proves
+nothing else reached ChemStation. ``executed`` records every execute.
+
+Scripted behaviours: ``fault`` for the next RunMethod ("error",
+"stuck-prerun", "no-injection", "no-start"); ``start_external_run()`` (a run
+started at the PC); ``quit()``/``launch()`` (ChemStation closed ->
+DdeNoServer); ``set_cp_busy(seconds)``; ``dde_fault`` ("error" | "timeout")
+for every call; ``force`` = (ACQSTATUS$, _MethodOn) to pin the status.
+Python 3.9, stdlib only (it runs in the agent CI)."""
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+
+_AGENT = Path(__file__).resolve().parents[2] / "agent"
+if str(_AGENT) not in sys.path:
+    sys.path.insert(0, str(_AGENT))
+
+from gc_agent.chemstation.transport import (  # noqa: E402
+    TOPIC_CPNOWAIT, TOPIC_CPWAIT, TOPIC_SYSTEM, DdeError, DdeNoServer, DdeTimeout, Transport,
+    check_execute, check_request)
+
+FAULTS = (None, "error", "stuck-prerun", "no-injection", "no-start")
+
+
+class FakeRejected(AssertionError):
+    """ChemStation was sent a command ops.py may never send."""
+
+
+class Timing:
+    def __init__(self, prerun=30.0, injecting=10.0, run=600.0, postrun=20.0, cooldown=120.0):
+        self.prerun = prerun
+        self.injecting = injecting
+        self.run = run
+        self.postrun = postrun
+        self.cooldown = cooldown
+
+    @property
+    def total(self):
+        return self.prerun + self.injecting + self.run + self.postrun
+
+
+class FakeChemStation(Transport):
+    def __init__(self, clock, *, inst_name="GC2", method="DIESEL.M",
+                 meth_path="C:\\Chem32\\1\\METHODS", data_path="C:\\Chem32\\1\\DATA",
+                 timing=None, vial_variable="TESTVIAL", abort_command="TESTABORT"):
+        self.clock = clock
+        self.timing = timing or Timing()
+        self.inst_name = inst_name
+        self.method = method
+        self.meth_path = meth_path
+        self.data_path = data_path
+        self.data_file = ""
+        self.sample = ""
+        self.vial = None
+        self.vial_variable = vial_variable
+        self.abort_command = abort_command
+        self.methods = {"DIESEL.M", "GASOLINE.M"}
+        self.load_seconds = 5.0
+        self.sequence_on = 0
+        self.running = True          # ChemStation is open
+        self.dde_fault = None        # None | "error" | "timeout": every call fails
+        self.fault = None            # applies to the next RunMethod (FAULTS)
+        self.force = None            # (ACQSTATUS$, _MethodOn) that wins over the run
+        self.executed = []           # (topic, command, wait, timeout_s), rejected ones too
+        self.requests = []           # (topic, item)
+        self.runs = []               # every run started (RunMethod or at the PC)
+        self.closes = 0
+        self._run = None
+        self._cool_until = None
+        self._busy_until = None
+
+    # ── scripting ─────────────────────────────────────────────────────────
+    def quit(self):
+        self.running = False
+
+    def launch(self):
+        self.running = True
+
+    def set_cp_busy(self, seconds):
+        self._busy_until = self.clock() + seconds
+
+    def executed_commands(self):
+        return [c for _t, c, _w, _s in self.executed]
+
+    # ── Transport ─────────────────────────────────────────────────────────
+    def close(self):
+        self.closes += 1
+
+    def request(self, topic, item):
+        check_request(topic, item)
+        self._gate()
+        self.requests.append((topic, item))
+        if topic == TOPIC_SYSTEM:
+            if item == "Status":
+                return "BUSY" if self._cp_busy() else "READY"
+            if item == "Topics":
+                return "SYSTEM\tCPWAIT\tCPNOWAIT"
+            if item == "SysItems":
+                return "Topics\tSysItems\tStatus"
+            raise DdeError("SYSTEM has no item %s" % item)
+        values = self.values()
+        if item not in values:
+            raise DdeError("ChemStation has no variable %s" % item)
+        return values[item]
+
+    # >>> execute (Task A4 replaces this block)
+    def execute(self, topic, command, wait, timeout_s):
+        check_execute(topic, command, wait, timeout_s)
+        self._gate()
+        self.executed.append((topic, command, wait, timeout_s))
+        raise FakeRejected("ChemStation was sent a command ops.py may not send: %r" % (command,))
+    # <<< execute
+
+    # ── state ─────────────────────────────────────────────────────────────
+    def values(self):
+        acq, method_on = self.acq()
+        return {"ACQSTATUS$": acq, "_MethodOn": str(method_on),
+                "_SequenceOn": str(self.sequence_on), "_MethPath$": self.meth_path,
+                "_MethFile$": self.method, "_DataPath$": self.data_path,
+                "_DataFile$": self.data_file, "_SAMPLE$": self.sample,
+                "_InstName$": self.inst_name}
+
+    def acq(self):
+        """(ACQSTATUS$, _MethodOn) now."""
+        self._tick()
+        if self.force is not None:
+            return self.force
+        now = self.clock()
+        r = self._run
+        if r is not None:
+            T = r["timing"]
+            t = now - r["t0"]
+            if r["fault"] == "stuck-prerun" or t < T.prerun:
+                return "PRERUN", 1
+            if t < T.prerun + T.injecting:
+                return "INJECTING", 1
+            if r["fault"] == "error":
+                return "ERROR", 0
+            if t < T.prerun + T.injecting + T.run:
+                return "RUN", 1
+            return "POSTRUN", 1
+        if self._cool_until is not None and now < self._cool_until:
+            return "NOTREADY", 0
+        return "STANDBY", 0
+
+    def _tick(self):
+        r = self._run
+        if r is None:
+            return
+        T = r["timing"]
+        t = self.clock() - r["t0"]
+        if r["fault"] in ("stuck-prerun", "error"):
+            return
+        if r["fault"] == "no-injection":
+            if t >= T.prerun:
+                self._finish(r, r["t0"] + T.prerun, injected=False)
+            return
+        if t >= T.prerun + T.injecting:
+            self.data_file = r["data_file"]
+        if t >= T.total:
+            self._finish(r, r["t0"] + T.total, injected=True)
+
+    def _finish(self, r, at, injected):
+        r["ended_at"] = at
+        r["injected"] = injected
+        if injected:
+            self.data_file = r["data_file"]
+        self._run = None
+        self._cool_until = at + (self.timing.cooldown if injected else 0.0)
+
+    def _cp_busy(self):
+        return self._busy_until is not None and self.clock() < self._busy_until
+
+    def _gate(self):
+        if not self.running:
+            raise DdeNoServer("ChemStation is not running")
+        if self.dde_fault == "timeout":
+            raise DdeTimeout("scripted DDE timeout")
+        if self.dde_fault == "error":
+            raise DdeError("scripted DDE error")
