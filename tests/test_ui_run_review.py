@@ -443,3 +443,88 @@ def test_add_runs_checks_with_the_hub_before_it_sends(hub):
     assert _wait(lambda: not _js(drv, "return document.getElementById('builder').open;"), timeout=30)
     assert [r["name"] for r in _seq(port, demo)["runs"]].count("26-1400") == 1
     assert _page_errors(drv) == []
+
+
+def _confirm_ok_disabled(drv):
+    return _js(drv, "return document.getElementById('cf-ok').disabled;")
+
+
+def _type_confirm(drv, text):
+    _js(drv, "const i = document.getElementById('cf-typed'); i.value = arguments[0];"
+             "i.dispatchEvent(new Event('input', {bubbles: true}));", text)
+
+
+def test_typed_confirms_wait_for_the_gc_name(hub):
+    """Cancel and Abort (run page) and the trial (run setup) do nothing until the
+    GC's name is typed (any case); the trial also waits for "someone is at the PC"."""
+    drv, port, demo, pw = hub
+    _open(drv, port, "/instruments/gc2/run")
+    assert _run_ready(drv)
+    _js(drv, "window.__posts = []; const f0 = window.fetch; window.fetch = function (u, o) {"
+             " if (o && o.method === 'POST') window.__posts.push(String(u)); return f0(u, o); };")
+    for button in ("cancel", "abort"):
+        if button == "abort":                       # phase 0 not confirmed on the fixture's ChemStation
+            _js(drv, "window.GCRunPage.state.cs.abortSupported = true; window.GCRunPage.render();")
+        click_when_ready(drv, f"[data-testid={button}]")
+        assert _wait(lambda: _js(drv, "return document.getElementById('confirm-dialog').open;"))
+        assert _confirm_ok_disabled(drv) is True
+        _type_confirm(drv, "GC-1")
+        assert _confirm_ok_disabled(drv) is True
+        _js(drv, "document.getElementById('cf-form').requestSubmit();")      # Enter in the field
+        assert _js(drv, "return document.getElementById('confirm-dialog').open;")
+        _type_confirm(drv, " gc-2 ")
+        assert _confirm_ok_disabled(drv) is False
+        _js(drv, "document.getElementById('cf-cancel').click();")
+        assert _wait(lambda: not _js(drv, "return document.getElementById('confirm-dialog').open;"))
+    assert _js(drv, "return window.__posts;") == []
+    assert _seq(port, demo)["sequence"]["state"] in ("running", "paused")
+    # the 60-minute trial: the typed name and the box
+    _open(drv, port, "/instruments/gc2/run-setup")
+    assert _wait(lambda: _js(drv, "return document.querySelectorAll('[data-testid=setup-item]').length;") == 10)
+    _js(drv, "const cl = window.GCRunSetupPage.state.cl; cl.items.forEach(i => { if (i.item <= 8) i.done = true; });"
+             "window.GCRunSetupPage.render();")
+    assert _js(drv, "return document.querySelector('[data-testid=start-trial]').disabled;") is False
+    click_when_ready(drv, "[data-testid=start-trial]")
+    assert _wait(lambda: _js(drv, "return document.getElementById('confirm-dialog').open;"))
+    _type_confirm(drv, "GC-2")
+    assert _confirm_ok_disabled(drv) is True                    # someone has to be at the PC
+    _js(drv, "document.getElementById('cf-check').click();")
+    assert _confirm_ok_disabled(drv) is False
+    _type_confirm(drv, "GC-3")
+    assert _confirm_ok_disabled(drv) is True
+    _js(drv, "document.getElementById('cf-cancel').click();")
+    assert _wait(lambda: not _js(drv, "return document.getElementById('confirm-dialog').open;"))
+    assert get(port, "/api/instruments/gc2/run-setup")[1]["trial"] is None
+
+
+def test_csv_errors_and_the_qc_first_note_show_before_start(hub, tmp_path):
+    from selenium.webdriver.common.keys import Keys
+    drv, port, demo, _pw = hub
+    _open(drv, port, "/instruments/gc1/run")
+    assert _run_ready(drv)
+    click_when_ready(drv, "[data-testid=new-sequence]")
+    assert _wait(lambda: _js(drv, "return document.getElementById('builder').open;"))
+    assert _wait(lambda: len(_brows(drv)) == 2)
+    _js(drv, "document.getElementById('b-csv').hidden = false;")
+    bad = tmp_path / "bad vial.csv"
+    bad.write_text("Lab ID,Vial\n26-3001,abc\n26-3002,\n", encoding="utf-8")
+    drv.find_element("id", "b-csv").send_keys(str(bad))
+    assert _wait(lambda: _text(drv, "builder-problems") == "bad vial.csv: Row 2: the vial must be a whole number.")
+    assert [r[1] for r in _brows(drv)] == ["Blank", "AF26", "26-3002"]
+    big = tmp_path / "too many.csv"
+    big.write_text("\n".join(f"26-{4000 + i}" for i in range(201)) + "\n", encoding="utf-8")
+    drv.find_element("id", "b-csv").send_keys(str(big))
+    assert _wait(lambda: _text(drv, "builder-problems") ==
+                 "too many.csv: The file has 201 rows; a sequence holds at most 200 runs. Nothing was added.")
+    assert len(_brows(drv)) == 3
+    # no QC before a sample: the hub's check says so on the row, before Check & start
+    click_when_ready(drv, '#b-rows [data-del="1"]')                   # the QC row
+    assert _wait(lambda: _js(drv, "const n = document.querySelector('#b-rows tr[data-i=\"1\"] .b-note');"
+                                  "return n ? n.textContent : null;") == "Put a QC before the first sample.", timeout=15)
+    click_when_ready(drv, "[data-testid=builder-start]")
+    assert _wait(lambda: _text(drv, "builder-problems") == "Row 2: Put a QC before the first sample.", timeout=15)
+    drv.find_element("id", "b-scan").send_keys(Keys.ESCAPE)
+    click_when_ready(drv, "[data-testid=new-sequence]") if not _js(drv, "return document.getElementById('builder').open;") else None
+    click_when_ready(drv, "[data-testid=builder-discard]")
+    click_when_ready(drv, "[data-testid=confirm-ok]")
+    assert _wait(lambda: not _js(drv, "return document.getElementById('builder').open;"))

@@ -351,5 +351,5 @@
     S.addRecent({ href: location.pathname, label: NAME + ' · Run setup' });
     load(false);
 
-    window.GCRunSetupPage = { state: st, reload: () => load(false) };
+    window.GCRunSetupPage = { state: st, render, reload: () => load(false) };
 })();
