@@ -182,8 +182,8 @@ def test_load_method_post_check(cs):
 def test_run_vial_sends_exactly_three_commands(cs, clock, phase0_done, caplog):
     caplog.set_level(logging.INFO, logger="gc_agent.chemstation.ops")
     ops.run_vial(cs, consent=True, **RUN)
-    assert cs.executed == [("CPNOWAIT", '_SAMPLE$ = "40329"', False, 10),
-                           ("CPNOWAIT", "TESTVIAL = 13", False, 10),
+    assert cs.executed == [("CPWAIT", '_SAMPLE$ = "40329"', True, 10),
+                           ("CPWAIT", "TESTVIAL = 13", True, 10),
                            ("CPNOWAIT", 'RunMethod _DataPath$,, "GC2_R000417"', False, 10)]
     for cmd in ('_SAMPLE$ = "40329"', "TESTVIAL = 13", 'RunMethod _DataPath$,, "GC2_R000417"'):
         assert cmd in caplog.text
@@ -284,3 +284,39 @@ def test_run_vial_rechecks_consent_before_each_command(cs, phase0_done):
         ops.run_vial(cs, consent=lambda: next(answers), **RUN)
     assert ei.value.reason == ops.CONSENT_LOST
     assert [c for _t, c, _w, _s in cs.executed] == ['_SAMPLE$ = "40329"']
+
+
+# ── review fix 6: the sample name and vial are set with CPWAIT and read back ─
+class Log(Transport):
+    """Delegates to the fake and keeps one log of executes and reads."""
+
+    def __init__(self, inner):
+        self.inner, self.log = inner, []
+
+    def request(self, topic, item):
+        self.log.append(("read", item))
+        return self.inner.request(topic, item)
+
+    def execute(self, topic, command, wait, timeout_s):
+        self.log.append(("exec", command))
+        return self.inner.execute(topic, command, wait, timeout_s)
+
+
+def test_run_vial_reads_the_sample_and_vial_back_before_the_run(cs, phase0_done):
+    t = Log(cs)
+    ops.run_vial(t, consent=True, **RUN)
+    tail = t.log[t.log.index(("exec", '_SAMPLE$ = "40329"')):]
+    assert tail == [("exec", '_SAMPLE$ = "40329"'), ("exec", "TESTVIAL = 13"),
+                    ("read", "_SAMPLE$"), ("read", "TESTVIAL"),
+                    ("exec", 'RunMethod _DataPath$,, "GC2_R000417"')]
+
+
+@pytest.mark.parametrize("what,why", [("sample", "did not take the sample name"),
+                                      ("vial", "did not take the vial")])
+def test_run_vial_refuses_when_chemstation_did_not_take_it(cs, phase0_done, what, why):
+    cs.ignore_sets = {what}
+    with pytest.raises(ops.Refused) as ei:
+        ops.run_vial(cs, consent=True, **RUN)
+    assert ei.value.reason.startswith("ChemStation " + why)
+    assert not any(c.startswith("RunMethod") for c in cs.executed_commands())
+    assert cs.runs == []

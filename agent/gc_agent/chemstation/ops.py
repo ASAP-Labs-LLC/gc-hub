@@ -35,6 +35,7 @@ _VARIABLE_RE = re.compile(r"_?[A-Za-z][A-Za-z0-9_]{0,31}")
 _ABORT_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 
 LOAD_TIMEOUT_S = 60
+SET_TIMEOUT_S = 10            # _SAMPLE$ and the vial, set with CPWAIT and read back
 NOWAIT_TIMEOUT_S = 10
 RUN_START_CHECK_S = 60
 ABORT_CHECK_S = 120
@@ -215,9 +216,23 @@ def load_method(t, method, consent, read=read_status):
     return after
 
 
+def _read_back(t, item):
+    raw = t.request(TOPIC_CPNOWAIT, item)
+    return str(raw).replace("\0", "").strip() if raw is not None else ""
+
+
+def _same_vial(raw, vial):
+    try:
+        return float(raw) == vial
+    except ValueError:
+        return False
+
+
 def run_vial(t, name, vial, data_file, consent, expected_inst, busy_for_s=0.0, read=read_status):
-    """run-vial: set the sample name and the vial, then start the run
-    (CPNOWAIT). Every argument is validated before anything is sent.
+    """run-vial: set the sample name and the vial (CPWAIT, each read back:
+    a value ChemStation did not take refuses the run with nothing started),
+    then start the run (CPNOWAIT). Every argument is validated before
+    anything is sent.
     Raises NotReady (idle but not ready: keep waiting), Refused (a fault,
     consent off, phase 0), BadArgument, or Failed. Returns the status read
     before. The post-check (run_started within RUN_START_CHECK_S) is the
@@ -241,10 +256,18 @@ def run_vial(t, name, vial, data_file, consent, expected_inst, busy_for_s=0.0, r
     if _folder_has(st.get("data_path"), data_file + ".D"):
         raise Refused("%s.D already exists in %s" % (data_file, st.get("data_path")))
     try:
-        _send(t, TOPIC_CPNOWAIT, sample_cmd, False, NOWAIT_TIMEOUT_S, consent)
-        _send(t, TOPIC_CPNOWAIT, vial_cmd, False, NOWAIT_TIMEOUT_S, consent)
+        _send(t, TOPIC_CPWAIT, sample_cmd, True, SET_TIMEOUT_S, consent)
+        _send(t, TOPIC_CPWAIT, vial_cmd, True, SET_TIMEOUT_S, consent)
+        got_name = _read_back(t, "_SAMPLE$")
+        got_vial = _read_back(t, VIAL_VARIABLE)
     except DdeError as exc:
         raise Failed("could not set up the run (%s); nothing was started" % exc)
+    if got_name != name:
+        raise Refused("ChemStation did not take the sample name (it shows %r, not %r);"
+                      " nothing was started" % (got_name[:60], name))
+    if not _same_vial(got_vial, vial):
+        raise Refused("ChemStation did not take the vial (it shows %r, not %d);"
+                      " nothing was started" % (got_vial[:20], vial))
     try:
         _send(t, TOPIC_CPNOWAIT, run_cmd, False, NOWAIT_TIMEOUT_S, consent)
     except DdeError as exc:

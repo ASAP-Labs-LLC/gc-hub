@@ -71,6 +71,7 @@ class FakeChemStation(Transport):
         self.dde_fault = None        # None | "error" | "timeout": every call fails
         self.fault = None            # applies to the next RunMethod (FAULTS)
         self.force = None            # (ACQSTATUS$, _MethodOn) that wins over the run
+        self.ignore_sets = set()     # "sample" | "vial": accepted but not taken
         self.executed = []           # (topic, command, wait, timeout_s), rejected ones too
         self.requests = []           # (topic, item)
         self.runs = []               # every run started (RunMethod or at the PC)
@@ -123,17 +124,20 @@ class FakeChemStation(Transport):
             if topic != TOPIC_CPWAIT:
                 raise FakeRejected("LoadMethod must be sent with CPWAIT: %r" % (command,))
             return self._load(m.group(1), timeout_s)
-        if topic != TOPIC_CPNOWAIT:
-            raise FakeRejected("only LoadMethod is sent with CPWAIT: %r" % (command,))
         m = SAMPLE_RE.fullmatch(command)
         if m:
-            self.sample = m.group(1)
+            if "sample" not in self.ignore_sets:
+                self.sample = m.group(1)
             return None
         if self.vial_variable:
             m = re.fullmatch(re.escape(self.vial_variable) + r" = ([0-9]{1,3})", command)
             if m and 1 <= int(m.group(1)) <= 150:
-                self.vial = int(m.group(1))
+                if "vial" not in self.ignore_sets:
+                    self.vial = int(m.group(1))
                 return None
+        if topic != TOPIC_CPNOWAIT:
+            raise FakeRejected("only LoadMethod, the sample name and the vial are sent with"
+                               " CPWAIT: %r" % (command,))
         m = RUN_RE.fullmatch(command)
         if m:
             return self._run_method(m.group(1))
@@ -198,11 +202,14 @@ class FakeChemStation(Transport):
     # ── state ─────────────────────────────────────────────────────────────
     def values(self):
         acq, method_on = self.acq()
-        return {"ACQSTATUS$": acq, "_MethodOn": str(method_on),
-                "_SequenceOn": str(self.sequence_on), "_MethPath$": self.meth_path,
-                "_MethFile$": self.method, "_DataPath$": self.data_path,
-                "_DataFile$": self.data_file, "_SAMPLE$": self.sample,
-                "_InstName$": self.inst_name}
+        v = {"ACQSTATUS$": acq, "_MethodOn": str(method_on),
+             "_SequenceOn": str(self.sequence_on), "_MethPath$": self.meth_path,
+             "_MethFile$": self.method, "_DataPath$": self.data_path,
+             "_DataFile$": self.data_file, "_SAMPLE$": self.sample,
+             "_InstName$": self.inst_name}
+        if self.vial_variable:
+            v[self.vial_variable] = "" if self.vial is None else "%d" % self.vial
+        return v
 
     def acq(self):
         """(ACQSTATUS$, _MethodOn) now."""

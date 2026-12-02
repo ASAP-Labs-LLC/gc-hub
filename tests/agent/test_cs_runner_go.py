@@ -126,3 +126,14 @@ def test_consent_turned_off_during_the_method_load_sends_nothing_more(kit, hub, 
     assert kit.reports() == [(417, "refused")]
     assert hub.cs_run_reports[-1][1]["error"] == "remote control was turned off at the PC"
     assert kit.runs.in_flight() is None
+
+
+# ── review fix 6: a sample name ChemStation did not take refuses the run ──
+def test_a_sample_name_chemstation_did_not_take_refuses_the_run(kit, hub, cs):
+    cs.ignore_sets = {"sample"}
+    hub.cs_next_script = [(200, go())]
+    kit.step()
+    kit.step()
+    assert not any(c.startswith("RunMethod") for c in cs.executed_commands())
+    assert kit.reports() == [(417, "refused")]
+    assert hub.cs_run_reports[-1][1]["error"].startswith("ChemStation did not take the sample name")
