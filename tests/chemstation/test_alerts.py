@@ -25,14 +25,17 @@ def notes(monkeypatch):
     return seen
 
 
-def test_defaults(cshub):
+def test_defaults(cshub, monkeypatch):
+    monkeypatch.delenv("NTFY_URL", raising=False)
     assert alerts.settings(db=cshub.db) == {
-        "server": "https://ntfy.sh", "topic": None, "has_token": False,
+        "server": "https://ntfy.sh", "server_source": "saved", "saved_server": "https://ntfy.sh",
+        "topic": None, "has_token": False,
         "events": {e: True for e in alerts.EVENT_NAMES}, "test_sent_at": None,
         "subscribe_url": None}
 
 
-def test_save_generates_a_topic_and_never_shows_the_token(cshub):
+def test_save_generates_a_topic_and_never_shows_the_token(cshub, monkeypatch):
+    monkeypatch.delenv("NTFY_URL", raising=False)
     s = alerts.save_settings({"topic": "generate", "token": "tk_secret_123", "password": "x",
                               "events": {"sequence-started": False}}, by="t", db=cshub.db)
     assert len(s["topic"]) == 24 and s["has_token"] is True
@@ -111,9 +114,9 @@ def test_the_server_must_be_https(cshub):
         alerts.save_settings({"server": "http://ntfy.example"}, by="t", db=cshub.db)
     assert "https" in str(exc.value)
     assert alerts.save_settings({"server": "https://ntfy.example:8443"}, by="t",
-                                db=cshub.db)["server"] == "https://ntfy.example:8443"
+                                db=cshub.db)["saved_server"] == "https://ntfy.example:8443"
     alerts._save(dict(alerts._load(cshub.db), server="http://ntfy.example"), cshub.db)
-    assert alerts.settings(db=cshub.db)["server"] == alerts.DEFAULT_SERVER     # a stored http one
+    assert alerts.settings(db=cshub.db)["saved_server"] == alerts.DEFAULT_SERVER   # a stored http one
 
 
 @pytest.mark.parametrize("change", [{"server": "https://ntfy.example"}, {"token": "tk_2"},
@@ -143,3 +146,35 @@ def test_ntfy_url_overrides_the_server(cshub, monkeypatch):
     assert alerts.target_server(alerts._load(cshub.db)) == "http://127.0.0.1:9"
     monkeypatch.setenv("NTFY_URL", "not a url")
     assert alerts.target_server(alerts._load(cshub.db)) == alerts.DEFAULT_SERVER
+
+
+@pytest.mark.parametrize("value,used", [
+    ("http://127.0.0.1:9", True), ("http://localhost:8080", True), ("http://127.1.2.3", True),
+    ("https://ntfy.example", True), ("http://ntfy.example", False), ("http://10.0.0.5:80", False),
+    ("http://169.254.1.1", False), ("ftp://127.0.0.1", False)])
+def test_ntfy_url_must_be_https_unless_this_machine(cshub, monkeypatch, value, used):
+    """Lane H re-review: NTFY_URL over plain http only to this machine (a test
+    stub); anything else in clear text is ignored (the saved server is used)."""
+    monkeypatch.setenv("NTFY_URL", value)
+    conf = alerts._load(cshub.db)
+    assert alerts.target_server(conf) == (value if used else conf["server"])
+
+
+def test_the_settings_say_which_server_is_used(cshub, monkeypatch):
+    alerts.save_settings({"topic": "labtopic123", "server": "https://ntfy.example"}, by="t",
+                         db=cshub.db)
+    monkeypatch.setenv("NTFY_URL", "http://127.0.0.1:9")
+    s = alerts.settings(db=cshub.db)
+    assert (s["server"], s["server_source"], s["saved_server"]) == \
+        ("http://127.0.0.1:9", "NTFY_URL", "https://ntfy.example")
+    assert s["subscribe_url"] == "http://127.0.0.1:9/labtopic123"
+    monkeypatch.delenv("NTFY_URL")
+    s = alerts.settings(db=cshub.db)
+    assert (s["server"], s["server_source"]) == ("https://ntfy.example", "saved")
+
+
+def test_deploy_documents_ntfy_url():
+    from pathlib import Path
+    text = (Path(__file__).resolve().parent.parent.parent / "DEPLOY.md").read_text(encoding="utf-8")
+    at = text.index("`LEM_URL`")
+    assert "`NTFY_URL`" in text[at - 2000:at + 2000]

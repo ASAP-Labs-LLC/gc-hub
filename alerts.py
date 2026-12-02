@@ -11,6 +11,7 @@ no topic the Sender marks rows failed quietly (Contract note 8)."""
 from __future__ import annotations
 
 import base64
+import ipaddress
 import json
 import logging
 import os
@@ -74,11 +75,33 @@ def _https(value: Any) -> bool:
             and lem_machines.valid_setting_url(value))
 
 
-def target_server(conf: dict, env=None) -> str:
-    """Where alerts are posted: ``NTFY_URL`` (environment) when it is a bare
-    http(s)://host[:port], else the saved server."""
+def _loopback(url: str) -> bool:
+    host = (urllib.parse.urlsplit(url).hostname or "").lower()
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _env_server(env=None) -> Optional[str]:
+    """``NTFY_URL`` (a test or operator override, environment only) when it is
+    a bare https://host[:port], or http:// to this machine (a test stub);
+    anything else is ignored: the topic never travels in clear text."""
     value = (os.environ if env is None else env).get(ENV_VAR)
-    return value if value and lem_machines.valid_url(value) else conf["server"]
+    if not value or not lem_machines.valid_url(value):
+        return None
+    if value.startswith("https://") or _loopback(value):
+        return value
+    log.warning("alerts: ignoring %s: only https, or http to this machine", ENV_VAR)
+    return None
+
+
+def target_server(conf: dict, env=None) -> str:
+    """Where alerts are posted: ``NTFY_URL`` when usable (``_env_server``),
+    else the saved server."""
+    return _env_server(env) or conf["server"]
 
 
 def _save(conf: dict, db) -> None:
@@ -86,11 +109,15 @@ def _save(conf: dict, db) -> None:
 
 
 def settings(*, db=None) -> dict:
-    """``GET /api/alerts/settings``: the topic is shown, the token never."""
+    """``GET /api/alerts/settings``: the topic is shown, the token never;
+    ``server`` is the one alerts actually go to (``server_source`` says
+    whether it is ``NTFY_URL``'s or the ``saved_server``)."""
     c = _load(_db(db))
-    return {"server": c["server"], "topic": c["topic"], "has_token": bool(c["token"]),
+    used = target_server(c)
+    return {"server": used, "server_source": "NTFY_URL" if _env_server() else "saved",
+            "saved_server": c["server"], "topic": c["topic"], "has_token": bool(c["token"]),
             "events": dict(c["events"]), "test_sent_at": c["test_sent_at"],
-            "subscribe_url": f"{c['server']}/{c['topic']}" if c["topic"] else None}
+            "subscribe_url": f"{used}/{c['topic']}" if c["topic"] else None}
 
 
 def ready(*, db=None) -> bool:

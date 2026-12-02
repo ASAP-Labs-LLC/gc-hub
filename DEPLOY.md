@@ -383,6 +383,13 @@ the v3.0.0 release notes first. Nothing needs editing on the server:
   with the admin password: `POST /api/settings` with JSON
   `{"lem_url": "https://…", "password": "…"}`; or set the `LEM_URL`
   environment variable for the hub, which wins over the setting.
+- v9's phone alerts post to the ntfy server saved on **Settings → Alerts**
+  (https only). The `NTFY_URL` environment variable (environment only, a test
+  or operator override, like `LEM_URL`) wins over it: a bare
+  `https://host[:port]`, or `http://` to this machine only (a test stub);
+  anything else is ignored. `GET /api/alerts/settings` reports the server
+  alerts actually go to and `server_source: "NTFY_URL"` while the variable is
+  in use. Likewise `LABVISION_URL` wins over the `labvision_url` setting.
 - The deviation-bullet thresholds were tuned on synthetic data. Before
   relying on them, run the Analysis tab on a few real runs whose answer is
   known and adjust Settings > **Deviation Bullets** (admin password) if
