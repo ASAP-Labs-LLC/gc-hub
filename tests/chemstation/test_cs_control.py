@@ -155,3 +155,19 @@ def test_a_request_the_hub_did_not_announce_is_found_by_the_fallback_poll(cshub,
     t0 = time.monotonic()
     t.join(5)
     assert box["req"]["id"] == req["id"] and time.monotonic() - t0 < 1.0
+
+
+def test_issue_wakes_a_waiting_poll_within_half_a_second(cshub):
+    """Lane H review: issue() wakes the GC's long-poll (not the 5 s fallback)."""
+    box = {}
+
+    def waiter():
+        box["req"] = cs_control.wait_for("gc2", wait_s=10, db=cshub.db)
+        box["back"] = time.monotonic()
+    t = threading.Thread(target=waiter)
+    t.start()
+    time.sleep(0.3)
+    issued = time.monotonic()
+    req = cs_control.issue("gc2", "wake", {}, by="t", db=cshub.db)
+    t.join(10)
+    assert box["req"]["id"] == req["id"] and box["back"] - issued < 0.5
