@@ -259,7 +259,8 @@ def check_runs(rows: list[dict], settings: dict, inventory: set[str], method: st
     match); ``already_run`` maps a Lab ID (matched case-insensitively) to
     where and when it ran, e.g. ``"Ran on GC-1 yesterday"``. Notes are for
     ``sample`` runs only: a Lab ID that is in the list more than once, and
-    one that already ran.
+    one that already ran. A ``sample`` with no ``qc`` run before it in the
+    list is one error, at the first such row.
     """
     errors: list[dict] = []
     notes: list[dict] = []
@@ -282,8 +283,14 @@ def check_runs(rows: list[dict], settings: dict, inventory: set[str], method: st
     tray = settings["tray_size"]
     ran = {str(key).casefold(): text for key, text in (already_run or {}).items()}
     first_at: dict[str, int] = {}
+    seen_qc = False
+    need_qc_at: int | None = None
     for i, (row, vial) in enumerate(zip(rows, vials)):
         kind, name = row.get("kind"), row.get("name")
+        if kind == "qc":
+            seen_qc = True
+        elif kind == "sample" and not seen_qc and need_qc_at is None:
+            need_qc_at = i
         if kind not in RUN_KINDS:
             errors.append({"row": i, "message": "The kind must be one of "
                                                 f"{', '.join(RUN_KINDS)}."})
@@ -306,4 +313,6 @@ def check_runs(rows: list[dict], settings: dict, inventory: set[str], method: st
                 first_at[key] = i
             if key in ran:
                 notes.append({"row": i, "message": f"{ran[key]} · run again?"})
+    if need_qc_at is not None:
+        errors.append({"row": need_qc_at, "message": "Put a QC before the first sample."})
     return {"ok": not errors, "errors": errors, "notes": notes, "vials": vials}

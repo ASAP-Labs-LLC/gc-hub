@@ -521,3 +521,20 @@ def test_lease_stops_before_a_sample_the_coverage_rule_would_hold():
 
 def test_lease_is_empty_when_a_waiting_run_sits_before_the_go_run():
     assert lease_of(run(1), run(2), run(3), go=2) == ()
+
+
+@pytest.mark.parametrize("state", ["failed", "refused"])
+def test_coverage_a_qc_not_ended_with_a_pass_verdict_is_waiting_qc(state):
+    f = facts(qc(1, state, verdict="pass", resolution="ran"), run(2))
+    assert gate._coverage(f, list(f.runs), f.runs[1]) == hold("waiting-qc", run_id=1)
+
+
+def test_coverage_an_unknown_qc_resolved_ran_with_a_pass_covers():
+    f = facts(qc(1, "unknown", verdict="pass", resolution="ran"), run(2))
+    assert gate._coverage(f, list(f.runs), f.runs[1]) is None
+    assert gate.decide(f) == Decision("go", "go", run_id=2)
+
+
+def test_coverage_an_unknown_qc_without_ran_is_waiting_qc():
+    f = facts(qc(1, "unknown", verdict="pass"), run(2))
+    assert gate._coverage(f, list(f.runs), f.runs[1]) == hold("waiting-qc", run_id=1)

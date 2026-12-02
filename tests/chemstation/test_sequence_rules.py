@@ -251,6 +251,7 @@ def test_check_runs_row_errors():
         {"row": 4, "message": "Vial 3 is used by more than one run."},
         {"row": 5, "message": "Vial 3 is used by more than one run."},
         {"row": 6, "message": "This vial is not in the tray (1–100)."},
+        {"row": 1, "message": "Put a QC before the first sample."},      # none before row 1
     ]
 
 
@@ -258,7 +259,8 @@ def test_check_runs_no_vial_left():
     settings = {"tray_size": 3, "blank_vial": 1, "qc_vial": 2, "cal_vial": 3}
     out = sequence_rules.check_runs([_run("sample", "26-1001")], settings, INVENTORY,
                                     "D2887.M", {})
-    assert out["errors"] == [{"row": 0, "message": "No free vial is left in the tray."}]
+    assert out["errors"] == [{"row": 0, "message": "No free vial is left in the tray."},
+                             {"row": 0, "message": "Put a QC before the first sample."}]
 
 
 def test_check_runs_notes_never_block():
@@ -339,7 +341,7 @@ def test_check_runs_reports_a_reserved_vial_as_an_error():
     rows = [{"kind": "sample", "vial": 2, "name": "26-1001"}]
     out = sequence_rules.check_runs(rows, SETTINGS, {"D2887.M"}, "D2887.M", {})
     assert out["ok"] is False
-    assert [e["row"] for e in out["errors"]] == [0]
+    assert [e["row"] for e in out["errors"]] == [0, 0]       # the vial, then the missing QC
     assert "kept for another kind" in out["errors"][0]["message"]
 
 
@@ -379,3 +381,35 @@ def test_parse_csv_field_size_limit_is_raised_at_import():
 def test_parse_csv_never_raises_on_odd_input():
     for text in ("\x00", '"', '"\n"', "\r", "a,b\r\r\n", "﻿", None, 5):
         assert set(sequence_rules.parse_csv(text)) == {"rows", "errors"}
+
+
+# Master §3.9: a QC before every sample.
+QC_MSG = "Put a QC before the first sample."
+
+
+def _qc_errors(rows):
+    out = sequence_rules.check_runs(rows, SETTINGS, {"D2887.M"}, "D2887.M", {})
+    return [e for e in out["errors"] if e["message"] == QC_MSG], out
+
+
+def test_check_runs_needs_a_qc_before_the_first_sample():
+    errs, out = _qc_errors([_run("blank", "Blank"), _run("sample", "26-1001"),
+                            _run("sample", "26-1002")])
+    assert errs == [{"row": 1, "message": QC_MSG}]
+    assert out["ok"] is False
+
+
+def test_check_runs_a_qc_first_is_enough():
+    errs, out = _qc_errors([_run("qc", "AF26"), _run("sample", "26-1001"),
+                            _run("sample", "26-1002")])
+    assert errs == [] and out["ok"] is True
+
+
+def test_check_runs_a_qc_after_the_sample_does_not_count():
+    errs, _ = _qc_errors([_run("sample", "26-1001"), _run("qc", "AF26")])
+    assert errs == [{"row": 0, "message": QC_MSG}]
+
+
+def test_check_runs_without_samples_needs_no_qc():
+    errs, out = _qc_errors([_run("blank", "Blank"), _run("cal", "CAL MIX")])
+    assert errs == [] and out["ok"] is True
