@@ -191,3 +191,18 @@ def test_offline_runs_that_finish_the_sequence_still_alert(cshub, alerts_seen):
     assert len(offline) == 1 and offline[0][1]["runs"] == 3
     assert _go(cshub, seq_id)["decision"] == "stop"
     assert len([a for a in alerts_seen if a[0] == "offline-runs"]) == 1
+
+
+def test_one_problem_one_alert(cshub, alerts_seen):
+    """Integration review: the agent's no-injection event pauses the sequence
+    and alerts; the failed run report that follows (outbox order) adds no
+    second alert for the same problem."""
+    cshub.ready()
+    seq_id, (blank, _s, _qc) = make_sequence(cshub.db, ROWS)
+    df = _go(cshub, seq_id)["run"]["data_file"]
+    cs_status.add_events("gc2", [{"seq": 10, "at": "2026-12-01T10:00:00", "kind": "no-injection",
+                                  "from": None, "to": "STANDBY", "method": "SIMDISTB.M",
+                                  "data_file": df, "detail": "vial 1"}], db=cshub.db)
+    assert _report(cshub, blank, "failed", df, error="no injection")[0] == 200
+    assert cs_store.sequences.get(seq_id, db=cshub.db)["state"] == "paused"
+    assert [a[0] for a in alerts_seen].count("sequence-paused") == 1

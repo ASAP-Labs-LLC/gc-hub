@@ -158,6 +158,17 @@ def _package(src: Path, tag: str, out: Path) -> subprocess.CompletedProcess:
                           cwd=src, capture_output=True, text=True, timeout=120)
 
 
+# v9 (the ChemStation bridge, sequences, QC gate, alerts, roll back): every new
+# hub module, named, so a packaging slip (a file left out, an import dropped)
+# fails here rather than on the server.
+V9_HUB_MODULES = (
+    "cs_rules.py", "cs_settings.py", "cs_store.py", "cs_status.py", "cs_control.py",
+    "cs_ticker.py", "sequence_rules.py", "sequences.py", "sequences_api.py", "gate.py",
+    "qc_gate.py", "qc_check.py", "eta.py", "alerts_text.py", "alerts.py", "labvision.py",
+    "run_setup_rules.py", "run_setup.py", "chemstation_api.py", "rollback_api.py",
+    "rollback_request.py")
+
+
 @unittest.skipUnless(HAVE_TOOLS, "needs bash, rsync, zip")
 class PackageTests(unittest.TestCase):
     TAG = "v0.0.0-test"
@@ -199,6 +210,8 @@ class PackageTests(unittest.TestCase):
 
     def test_required_files_present(self):
         rel = self._rel()
+        missing_v9 = sorted(m for m in V9_HUB_MODULES if m not in rel)
+        self.assertEqual(missing_v9, [], "v9 hub modules left out of the release zip")
         for must in ("app.py", "requirements.txt", "VERSION", "hub.py", "hub_admin.py",
                      "store.py", "pipeline.py", "exports.py", "methods/d2887.py",
                      "jobs/load_folder.py", "jobs/import_history.py", "tools/import_history.py",
@@ -262,6 +275,8 @@ class PackageTests(unittest.TestCase):
                          "analysis_core.py", "comments.py", "comments_api.py",
                          "agent/agent_main.py", "agent/gc_agent/core.py", "hub_control.py",
                          "tray/hub_tray.pyw", "tray/gc_tray/logic.py"} <= closure, closure)
+        # v9: app.py reaches every new hub module (Blueprints, hub.start, lazy imports)
+        self.assertEqual(sorted(set(V9_HUB_MODULES) - closure), [])
         rel = self._rel()
         missing = sorted(m for m in closure if m not in rel)
         self.assertEqual(missing, [])

@@ -30,11 +30,15 @@ UID2 = "3afa991a66e9"
 METHOD = "SIMDISTB.M"
 PW = "lane-h-admin-pw"
 FIXTURE = TESTS / "fixtures" / "chemstation" / "lem_machines_2026-12-01.json"
+# A GC whose phase 0 is done: its PC confirmed how to set the vial and abort a
+# run (integration review: the switch, tick 9, the trial and the gate need it).
 OK_BLOCK = {"bridge": "ok", "service": "GC2", "cp_status": "READY", "acq_status": "STANDBY",
             "acq_status_since": "2026-12-01T09:00:00", "method_on": 0, "sequence_on": 0,
             "method": METHOD, "data_file": None, "sample": None, "inst_name": "GC-2",
-            "control_enabled": True, "run": None, "abort_supported": False,
-            "vial_supported": False, "polled_at": "2026-12-01T09:00:05"}
+            "control_enabled": True, "run": None, "abort_supported": True,
+            "vial_supported": True, "polled_at": "2026-12-01T09:00:05"}
+# The same GC while phase 0 is open (what v9.0.0's agent reports).
+PHASE0_BLOCK = dict(OK_BLOCK, abort_supported=False, vial_supported=False)
 
 
 def utcnow() -> datetime:

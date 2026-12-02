@@ -8,7 +8,7 @@ from datetime import timedelta
 
 import pytest
 
-from lane_h_helpers import OK_BLOCK, cshub, utcnow  # noqa: F401
+from lane_h_helpers import OK_BLOCK, PHASE0_BLOCK, cshub, utcnow  # noqa: F401
 
 import alerts
 import cs_settings
@@ -130,6 +130,7 @@ def test_the_switch_needs_items_1_to_9(cshub):
         run_setup.save_settings("gc2", {"control_enabled": True}, by="Ryan", db=cshub.db)
     assert exc.value.reason == "checklist"
     cshub.ready()
+    cshub.heartbeat(block=dict(OK_BLOCK, vial_supported=True, abort_supported=True))  # phase 0 done
     cs_store.cs_instrument.set_control("gc2", False, db=cshub.db)
     _alerts_ready(cshub.db)
     for item in (7, 9):
@@ -139,3 +140,80 @@ def test_the_switch_needs_items_1_to_9(cshub):
     out = run_setup.save_settings("gc2", {"control_enabled": False}, by="Ryan", db=cshub.db)
     assert out["control_enabled"] is False
     assert len(_events(cshub.db, "cs_control_changed")) == 2
+
+
+PHASE0_TEXT = "Not yet: this GC's PC hasn't confirmed how to set the vial and abort a run (phase 0)."
+
+
+def _phase0(cshub):
+    cshub.ready()
+    _alerts_ready(cshub.db)
+    run_setup.tick_item("gc2", 7, done=True, by="t", db=cshub.db)
+    cshub.heartbeat(block=PHASE0_BLOCK)
+
+
+def _refused(fn, *a, **k):
+    with pytest.raises(cs_status.Refused) as exc:
+        fn(*a, **k)
+    return exc.value.reason, exc.value.message
+
+
+def test_phase_0_refuses_tick_9_the_trial_and_the_switch(cshub):
+    """Integration review: while the GC's PC hasn't confirmed the vial
+    variable and the abort command (vial_supported / abort_supported), the
+    server refuses item 9's tick, the trial and the control switch."""
+    _phase0(cshub)
+    assert _refused(run_setup.tick_item, "gc2", 9, done=True, by="t", db=cshub.db) == \
+        ("phase-0", PHASE0_TEXT)
+    assert _refused(run_setup.trial, "gc2", confirm="GC-2", end=False, by="t", db=cshub.db) == \
+        ("phase-0", PHASE0_TEXT)
+    cs_store.cs_instrument.set_control("gc2", False, db=cshub.db)
+    assert _refused(run_setup.save_settings, "gc2", {"control_enabled": True}, by="Ryan",
+                    db=cshub.db)[0] in ("phase-0", "checklist")
+    run_setup.save_settings("gc2", {"control_enabled": False}, by="Ryan", db=cshub.db)  # off: always
+
+
+@pytest.mark.parametrize("flags", [{"vial_supported": False}, {"abort_supported": False}])
+def test_one_missing_confirmation_is_enough_to_refuse(cshub, flags):
+    cshub.ready()
+    _alerts_ready(cshub.db)
+    run_setup.tick_item("gc2", 7, done=True, by="t", db=cshub.db)
+    cs_store.cs_instrument.set_control("gc2", False, db=cshub.db)
+    run_setup.tick_item("gc2", 9, done=True, by="t", db=cshub.db)        # phase 0 was done then
+    cshub.heartbeat(block=dict(OK_BLOCK, **flags))                       # ... a new agent says not
+    assert _refused(run_setup.save_settings, "gc2", {"control_enabled": True}, by="Ryan",
+                    db=cshub.db) == ("phase-0", PHASE0_TEXT)
+
+
+def test_phase_0_holds_the_gate_on_item_9(cshub):
+    cshub.ready()
+    assert run_setup.control_ok("gc2", db=cshub.db, now=utcnow()) == (True, None)
+    cshub.heartbeat(block=PHASE0_BLOCK)
+    assert run_setup.control_ok("gc2", db=cshub.db, now=utcnow()) == (False, 9)
+
+
+def _nine(cl):
+    return next(i for i in cl["items"] if i["item"] == 9)
+
+
+def test_a_method_loaded_during_the_trial_counts_as_tried(cshub):
+    """Integration review: the agent loads the method itself when it runs a
+    vial; a method-loaded event in the trial window shows load-method tried."""
+    from datetime import datetime
+    cshub.ready()
+    _alerts_ready(cshub.db)
+    run_setup.tick_item("gc2", 7, done=True, by="t", db=cshub.db)
+    before = cs_status.to_local(utcnow() - timedelta(hours=3))          # before any trial
+    cs_store.timeline.add_many("gc2", [{"seq": 40, "at": before, "kind": "method-loaded",
+                                        "from": None, "to": None, "method": "SIMDISTB.M",
+                                        "data_file": None, "detail": None}],
+                               received_at=store.now_iso(), db=cshub.db)
+    cl = run_setup.trial("gc2", confirm="GC-2", end=False, by="Ryan", db=cshub.db)
+    assert "load-method: not tried yet" in _nine(cl)["detail"]
+    loaded = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+    cs_store.timeline.add_many("gc2", [{"seq": 41, "at": loaded, "kind": "method-loaded",
+                                        "from": None, "to": None, "method": "SIMDISTB.M",
+                                        "data_file": None, "detail": None}],
+                               received_at=store.now_iso(), db=cshub.db)
+    detail = _nine(run_setup.checklist("gc2", db=cshub.db))["detail"]
+    assert "load-method: done" in detail

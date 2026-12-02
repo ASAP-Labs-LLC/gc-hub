@@ -29,6 +29,23 @@ TRIAL_MINUTES = 60
 TICKABLE = (7, 9)
 SWITCH_ITEMS = tuple(range(1, 10))
 ALLOWED = frozenset({"settings", "control_enabled", "password"})
+PHASE0_ITEM = 9
+PHASE0_TEXT = ("Not yet: this GC's PC hasn't confirmed how to set the vial and abort a run "
+               "(phase 0).")
+
+
+def phase0_open(block) -> bool:
+    """Master §9: until the GC's PC confirms the vial variable and the abort
+    command (its status block's ``vial_supported`` and ``abort_supported``),
+    item 9, the trial and the control switch are refused and the gate holds."""
+    return not (isinstance(block, dict) and block.get("vial_supported") is True
+                and block.get("abort_supported") is True)
+
+
+def _refuse_phase0(iid: str, db) -> None:
+    block, _seen = cs_store.agent_cs.get(iid, db=db)
+    if phase0_open(block):
+        raise Refused("phase-0", PHASE0_TEXT)
 
 
 def _db(db):
@@ -62,7 +79,46 @@ def _tries(iid: str, db) -> dict:
                         "error": run.get("state_detail")} if run else None)
     paused = store.instrument_events.latest_by_kind(iid, db=db).get("sequence_paused")
     out["pause"] = {"at": paused["at"], "state": "done", "error": None} if paused else None
+    loaded = _method_loaded_in_trial(iid, db)
+    if loaded is not None and (out.get("load-method") is None
+                               or loaded["at"] > (out["load-method"].get("at") or "")):
+        out["load-method"] = loaded
     return out
+
+
+def _trial_window(iid: str, db) -> Optional[tuple]:
+    """The newest supervised trial's ``(start, end)`` (UTC datetimes): opened
+    for ``TRIAL_MINUTES``, ended early by a later "ended" event."""
+    end_early = None
+    for e in store.instrument_events.list(iid, limit=200, db=db):
+        if e["kind"] != "cs_trial":
+            continue
+        detail = e.get("detail") if isinstance(e.get("detail"), dict) else {}
+        if detail.get("until"):
+            until = parse_iso(detail["until"])
+            if until is None:
+                return None
+            end = min(until, end_early) if end_early is not None else until
+            return until - timedelta(minutes=TRIAL_MINUTES), end
+        if detail.get("ended") and end_early is None:
+            end_early = parse_iso(e.get("at"))
+    return None
+
+
+def _method_loaded_in_trial(iid: str, db) -> Optional[dict]:
+    """Item 9's load-method try from the agent's own doing: the newest
+    ``method-loaded`` timeline event inside the trial window (the agent loads
+    the method when it runs a vial)."""
+    window = _trial_window(iid, db)
+    if window is None:
+        return None
+    start, end = (cs_status.to_local(t) for t in window)
+    hits = [e for e in cs_store.timeline.list_for(iid, since=start, limit=500, db=db)
+            if e["kind"] == "method-loaded" and e["at"] <= end]
+    if not hits:
+        return None
+    at = cs_status.agent_local_to_utc(hits[-1]["at"])
+    return {"at": iso(at) if at else hits[-1]["at"], "state": "done", "error": None}
 
 
 def _facts(iid: str, *, db, now, fetch) -> dict:
@@ -119,7 +175,10 @@ def checklist(iid: str, *, db=None, now=None) -> dict:
 def control_ok(iid: str, *, db=None, now=None) -> tuple:
     """``(ok, first failing item)`` for the gate's row 2; never fetches."""
     f = _facts(iid, db=_db(db), now=utc_now(now), fetch=False)
-    return run_setup_rules.control_gate(run_setup_rules.items(f), f["control_enabled"])
+    ok, item = run_setup_rules.control_gate(run_setup_rules.items(f), f["control_enabled"])
+    if phase0_open(f["block"]) and (ok or item is None):
+        return False, PHASE0_ITEM            # phase 0 open: nothing runs by remote control
+    return ok, item
 
 
 def tick_item(iid: str, item: Any, *, done: Any, by: str, db=None) -> dict:
@@ -132,6 +191,8 @@ def tick_item(iid: str, item: Any, *, done: Any, by: str, db=None) -> dict:
     with store.connection(db) as conn:
         with store.write_txn(conn):
             _inst(iid, conn)
+            if item == PHASE0_ITEM and done:
+                _refuse_phase0(iid, conn)
             cs_store.checklist.set(iid, item, done=done, by=by if done else None, at=iso(now),
                                    db=conn)
             store.instrument_events.add(conn, iid, "cs_setup_ticked", by=by,
@@ -156,6 +217,7 @@ def trial(iid: str, *, confirm: Any, end: bool, by: str, db=None, now=None) -> d
             raise Refused("confirm", f"Type the GC's name ({name}) to start the trial.")
         if not _checklist(iid, db=db, now=now, fetch=False)["trial_allowed"]:
             raise Refused("trial-not-allowed", "The trial needs run setup items 1-8 done first.")
+        _refuse_phase0(iid, db)
         until = iso(now + timedelta(minutes=TRIAL_MINUTES))
         with store.connection(db) as conn:
             with store.write_txn(conn):
@@ -198,6 +260,7 @@ def save_settings(iid: str, body: Any, *, by: str, db=None) -> dict:
                     if missing:
                         raise Refused("checklist", f"Finish run setup items 1-9 first "
                                                    f"(item {missing[0]} isn't done).")
+                    _refuse_phase0(iid, conn)
                 if on != bool(inst["control_enabled"]):
                     cs_store.cs_instrument.set_control(iid, on, db=conn)
                     store.instrument_events.add(conn, iid, "cs_control_changed", by=by,
