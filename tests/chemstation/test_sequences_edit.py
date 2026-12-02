@@ -261,3 +261,21 @@ def test_start_qc_only_by_a_person(cshub):
     assert qc_check.start_qc_only("gc2", by="Ryan", reason="drift", db=cshub.db) is True
     assert qc_check.start_qc_only("gc2", by="Ryan", reason="drift", db=cshub.db) is False
     assert cs_store.cs_instrument.get("gc2", db=cshub.db)["qc_only"]["reason"] == "drift"
+
+
+def test_treat_as_failed_notes_the_samples_before_it(cshub):
+    """Lane H review: treat-as-failed writes the same 'ran before a failed QC'
+    review notes as a judged fail (spec §9), from the QC's start time."""
+    from datetime import datetime, timezone
+    cshub.ready()
+    before = cshub.final_sample("gc2", "26-1183", "2026-12-01 09:30:00")
+    later = cshub.final_sample("gc2", "26-1190", "2026-12-01 10:30:00")
+    seq_id, (qc, _s1) = make_sequence(cshub.db, [{"name": "AF26", "kind": "qc", "vial": 2},
+                                                 {"name": "26-1185", "kind": "sample", "vial": 3}])
+    started = datetime(2026, 12, 1, 10, 0, 0).astimezone(timezone.utc)      # hub-local 10:00
+    cs_store.runs.update(qc, state="ended", attempt=1, data_file="GC2_R000321",
+                         started_at=store._ts(started), ended_at=store.now_iso(), db=cshub.db)
+    sequences.resolve_run(seq_id, qc, action="treat-as-failed", by="Ryan", db=cshub.db)
+    assert store.samples.get(before, db=cshub.db)["review_note"] == \
+        "ran before a failed QC (2026-12-01 10:00)"
+    assert store.samples.get(later, db=cshub.db)["review_note"] is None

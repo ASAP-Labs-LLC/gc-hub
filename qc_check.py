@@ -324,7 +324,6 @@ def samples_before_fail(iid: str, verdict: dict, *, db=None) -> list:
 def _fail_in(conn, inst: dict, s: dict, verdict, now: datetime) -> dict:
     """A failed first verdict's effects, inside the verdict's transaction:
     QC only on, the active sequence paused, the review notes (spec §9)."""
-    import pipeline
     iid = inst["id"]
     started = start_qc_only(iid, by=QC_BY, reason=f"QC failed: {verdict.reason}"[:200], conn=conn)
     store.instrument_events.add(conn, iid, "qc_failed", by=QC_BY,
@@ -336,9 +335,18 @@ def _fail_in(conn, inst: dict, s: dict, verdict, now: datetime) -> dict:
         if seq["state"] in ("starting", "running"):
             sequences.pause(seq["id"], by=QC_BY, reason="qc-failed", conn=conn)
             paused = seq["id"]
-    note = NOTE.format(when=str(s["injection_dt"])[:16])
+    noted = note_samples_before(conn, iid, s["injection_dt"])
+    return {"paused": paused, "vial": vial, "noted": noted, "qc_only_started": started}
+
+
+def note_samples_before(conn, iid: str, injection_dt: str) -> list:
+    """Inside a failed QC's transaction (a judged fail, or a QC treated as
+    failed): "ran before a failed QC (<when>)" on each sample
+    ``samples_before_fail`` names; the sample ids noted."""
+    import pipeline
+    note = NOTE.format(when=store.local_dt(injection_dt)[:16])
     noted = []
-    for x in samples_before_fail(iid, {"injection_dt": s["injection_dt"]}, db=conn):
+    for x in samples_before_fail(iid, {"injection_dt": injection_dt}, db=conn):
         current = store.samples.get(x["sample_id"], db=conn).get("review_note")
         if current and note in current:
             continue
@@ -346,7 +354,7 @@ def _fail_in(conn, inst: dict, s: dict, verdict, now: datetime) -> dict:
         store.samples.update(x["sample_id"], review_note=pipeline._review_note(
             conn, x["sample_id"], combined), db=conn)
         noted.append(x["sample_id"])
-    return {"paused": paused, "vial": vial, "noted": noted, "qc_only_started": started}
+    return noted
 
 
 def _after_verdict(db, now, inst: dict, s: dict, verdict, first: bool,

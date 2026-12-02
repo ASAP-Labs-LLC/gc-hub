@@ -1011,6 +1011,21 @@ def edit_runs(seq_id: int, op: Any, *, by: str, db=None) -> dict:
 
 # ── resolve (every hold has a way out; a QC is never passed by hand) ───────
 
+def _qc_time(conn, run: dict, now: datetime) -> str:
+    """A QC run's time on the instrument clock, for "ran before a failed QC":
+    its sample's injection, else its start, else its end, else now."""
+    if run.get("sample_id") is not None:
+        s = store.samples.get(run["sample_id"], db=conn)
+        if s and s.get("injection_dt"):
+            return store.local_dt(s["injection_dt"])
+    for key in ("started_at", "ended_at"):
+        if run.get(key):
+            local = cs_status.to_local(run[key])
+            if local:
+                return local
+    return cs_status.to_local(now)
+
+
 def resolve_run(seq_id: int, run_id: int, *, action: Any, by: str, db=None) -> dict:
     if action not in RESOLVE_ACTIONS:
         raise BadRequest("action must be one of " + ", ".join(RESOLVE_ACTIONS))
@@ -1018,6 +1033,7 @@ def resolve_run(seq_id: int, run_id: int, *, action: Any, by: str, db=None) -> d
     db = _db(db)
     now = utc_now()
     finished = qc_only = False
+    noted: list = []
     with store.connection(db) as conn:
         with store.write_txn(conn):
             seq = _seq(seq_id, conn)
@@ -1066,6 +1082,7 @@ def resolve_run(seq_id: int, run_id: int, *, action: Any, by: str, db=None) -> d
                 cs_store.runs.update(run_id, resolution="treat-as-failed", resolved_by=by, db=conn)
                 qc_only = qc_check.start_qc_only(inst["id"], by=by, reason="QC treated as failed",
                                                  conn=conn)
+                noted = qc_check.note_samples_before(conn, inst["id"], _qc_time(conn, run, now))
                 current = cs_store.sequences.get(seq_id, db=conn)
                 if current["state"] in IN_FLIGHT:
                     _pause_in(conn, current, by=by, reason="qc-failed", now=now)
@@ -1078,6 +1095,8 @@ def resolve_run(seq_id: int, run_id: int, *, action: Any, by: str, db=None) -> d
     if qc_only:
         live.publish("qc", {"instrument_id": inst["id"]})
         cs_status.note_live(inst["id"], qc_only=True)
+    if noted:
+        live.publish_samples(noted)
     if finished:
         cs_status.alert(inst["id"], "sequence-finished", {"instrument": _name(inst)}, db=db, now=now)
     _published(inst["id"])
