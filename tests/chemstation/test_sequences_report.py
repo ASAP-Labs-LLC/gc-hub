@@ -57,8 +57,12 @@ def test_the_states_and_repeats(cshub):
     run = cs_store.runs.get(blank, db=cshub.db)
     assert run["state"] == "ended" and run["ended_at"] == cs_status.iso(
         cs_status.agent_local_to_utc("2026-12-01T10:00:00"))
-    code, body = _report(cshub, blank, "failed", df)
-    assert code == 409 and body["run_state"] == "ended"
+    # lane H review: a late problem report for a run that already ended is
+    # answered 200 with the run's state (a 409 would be retried for ever)
+    for late in ("failed", "unknown", "refused"):
+        assert _report(cshub, blank, late, df) == (200, {"ok": True, "run_state": "ended"})
+    assert cs_store.runs.get(blank, db=cshub.db)["state"] == "ended"
+    assert cs_store.sequences.get(seq_id, db=cshub.db)["state"] == "running"
 
 
 def test_a_stale_attempt_is_409(cshub):

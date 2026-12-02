@@ -703,7 +703,11 @@ def report_run(iid: str, run_id: int, report: Any, *, db=None, now=None) -> tupl
             if _RANK[new] < _RANK.get(cur, 0):
                 return 200, {"ok": True, "run_state": cur}      # an older report: nothing changes
             if _RANK.get(cur, 0) == 3:
-                return 409, {"error": f"the run already ended as {cur}", "run_state": cur}
+                # a late report for a run that already ended (e.g. unknown after
+                # ended): nothing changes, and the agent stops resending it
+                log.info("sequences: run %s already %s; a late %s report changes nothing",
+                         run_id, cur, new)
+                return 200, {"ok": True, "run_state": cur}
             fields = {"state": new}
             if offline:
                 fields["offline"] = 1
