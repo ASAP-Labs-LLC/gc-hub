@@ -886,21 +886,19 @@ class outbox:  # noqa: N801
             click: Optional[str], dedupe_key: Optional[str] = None,
             db: store.Db = None) -> Optional[int]:
         """Queue an alert, due at once; None (nothing written) when
-        ``dedupe_key`` was used before. Checked in the same transaction as the
-        INSERT, which is a plain one: a NULL title or body raises, never vanishes."""
+        ``dedupe_key`` was used before. Decided by the INSERT's own
+        ON CONFLICT on that key alone: a NULL title or body still raises, never vanishes."""
         at = _utc(at)
         with store._writing(db) as conn:
             if iid is not None:
                 _require_instrument(conn, iid)
-            if dedupe_key is not None and conn.execute(
-                    "SELECT 1 FROM alert_outbox WHERE dedupe_key=?", (dedupe_key,)).fetchone():
-                return None
             cur = conn.execute(
                 "INSERT INTO alert_outbox(at, instrument_id, event, title, body, priority, click, "
                 "dedupe_key, state, tries, next_try_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?)",
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?) "
+                "ON CONFLICT(dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING",
                 (at, iid, event, title, body, priority, click, dedupe_key, at))
-            return int(cur.lastrowid)
+            return int(cur.lastrowid) if cur.rowcount else None
 
     @staticmethod
     def due(*, now: Any, limit: int = 20, db: store.Db = None) -> list[dict]:

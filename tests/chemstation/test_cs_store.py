@@ -1174,3 +1174,16 @@ def test_runs_refuse_a_kind_outside_run_kinds(db):
     assert [r["name"] for r in cs_store.runs.list_for(seq, db=db)] == ["B"]
     for kind in cs_store.RUN_KINDS:
         cs_store.runs.insert(seq, [{"name": kind, "kind": kind}], at_position=1, db=db)
+
+
+def test_outbox_add_dedupes_in_the_insert_itself(db):
+    import inspect
+    src = inspect.getsource(cs_store.outbox.add)
+    assert "ON CONFLICT(dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING" in src
+    first = _alert(db, dedupe_key="k1")
+    assert first is not None and _alert(db, dedupe_key="k1") is None
+    assert _alert(db) is not None and _alert(db) is not None          # no key: never deduped
+    assert len(_outbox_rows(db)) == 3
+    with pytest.raises(sqlite3.IntegrityError):                       # a bad row still raises
+        cs_store.outbox.add(at=T0, iid="gc2", event="e", title="t", body=None,
+                            priority="urgent", click=None, dedupe_key="k2", db=db)
