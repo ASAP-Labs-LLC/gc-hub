@@ -308,8 +308,10 @@
         const s = seqState();
         const onHold = !!(v.eta && v.eta.on_hold);
         const starts = RV.plannedStarts(v.runs, { nowMs: now(), cycleMin: cycle(), onHold, qcOnly: qcOnly() });
-        const ctx = { nowMs: now(), starts, cycleMin: cycle(), qcOnly: qcOnly(), gate: v.gate, lease: v.lease };
-        const actx = { seqState: s, gate: v.gate, lease: v.lease };
+        // a QC's result is late after the GC's verdict_minutes (cs_settings; 20 by default)
+        const vm = Number.isFinite(+settings().verdict_minutes) && settings().verdict_minutes !== null ? +settings().verdict_minutes : 20;
+        const ctx = { nowMs: now(), starts, cycleMin: cycle(), qcOnly: qcOnly(), gate: v.gate, lease: v.lease, verdictMinutes: vm };
+        const actx = { seqState: s, gate: v.gate, lease: v.lease, nowMs: now(), verdictMinutes: vm };
         $('list-count').textContent = RV.progressText(v.runs);
         $('add-runs').hidden = !RV.isActive(s);
         $('run-rows').replaceChildren(...v.runs.filter(r => r.state !== 'removed').map(r => runRow(r, ctx, actx)));

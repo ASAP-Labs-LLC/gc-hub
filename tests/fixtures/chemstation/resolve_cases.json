@@ -1,5 +1,6 @@
 {
- "_doc": "Lane U review: which resolve actions sequences.resolve_run accepts for a run in each state (kind, state, its current attempt's verdict, resolution), in the order the run page offers them. Pinned by tests/chemstation/test_resolve_cases.py (the hub) and tests/js/run_view.test.js (GCRunView.runActions).",
+ "_doc": "Lane U review: the resolve actions for a run in each state (kind, state, its current attempt's verdict, resolution, minutes since it ended). 'accepted' = what sequences.resolve_run accepts (tests/chemstation/test_resolve_cases.py); 'offered' = what the run page offers, in its order (GCRunView.runActions, tests/js/run_view.test.js, verdict_minutes 20). The page never offers what the hub refuses (offered is part of accepted); a QC that ended without a verdict is offered Re-run QC and Treat as failed only once its result is late or its first verdict is no-verdict.",
+ "verdict_minutes": 20,
  "cases": [
   {
    "name": "a failed sample",
@@ -7,7 +8,12 @@
    "state": "failed",
    "verdict": null,
    "resolution": null,
-   "actions": [
+   "ended_minutes_ago": 5,
+   "accepted": [
+    "retry",
+    "skip"
+   ],
+   "offered": [
     "retry",
     "skip"
    ]
@@ -18,7 +24,12 @@
    "state": "refused",
    "verdict": null,
    "resolution": null,
-   "actions": [
+   "ended_minutes_ago": 5,
+   "accepted": [
+    "retry",
+    "skip"
+   ],
+   "offered": [
     "retry",
     "skip"
    ]
@@ -29,7 +40,13 @@
    "state": "unknown",
    "verdict": null,
    "resolution": null,
-   "actions": [
+   "ended_minutes_ago": 5,
+   "accepted": [
+    "retry",
+    "skip",
+    "ran"
+   ],
+   "offered": [
     "retry",
     "skip",
     "ran"
@@ -41,7 +58,12 @@
    "state": "failed",
    "verdict": null,
    "resolution": null,
-   "actions": [
+   "ended_minutes_ago": 5,
+   "accepted": [
+    "retry",
+    "skip"
+   ],
+   "offered": [
     "retry",
     "skip"
    ]
@@ -52,7 +74,13 @@
    "state": "unknown",
    "verdict": null,
    "resolution": null,
-   "actions": [
+   "ended_minutes_ago": 5,
+   "accepted": [
+    "retry",
+    "skip",
+    "ran"
+   ],
+   "offered": [
     "retry",
     "skip",
     "ran"
@@ -64,7 +92,12 @@
    "state": "refused",
    "verdict": null,
    "resolution": null,
-   "actions": [
+   "ended_minutes_ago": 5,
+   "accepted": [
+    "retry",
+    "skip"
+   ],
+   "offered": [
     "retry",
     "skip"
    ]
@@ -75,7 +108,11 @@
    "state": "failed",
    "verdict": null,
    "resolution": null,
-   "actions": [
+   "ended_minutes_ago": 5,
+   "accepted": [
+    "retry"
+   ],
+   "offered": [
     "retry"
    ]
   },
@@ -85,7 +122,11 @@
    "state": "refused",
    "verdict": null,
    "resolution": null,
-   "actions": [
+   "ended_minutes_ago": 5,
+   "accepted": [
+    "retry"
+   ],
+   "offered": [
     "retry"
    ]
   },
@@ -95,18 +136,41 @@
    "state": "unknown",
    "verdict": null,
    "resolution": null,
-   "actions": [
+   "ended_minutes_ago": 5,
+   "accepted": [
+    "retry",
+    "ran"
+   ],
+   "offered": [
     "retry",
     "ran"
    ]
   },
   {
-   "name": "a QC that ended with no verdict yet",
+   "name": "a QC that ended 5 min ago with no verdict yet (not late: waiting for its result)",
    "kind": "qc",
    "state": "ended",
    "verdict": null,
    "resolution": null,
-   "actions": [
+   "ended_minutes_ago": 5,
+   "accepted": [
+    "rerun-qc",
+    "treat-as-failed"
+   ],
+   "offered": []
+  },
+  {
+   "name": "a QC that ended 45 min ago with no verdict (late)",
+   "kind": "qc",
+   "state": "ended",
+   "verdict": null,
+   "resolution": null,
+   "ended_minutes_ago": 45,
+   "accepted": [
+    "rerun-qc",
+    "treat-as-failed"
+   ],
+   "offered": [
     "rerun-qc",
     "treat-as-failed"
    ]
@@ -117,7 +181,12 @@
    "state": "ended",
    "verdict": "no-verdict",
    "resolution": null,
-   "actions": [
+   "ended_minutes_ago": 5,
+   "accepted": [
+    "rerun-qc",
+    "treat-as-failed"
+   ],
+   "offered": [
     "rerun-qc",
     "treat-as-failed"
    ]
@@ -128,7 +197,9 @@
    "state": "ended",
    "verdict": "pass",
    "resolution": null,
-   "actions": []
+   "ended_minutes_ago": 5,
+   "accepted": [],
+   "offered": []
   },
   {
    "name": "a QC that failed (QC only does the rest)",
@@ -136,7 +207,9 @@
    "state": "ended",
    "verdict": "fail",
    "resolution": null,
-   "actions": []
+   "ended_minutes_ago": 5,
+   "accepted": [],
+   "offered": []
   },
   {
    "name": "a QC already re-run",
@@ -144,7 +217,9 @@
    "state": "ended",
    "verdict": null,
    "resolution": "rerun-qc",
-   "actions": []
+   "ended_minutes_ago": 5,
+   "accepted": [],
+   "offered": []
   },
   {
    "name": "a QC treated as failed",
@@ -152,7 +227,9 @@
    "state": "ended",
    "verdict": null,
    "resolution": "treat-as-failed",
-   "actions": []
+   "ended_minutes_ago": 5,
+   "accepted": [],
+   "offered": []
   },
   {
    "name": "a QC injecting now",
@@ -160,7 +237,9 @@
    "state": "running",
    "verdict": null,
    "resolution": null,
-   "actions": []
+   "ended_minutes_ago": null,
+   "accepted": [],
+   "offered": []
   },
   {
    "name": "a sample that ended",
@@ -168,7 +247,9 @@
    "state": "ended",
    "verdict": null,
    "resolution": null,
-   "actions": []
+   "ended_minutes_ago": 5,
+   "accepted": [],
+   "offered": []
   },
   {
    "name": "a waiting sample (Remove is a run edit, not a resolve)",
@@ -176,7 +257,9 @@
    "state": "waiting",
    "verdict": null,
    "resolution": null,
-   "actions": []
+   "ended_minutes_ago": null,
+   "accepted": [],
+   "offered": []
   },
   {
    "name": "a skipped sample",
@@ -184,7 +267,59 @@
    "state": "skipped",
    "verdict": null,
    "resolution": "skip",
-   "actions": []
+   "ended_minutes_ago": 5,
+   "accepted": [],
+   "offered": []
+  },
+  {
+   "name": "a QC starting (sent to the GC PC)",
+   "kind": "qc",
+   "state": "starting",
+   "verdict": null,
+   "resolution": null,
+   "ended_minutes_ago": null,
+   "accepted": [],
+   "offered": []
+  },
+  {
+   "name": "a sample starting",
+   "kind": "sample",
+   "state": "starting",
+   "verdict": null,
+   "resolution": null,
+   "ended_minutes_ago": null,
+   "accepted": [],
+   "offered": []
+  },
+  {
+   "name": "a removed sample",
+   "kind": "sample",
+   "state": "removed",
+   "verdict": null,
+   "resolution": null,
+   "ended_minutes_ago": null,
+   "accepted": [],
+   "offered": []
+  },
+  {
+   "name": "a removed QC",
+   "kind": "qc",
+   "state": "removed",
+   "verdict": null,
+   "resolution": null,
+   "ended_minutes_ago": null,
+   "accepted": [],
+   "offered": []
+  },
+  {
+   "name": "a waiting QC",
+   "kind": "qc",
+   "state": "waiting",
+   "verdict": null,
+   "resolution": null,
+   "ended_minutes_ago": null,
+   "accepted": [],
+   "offered": []
   }
  ]
 }

@@ -2,15 +2,17 @@
 accepts. Each case of tests/fixtures/chemstation/resolve_cases.json (also run
 by tests/js/run_view.test.js against GCRunView.runActions) is tried with every
 action of sequences.RESOLVE_ACTIONS on a fresh sequence: the accepted ones
-are the case's ``actions``."""
+are the case's ``accepted``, and every action the page offers (``offered``) is
+one of them: the page never offers what the hub refuses."""
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
-from lane_h_helpers import cshub, make_sequence  # noqa: F401
+from lane_h_helpers import cshub, make_sequence, utcnow  # noqa: F401
 
 import cs_status
 import cs_store
@@ -29,8 +31,8 @@ def _run_in(cshub, case) -> tuple[int, int]:
         {"name": "26-1184", "kind": "sample", "vial": 4}])
     fields = {"state": case["state"], "attempt": 1, "data_file": f"GC2_R{rid:06d}",
               "resolution": case["resolution"]}
-    if case["state"] not in ("waiting", "running"):
-        fields["ended_at"] = store.now_iso()
+    if case["ended_minutes_ago"] is not None:
+        fields["ended_at"] = store._ts(utcnow() - timedelta(minutes=case["ended_minutes_ago"]))
     if case["verdict"]:
         inj = f"2026-12-01 08:{rid // 60 % 60:02d}:{rid % 60:02d}"         # one QC sample per try
         sid = cshub.final_sample("gc2", "AF26", inj)
@@ -56,4 +58,5 @@ def test_the_hub_accepts_exactly_the_actions_the_page_offers(cshub, case):
             pass
         # one active sequence per GC: end this one before the next try
         cs_store.sequences.update(seq_id, state="cancelled", ended_at=store.now_iso(), db=cshub.db)
-    assert sorted(accepted) == sorted(case["actions"]), case["name"]
+    assert sorted(accepted) == sorted(case["accepted"]), case["name"]
+    assert set(case["offered"]) <= set(case["accepted"]), case["name"]

@@ -424,6 +424,17 @@
         return out;
     }
 
+    const WAITING_RESULT = 'Waiting for its result (normally a few minutes)';
+
+    /** A QC that ended has no verdict yet and it is late: the hub's gate says so, or
+        verdict_minutes (cs_settings, ctx.verdictMinutes) passed since it ended. */
+    function verdictLate(run, c) {
+        if (c.gate && c.gate.late && c.gate.run_id === run.id) return true;
+        const end = ms(run.ended_at);
+        return end !== null && typeof c.nowMs === 'number' && typeof c.verdictMinutes === 'number' &&
+            c.nowMs - end >= c.verdictMinutes * 60000;
+    }
+
     /** A run row's status: {text, tone: ''|run|final|held|error, marks: [str]}.
         ctx = {nowMs, starts (plannedStarts), cycleMin, qcOnly, gate, lease}. */
     function runStatus(run, ctx) {
@@ -451,8 +462,7 @@
             if (v === 'pass') return out('passed', 'final');
             if (v === 'fail') return out('failed · ' + (run.verdict.reason || 'outside LEM\'s limits'), 'error');
             if (v === 'no-verdict') return out('no verdict · ' + (run.verdict.reason || "LEM's limits are missing"), 'error');
-            const late = c.gate && c.gate.late && c.gate.run_id === run.id;
-            return late ? out('result late', 'error') : out('waiting for its result', 'held');
+            return verdictLate(run, c) ? out('result late', 'error') : out(WAITING_RESULT, 'held');
         }
         const end = ms(run.ended_at);
         return out(end !== null ? 'done ' + clock12(end) : 'done', '');
@@ -474,8 +484,10 @@
             return out;
         }
         if (run.kind === 'qc' && run.state === 'ended') {
+            // offered once the result is late or LEM's limits gave no verdict (the hub
+            // accepts them earlier; the row says the result is coming until then)
             const v = verdictOf(run);
-            if (v === 'pass' || v === 'fail') return [];
+            if (v !== 'no-verdict' && (v !== null || !verdictLate(run, c))) return [];
             return [{ action: 'rerun-qc', label: 'Re-run QC' }, { action: 'treat-as-failed', label: 'Treat as failed', confirm: true }];
         }
         if (run.state === 'waiting' && isActive(c.seqState)) {

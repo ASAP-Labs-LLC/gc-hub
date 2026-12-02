@@ -250,7 +250,7 @@ module.exports = (t) => {
     t.eq(RV.runStatus(run(12, 12, 'qc', 'ended', 2, { verdict: { outcome: 'no-verdict', reason: "LEM's limits for AF26 are incomplete" } }), rctx),
         { text: "no verdict · LEM's limits for AF26 are incomplete", tone: 'error', marks: [] });
     t.eq(RV.runStatus(run(12, 12, 'qc', 'ended', 2), rctx), { text: 'result late', tone: 'error', marks: [] });
-    t.eq(RV.runStatus(run(13, 13, 'qc', 'ended', 2), rctx), { text: 'waiting for its result', tone: 'held', marks: [] });
+    t.eq(RV.runStatus(run(13, 13, 'qc', 'ended', 2), rctx), { text: 'Waiting for its result (normally a few minutes)', tone: 'held', marks: [] });
     t.eq(RV.runStatus(RA[8], rctx), { text: 'it did not start (not ready for 12 min)', tone: 'error', marks: [] });
     t.eq(RV.runStatus(run(9, 9, 'sample', 'failed', 6, { resolution: 'skip', resolved_by: 'Ryan C (10.0.0.5)' }), rctx).text, 'skipped by Ryan C');
     t.eq(RV.runStatus(run(9, 9, 'sample', 'unknown', 6, { resolution: 'ran', resolved_by: 'Ryan C (10.0.0.5)' }), rctx).text, 'ran (marked by Ryan C)');
@@ -269,8 +269,9 @@ module.exports = (t) => {
     const rerun = [{ action: 'rerun-qc', label: 'Re-run QC' }, { action: 'treat-as-failed', label: 'Treat as failed', confirm: true }];
     t.eq(RV.runActions(run(12, 12, 'qc', 'ended', 2, { verdict: { outcome: 'no-verdict' } }), actx), rerun);
     t.eq(RV.runActions(run(12, 12, 'qc', 'ended', 2), actx), rerun);                         // late
-    // lane U review: the hub accepts these on any QC that ended without a pass/fail verdict
-    t.eq(RV.runActions(run(13, 13, 'qc', 'ended', 2), actx), rerun);                         // not late yet
+    // lane U review: offered once the result is late (the gate says so, or verdict_minutes passed)
+    t.eq(RV.runActions(run(13, 13, 'qc', 'ended', 2, { ended_at: iso(NOW - 5 * MIN) }), Object.assign({}, actx, { nowMs: NOW, verdictMinutes: 20 })), []);
+    t.eq(RV.runActions(run(13, 13, 'qc', 'ended', 2, { ended_at: iso(NOW - 25 * MIN) }), Object.assign({}, actx, { nowMs: NOW, verdictMinutes: 20 })), rerun);
     t.eq(RV.runActions(A[1], actx), []);                                                     // a passed QC is never resolved by hand
     t.eq(RV.runActions(A[4], actx), [{ action: 'remove', label: 'Remove' }]);
     t.eq(RV.runActions(A[4], Object.assign({}, actx, { lease: { run_ids: [5] } })),
@@ -490,13 +491,21 @@ module.exports = (t) => {
     for (const st of ['failed', 'refused']) t.eq(RV.runActions(run(20, 20, 'qc', st, 2), actx), qcActs);
     t.eq(RV.runActions(run(21, 21, 'qc', 'unknown', 2), actx), qcActs.concat([{ action: 'ran', label: 'It ran' }]));
     // every case the hub's resolve_run is pinned with (tests/chemstation/test_resolve_cases.py)
-    const RESOLVE = require('../fixtures/chemstation/resolve_cases.json').cases;
-    for (const c of RESOLVE) {
+    const RC = require('../fixtures/chemstation/resolve_cases.json');
+    for (const c of RC.cases) {
         const r = run(40, 40, c.kind, c.state, 3, { verdict: c.verdict ? { outcome: c.verdict, reason: '', cuts: [] } : null,
-                                                    resolution: c.resolution });
-        const offered = RV.runActions(r, { seqState: 'paused', gate: null, lease: null }).map(a => a.action).filter(a => a !== 'remove');
-        t.eq(offered, c.actions, c.name);
+                                                    resolution: c.resolution,
+                                                    ended_at: c.ended_minutes_ago === null ? null : iso(NOW - c.ended_minutes_ago * MIN) });
+        const offered = RV.runActions(r, { seqState: 'paused', gate: null, lease: null, nowMs: NOW, verdictMinutes: RC.verdict_minutes })
+            .map(a => a.action).filter(a => a !== 'remove');
+        t.eq(offered, c.offered, c.name);
     }
+    // a QC whose result is not late yet says it is coming; the hub's gate calling it late counts too
+    const newQc = run(41, 41, 'qc', 'ended', 2, { ended_at: iso(NOW - 5 * MIN) });
+    t.eq(RV.runStatus(newQc, { nowMs: NOW, verdictMinutes: 20 }), { text: 'Waiting for its result (normally a few minutes)', tone: 'held', marks: [] });
+    t.eq(RV.runActions(newQc, { seqState: 'running', gate: { reason: 'waiting-qc', run_id: 41, late: true }, nowMs: NOW, verdictMinutes: 20 }).map(a => a.action),
+        ['rerun-qc', 'treat-as-failed']);
+    t.eq(RV.runStatus(newQc, { nowMs: NOW + 30 * MIN, verdictMinutes: 20 }).text, 'result late');
     for (const st of ['failed', 'refused', 'unknown']) {
         t.eq(RV.runActions(run(22, 22, 'qc', st, 2), actx).some(a => a.action === 'skip'), false);
     }

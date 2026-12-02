@@ -231,10 +231,20 @@ def test_the_resolve_buttons_are_what_the_hub_accepts(hub):
                          state_detail="vial not found", db=demo.db)
     cs_store.runs.update(ended_qc, state="ended", attempt=1, data_file="GC2_R999040",
                          started_at="2026-12-02T08:00:00+00:00", ended_at="2026-12-02T08:17:00+00:00", db=demo.db)
+    # a QC that ended two minutes ago: its result is coming, nothing to resolve yet
+    from datetime import datetime, timedelta, timezone
+    just_ended = ids[11]
+    cs_store.runs.update(just_ended, state="ended", attempt=1, data_file="GC2_R999012",
+                         started_at=(datetime.now(timezone.utc) - timedelta(minutes=19)).isoformat(timespec="seconds"),
+                         ended_at=(datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat(timespec="seconds"),
+                         db=demo.db)
     _open(drv, port, "/instruments/gc2/run")
     assert _run_ready(drv)
     assert _buttons(drv, failed_qc) == ["Retry"]
-    assert _buttons(drv, ended_qc) == ["Re-run QC", "Treat as failed"]
+    assert _buttons(drv, ended_qc) == ["Re-run QC", "Treat as failed"]          # ended long ago: late
+    assert _buttons(drv, just_ended) == []
+    assert "Waiting for its result (normally a few minutes)" in _js(
+        drv, "return document.querySelector('#run-rows tr[data-run=\"' + arguments[0] + '\"]').textContent;", just_ended)
     click_when_ready(drv, f'#run-rows tr[data-run="{failed_qc}"] [data-action=retry]')
     _unlock(drv, pw)
     assert _wait(lambda: next(r for r in _seq(port, demo)["runs"] if r["id"] == failed_qc)["state"] == "waiting",
