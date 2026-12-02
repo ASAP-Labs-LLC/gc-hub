@@ -27,6 +27,9 @@ from gc_agent.chemstation.transport import (  # noqa: E402
     check_execute, check_request)
 
 FAULTS = (None, "error", "stuck-prerun", "no-injection", "no-start")
+LOAD_RE = re.compile(r'LoadMethod _MethPath\$, "([A-Za-z0-9_-]{1,32}\.M)"')
+SAMPLE_RE = re.compile(r'_SAMPLE\$ = "([A-Za-z0-9 _.\-]{1,40})"')
+RUN_RE = re.compile(r'RunMethod _DataPath\$,, "([A-Za-z0-9_-]{1,32})"')
 
 
 class FakeRejected(AssertionError):
@@ -110,13 +113,87 @@ class FakeChemStation(Transport):
             raise DdeError("ChemStation has no variable %s" % item)
         return values[item]
 
-    # >>> execute (Task A4 replaces this block)
     def execute(self, topic, command, wait, timeout_s):
         check_execute(topic, command, wait, timeout_s)
         self._gate()
         self.executed.append((topic, command, wait, timeout_s))
+        self._tick()
+        m = LOAD_RE.fullmatch(command)
+        if m:
+            if topic != TOPIC_CPWAIT:
+                raise FakeRejected("LoadMethod must be sent with CPWAIT: %r" % (command,))
+            return self._load(m.group(1), timeout_s)
+        if topic != TOPIC_CPNOWAIT:
+            raise FakeRejected("only LoadMethod is sent with CPWAIT: %r" % (command,))
+        m = SAMPLE_RE.fullmatch(command)
+        if m:
+            self.sample = m.group(1)
+            return None
+        if self.vial_variable:
+            m = re.fullmatch(re.escape(self.vial_variable) + r" = ([0-9]{1,3})", command)
+            if m and 1 <= int(m.group(1)) <= 150:
+                self.vial = int(m.group(1))
+                return None
+        m = RUN_RE.fullmatch(command)
+        if m:
+            return self._run_method(m.group(1))
+        if self.abort_command is not None and command == self.abort_command:
+            return self._abort()
         raise FakeRejected("ChemStation was sent a command ops.py may not send: %r" % (command,))
-    # <<< execute
+
+    def start_external_run(self, data_file, sample):
+        """A run started by a person at the PC (not over DDE)."""
+        self.sample = sample
+        self._start_run(data_file, external=True)
+
+    def clear_error(self):
+        if self._run is not None:
+            self._run["ended_at"] = self.clock()
+            self._run["injected"] = False
+        self._run = None
+
+    def _load(self, method, timeout_s):
+        if method not in self.methods:
+            raise DdeError("LoadMethod: %s not found" % method)
+        if self.acq()[1] == 1:
+            raise DdeError("LoadMethod: a run is in progress")
+        if self.load_seconds > timeout_s:
+            self.clock.advance(timeout_s)
+            raise DdeTimeout("LoadMethod did not finish within %s s" % timeout_s)
+        self.clock.advance(self.load_seconds)
+        self.method = method
+        return None
+
+    def _run_method(self, data_file):
+        acq, method_on = self.acq()
+        if method_on == 1 or acq != "STANDBY":
+            raise DdeError("RunMethod refused: ChemStation is %s" % acq)
+        fault, self.fault = self.fault, None
+        if fault == "no-start":
+            self.runs.append({"data_file": data_file, "sample": self.sample, "vial": self.vial,
+                              "method": self.method, "external": False, "started": False,
+                              "aborted": False, "injected": False})
+            return None
+        self._start_run(data_file, external=False, fault=fault)
+        return None
+
+    def _start_run(self, data_file, external, fault=None):
+        r = {"t0": self.clock(), "timing": self.timing, "fault": fault, "data_file": data_file,
+             "sample": self.sample, "vial": self.vial, "method": self.method,
+             "external": external, "started": True, "aborted": False, "injected": None}
+        self.runs.append(r)
+        self._run = r
+        self._cool_until = None
+
+    def _abort(self):
+        r = self._run
+        if r is not None:
+            r["aborted"] = True
+            r["ended_at"] = self.clock()
+            r["injected"] = False
+        self._run = None
+        self._cool_until = None
+        return None
 
     # ── state ─────────────────────────────────────────────────────────────
     def values(self):
