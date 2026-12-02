@@ -15,13 +15,13 @@ Each is a gap or clash between the master's contracts and the real code (or betw
 1. **Times (master §4 "Times" ruling).** `samples.injection_dt` has a space, not a `T` (`pipeline._submit` stores `inj.isoformat(sep=" ")`). Lane H normalises every naive-local time it compares or stores with `store.local_dt(...)`: agent event `at`, `since_local`, the bounds from `qc_gate.samples_before_bounds`, LEM's `last_qc_at` (helpers `cs_status.local_text`, `to_local`). Every `*_at` lane H writes is UTC (`cs_status.iso`). A run's `started_at`/`ended_at` come from the agent's report `at`, read as hub-local and converted to UTC (`cs_status.agent_local_to_utc`), so an offline report keeps its real time; a `go` stamps `started_at` with the hub's clock until the `started` report replaces it (the lost-go timer needs it). The run-link fallback converts the run's UTC back to hub-local before comparing with `injection_dt`.
 2. **`cs_store` lacks three reads lane H needs.** Task H2 adds them inside lane S's classes, each only if absent: `timeline.max_seq(iid, *, db=None) -> int` (−1 when none; only events newer than this pause or alert, so a re-sent batch never pauses twice), `runs.by_sample(sample_id, *, db=None) -> dict | None` (the run a sample is linked to; `on_final` and "samples before a failed QC"), `verdicts.list_for(iid, *, limit=20, db=None) -> list[dict]` (newest first; the QC view).
 3. **`timeline.add_many` row keys.** The wire uses `seq/from/to`, the table `agent_seq/from_state/to_state`; lane S accepts both (its note 5) and raises `ValueError` for a malformed event, so lane H's `_clean_events` drops unknown kinds and unreadable times first (acked, not stored) and passes every row in both spellings. `timeline.stats` counts a run start as a `state` event into `RUN` and an end as one out of `RUN` (lane S note 6): `CsHub.ready()` seeds exactly that. `timeline.prune(older_than=)` compares `received_at` (UTC): the ticker passes a UTC stamp. An empty batch acks the highest stored seq, 0 when none (as lane S's `add_many`).
-4. **"Never saved" for `cs_config`.** `cs_instrument.get` returns `cs_settings.from_row(...)`, which is the defaults when the column is NULL, so it cannot say "never saved". `heartbeat_answer` reads the raw `instruments.cs_settings` column through `store.instruments.get`.
-5. **Spec §8's ".D folder" check cannot be done by the hub.** The agent sends only the base name (`agent/gc_agent/client.py` line 207: `os.path.basename(filename)`). The hub links on `X-GC-Run` when the run belongs to the token's instrument, has no sample yet, and either the uploaded file's stem equals the run's `data_file` (case-insensitive) or the CDF's Lab ID equals the run's `name` (the name ChemStation was given). Otherwise the header is ignored and the name + time fallback runs.
+4. **The heartbeat (lane A's seams).** `cs_config` is `{"enabled", "instrument", "dde_service", "stuck_minutes"}` (the agent keeps `stuck_minutes` in memory), or null when the run setup settings were never saved: `cs_instrument.get` gives the defaults for a NULL column, so `heartbeat_answer` reads the raw `instruments.cs_settings` column. The agent always sends a `chemstation` block, `{"bridge": "disabled", ...}` while its bridge is off; it is stored like any other (run setup item 1 counts it as not on: lane P).
+5. **Spec §8's ".D folder" check.** `X-GC-Filename` is a base name only (`agent/gc_agent/client.py` line 207), so lane A also sends `X-GC-Run-Folder: <data file>.D` (URL-quoted) when its match came from the CDF's parent folder. The hub links on `X-GC-Run` when the run belongs to the token's instrument, has no sample yet, and the uploaded file's stem equals the run's `data_file`, or the unquoted folder equals `data_file + ".D"`, or the CDF's Lab ID equals the run's `name` (all case-insensitive). Otherwise the header is ignored and the name + time fallback runs. `pipeline.submit` gains `run_folder=None` beside `run_id=None`, and `cs_status.link_sample` a `run_folder=None` keyword.
 6. **The gate never touches the network inside its transaction.** `qc_check.limits(..., fetch=False)` means "memory or the last good `lem_qc:<uid>` only"; `qc_check.pairing` gains a `fetch=None` keyword passed through. `run_setup.control_ok` (the gate's path) uses `fetch=False`; `run_setup.checklist` (the page) fetches.
 7. **Errors.** `sequences.Refused` is defined in `cs_status` with `NotFound(LookupError)` and `BadRequest(ValueError)` and re-exported by `sequences` (`sequences.Refused is cs_status.Refused`), so every lane H module raises the same three without import cycles. Routes map them to 409 `{error, reason}`, 404, 400; `cs_settings.CsSettingsError` to 400 `{error, field}`. Lane S raises `KeyError` for a write naming a missing row (its note 8): lane H checks existence first and raises `NotFound`, so a `KeyError` reaching a route is a bug (a 500), never a 404. Routes handle `NotFound`, not `LookupError`, for the same reason.
 8. **One way to alert.** `cs_status.alert(iid, event, facts, *, dedupe_key=None, db=None, now=None)` calls `alerts.enqueue` in a `try`, logs and returns `None` on any failure. Every service calls it only after its commit. `alerts.enqueue` writes an `alert_outbox` row even when ntfy has no topic (lane R's e2e reads the row); the Sender then marks such rows `failed` ("ntfy is not set up (no topic)") with no extra notification. An event turned off in Settings → Alerts still gets its row (so `dedupe_key` holds) and is marked `failed` at once ("turned off").
 9. **`outbox.retry` must increment `tries`.** The Sender's schedule (30 s, 2 min, 10 min, 30 min, then failed + one notification) reads `tries` before each retry. The H8 test asserts the progression, so a lane S `retry` that does not count fails there.
-10. **`instrument_name` in a `go`** is the hub instrument's display name (`GC-2`). ChemStation's `_InstName$` must equal it, or the agent refuses (spec §4); run setup item 2 shows the mismatch.
+10. **`instrument_name` in a `go`** is `cs_status.cs_name(inst)`: the new `cs_settings.cs_inst_name` (ChemStation's own name for the GC; lane P adds it to `DEFAULTS`/`clean`) or else the hub's display name. Run setup's `inst_name` fact is the same helper, so item 2 compares ChemStation's `_InstName$` with what a go will send; when they differ, lane P's item 2 offers `use-cs-name` and the page saves `{settings: {cs_inst_name: <block inst_name>}}` through the settings route (`cs_settings.clean`). The spec §14 sidebar run-setup count is dropped from v9.0.0 (no work here).
 11. **`start()` refuses more than the gate.** Besides the gate's holds (control-off, qc-only first), `start` refuses `agent-offline` (no heartbeat in 90 s, `live.agent_liveness`), `bridge` (block missing or not `ok`), `gc-busy` (`method_on` or `sequence_on` is 1), `busy` (another active sequence), `no-draft` and `check` (the checks' first error), per spec §7.
 12. **Lane R's e2e must seed checklist items 3 and 5.** `start` needs `control_ok`, i.e. items 1, 2, 3, 5 and 8 passing for real. Its test seeds 7, 9 and the switch only; item 3 needs a run start and end in `cs_timeline`, item 5 needs `qc_check.PAIRING_KEY` and the stored limits (`qc_check.LIMITS_KEY`). `tests/chemstation/lane_h_helpers.py` `CsHub.ready()` shows exactly what to seed; without it `draft/start` answers 409 `control-off`.
 13. **QC-only inserts keep their order.** Spec §11 says "at the front of the waiting runs"; a later QC batch inserted at the very front would run before a CAL inserted earlier. Lane H inserts after the last waiting run with `added_in_qc_only = 1`, else at the first waiting run (`sequences.qc_only_position`). "Put back in the queue" uses the same place and reuses a sample's original vial when no other name uses it.
@@ -150,6 +150,12 @@ def test_the_ran_offline_event_exists():
     calls are logged and dropped until then, nothing else breaks)."""
     import alerts_text
     assert alerts_text.EVENTS.get("offline-runs") == "default"
+
+
+def test_the_cs_inst_name_setting_exists():
+    """Contract note 10: lane P's cs_settings carries ChemStation's own name."""
+    import cs_settings
+    assert "cs_inst_name" in cs_settings.DEFAULTS
 
 
 def test_lease_columns_exist():
@@ -767,11 +773,18 @@ def test_record_block_none_changes_nothing(cshub):
 
 def test_heartbeat_answer(cshub):
     assert cs_status.heartbeat_answer("gc2", db=cshub.db) == {"cs_config": None, "cs_sequence": None}
-    cshub.save_settings("gc2", cs_instrument=2, dde_service="GC 2 Online")
+    cshub.save_settings("gc2", cs_instrument=2, dde_service="GC 2 Online", stuck_minutes=15)
     seq_id, _ = make_sequence(cshub.db, [{"name": "Blank", "kind": "blank"}])
     assert cs_status.heartbeat_answer("gc2", db=cshub.db) == {
-        "cs_config": {"enabled": True, "instrument": 2, "dde_service": "GC 2 Online"},
+        "cs_config": {"enabled": True, "instrument": 2, "dde_service": "GC 2 Online",
+                      "stuck_minutes": 15},
         "cs_sequence": {"id": seq_id}}
+
+
+def test_cs_name(cshub):
+    assert cs_status.cs_name(cs_store.cs_instrument.get("gc2", db=cshub.db)) == "GC-2"
+    cshub.save_settings("gc2", cs_inst_name="Instrument 2")
+    assert cs_status.cs_name(cs_store.cs_instrument.get("gc2", db=cshub.db)) == "Instrument 2"
 
 
 def test_a_disabled_instrument_is_named_no_sequence(cshub):
@@ -830,7 +843,8 @@ def test_heartbeat_stores_the_block_and_answers(client, cshub):
     seq_id, _ = make_sequence(cshub.db, [{"name": "Blank", "kind": "blank"}])
     r = _hb(client, cshub.tokens["gc2"], chemstation=OK_BLOCK)
     assert r.status_code == 200
-    assert r.get_json()["cs_config"] == {"enabled": True, "instrument": 1, "dde_service": None}
+    assert r.get_json()["cs_config"] == {"enabled": True, "instrument": 1, "dde_service": None,
+                                         "stuck_minutes": 10}
     assert r.get_json()["cs_sequence"] == {"id": seq_id}
     assert cs_store.agent_cs.get("gc2", db=cshub.db)[0]["acq_status"] == "STANDBY"
 
@@ -840,6 +854,14 @@ def test_heartbeat_with_a_bad_block_still_answers(client, cshub):
     assert r.status_code == 200
     assert cs_store.agent_cs.get("gc2", db=cshub.db)[0] == {"bridge": "dde-error",
                                                             "detail": "bad block"}
+
+
+def test_a_disabled_bridge_block_is_stored(client, cshub):
+    r = _hb(client, cshub.tokens["gc2"], chemstation={"bridge": "disabled"})
+    assert r.status_code == 200
+    block = cs_store.agent_cs.get("gc2", db=cshub.db)[0]
+    assert block["bridge"] == "disabled" and block["acq_status"] is None
+    assert cs_status.status("gc2", db=cshub.db)["state"] == "disabled"
 
 
 def test_heartbeat_survives_a_broken_status_module(client, cshub, monkeypatch):
@@ -1011,6 +1033,13 @@ def clean_block(raw: Any) -> Optional[dict]:
     return out
 
 
+def cs_name(inst: dict) -> str:
+    """ChemStation's own name for the GC (``cs_settings.cs_inst_name``), else
+    the hub's display name: what a go sends as ``instrument_name`` and what run
+    setup item 2 compares with ``_InstName$`` (Contract note 10)."""
+    return (inst.get("settings") or {}).get("cs_inst_name") or inst.get("name") or inst["id"]
+
+
 def _state_of(block: Optional[dict]) -> Optional[str]:
     if not block:
         return None
@@ -1059,7 +1088,7 @@ def heartbeat_answer(iid: str, *, db=None) -> dict:
     if row.get("cs_settings"):
         s = cs_settings.from_row(row["cs_settings"])
         cfg = {"enabled": bool(s["bridge_enabled"]), "instrument": s["cs_instrument"],
-               "dde_service": s["dde_service"]}
+               "dde_service": s["dde_service"], "stuck_minutes": s["stuck_minutes"]}
     seq = cs_store.sequences.active_for(iid, db=db) if row.get("enabled", 1) else None
     return {"cs_config": cfg, "cs_sequence": {"id": seq["id"]} if seq else None}
 
@@ -1419,6 +1448,24 @@ def test_the_cdf_lab_id_stands_in_for_the_d_folder(cshub):
     assert _linked(cshub.db, rid) == res.sample_id
 
 
+def test_the_d_folder_header_links(cshub):
+    rid = _run(cshub.db, name="26-9999", start=datetime(2026, 9, 25, 9, 0),
+               end=datetime(2026, 9, 25, 9, 30))
+    cdf = cshub.hub.cdf(name="26-1183", injected=INJECTED)
+    res = cshub.hub.submit(cdf, instrument="gc2", run_id=rid, source_name="SIGNAL01.cdf",
+                           run_folder="gc2_r000001.D")
+    assert _linked(cshub.db, rid) == res.sample_id
+
+
+def test_another_runs_folder_is_not_enough(cshub):
+    rid = _run(cshub.db, name="26-9999", start=datetime(2026, 9, 25, 9, 0),
+               end=datetime(2026, 9, 25, 9, 30))
+    cdf = cshub.hub.cdf(name="26-1183", injected=INJECTED)
+    cshub.hub.submit(cdf, instrument="gc2", run_id=rid, source_name="SIGNAL01.cdf",
+                     run_folder="GC2_R000002.D")
+    assert _linked(cshub.db, rid) is None
+
+
 def test_another_instruments_run_is_never_linked(cshub):
     rid = _run(cshub.db, iid="gc1")
     cdf = cshub.hub.cdf(name="26-1183", injected=INJECTED)
@@ -1464,12 +1511,14 @@ def client(cshub):
     return app.test_client()
 
 
-def _ingest(client, token, body, filename, run_header=None):
+def _ingest(client, token, body, filename, run_header=None, folder=None):
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/octet-stream",
                "X-GC-SHA256": hashlib.sha256(body).hexdigest(), "X-GC-Mtime": "2026-09-25T14:30:00",
                "X-GC-Filename": urllib.parse.quote(filename)}
     if run_header is not None:
         headers["X-GC-Run"] = run_header
+    if folder is not None:
+        headers["X-GC-Run-Folder"] = folder
     return client.post("/api/ingest", data=body, headers=headers)
 
 
@@ -1477,6 +1526,15 @@ def test_ingest_passes_the_header(client, cshub):
     rid = _run(cshub.db)
     body = cshub.hub.cdf(name="26-1183", injected=INJECTED).read_bytes()
     r = _ingest(client, cshub.tokens["gc2"], body, "GC2_R000001.CDF", str(rid))
+    assert r.status_code == 201 and _linked(cshub.db, rid) == r.get_json()["sample_id"]
+
+
+def test_ingest_passes_the_folder_header(client, cshub):
+    rid = _run(cshub.db, name="26-9999", start=datetime(2026, 9, 25, 9, 0),
+               end=datetime(2026, 9, 25, 9, 30))
+    body = cshub.hub.cdf(name="26-1183", injected=INJECTED).read_bytes()
+    r = _ingest(client, cshub.tokens["gc2"], body, "SIGNAL01.cdf", str(rid),
+                folder=urllib.parse.quote("GC2_R000001.D"))
     assert r.status_code == 201 and _linked(cshub.db, rid) == r.get_json()["sample_id"]
 
 
@@ -1506,16 +1564,19 @@ def _run_instrument(conn, run: dict) -> Optional[str]:
     return seq["instrument_id"] if seq else None
 
 
-def _header_run(conn, iid: str, run_id: int, lab_id: str, source_name: Optional[str]):
+def _header_run(conn, iid: str, run_id: int, lab_id: str, source_name: Optional[str],
+                run_folder: Optional[str]):
     """The X-GC-Run run when it is this instrument's, unlinked, and the file's
-    stem is its data file or the CDF's Lab ID is its name (Contract note 5)."""
+    stem is its data file, or the CDF's folder is ``<data file>.D``, or the
+    CDF's Lab ID is its name (Contract note 5)."""
     run = cs_store.runs.get(run_id, db=conn)
     if run is None or run.get("sample_id") is not None or not run.get("data_file"):
         return None
     if _run_instrument(conn, run) != iid:
         return None
-    stem = Path(source_name).stem if source_name else ""
-    if stem.casefold() == str(run["data_file"]).casefold():
+    data_file = str(run["data_file"]).casefold()
+    stem = Path(source_name).stem.casefold() if source_name else ""
+    if stem == data_file or (run_folder or "").strip().casefold() == data_file + ".d":
         return run
     if (lab_id or "").strip().casefold() == str(run["name"]).strip().casefold():
         return run
@@ -1543,10 +1604,12 @@ def _name_time_run(conn, iid: str, lab_id: str, injection_dt: str):
 
 
 def link_sample(conn, iid: str, sample_id: int, *, run_id: Optional[int], lab_id: str,
-                injection_dt: str, source_name: Optional[str]) -> Optional[int]:
+                injection_dt: str, source_name: Optional[str],
+                run_folder: Optional[str] = None) -> Optional[int]:
     """Link a just-received sample to its run inside ``pipeline.submit``'s
     transaction (``conn``); the run id, or None (a manual run)."""
-    run = _header_run(conn, iid, run_id, lab_id, source_name) if run_id is not None else None
+    run = (_header_run(conn, iid, run_id, lab_id, source_name, run_folder)
+           if run_id is not None else None)
     if run is None:
         run = _name_time_run(conn, iid, lab_id, injection_dt)
     if run is None:
@@ -1555,7 +1618,7 @@ def link_sample(conn, iid: str, sample_id: int, *, run_id: Optional[int], lab_id
     return run["id"]
 ```
 
-- [ ] **Step 4: Thread `run_id` through `pipeline.submit`**
+- [ ] **Step 4: Thread `run_id` and `run_folder` through `pipeline.submit`**
 
 In `pipeline.py`, function `submit`: change its signature line
 
@@ -1567,7 +1630,7 @@ In `pipeline.py`, function `submit`: change its signature line
 
 ```python
            notifier: Optional[Notifier] = None, force_backfill: bool = False,
-           run_id: Optional[int] = None) -> SubmitResult:
+           run_id: Optional[int] = None, run_folder: Optional[str] = None) -> SubmitResult:
 ```
 
 and its call
@@ -1581,7 +1644,8 @@ to
 
 ```python
     res = _submit(instrument_id, cdf, mtime, source_name, conf=conf, data_dir=data_dir, db=db,
-                  notifier=notifier, force_backfill=force_backfill, run_id=run_id)
+                  notifier=notifier, force_backfill=force_backfill, run_id=run_id,
+                  run_folder=run_folder)
 ```
 
 In `_submit`, change the signature line
@@ -1594,7 +1658,7 @@ In `_submit`, change the signature line
 
 ```python
             notifier: Optional[Notifier] = None, force_backfill: bool = False,
-            run_id: Optional[int] = None) -> SubmitResult:
+            run_id: Optional[int] = None, run_folder: Optional[str] = None) -> SubmitResult:
 ```
 
 and after the line
@@ -1606,14 +1670,15 @@ and after the line
 add
 
 ```python
-                _link_run(conn, instrument_id, sid, run_id, lab_id, injection_dt, source_name)
+                _link_run(conn, instrument_id, sid, run_id, lab_id, injection_dt, source_name,
+                          run_folder)
 ```
 
 Then add this function just above `def submit(`:
 
 ```python
 def _link_run(conn, instrument_id: str, sample_id: int, run_id: Optional[int], lab_id: str,
-              injection_dt: str, source_name: Optional[str]) -> None:
+              injection_dt: str, source_name: Optional[str], run_folder: Optional[str]) -> None:
     """v9 (spec §8): link the new sample to the sequence run that made it, in
     submit's transaction. A savepoint: a failed link is logged and never loses
     the sample."""
@@ -1621,12 +1686,13 @@ def _link_run(conn, instrument_id: str, sample_id: int, run_id: Optional[int], l
         import cs_status
         with store.write_txn(conn):
             cs_status.link_sample(conn, instrument_id, sample_id, run_id=run_id, lab_id=lab_id,
-                                  injection_dt=injection_dt, source_name=source_name)
+                                  injection_dt=injection_dt, source_name=source_name,
+                                  run_folder=run_folder)
     except Exception:  # noqa: BLE001
         log.exception("pipeline: linking sample %s to a sequence run failed", sample_id)
 ```
 
-- [ ] **Step 5: Read `X-GC-Run` in `ingest_api.api_ingest`**
+- [ ] **Step 5: Read `X-GC-Run` and `X-GC-Run-Folder` in `ingest_api.api_ingest`**
 
 Replace:
 
@@ -1640,7 +1706,8 @@ with:
 ```python
         res = pipeline.submit(inst["id"], body, mtime=mtime, source_name=filename,
                               data_dir=paths.data_dir(), db=_db(None), notifier=_notifier(),
-                              run_id=_run_header(request.headers.get("X-GC-Run")))
+                              run_id=_run_header(request.headers.get("X-GC-Run")),
+                              run_folder=_run_folder_header(request.headers.get("X-GC-Run-Folder")))
 ```
 
 and add above `@bp.route("/api/ingest", methods=["POST"])`:
@@ -1655,6 +1722,16 @@ def _run_header(raw: Optional[str]) -> Optional[int]:
     if not raw or len(raw) > 18 or not raw.isascii() or not raw.isdigit():
         return None
     return int(raw)
+
+
+def _run_folder_header(raw: Optional[str]) -> Optional[str]:
+    """``X-GC-Run-Folder`` (v9, lane A): the CDF's parent ``<data file>.D``
+    folder, URL-quoted; its last path part without control characters, or None."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    name = urllib.parse.unquote(raw.strip(), errors="replace")
+    name = _CONTROL.sub("", re.split(r"[\\/]", name)[-1]).strip()
+    return name[:64] or None
 ```
 
 - [ ] **Step 6: Run it to pass, plus the ingest and pipeline suites**
@@ -1666,7 +1743,7 @@ Expected: PASS.
 
 ```bash
 git add cs_status.py pipeline.py ingest_api.py tests/chemstation/test_run_link.py
-git commit -m "v9 H: X-GC-Run links a sample to its run in submit's transaction; name+time fallback
+git commit -m "v9 H: X-GC-Run (and X-GC-Run-Folder) link a sample to its run in submit's transaction; name+time fallback
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ```
@@ -3085,6 +3162,16 @@ def test_chemstation_gone_fails_item_2(cshub):
     assert run_setup.control_ok("gc2", db=cshub.db, now=utcnow()) == (False, 2)
 
 
+def test_chemstations_own_name_counts_for_item_2(cshub):
+    cshub.ready()
+    cshub.heartbeat(block=dict(OK_BLOCK, inst_name="Instrument 2"))
+    assert run_setup.control_ok("gc2", db=cshub.db, now=utcnow()) == (False, 2)
+    out = run_setup.save_settings("gc2", {"settings": {"cs_inst_name": "Instrument 2"}},
+                                  by="Ryan", db=cshub.db)
+    assert out["settings"]["cs_inst_name"] == "Instrument 2"
+    assert run_setup.control_ok("gc2", db=cshub.db, now=utcnow()) == (True, None)
+
+
 def test_the_switch_off_holds_without_an_item(cshub):
     cshub.ready()
     cs_store.cs_instrument.set_control("gc2", False, db=cshub.db)
@@ -3176,6 +3263,7 @@ from typing import Any, Optional
 import admin_auth
 import alerts
 import cs_settings
+import cs_status
 import cs_store
 import live
 import qc_check
@@ -3240,7 +3328,7 @@ def _facts(iid: str, *, db, now, fetch) -> dict:
         "bridge_enabled": bool(settings.get("bridge_enabled")),
         "block": block,
         "block_age_s": (now - seen_dt).total_seconds() if seen_dt else None,
-        "inst_name": inst.get("name") or iid,
+        "inst_name": cs_status.cs_name(inst),           # what a go sends (Contract note 10)
         "cs_inst_name": (block or {}).get("inst_name"),
         "timeline_starts": stats.get("runs_started", 0),
         "timeline_ends": stats.get("runs_ended", 0),
@@ -4182,6 +4270,15 @@ def test_nothing_left_finishes(cshub, alerts_seen):
     assert alerts_seen[-1][0] == "sequence-finished"
 
 
+def test_the_go_sends_chemstations_own_name(cshub):
+    cshub.ready()
+    cshub.save_settings("gc2", cs_inst_name="Instrument 2")
+    cshub.heartbeat(block=dict(OK_BLOCK, inst_name="Instrument 2"))
+    seq_id, _ = make_sequence(cshub.db, ROWS)
+    body = _ask(cshub, seq_id)[1]
+    assert body["decision"] == "go" and body["run"]["instrument_name"] == "Instrument 2"
+
+
 def test_control_off_holds_with_the_item(cshub):
     cshub.ready()
     cshub.heartbeat(block=dict(OK_BLOCK, control_enabled=False))
@@ -4281,7 +4378,7 @@ def _answer(decision: str, reason: str, *, run: Optional[dict] = None,
 
 def _payload(inst: dict, r: dict, method: Optional[str], data_file: str) -> dict:
     return {"id": r["id"], "vial": r["vial"], "name": r["name"], "kind": r["kind"],
-            "method": method, "data_file": data_file, "instrument_name": _name(inst)}
+            "method": method, "data_file": data_file, "instrument_name": cs_status.cs_name(inst)}
 
 
 def _payload_problem(p: dict, settings: dict) -> Optional[str]:
@@ -8037,6 +8134,10 @@ def test_settings_tick_and_trial(admin):
     code, body = post("/api/admin/instruments/gc2/chemstation/settings",
                       settings={"bridge_enabled": True, "default_method": METHOD})
     assert code == 200 and body["settings"]["bridge_enabled"] is True
+    code, body = post("/api/admin/instruments/gc2/chemstation/settings",
+                      settings={"cs_inst_name": "Instrument 2"})
+    assert code == 200 and body["settings"]["cs_inst_name"] == "Instrument 2"
+    assert body["settings"]["default_method"] == METHOD                      # merged, not replaced
     code, body = post("/api/admin/instruments/gc2/chemstation/settings", settings={"tray_size": 0})
     assert code == 400 and body["error"]
     code, body = post("/api/admin/instruments/gc2/chemstation/settings", control_enabled=True)
@@ -9050,6 +9151,8 @@ Expected: FAIL in `test_registered_routes_equal_the_table` (37 registered routes
 | `/api/alerts/settings` | GET | new | session | v9 `sequences_api` → `alerts.settings`: `{server, topic, has_token, events, test_sent_at, subscribe_url}` |
 | `/api/admin/alerts/test` | POST | new | session | v9 `sequences_api` (admin) → `alerts.send_test`: one ntfy publish now → `{ok, sent_at?\|error?}`; 409 `no-topic` |
 ```
+
+Lane U adds its own row (the read route listing a GC's methods and result columns, `session`) in its own task; nothing here pins how many `session` routes exist, and `OPEN_PREFIXES` covers only `/api/agent/chemstation/`, so its route stays session-gated.
 
 - [ ] **Step 4: Run it to pass**
 

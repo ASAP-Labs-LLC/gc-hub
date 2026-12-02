@@ -8,7 +8,7 @@ Part of `../2026-12-01-v9-chemstation-bridge.md`; read its §0 rules and §3 con
 
 **Architecture:** stdlib-only modules at the repo root, importing nothing but each other (`cs_settings` → `cs_rules`, `sequence_rules` → `cs_rules`, `qc_gate` → `cs_settings`). Every input comes in as arguments (`now` included); every answer is a plain value. Task P17 pins that with an AST guard.
 
-**Tech stack:** Python 3.12+ (CI 3.12 and 3.14), pytest. The code below was run task by task before this plan was written: every "Expected" count is what the run printed (721 tests at the end).
+**Tech stack:** Python 3.12+ (CI 3.12 and 3.14), pytest. The code below was run task by task before this plan was written: every "Expected" count is what the run printed (732 tests at the end).
 
 ## Contract notes
 
@@ -25,9 +25,9 @@ Part of `../2026-12-01-v9-chemstation-bridge.md`; read its §0 rules and §3 con
 11. **`check_runs`.** `row` is the 0-based index into `rows` (`None` for the whole sequence); messages never repeat the row number; notes only for `sample` runs; Lab IDs compared case-insensitively, the method exactly (the agent checks the same inventory); a malformed method name is its own error; the "already ran" note is `"<already_run text> · run again?"` (lane H passes e.g. "Ran on GC-1 yesterday").
 12. **`vial_for_insert` and `data_file_name` raise `ValueError`** on bad input (a typed vial that is not an `int`; a run id or attempt below 1; a name that would fail `valid_data_file`). Lane H answers 400.
 13. **`alerts_text` rendering.** Readings and limits `.1f`; minutes `.0f` ("12 min", spec §12); runs and vial whole numbers (the vial must pass `valid_vial(v, TRAY_MAX)`); a number fact must be an `int`/`float` (a numeric string is dropped). `cut` takes a label or a LEM test name (its ending gives the label); `state` only from a fixed list of ChemStation states; `finish` only `HH:MM` (lane H formats hub-local time). `person` absent: the phrase is left out; present but failing the check: "someone". **Lane H passes the signed-in name, not `web_auth.actor()`** (its " (address)" fails the check). Rev 3 (coordinator): `EVENTS["offline-runs"] = "default"` (title "<GC>: ran on its own while the hub was unreachable", body "<GC> ran <n> runs while the hub was unreachable. The results are on the run page."), and `agent-offline` says "It may run on its own up to vial <vial>, then waits." when given `vial`. Master §3.7's EVENTS literal does not list `offline-runs` yet.
-14. **`run_setup_rules`** uses the coordinator's split (`pairing` list, `ever_matched` dict). A `block` older than `BLOCK_MAX_AGE_S` = 300 s does not count for item 1 (so 2, 3 and 8 fail with it): 300 rather than live.py's 90 so a heartbeat delayed by an upload batch does not drop control mid-sequence. Item 8 also needs item 1 (no consent read from a stale block). `inst_name` is what the hub sends as a run's `instrument_name` (lane H: the display name), `cs_inst_name` is ChemStation's `_InstName$`. **Coordinator ruling:** item 2 needs `bridge == "ok"` AND the names to match (trimmed, casefolded); the agent refuses every vial while they differ. Ticks count only with a non-empty `done_at` (int or str keys). Item 9 says "Blocked by phase 0" (action `None`) while `vial_supported`/`abort_supported` are not true. The `action` values are listed in the module docstring.
+14. **`run_setup_rules`** uses the coordinator's split (`pairing` list, `ever_matched` dict). Item 1 is not done when the block is older than `BLOCK_MAX_AGE_S` = 300 s (300 rather than live.py's 90, so a heartbeat delayed by an upload batch does not drop control mid-sequence) or reports `bridge: "disabled"` (**coordinator:** a v9 agent always sends a block, marked disabled while its bridge is off); 2, 3 and 8 fail with it. Item 8 also needs item 1 (no consent read from a stale block). Facts: `inst_name` is what the hub sends as a go's `instrument_name` (`cs_settings` `cs_inst_name`, else the display name); `cs_inst_name` is the name ChemStation reported (`_InstName$`, the block's `inst_name`). **Coordinator ruling:** item 2 needs `bridge == "ok"` AND the names to match (trimmed, casefolded), since the agent refuses every vial while they differ; when they differ and ChemStation reported a name, item 2's `action` is `"use-cs-name"` (the page offers "Use '<name>'", which saves it as `cs_inst_name`). Ticks count only with a non-empty `done_at` (int or str keys). Item 9 says "Blocked by phase 0" (action `None`) while `vial_supported`/`abort_supported` are not true. The `action` values are listed in the module docstring.
 15. **`eta`.** `hold_reason` comes back only when on hold; nothing running or waiting gives `finish_at` `None`, `minutes_left` `0.0`; an unusable cycle counts as 20; times are whole seconds.
-16. **`cs_settings`.** `clean` trims `dde_service`, `cal_name` and `default_method` and turns `""` into `None`; `from_row` drops keys it does not know (a newer release's row after a rollback) instead of resetting everything.
+16. **`cs_settings`** gains `"cs_inst_name": None` after `dde_service` (**coordinator**; master §3.2 does not list it yet): ChemStation's own name for this GC, `None` or `cs_rules.valid_sample_name`; the hub sends `cs_inst_name` or the display name as a go's `instrument_name` and as the facts' `inst_name`. `clean` trims `dde_service`, `cs_inst_name`, `cal_name` and `default_method` and turns `""` into `None`; `from_row` drops keys it does not know (a newer release's row after a rollback) instead of resetting everything.
 17. **Extra public names** (defined here; other lanes may use them): `cs_settings.RECOVERY_LEVELS`, `QC_COLUMNS_MAX`, `QC_TEST_NAME_MAX`; `sequence_rules.HEADER_NAMES`, `NAME_RULE`; `gate.ACTIVE`, `IN_FLIGHT`, `NEEDS_A_PERSON`, `JUDGED`; `qc_gate.short_test`; `eta.HOLD_REASONS`; `alerts_text.CUT_LABELS`, `REASON_CODES`, `CS_STATES`; `run_setup_rules.TITLES`, `WHO`, `TRIAL_ITEMS`, `TRIAL_OPS`, `BLOCK_MAX_AGE_S`, `BRIDGE_WORDS`.
 18. **Test folder.** `tests/chemstation/` gets no `__init__.py` and no `conftest.py` (like `tests/store`): `tests/conftest.py` already puts the repo root on `sys.path`, and every basename in it must stay unique across the non-package test folders. Lane S (`test_cs_store.py`) and lane H share the folder; whichever lands first creates it (`mkdir -p`, Task P1).
 
@@ -323,7 +323,7 @@ from cs_settings import CsSettingsError, clean
 
 def test_defaults_are_the_contract():
     assert cs_settings.DEFAULTS == {
-        "bridge_enabled": False, "cs_instrument": 1, "dde_service": None,
+        "bridge_enabled": False, "cs_instrument": 1, "dde_service": None, "cs_inst_name": None,
         "tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100,
         "cal_name": None, "default_method": None,
         "stuck_minutes": 10, "verdict_minutes": 20, "qc_columns": {}}
@@ -360,8 +360,9 @@ def test_clean_updates_base_with_known_keys():
 
 
 def test_empty_strings_mean_none():
-    out = clean({"dde_service": "  ", "cal_name": "", "default_method": " "})
-    assert out["dde_service"] is None and out["cal_name"] is None and out["default_method"] is None
+    out = clean({"dde_service": "  ", "cs_inst_name": "", "cal_name": "", "default_method": " "})
+    assert out["dde_service"] is None and out["cs_inst_name"] is None
+    assert out["cal_name"] is None and out["default_method"] is None
     assert clean({"cal_name": " CAL MIX "})["cal_name"] == "CAL MIX"
 
 
@@ -373,6 +374,10 @@ def test_empty_strings_mean_none():
     ({"cs_instrument": 9}, "cs_instrument"),
     ({"cs_instrument": True}, "cs_instrument"),
     ({"dde_service": "bad;name"}, "dde_service"),
+    ({"cs_inst_name": 'GC "2"'}, "cs_inst_name"),
+    ({"cs_inst_name": "GC,2"}, "cs_inst_name"),
+    ({"cs_inst_name": "G" * 41}, "cs_inst_name"),
+    ({"cs_inst_name": 2}, "cs_inst_name"),
     ({"tray_size": 0}, "tray_size"),
     ({"tray_size": 151}, "tray_size"),
     ({"tray_size": 100.0}, "tray_size"),
@@ -404,6 +409,15 @@ def test_clean_refuses(raw, field):
     assert info.value.message
 
 
+def test_cs_inst_name_is_chemstations_own_name_for_the_gc():
+    # None means "send the instrument's display name"; a saved name is sent instead.
+    assert clean(None)["cs_inst_name"] is None
+    assert clean({"cs_inst_name": "GC 2"})["cs_inst_name"] == "GC 2"
+    assert clean({"cs_inst_name": "  Instrument_1 "})["cs_inst_name"] == "Instrument_1"
+    assert clean({"cs_inst_name": "G" * 40})["cs_inst_name"] == "G" * 40
+    assert clean({"cs_inst_name": None}, base=clean({"cs_inst_name": "GC 2"}))["cs_inst_name"] is None
+
+
 def test_clean_refuses_a_non_mapping():
     with pytest.raises(CsSettingsError) as info:
         clean(["bridge_enabled"])
@@ -423,7 +437,7 @@ def test_error_is_a_value_error():
 
 
 def test_from_row_round_trip():
-    saved = clean({"bridge_enabled": True, "tray_size": 60, "cal_vial": 60})
+    saved = clean({"bridge_enabled": True, "tray_size": 60, "cal_vial": 60, "cs_inst_name": "GC 2"})
     assert cs_settings.from_row(json.dumps(saved)) == saved
 
 
@@ -460,6 +474,11 @@ Create `cs_settings.py`:
 ```python
 """Per-GC ChemStation settings, ``instruments.cs_settings`` (spec §6, master plan §3.2).
 
+``cs_inst_name`` is ChemStation's own name for this GC (``_InstName$``);
+``None`` means the instrument's display name. The hub sends ``cs_inst_name``
+or the display name as a ``go``'s ``instrument_name``, and the agent refuses a
+vial when ChemStation's name differs (spec §4).
+
 Pure and stdlib-only: ``clean`` validates what an admin saves, ``from_row``
 reads what the store holds, and ``default_qc_column``/``qc_columns_for`` pair
 LEM's QC test names with the hub's result columns (spec §9 "Pairing").
@@ -478,6 +497,7 @@ from collections.abc import Iterable, Mapping
 import cs_rules
 
 DEFAULTS = {"bridge_enabled": False, "cs_instrument": 1, "dde_service": None,
+            "cs_inst_name": None,
             "tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100,
             "cal_name": None, "default_method": None,
             "stuck_minutes": 10, "verdict_minutes": 20, "qc_columns": {}}
@@ -517,8 +537,8 @@ def clean(raw: Mapping | None, *, base: Mapping | None = None) -> dict:
     """``base`` (default ``DEFAULTS``) updated with ``raw``'s keys, validated.
 
     An unknown key, or any rule broken, raises ``CsSettingsError``. Empty
-    strings in ``dde_service``, ``cal_name`` and ``default_method`` mean
-    ``None``. Returns a new dict; neither argument is changed.
+    strings in ``dde_service``, ``cs_inst_name``, ``cal_name`` and
+    ``default_method`` mean ``None``. Returns a new dict; neither argument is changed.
     """
     out = copy.deepcopy(dict(DEFAULTS if base is None else base))
     if raw is not None:
@@ -533,7 +553,7 @@ def clean(raw: Mapping | None, *, base: Mapping | None = None) -> dict:
             raise CsSettingsError("_", f"Unknown setting: {str(key)[:40]!r}.")
     for key, value in DEFAULTS.items():
         out.setdefault(key, copy.deepcopy(value))
-    for key in ("dde_service", "cal_name", "default_method"):
+    for key in ("dde_service", "cs_inst_name", "cal_name", "default_method"):
         out[key] = _none_if_blank(out[key])
 
     if not isinstance(out["bridge_enabled"], bool):
@@ -544,6 +564,10 @@ def clean(raw: Mapping | None, *, base: Mapping | None = None) -> dict:
     if not cs_rules.valid_dde_service(out["dde_service"]):
         raise CsSettingsError("dde_service", "The DDE service name must be 1–64 letters, digits, "
                                              "spaces, _ . or -, or empty to read it from win.ini.")
+    if out["cs_inst_name"] is not None and not cs_rules.valid_sample_name(out["cs_inst_name"]):
+        raise CsSettingsError("cs_inst_name", "ChemStation's instrument name must be 1–40 letters, "
+                                              "digits, spaces, _ - or ., with no space at either "
+                                              "end, or empty to use the GC's name.")
     if not _whole(out["tray_size"], 1, cs_rules.TRAY_MAX):
         raise CsSettingsError("tray_size",
                               f"The tray size must be a whole number from 1 to {cs_rules.TRAY_MAX}.")
@@ -606,7 +630,7 @@ def from_row(text: str | None) -> dict:
 python -m pytest -p no:cacheprovider tests/chemstation/test_cs_settings.py -q
 ```
 
-Expected: PASS, `49 passed` (`48 passed, 1 skipped` only on an interpreter without numpy/scipy/netCDF4/plotly; CI has them).
+Expected: PASS, `54 passed` (`53 passed, 1 skipped` only on an interpreter without numpy/scipy/netCDF4/plotly; CI has them).
 
 - [ ] **Step 5: Commit**
 
@@ -680,7 +704,7 @@ def test_qc_columns_for_defaults_and_unpaired():
 python -m pytest -p no:cacheprovider tests/chemstation/test_cs_settings.py -q
 ```
 
-Expected: FAIL, `27 failed, 49 passed`: `AttributeError: module 'cs_settings' has no attribute 'default_qc_column'`.
+Expected: FAIL, `27 failed, 54 passed`: `AttributeError: module 'cs_settings' has no attribute 'default_qc_column'`.
 
 - [ ] **Step 3: Write minimal implementation**
 
@@ -729,7 +753,7 @@ def qc_columns_for(settings: dict, test_names: Iterable[str]) -> dict[str, str |
 python -m pytest -p no:cacheprovider tests/chemstation/test_cs_settings.py -q
 ```
 
-Expected: PASS, `76 passed`.
+Expected: PASS, `81 passed`.
 
 - [ ] **Step 5: Commit**
 
@@ -4125,7 +4149,7 @@ git commit -m "v9 P: alerts_text" -m "Co-Authored-By: Claude Opus 5.5 <noreply@a
 - Create: `run_setup_rules.py`
 - Test: `tests/chemstation/test_run_setup_rules.py`
 
-Starts from a fully done set of facts and takes one fact away at a time: every item done and not done, `blocked_by`, `action`, `control_gate` and `trial_allowed`.
+Starts from a fully done set of facts and takes one fact away at a time: every item done and not done (item 1 with a stale block or one marked `disabled`; item 2 with names that differ, offering `use-cs-name`), `blocked_by`, `action`, `control_gate` and `trial_allowed`.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -4218,6 +4242,8 @@ def test_empty_facts_nothing_done():
      "Waiting for the GC PC's agent to report ChemStation's status."),
     ({"block_age_s": 301}, {1, 2, 3, 8, 10}, "The GC PC's last ChemStation report is 5 min old."),
     ({"block_age_s": None}, {1, 2, 3, 8, 10}, "The GC PC's last ChemStation report has no time."),
+    ({"block": dict(BLOCK, bridge="disabled")}, {1, 2, 3, 8, 10},
+     "The GC PC still reports its bridge off; it turns on when the agent next checks in."),
 ])
 def test_item1_not_done(change, missing, detail):
     f = facts(**change)
@@ -4231,7 +4257,6 @@ def test_item1_block_300_seconds_old_still_counts():
 
 
 @pytest.mark.parametrize("bridge,words", [
-    ("disabled", "The bridge is off on the GC PC."),
     ("no-chemstation", "ChemStation is not running on the GC PC."),
     ("dde-error", "ChemStation does not answer over DDE."),
     ("cp-busy-stuck", "ChemStation has been busy for too long."),
@@ -4258,6 +4283,25 @@ def test_item2_detail_names_the_service_and_the_match():
     assert silent["detail"] == "Found ChemStation (HPCore). It did not report an instrument name."
     # case and edge spaces don't matter (the agent's interlock compares the same way)
     assert by_item(rsr.items(facts(cs_inst_name=" gc 2 ")))[2]["done"] is True
+
+
+def test_item2_offers_chemstations_name_when_the_names_differ():
+    other = by_item(rsr.items(facts(cs_inst_name="Instrument 1")))[2]
+    assert (other["done"], other["action"]) == (False, "use-cs-name")
+    f = facts(cs_inst_name="Instrument 1")
+    assert rsr.control_gate(rsr.items(f), True) == (False, 2)
+    assert not_done(f) == {2, 3, 10}
+
+
+@pytest.mark.parametrize("change", [
+    {},                                                 # names match
+    {"cs_inst_name": " gc 2 "},                         # match ignoring case and edge spaces
+    {"cs_inst_name": None},                             # ChemStation reported no name
+    {"block": dict(BLOCK, bridge="dde-error"), "cs_inst_name": "Instrument 1"},
+    {"bridge_enabled": False, "cs_inst_name": "Instrument 1"},
+])
+def test_item2_offers_no_name_otherwise(change):
+    assert by_item(rsr.items(facts(**change)))[2]["action"] is None
 
 
 def test_item2_blocked_by_item1():
@@ -4485,7 +4529,9 @@ Each item is ``{"item", "title", "done", "detail", "who", "blocked_by",
 "action"}``. ``blocked_by`` is the item that has to be done first (``None``
 when done, or when nothing blocks it). ``action`` is what the page offers:
 ``"bridge"`` (the bridge switch), ``"settings"`` (tray and vials),
-``"lem-machine"`` (the instrument page's LEM machine), ``"qc-columns"``
+``"use-cs-name"`` (save the name ChemStation reported as ``cs_settings``
+``cs_inst_name``), ``"lem-machine"`` (the instrument page's LEM machine),
+``"qc-columns"``
 (pair LEM's tests with result columns), ``"alerts"`` (Settings → Alerts),
 ``"tick"`` (tick or untick), ``"trial"`` (open the trial, then tick),
 ``"control"`` (the remote control switch), or ``None``.
@@ -4524,7 +4570,6 @@ WHO = {
     10: "Admin; the switch unlocks when items 1–9 are done",
 }
 BRIDGE_WORDS = {
-    "disabled": "The bridge is off on the GC PC.",
     "no-chemstation": "ChemStation is not running on the GC PC.",
     "dde-error": "ChemStation does not answer over DDE.",
     "cp-busy-stuck": "ChemStation has been busy for too long.",
@@ -4584,9 +4629,10 @@ def items(f: Mapping) -> list[dict]:
 
     ``f`` keys: ``bridge_enabled``, ``block`` (the agent's ``chemstation``
     dict or ``None``), ``block_age_s``, ``inst_name`` (the name the hub sends
-    as a run's ``instrument_name``), ``cs_inst_name`` (ChemStation's
-    ``_InstName$``), ``timeline_starts``, ``timeline_ends``, ``timeline_days``,
-    ``settings_complete``, ``lem_uid``, ``qc_name``, ``targets`` (LEM's test
+    as a run's ``instrument_name``: ``cs_settings`` ``cs_inst_name``, else the
+    instrument's display name), ``cs_inst_name`` (the name ChemStation
+    reported, ``_InstName$``: the block's ``inst_name``), ``timeline_starts``,
+    ``timeline_ends``, ``timeline_days``, ``settings_complete``, ``lem_uid``, ``qc_name``, ``targets`` (LEM's test
     names for the QC sample), ``pairing`` (``qc_gate.pairing_check``'s list,
     ``[]`` when LEM has no answer), ``ever_matched`` (``{test: bool}``),
     ``alerts_ready``, ``ticks`` (``{item: {done_by, done_at}}``), ``consent``
@@ -4602,7 +4648,7 @@ def items(f: Mapping) -> list[dict]:
     out: list[dict] = []
 
     # 1 Bridge on
-    one = g("bridge_enabled") is True and fresh
+    one = g("bridge_enabled") is True and fresh and block.get("bridge") != "disabled"
     if g("bridge_enabled") is not True:
         detail = "Turn the bridge on here; the hub sends it to the GC PC."
     elif block is None:
@@ -4611,6 +4657,8 @@ def items(f: Mapping) -> list[dict]:
         minutes = int(age // 60) if isinstance(age, (int, float)) and not isinstance(age, bool) else None
         detail = (f"The GC PC's last ChemStation report is {minutes} min old." if minutes is not None
                   else "The GC PC's last ChemStation report has no time.")
+    elif block.get("bridge") == "disabled":
+        detail = "The GC PC still reports its bridge off; it turns on when the agent next checks in."
     else:
         detail = "The GC PC reports ChemStation's status."
     out.append(_item(1, one, detail, None, "bridge"))
@@ -4637,7 +4685,9 @@ def items(f: Mapping) -> list[dict]:
         elif hub_name is not None:
             detail += (f" Its instrument name is {cs_name}, but the hub sends {hub_name}: "
                        "the GC PC will refuse vials until they match.")
-    out.append(_item(2, two, detail, None if one else 1, None))
+    # the page offers "Use '<name>'", which saves it as cs_settings cs_inst_name
+    offer = one and bridge == "ok" and cs_name is not None and not names_match
+    out.append(_item(2, two, detail, None if one else 1, "use-cs-name" if offer else None))
 
     # 3 Status reads right
     starts, ends = _count(g("timeline_starts")), _count(g("timeline_ends"))
@@ -4793,7 +4843,7 @@ def trial_allowed(item_list) -> bool:
 python -m pytest -p no:cacheprovider tests/chemstation/test_run_setup_rules.py -q
 ```
 
-Expected: PASS, `50 passed`.
+Expected: PASS, `56 passed`.
 
 - [ ] **Step 5: Commit**
 
@@ -4909,7 +4959,7 @@ All of these exit 0, run from the worktree root with the venv active:
 python -m pytest -p no:cacheprovider tests/chemstation/test_cs_rules.py tests/chemstation/test_cs_settings.py tests/chemstation/test_sequence_rules.py tests/chemstation/test_gate.py tests/chemstation/test_qc_gate.py tests/chemstation/test_eta.py tests/chemstation/test_alerts_text.py tests/chemstation/test_run_setup_rules.py tests/chemstation/test_pure_modules.py -q
 ```
 
-Expected: `721 passed`.
+Expected: `732 passed`.
 
 ```bash
 python -m pytest -p no:cacheprovider tests/ -q
@@ -4929,7 +4979,7 @@ Expected: a clean tree and seventeen commits, `v9 P: cs_rules and the shared nam
 | Master §3 name | Task |
 |---|---|
 | `cs_rules` `METHOD_RE`, `SAMPLE_NAME_RE`, `DATA_FILE_RE`, `DDE_SERVICE_RE`, `INSTRUMENT_NUMBER`, `TRAY_MAX`, `valid_method`, `valid_sample_name`, `valid_data_file`, `valid_vial`, `valid_dde_service`, `valid_instrument_number`; `name_rules.json` | P1 |
-| `cs_settings.DEFAULTS`, `RESULT_COLUMNS`, `CsSettingsError(field, message)`, `clean(raw, *, base)`, `from_row(text)` | P2 |
+| `cs_settings.DEFAULTS` (with the coordinator's `cs_inst_name`), `RESULT_COLUMNS`, `CsSettingsError(field, message)`, `clean(raw, *, base)`, `from_row(text)` | P2 |
 | `cs_settings.default_qc_column`, `qc_columns_for` | P3 |
 | `sequence_rules.RUN_KINDS`, `REUSABLE`, `MAX_RUNS`, `assign_vials`; `assign_vials_cases.json` (33 cases) | P4 |
 | `sequence_rules.vial_for_insert`, `data_file_name` | P5 |
@@ -4959,6 +5009,6 @@ A blind reviewer gets this plan's code, master §3 and spec §§7, 9–14 (rev 3
 5. **Vials:** a pair of rows on one vial that is not flagged (other than reusable re-injection on its saved vial), an auto vial that lands on a reserved or typed vial, an over-tray vial accepted, a case where the Python rule and the case file's spec §7 reading disagree. Try cases the file lacks and say which the JS lane should add.
 6. **CSV and paste:** quoted commas and newlines, a BOM, a header only, 200 vs 201 rows, a vial like `１` (full-width) or `3.0`, a kind in capitals, cells past the row's end.
 7. **Alert text leaks.** Any fact value, in any allowed key, that reaches a title or body unchanged: look-alike characters, a Lab ID-shaped instrument name, a numeric string, a huge or negative number, an unknown event.
-8. **Run setup:** facts that make `control_gate` true while item 1, 2, 3, 5 or 8 is not truly done (a stale block, consent from a stale block, a `differs` row, a target test never matched, an empty target list).
+8. **Run setup:** facts that make `control_gate` true while item 1, 2, 3, 5 or 8 is not truly done (a stale block, a block marked `disabled`, consent from a stale block, ChemStation's name not matching what the hub sends, a `differs` row, a target test never matched, an empty target list); `use-cs-name` offered when it should not be, or missing when the names differ.
 9. **ETA:** negative or `NaN` gaps, a run started in the future, a hold with no `held_since`, `waiting-qc` treated as a hold.
 10. **Purity:** an import, clock read or file access the AST guard would miss.

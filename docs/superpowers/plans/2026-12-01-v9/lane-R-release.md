@@ -4,8 +4,11 @@ Part of `../2026-12-01-v9-chemstation-bridge.md`; read its §0 rules and §8 che
 
 ## Contract notes
 
-- **The end-to-end test needs one seam from lane A:** a way to give a real `core.Agent` the fake ChemStation instead of DDE. This plan uses `gc_agent.chemstation.bridge.TRANSPORT_FACTORY`, a module attribute holding a callable `(cs_cfg: dict) -> Transport`, whose default builds `dde.DdeTransport`. Task R1 Step 1 checks that lane A shipped it under that name. If lane A shipped another name, Step 1 says which and the test uses that.
-- **Tagging is outward-facing:** pushing `v9.0.0` deploys to ASAPSV1 (the updater stages it; gc waits for a person to press Restart). Task R7 asks Ryan before pushing `main` or the tag.
+- **The end-to-end test uses lane A's seam as written:** `core.Agent(root, running_dir, clock, cs_transport_factory=..., cs_threads=True)`, `tests/fakes/fake_chemstation.FakeChemStation(clock, inst_name=, method=, meth_path=, data_path=, timing=Timing(...))` and its `runs` list, and lane A's phase-0 stand-ins (`ops.VIAL_VARIABLE = "TESTVIAL"`, `ops.ABORT_COMMAND = "TESTABORT"`, the fake's defaults). The fake moves time with `clock.advance`, so the test gives both the agent and the fake one `LiveClock` (real time plus an offset).
+- **It seeds what only time or a person could give** (lane H note 12): items 7 and 9 ticked, the switch on, one run start and end in the timeline (agent sequence numbers −5…−1, so the agent's own events, from 1 up, are newer), and `qc_check.PAIRING_KEY` with every LEM target test matched. Items 1, 2, 3 (its status half), 5 and 8 come from the real agent and the LEM stub.
+- **The instrument is gc1** (`tests/ingest/ingest_helpers.prepared`: calibrated from the synthetic ladder, live since 2020), so the AF26 CDF is processed to a final result and judged.
+- **Rollback mid-sequence** is covered by lane A's `tests/agent/test_cs_compat.py::test_a_hub_rolled_back_mid_sequence_stops_after_the_current_run`; this lane adds no copy of it.
+- **Tagging is outward-facing:** pushing `v9.0.0` deploys to ASAPSV1 (the updater stages it; gc waits for a person to press Restart). Task R6 asks Ryan before pushing `main` or the tag.
 
 ## Files
 
@@ -17,143 +20,192 @@ Part of `../2026-12-01-v9-chemstation-bridge.md`; read its §0 rules and §8 che
 **Files:**
 - Test: `tests/chemstation/test_e2e_sequence.py`
 
-- [ ] **Step 1: Confirm the seam**
+- [ ] **Step 1: Confirm the seams are merged**
 
-Run: `grep -n "TRANSPORT_FACTORY" agent/gc_agent/chemstation/bridge.py`
-Expected: one assignment line. If it is absent, find the factory lane A used (`grep -n "DdeTransport(" agent/gc_agent/chemstation/*.py`) and use that name in Step 2 instead.
+Run: `grep -n "cs_transport_factory=None, cs_threads=True" agent/gc_agent/core.py; grep -n "^class FakeChemStation\|^class Timing" tests/fakes/fake_chemstation.py; grep -n "^PAIRING_KEY" qc_check.py`
+Expected: one line each (four lines). A missing one means a lane is not merged: stop and merge it first.
 
 - [ ] **Step 2: Write the test**
 
 ```python
-"""v9 end to end: a booted hub, a real agent (core.Agent) with the fake
-ChemStation, a LEM stub serving limits, and a sequence of Blank, AF26 and two
-samples. The AF26 fails, so the hub holds before the first sample, turns on
-QC only, and queues one urgent alert with no Lab ID in it."""
+"""v9 end to end: a booted hub, a real agent (core.Agent with its bridge and
+control threads) on the fake ChemStation, a LEM stub whose AF26 limits no
+result can meet, and a sequence of Blank, AF26 and two samples. The AF26
+fails: the hub holds before the first sample, turns on QC only, pauses the
+sequence and queues one urgent alert with no Lab ID in it. Nothing after the
+AF26 is injected."""
 from __future__ import annotations
 
 import json
 import sys
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
 TESTS = Path(__file__).resolve().parent.parent
 ROOT = TESTS.parent
-for p in (TESTS, ROOT / "agent", TESTS / "fakes"):
+for p in (TESTS, TESTS / "ingest", TESTS / "pipeline", ROOT / "agent"):
     if str(p) not in sys.path:
         sys.path.insert(0, str(p))
 
 pytest.importorskip("flask")
 pytest.importorskip("netCDF4")
 
-from bootapp import TEST_ADMIN_PASSWORD, booted, get, post, setup_admin, wait_for  # noqa: E402
-from test_lem_machines import Stub  # noqa: E402
+import cdf_fixtures  # noqa: E402
 import cs_store  # noqa: E402
-import ingest_api  # noqa: E402
+import qc_check  # noqa: E402
 import store  # noqa: E402
-from fake_chemstation import FakeChemStation  # noqa: E402
+from bootapp import booted, get, post, setup_admin, wait_for  # noqa: E402
+from ingest_helpers import prepared  # noqa: E402
+from test_lem_machines import Stub  # noqa: E402
+from fakes.fake_chemstation import FakeChemStation, Timing  # noqa: E402
 from gc_agent import core  # noqa: E402
-from gc_agent.chemstation import bridge  # noqa: E402
+from gc_agent.chemstation import ops  # noqa: E402
 
+UID = "3afa991a66e9"                       # LEM's "Agilent GC 2" (the real fixture)
 FIXTURE = TESTS / "fixtures" / "chemstation" / "lem_machines_2026-12-01.json"
 
 
-def _lem_payload(uid: str, low_high: dict) -> dict:
-    """The real fixture with this GC's AF26 limits replaced: low_high maps the
-    LEM test name ending ("IBP", "10% Recovery", ...) to (low, high)."""
+class LiveClock:
+    """Real time plus an offset: the fake ChemStation moves time on with
+    ``advance`` (a method load takes 5 s), the agent reads the same clock."""
+
+    def __init__(self):
+        self.offset = 0.0
+
+    def __call__(self):
+        return time.time() + self.offset
+
+    def advance(self, dt):
+        self.offset += dt
+
+
+def _lem_body() -> dict:
+    """The real fixture with every AF26 limit of GC 2 at 0–1 °C: a sure fail."""
     data = json.loads(FIXTURE.read_text(encoding="utf-8"))
     for m in data["machines"]:
-        if m["machine_uid"] != uid:
-            continue
-        for spec in m["effective_specs"]:
-            end = spec["test_name"].rsplit(",", 1)[-1].strip()
-            if end in low_high:
-                spec["low"], spec["high"] = low_high[end]
-                spec["correction"] = 0.0
+        if m["machine_uid"] == UID:
+            for spec in m["effective_specs"]:
+                spec["low"], spec["high"], spec["correction"] = 0.0, 1.0, 0.0
     return data
 
 
+def _seed(db, lem_body):
+    """What only time or a person could give (lane H note 12)."""
+    store.instruments.upsert({"id": "gc1", "lem_machine_uid": UID}, db=db)
+    cs_store.cs_instrument.set_settings("gc1", {
+        "bridge_enabled": True, "cs_inst_name": "GC2", "default_method": "DIESEL.M",
+        "cal_name": "D2887 CAL"}, db=db)
+    for item in (7, 9):
+        cs_store.checklist.set("gc1", item, done=True, by="test", at=store.now_iso(), db=db)
+    t0 = datetime.now() - timedelta(days=2)
+    cs_store.timeline.add_many("gc1", [
+        {"seq": -5, "at": t0.strftime("%Y-%m-%dT%H:%M:%S"), "kind": "pre-run",
+         "from": "STANDBY", "to": "PRERUN"},
+        {"seq": -4, "at": (t0 + timedelta(seconds=40)).strftime("%Y-%m-%dT%H:%M:%S"), "kind": "state",
+         "from": "PRERUN", "to": "RUN"},
+        {"seq": -3, "at": (t0 + timedelta(minutes=12)).strftime("%Y-%m-%dT%H:%M:%S"), "kind": "state",
+         "from": "RUN", "to": "POSTRUN"},
+        {"seq": -2, "at": (t0 + timedelta(minutes=12)).strftime("%Y-%m-%dT%H:%M:%S"), "kind": "post-run",
+         "from": "RUN", "to": "POSTRUN"},
+        {"seq": -1, "at": (t0 + timedelta(minutes=13)).strftime("%Y-%m-%dT%H:%M:%S"), "kind": "state",
+         "from": "POSTRUN", "to": "STANDBY"}], received_at=store.now_iso(), db=db)
+    machine = next(m for m in lem_body["machines"] if m["machine_uid"] == UID)
+    ends = {"IBP": "2887 IBP", "10% Recovery": "2887 T10", "50% Recovery": "2887 T50",
+            "90% Recovery": "2887 T90", "FBP": "2887 FBP"}
+    matched = {}
+    for t in machine["qc_targets"]:
+        end = t["test"].rsplit(",", 1)[-1].strip()
+        matched[t["test"]] = {"at": store.now_iso(), "form": "corrected", "column": ends[end]}
+    store.settings_kv.set(qc_check.PAIRING_KEY.format(iid="gc1"), json.dumps(matched), db=db)
+    cs_store.cs_instrument.set_control("gc1", True, db=db)
+
+
+def _write_cdfs(fake, clock, watch: Path, written: set):
+    """When the fake's run of a vial has ended, ChemStation's ANDI export
+    lands in the watch folder as <data file>.CDF."""
+    for r in list(fake.runs):
+        if not r.get("started") or r.get("external") or r["data_file"] in written:
+            continue
+        if clock() < r["t0"] + r["timing"].total:
+            continue
+        path = watch / f"{r['data_file']}.CDF"
+        injected = datetime.now() - timedelta(seconds=5)
+        if r["sample"] == "Blank":
+            cdf_fixtures.blank_cdf(path, injected=injected, name="Blank")
+        else:
+            cdf_fixtures.sample_cdf(path, name=r["sample"], injected=injected)
+        written.add(r["data_file"])
+
+
 @pytest.fixture()
-def lem(monkeypatch):
+def lem():
     s = Stub()
     yield s
     s.close()
 
 
-def test_failed_qc_holds_the_samples_and_alerts(tmp_path, lem, monkeypatch):
-    uid = "3afa991a66e9"
-    # every cut must be far below what the synthetic AF26 reads: a sure fail
-    lem.payload = _lem_payload(uid, {"IBP": (0.0, 1.0), "10% Recovery": (0.0, 1.0),
-                                     "50% Recovery": (0.0, 1.0), "90% Recovery": (0.0, 1.0),
-                                     "FBP": (0.0, 1.0)})
-    data = tmp_path / "data"
-    data.mkdir(parents=True)
+def test_a_failed_qc_holds_the_samples_pauses_and_alerts(tmp_path, lem, monkeypatch):
+    lem.body = _lem_body()
+    hub = prepared(tmp_path)                                  # tmp/data: gc1 calibrated, tokens
+    _seed(hub.db, lem.body)
+    monkeypatch.setattr(ops, "VIAL_VARIABLE", "TESTVIAL")     # lane A's phase-0 stand-ins
+    monkeypatch.setattr(ops, "ABORT_COMMAND", "TESTABORT")
+
     with booted(tmp_path, extra_env={"LEM_URL": lem.url}) as (port, _proc, data_dir, _home):
         pw = setup_admin(port, data_dir)
         db = data_dir / store.DB_FILENAME
-        # gc2 with its LEM machine, a token, and remote control allowed by every switch
-        code, _ = post(port, "/api/admin/instruments",
-                       {"password": pw, "id": "gc2", "name": "GC-2", "lem_machine_uid": uid})
-        assert code == 201
-        token = ingest_api.mint_token("gc2", db=db)
-        code, body = post(port, "/api/admin/instruments/gc2/chemstation/settings",
-                          {"password": pw, "settings": {"bridge_enabled": True, "cal_name": "D2887 CAL",
-                                                        "default_method": "SIMDISTB.M"}})
-        assert code == 200, body
-        for item in (7, 9):
-            cs_store.checklist.set("gc2", item, done=True, by="test", at=store.now_iso(), db=db)
-        cs_store.cs_instrument.set_control("gc2", True, db=db)
 
-        # the agent: real core.Agent, fake ChemStation, consent on at the PC
         root = tmp_path / "agent"
-        root.mkdir()
-        (root / "watch").mkdir()
+        watch, methods = root / "watch", root / "methods"
+        (methods / "DIESEL.M").mkdir(parents=True)
+        watch.mkdir(parents=True)
         (root / "agent.json").write_text(json.dumps({
-            "hub_url": f"http://127.0.0.1:{port}", "token": token,
-            "watch_dir": str(root / "watch"), "poll_seconds": 1, "stable_seconds": 0,
-            "chemstation": {"enabled": True, "instrument": 2, "dde_service": "FAKE",
+            "hub_url": f"http://127.0.0.1:{port}", "token": hub.tokens["gc1"],
+            "watch_dir": str(watch), "poll_seconds": 1, "stable_seconds": 0,
+            "chemstation": {"enabled": True, "instrument": 1, "dde_service": "FAKE",
                             "control_enabled": True, "poll_seconds": 1}}), encoding="utf-8")
-        fake = FakeChemStation(inst_name="GC-2", methods=["SIMDISTB.M"], watch_dir=root / "watch",
-                               cdf_for={"AF26": "qc", "Blank": "blank"})
-        monkeypatch.setattr(bridge, "TRANSPORT_FACTORY", lambda _cfg: fake)
+        clock = LiveClock()
+        fake = FakeChemStation(clock, inst_name="GC2", method="DIESEL.M",
+                               meth_path=str(methods), data_path=str(watch),
+                               timing=Timing(prerun=1, injecting=1, run=3, postrun=1, cooldown=2))
         monkeypatch.setenv("GC_AGENT_HEARTBEAT_SECONDS", "1")
         monkeypatch.setenv("GC_AGENT_FAST_POLL", "1")
-        agent = core.Agent(root, root)
+        agent = core.Agent(str(root), running_dir=str(root / "dev"), clock=clock,
+                           cs_transport_factory=lambda service: fake, cs_threads=True)
         stop = threading.Event()
         t = threading.Thread(target=agent.run, args=(stop,), daemon=True)
         t.start()
+        written: set = set()
         try:
-            assert wait_for(lambda: (cs_store.agent_cs.get("gc2", db=db)[0] or {}).get("bridge") == "ok", 30)
-            assert wait_for(lambda: "SIMDISTB.M" in cs_store.inventory.names("gc2", db=db), 30)
+            assert wait_for(lambda: (cs_store.agent_cs.get("gc1", db=db)[0] or {}).get("bridge") == "ok", 60)
+            assert wait_for(lambda: "DIESEL.M" in cs_store.inventory.names("gc1", db=db), 60)
 
-            code, body = post(port, "/api/admin/instruments/gc2/draft",
-                              {"password": pw, "method": "SIMDISTB.M",
-                               "runs": [{"name": "Blank", "kind": "blank"},
-                                        {"name": "AF26", "kind": "qc"},
-                                        {"name": "26-1183", "kind": "sample"},
-                                        {"name": "26-1184", "kind": "sample"}]})
+            code, body = post(port, "/api/admin/instruments/gc1/draft", {
+                "password": pw, "method": "DIESEL.M",
+                "runs": [{"name": "Blank", "kind": "blank"}, {"name": "AF26", "kind": "qc"},
+                         {"name": "26-1183", "kind": "sample"}, {"name": "26-1184", "kind": "sample"}]})
             assert code == 200, body
-            code, body = post(port, "/api/admin/instruments/gc2/draft/start", {"password": pw})
+            code, body = post(port, "/api/admin/instruments/gc1/draft/start", {"password": pw})
             assert code == 200, body
             seq_id = body["sequence"]["id"]
 
-            # Blank then AF26 run; the AF26's CDF is judged; the hold lands before 26-1183
-            def held_qc_only():
+            def held():
+                _write_cdfs(fake, clock, watch, written)
                 c, v = get(port, f"/api/sequences/{seq_id}")
-                return c == 200 and v["gate"]["reason"] in ("qc-only", "paused")
-            assert wait_for(held_qc_only, 120)
+                return c == 200 and v["sequence"]["state"] == "paused" and v["gate"]["reason"] == "paused"
+            assert wait_for(held, 240, interval=0.5)
 
             c, v = get(port, f"/api/sequences/{seq_id}")
             states = {r["name"]: r["state"] for r in v["runs"]}
-            assert states["Blank"] == "ended" and states["AF26"] == "ended"
-            assert states["26-1183"] == "waiting" and states["26-1184"] == "waiting"
-            assert v["sequence"]["state"] == "paused"
-            assert fake.started_samples() == ["Blank", "AF26"]       # nothing else injected
+            assert states == {"Blank": "ended", "AF26": "ended", "26-1183": "waiting", "26-1184": "waiting"}
+            assert v["sequence"]["pause_reason"] == "qc-failed"
+            assert [r["sample"] for r in fake.runs] == ["Blank", "AF26"]     # nothing after the QC
 
-            inst = cs_store.cs_instrument.get("gc2", db=db)
+            inst = cs_store.cs_instrument.get("gc1", db=db)
             assert inst["qc_only"] and inst["qc_only"]["by"] == "QC check"
             with store.connection(db) as conn:
                 alerts = [dict(r) for r in conn.execute("SELECT * FROM alert_outbox")]
@@ -161,6 +213,14 @@ def test_failed_qc_holds_the_samples_and_alerts(tmp_path, lem, monkeypatch):
             assert len(failed) == 1 and failed[0]["priority"] == "urgent"
             for a in alerts:
                 assert "26-118" not in a["title"] + a["body"]
+
+            # resuming does not let a customer sample through while QC only is on
+            code, _ = post(port, f"/api/admin/sequences/{seq_id}/resume", {"password": pw})
+            assert code == 200
+            time.sleep(8)
+            c, v = get(port, f"/api/sequences/{seq_id}")
+            assert v["gate"]["reason"] == "qc-only"
+            assert [r["sample"] for r in fake.runs] == ["Blank", "AF26"]
         finally:
             stop.set()
             t.join(30)
@@ -169,72 +229,23 @@ def test_failed_qc_holds_the_samples_and_alerts(tmp_path, lem, monkeypatch):
 - [ ] **Step 3: Run it**
 
 Run: `python -m pytest -p no:cacheprovider tests/chemstation/test_e2e_sequence.py -q`
-Expected: PASS. If it fails, the failure is a seam between lanes. Do not change the test's assertions: find which lane's contract was broken, fix it there with a unit test first, then re-run.
+Expected: PASS within about 2 minutes. If it fails, the failure is a seam between lanes. Don't change the test's assertions: find which lane's contract broke, fix it there with a unit test first, and run this again.
 
-- [ ] **Step 4: Commit**
+- [ ] **Step 4: Prove it can fail**
+
+Temporarily set every AF26 limit in `_lem_body` to `-1000.0, 1000.0` (a sure pass) and run it again.
+Expected: FAIL at `assert wait_for(held, ...)`: with a passing QC the sequence never pauses and 26-1183 is injected. Put the limits back.
+
+- [ ] **Step 5: Commit**
 
 ```bash
 git add tests/chemstation/test_e2e_sequence.py
-git commit -m "v9 R: end-to-end failed-QC hold through a real agent and the fake ChemStation
+git commit -m "v9 R: end to end: a failed QC holds the samples through a real agent and the fake ChemStation
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ```
 
-### Task R2: Rollback mid-sequence stops the GC after the current run
-
-**Files:**
-- Test: `tests/agent/test_cs_rollback.py`
-
-- [ ] **Step 1: Write the test**
-
-```python
-"""Spec §18 last row: a v8.3.0 hub answers 401/404 to /next (no such route
-for agents). The agent must take that as 'start nothing'."""
-from __future__ import annotations
-
-import sys
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parent.parent.parent
-for p in (ROOT / "agent", ROOT / "tests" / "fakes", ROOT / "tests" / "agent"):
-    if str(p) not in sys.path:
-        sys.path.insert(0, str(p))
-
-from fake_chemstation import FakeChemStation  # noqa: E402
-from fakehub import FakeHub  # noqa: E402
-from gc_agent.chemstation import runner as runner_mod  # noqa: E402
-
-
-def test_an_old_hub_never_gets_a_vial_started(tmp_path):
-    hub = FakeHub()
-    try:
-        hub.legacy_v8 = True          # lane A: no /api/agent/chemstation/* routes, 404 for each
-        fake = FakeChemStation(inst_name="GC-2", methods=["SIMDISTB.M"])
-        r = runner_mod.make_test_runner(tmp_path, hub, fake)   # lane A's test helper
-        r.set_active_sequence(12)
-        for _ in range(10):
-            r.step()
-        assert fake.started_samples() == []
-        assert fake.executed() == []
-    finally:
-        hub.close()
-```
-
-- [ ] **Step 2: Run it**
-
-Run: `python -m pytest -p no:cacheprovider tests/agent/test_cs_rollback.py -q`
-Expected: PASS. If `make_test_runner`, `legacy_v8` or `step` are named differently in lane A, change only the three calls to lane A's names (`grep -n "def make_test_runner\|legacy\|def step" agent/gc_agent/chemstation/runner.py tests/agent/fakehub.py`).
-
-- [ ] **Step 3: Commit**
-
-```bash
-git add tests/agent/test_cs_rollback.py
-git commit -m "v9 R: an old hub's answer to /next never starts a vial
-
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
-```
-
-### Task R3: DEPLOY.md: ChemStation bridge and sequences (v9.0)
+### Task R2: DEPLOY.md: ChemStation bridge and sequences (v9.0)
 
 **Files:**
 - Modify: `DEPLOY.md` (insert before `## After setup`)
@@ -331,7 +342,7 @@ git commit -m "v9 R: DEPLOY.md: phase 0 probe, hook macro, run setup, alerts, La
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ```
 
-### Task R4: Release notes v9.0.0
+### Task R3: Release notes v9.0.0
 
 **Files:**
 - Create: `docs/release-notes/v9.0.0.md`
@@ -375,7 +386,7 @@ git commit -m "v9 R: release notes v9.0.0
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ```
 
-### Task R5: CLAUDE.md, RELEASING.md, tests/README.md
+### Task R4: CLAUDE.md, RELEASING.md, tests/README.md
 
 **Files:**
 - Modify: `CLAUDE.md` (Architecture section, Tests section), `RELEASING.md` (§2 table), `tests/README.md`
@@ -409,7 +420,7 @@ git commit -m "v9 R: CLAUDE.md, RELEASING.md and tests/README.md for v9
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ```
 
-### Task R6: Whole-suite gate and the package
+### Task R5: Whole-suite gate and the package
 
 - [ ] **Step 1: Python suite** (in this worktree, nothing else running in it)
 
@@ -431,7 +442,7 @@ Expected: the script succeeds, and the count is at least 20 (hub modules, agent 
 Run: `python -m pytest -p no:cacheprovider tests/test_release_package.py tests/agent -q -k "package" ; echo "exit=$?"`
 Expected: `exit=0`.
 
-### Task R7: Integration critic, then merge and tag (Ryan says when)
+### Task R6: Integration critic, then merge and tag (Ryan says when)
 
 - [ ] **Step 1: Run the integration critic**
 
@@ -439,7 +450,7 @@ Dispatch a fresh reviewer with: the merged branch, `docs/superpowers/plans/2026-
 
 - [ ] **Step 2: Fix the findings**
 
-For each finding: a failing test first, the fix, the test passing, a commit `v9 R: <finding>`. Re-run Task R6 Steps 1–2.
+For each finding: a failing test first, the fix, the test passing, a commit `v9 R: <finding>`. Re-run Task R5 Steps 1–2.
 
 - [ ] **Step 3: Ask Ryan**
 
@@ -456,7 +467,7 @@ set -o pipefail; python -m pytest -p no:cacheprovider tests -q; test $? -eq 0 &&
   git push origin v9.0.0
 ```
 
-(`--ff-only` fails if main moved since the branch was cut. Then rebase the branch on main, re-run R6, and come back to this step.)
+(`--ff-only` fails if main moved since the branch was cut. Then rebase the branch on main, re-run R5, and come back to this step.)
 
 - [ ] **Step 5: Confirm the release**
 
@@ -470,7 +481,7 @@ Update `~/.claude/projects/-Users-rynatical/memory/gc-hub-chemstation-bridge.md`
 ## Lane R done when
 
 - `python -m pytest -p no:cacheprovider tests -q` exits 0 and `node tests/js/run.js` exits 0 on the merged branch.
-- `tests/chemstation/test_e2e_sequence.py` and `tests/agent/test_cs_rollback.py` pass.
+- `tests/chemstation/test_e2e_sequence.py` passes, and so does lane A's `tests/agent/test_cs_compat.py`.
 - The integration critic's ten answers each cite evidence, and its findings are fixed.
 - Ryan has said yes, and `gh release view v9.0.0` shows both assets.
 
