@@ -72,6 +72,22 @@ def test_insert_uses_frozen_vials(cshub):
                             by="Ryan", db=cshub.db)
 
 
+def test_a_removed_runs_vial_never_goes_to_a_new_run(cshub):
+    """Lane U review (safety): Remove leaves the run's tube in the tray (the
+    run page's Remove dialog says so), so its vial is still used: a new run
+    never takes it, and a vial typed onto it is refused."""
+    cshub.ready()
+    seq_id, (_blank, _qc, s1, _s2) = make_sequence(cshub.db, ROWS)
+    sequences.edit_runs(seq_id, {"remove": [s1]}, by="Ryan", db=cshub.db)
+    v = sequences.edit_runs(seq_id, {"insert": {"rows": [{"name": "26-1185", "kind": "sample"}]}},
+                            by="Ryan", db=cshub.db)
+    new = next(r for r in v["runs"] if r["name"] == "26-1185")
+    assert new["vial"] == 5                                    # not 3: 26-1183's tube is still there
+    assert _reason(sequences.edit_runs, seq_id,
+                   {"insert": {"rows": [{"name": "26-1186", "kind": "sample", "vial": 3}]}},
+                   by="Ryan", db=cshub.db) == "vial"
+
+
 def test_remove_and_move_never_move_a_vial(cshub):
     cshub.ready()
     seq_id, (blank, qc, s1, s2) = make_sequence(cshub.db, ROWS)

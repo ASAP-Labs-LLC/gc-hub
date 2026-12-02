@@ -854,8 +854,9 @@ def insert_rows(conn, seq: dict, inst: dict, rows: list, *, position: int,
     (``sequence_rules.vial_for_insert``). ``reuse_same_name`` ("Put back in
     the queue"): a typed vial is a preference that may repeat a vial only runs
     of the same name used; on a clash the run gets a free vial instead."""
-    existing = [r for r in cs_store.runs.list_for(seq["id"], db=conn)
-                if r["state"] != "removed" and r.get("vial") is not None]
+    # every run's vial, removed runs included: Remove leaves the tube in the tray
+    # (lane U review), so a removed run's vial never goes to a new run
+    existing = [r for r in cs_store.runs.list_for(seq["id"], db=conn) if r.get("vial") is not None]
     given: set = set()
     out = []
     for r in rows:
