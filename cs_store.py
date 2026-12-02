@@ -863,3 +863,58 @@ class checklist:  # noqa: N801
             return {r[0]: {"done_by": r[1], "done_at": r[2], "note": r[3]}
                     for r in conn.execute("SELECT item, done_by, done_at, note FROM cs_checklist "
                                           "WHERE instrument_id=? ORDER BY item", (iid,))}
+
+
+# ── the ntfy outbox ─────────────────────────────────────────────────────────
+
+class outbox:  # noqa: N801
+    """Alerts waiting for ntfy (``OUTBOX_STATES``). ``tries`` counts failed
+    attempts: ``retry`` and ``failed`` add one, ``sent`` does not."""
+
+    @staticmethod
+    def add(*, at: Any, iid: Optional[str], event: str, title: str, body: str, priority: str,
+            click: Optional[str], dedupe_key: Optional[str] = None,
+            db: store.Db = None) -> Optional[int]:
+        """Queue an alert, due at once; None (nothing written) when
+        ``dedupe_key`` was used before. Checked in the same transaction as the
+        INSERT, which is a plain one: a NULL title or body raises, never vanishes."""
+        at = _utc(at)
+        with store._writing(db) as conn:
+            if iid is not None:
+                _require_instrument(conn, iid)
+            if dedupe_key is not None and conn.execute(
+                    "SELECT 1 FROM alert_outbox WHERE dedupe_key=?", (dedupe_key,)).fetchone():
+                return None
+            cur = conn.execute(
+                "INSERT INTO alert_outbox(at, instrument_id, event, title, body, priority, click, "
+                "dedupe_key, state, tries, next_try_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?)",
+                (at, iid, event, title, body, priority, click, dedupe_key, at))
+            return int(cur.lastrowid)
+
+    @staticmethod
+    def due(*, now: Any, limit: int = 20, db: store.Db = None) -> list[dict]:
+        """``pending`` alerts whose ``next_try_at`` is at or before ``now``, soonest first."""
+        with store.connection(db) as conn:
+            return store._rows(conn.execute(
+                "SELECT * FROM alert_outbox WHERE state='pending' AND next_try_at <= ? "
+                "ORDER BY next_try_at, id LIMIT ?", (_utc(now), _limit(limit, 500))))
+
+    @staticmethod
+    def sent(alert_id: int, *, at: Any, db: store.Db = None) -> None:
+        at = _utc(at)
+        with store._writing(db) as conn:
+            _update_one(conn, "alert_outbox", alert_id, "state='sent', sent_at=?", [at], "alert")
+
+    @staticmethod
+    def retry(alert_id: int, *, next_try_at: Any, error: str, db: store.Db = None) -> None:
+        nxt = _utc(next_try_at)
+        with store._writing(db) as conn:
+            _update_one(conn, "alert_outbox", alert_id, "tries=tries+1, next_try_at=?, error=?",
+                        [nxt, error], "alert")
+
+    @staticmethod
+    def failed(alert_id: int, *, error: str, db: store.Db = None) -> None:
+        with store._writing(db) as conn:
+            _update_one(conn, "alert_outbox", alert_id, "state='failed', tries=tries+1, error=?",
+                        [error], "alert")

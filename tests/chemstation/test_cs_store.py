@@ -1039,3 +1039,91 @@ JOIN_CASES.update({
     "inventory.replace": _case_inventory_replace,
     "checklist.set": _case_checklist_set,
 })
+
+
+# ── outbox ──────────────────────────────────────────────────────────────────
+
+def _alert(db, *, at=T0, iid="gc2", event="qc-failed", dedupe_key=None):
+    return cs_store.outbox.add(at=at, iid=iid, event=event, title="GC-2: QC failed, sequence held",
+                               body="90% read 329.1 (limits 331.5-338.3).", priority="urgent",
+                               click="https://gc.example.test/instruments/gc2/run",
+                               dedupe_key=dedupe_key, db=db)
+
+
+def _outbox_rows(db) -> dict:
+    with store.connection(db) as conn:
+        return {r["id"]: dict(r) for r in conn.execute("SELECT * FROM alert_outbox")}
+
+
+def test_outbox_add_and_due(db):
+    a = _alert(db, at=T0)
+    b = _alert(db, at=T1, iid=None, event="test", dedupe_key="qc-late:5")
+    assert _alert(db, at=T2, dedupe_key="qc-late:5") is None             # sent at most once
+    due = cs_store.outbox.due(now=T1, db=db)
+    assert [r["id"] for r in due] == [a, b]
+    assert (due[0]["state"], due[0]["tries"], due[0]["next_try_at"], due[0]["instrument_id"]) == (
+        "pending", 0, T0, "gc2")
+    assert (due[1]["instrument_id"], due[1]["dedupe_key"]) == (None, "qc-late:5")
+    assert [r["id"] for r in cs_store.outbox.due(now=T0, db=db)] == [a]
+    assert len(cs_store.outbox.due(now=T5, limit=1, db=db)) == 1
+    assert len(_outbox_rows(db)) == 2
+
+
+def test_outbox_add_refusals(db):
+    with pytest.raises(KeyError):
+        _alert(db, iid="gc9")
+    with pytest.raises(sqlite3.IntegrityError):                           # never dropped silently
+        cs_store.outbox.add(at=T0, iid="gc2", event="qc-failed", title=None, body="b",
+                            priority="urgent", click=None, db=db)
+    with pytest.raises(ValueError):
+        _alert(db, at="2026-11-01T10:00:00")                              # naive
+    assert _outbox_rows(db) == {}
+
+
+def test_outbox_sent_retry_and_failed(db):
+    a, b, c = _alert(db), _alert(db), _alert(db)
+    cs_store.outbox.sent(a, at=T1, db=db)
+    cs_store.outbox.retry(b, next_try_at=T5, error="ntfy answered 502", db=db)
+    cs_store.outbox.failed(c, error="ntfy answered 401", db=db)
+    rows = _outbox_rows(db)
+    assert (rows[a]["state"], rows[a]["sent_at"], rows[a]["tries"]) == ("sent", T1, 0)
+    assert (rows[b]["state"], rows[b]["next_try_at"], rows[b]["tries"], rows[b]["error"]) == (
+        "pending", T5, 1, "ntfy answered 502")
+    assert (rows[c]["state"], rows[c]["tries"], rows[c]["error"]) == ("failed", 1, "ntfy answered 401")
+    assert cs_store.outbox.due(now=T2, db=db) == []
+    assert [r["id"] for r in cs_store.outbox.due(now=T5, db=db)] == [b]
+    cs_store.outbox.retry(b, next_try_at=T5, error="again", db=db)
+    assert _outbox_rows(db)[b]["tries"] == 2
+    with pytest.raises(KeyError):
+        cs_store.outbox.sent(999, at=T1, db=db)
+    with pytest.raises(KeyError):
+        cs_store.outbox.retry(999, next_try_at=T5, error="e", db=db)
+    with pytest.raises(KeyError):
+        cs_store.outbox.failed(999, error="e", db=db)
+
+
+def _case_outbox_add(db):
+    return lambda conn: _alert(conn, dedupe_key="qc-late:9")
+
+
+def _case_outbox_sent(db):
+    a = _alert(db)
+    return lambda conn: cs_store.outbox.sent(a, at=T1, db=conn)
+
+
+def _case_outbox_retry(db):
+    a = _alert(db)
+    return lambda conn: cs_store.outbox.retry(a, next_try_at=T5, error="e", db=conn)
+
+
+def _case_outbox_failed(db):
+    a = _alert(db)
+    return lambda conn: cs_store.outbox.failed(a, error="e", db=conn)
+
+
+JOIN_CASES.update({
+    "outbox.add": _case_outbox_add,
+    "outbox.sent": _case_outbox_sent,
+    "outbox.retry": _case_outbox_retry,
+    "outbox.failed": _case_outbox_failed,
+})
