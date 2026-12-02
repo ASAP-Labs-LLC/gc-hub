@@ -29,6 +29,14 @@
 .adm-nav a.active svg { color: var(--text); }
 
 .adm-main { flex: 1; min-width: 0; max-width: 1080px; padding: var(--s2) var(--s6) calc(var(--badge-room) + var(--s7)) var(--s4); }
+/* The version badge is fixed bottom-right. A real version ("v9.0.0", up to
+   "v10.10.10") is wider than the 32px right padding, so whatever scrolled
+   past it (the Load folder checkbox at 1440x900, Purge's fields) sat under
+   it. The page keeps a gutter the badge fits in; phones (below 760px,
+   mobile.css) keep their own layout. */
+@media (min-width: 760px) {
+    .adm-main { padding-right: 72px; }
+}
 .adm-sec { padding: var(--s6) 0; border-top: 1px solid var(--border-light); scroll-margin-top: calc(var(--topbar-h) + var(--s2)); }
 .adm-sec:first-child { border-top: 0; }
 .adm-grid { display: grid; grid-template-columns: 232px minmax(0, 1fr); gap: var(--s6); }
@@ -129,3 +137,5 @@ table.counts td:last-child { text-align: right; padding-left: var(--s6); font-va
 .restart-confirm p { margin: 0; color: var(--text); }
 .restart-confirm ul { margin: 0; padding-left: 20px; color: var(--text); }
 .restart-confirm ul:empty { display: none; }
+/* v9.0 lane V: Roll back's typed version is a short field, not a full row */
+#rollback-type input { max-width: 16rem; }

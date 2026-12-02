@@ -1265,3 +1265,17 @@ def test_labcore_and_lem_urls_are_reported_by_name(seeded, monkeypatch):
     env = json.loads(_members(out)["environment.json"])["env"]
     assert env["LABCORE_URL"] == "set" and env["LEM_URL"] == "unset"
     assert b"labcore.example" not in _members(out)["environment.json"]
+
+
+def test_diagnostics_carry_the_rollback_files(tmp_path):
+    """The bundle's updater section has releases.json and any rollback-*
+    marker, like staged.json and switch-* (read only, redacted)."""
+    (tmp_path / "releases.json").write_text(json.dumps({"current": "v9.0.0", "previous": "v8.4.0",
+                                                        "written_at": 1.0, "updater": 2}))
+    (tmp_path / "rollback-refused").write_text(json.dumps({"from": "v9.0.0", "to": "v8.4.0",
+                                                           "why": "app is paused"}))
+    (tmp_path / "rollback-elsewhere.txt").mkdir()          # a folder is never read
+    got = diagnostics._updater_files(tmp_path, diagnostics.Secrets([]))
+    assert set(got) == {"releases.json", "rollback-refused"}
+    assert got["releases.json"]["content"]["previous"] == "v8.4.0"
+    assert got["rollback-refused"]["content"]["why"] == "app is paused"

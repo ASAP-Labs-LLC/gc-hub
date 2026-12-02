@@ -49,8 +49,9 @@ Options (``OPTION_KEYS``; defaults in ``OPTIONS``):
   ``GC_APP_ROOT`` or the data folder's parent (``C:\\ASAPApps\\gc``), the
   updater folder ``GC_UPDATER_DIR`` or the app root's sibling ``updater``;
   absent ones are skipped silently. The updater's markers (``paused``,
-  ``switching``, ``switch-*``, ``staged.json``, ``held-tags.json``) are in the
-  data folder and go in the manifest.
+  ``switching``, ``switch-*``, ``staged.json``, ``held-tags.json``, and since
+  v9 ``releases.json`` and ``rollback-*``) are in the data folder and go in
+  the manifest.
 * ``environment``: installed packages (``name==version``), Python, platform,
   and whether each relevant environment variable is set (never its value).
 * ``all_cdfs`` (off by default): every file under ``data/cdf``, at most
@@ -171,7 +172,7 @@ ENV_NAMES = ("GC_DATA_DIR", "PORT", "GC_PORT", "GC_APP_ROOT", "GC_UPDATER_DIR",
 
 # Written by the updater (coa-reviewer deploy/updater/updater.py) in the data
 # folder: read, never modified.
-UPDATER_FILES = ("staged.json", "held-tags.json", "paused", "switching")
+UPDATER_FILES = ("staged.json", "held-tags.json", "paused", "switching", "releases.json")
 # The only files read from the app root (N1: an allowlist). The updater keeps
 # ``releases/``, the ``current`` junction and ``data/`` there.
 APP_ROOT_FILES = ("VERSION", "current", "current.txt")
@@ -905,7 +906,8 @@ def _small_file_info(p: Path, secrets: Secrets) -> dict:
 
 def _updater_files(data_dir: Path, secrets: Secrets) -> dict:
     out = {}
-    names = list(UPDATER_FILES) + sorted(p.name for p in data_dir.glob("switch-*"))
+    names = (list(UPDATER_FILES) + sorted(p.name for p in data_dir.glob("switch-*"))
+             + sorted(p.name for p in data_dir.glob("rollback-*")))
     for name in names:
         p = data_dir / name
         if p.is_file() and not p.is_symlink():
