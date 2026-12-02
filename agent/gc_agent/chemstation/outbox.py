@@ -3,11 +3,13 @@ started (cs_runs).
 
 Outbox: events, run reports, control reports and the method inventory go
 into ledger.db first and are sent oldest first (consecutive events in one
-POST of at most 500). Answers: 2xx delivered; 409 dropped (a stale attempt,
-or a control request cancelled or expired); 400, 404 and 413 dropped with an
-error logged (the hub will never take it; its run stays unsettled there,
-which holds the gate); 401, 403, 429, any 5xx, a timeout, a network error or
-a Cloudflare block keep the item for a retry (5 s doubling to 300 s).
+POST of at most 500). Answers: HTTP 200 with a JSON object delivered (any
+other 2xx, or a redirect to a sign-in page, is not the hub taking it: kept
+for a retry); 409 dropped (a stale attempt, or a control request cancelled
+or expired); 400, 404 and 413 dropped with an error logged (the hub will
+never take it; its run stays unsettled there, which holds the gate); 401,
+403, 429, any 5xx, a timeout, a network error or a Cloudflare block keep the
+item for a retry (5 s doubling to 300 s).
 ``on_try`` hears each attempt's class: "delivered", "unreachable" (network,
 timeout, 5xx, Cloudflare block) or "answered" (any other status), which the
 runner's offline lease needs (spec D17).
@@ -45,10 +47,11 @@ def _cap(v):
 
 
 def classify(resp):
-    """'unreachable' (5xx, Cloudflare block), 'delivered' (2xx) or 'answered'."""
+    """'unreachable' (5xx, Cloudflare block), 'delivered' (HTTP 200 with a
+    JSON object: the hub's own answer) or 'answered' (anything else)."""
     if unreachable(resp):
         return "unreachable"
-    if 200 <= resp.status < 300:
+    if resp.status == 200 and isinstance(resp.json, dict):
         return "delivered"
     return "answered"
 

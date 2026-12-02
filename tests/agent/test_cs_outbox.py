@@ -160,3 +160,34 @@ def test_no_client_sends_nothing(tmp_path, clock):
     o = _ob(tmp_path, clock)
     o.add_run_report(1, {"state": "ended"})
     assert o.deliver(None) == 1
+
+
+# ── review fix 8: only an HTTP 200 with a JSON object is a delivery ───────
+JSON = {"Content-Type": "application/json"}
+HTML = {"Content-Type": "text/html"}
+
+
+@pytest.mark.parametrize("answers", [
+    [(201, JSON, b'{"ok": true}')],
+    [(202, JSON, b'{"ok": true}')],
+    [(204, {}, b"")],
+    [(200, HTML, b"<html><body>Sign in</body></html>")],
+    [(200, JSON, b"[]")],
+    [(302, {"Location": "/login"}, b""), (200, HTML, b"<html><body>Sign in</body></html>")],
+])
+def test_only_a_200_with_a_json_object_is_delivered(tmp_path, clock, hub, answers):
+    tries = []
+    o = _ob(tmp_path, clock)
+    o.on_try = tries.append
+    o.add_run_report(417, {"state": "ended"})
+    o.add_run_report(418, {"state": "ended"})
+    hub.raw_script.extend(answers)
+    left = o.deliver(_client(hub))
+    assert left == 2 and tries == ["answered"] and o.backoff == 5
+    assert hub.cs_run_reports == []
+
+
+def test_a_200_with_a_json_object_is_delivered(tmp_path, clock, hub):
+    o = _ob(tmp_path, clock)
+    o.add_run_report(417, {"state": "ended"})
+    assert o.deliver(_client(hub)) == 0 and [r for r, _b in hub.cs_run_reports] == [417]
