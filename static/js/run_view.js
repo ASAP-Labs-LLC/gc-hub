@@ -279,7 +279,7 @@
         if (seq.state === 'finished') return { text: 'Finished', tone: 'final' };
         if (seq.state === 'cancelled') return { text: 'Cancelled', tone: '' };
         const cur = inFlight(view.runs);
-        if (cur) return { text: 'Running vial ' + cur.vial, tone: 'run' };
+        if (cur) return { text: 'Running' + (Number.isInteger(cur.vial) ? ' vial ' + cur.vial : ''), tone: 'run' };
         const reason = view.gate && view.gate.reason;
         if (reason && reason !== 'go' && HOLD_WORDS[reason]) return { text: 'Held · ' + HOLD_WORDS[reason], tone: 'held' };
         return { text: 'Running', tone: 'run' };
@@ -288,7 +288,7 @@
     /** "Running 26-1187 · vial 9", or null when nothing is in flight. */
     function runningPill(runs) {
         const cur = inFlight(runs);
-        return cur ? 'Running ' + cur.name + ' · vial ' + cur.vial : null;
+        return cur ? 'Running ' + cur.name + (Number.isInteger(cur.vial) ? ' · vial ' + cur.vial : '') : null;
     }
 
     /** D17: "GC-2 can't reach the hub. It may run on its own up to vial 14 (AF26), then waits." */
@@ -366,7 +366,7 @@
         case 'no-limits':
             return { text: "Can't judge the QC of " + which + ": LEM's limits are missing, incomplete or over 24 hours old. " +
                            'Re-run QC or treat it as failed.', tone: 'bad', action: 'resolve' };
-        case 'qc-only': return { text: 'Customer samples wait: ' + gc + ' is QC only', tone: 'bad', action: 'qc-only' };
+        case 'qc-only': return { text: 'Customer samples wait: ' + gc + ' is QC only.', tone: 'bad', action: 'qc-only' };
         case 'nothing-to-run': return { text: 'Nothing left to run.', tone: 'info', action: null };
         default: return { text: 'The hub is holding the next vial (' + String(gate.reason) + ').', tone: 'warn', action: null };
         }
@@ -517,7 +517,7 @@
                                  saved_by: strOrNull(cal.saved_by) || strOrNull(cal.by),
                                  saved_at: strOrNull(cal.saved_at) || strOrNull(cal.at) } : null,
             samplesBefore: arrOf(b.samples_before_fail || b.samples_before), pairing: arrOf(b.pairing),
-            canEnd: b.can_end === true, endReason: strOrNull(b.end_reason),
+            canEnd: typeof b.can_end === 'boolean' ? b.can_end : null, endReason: strOrNull(b.end_reason),
         };
     }
 
@@ -564,6 +564,16 @@
     function endView(qc) {
         const runs = qc && qc.batch ? qc.batch.runs : [];
         const n = runs.length;
+        // the server decides when it says so (can_end / end_reason); else the local rule below
+        if (qc && typeof qc.canEnd === 'boolean') {
+            if (!qc.canEnd && !qc.endReason) return { ok: false, text: 'Not yet: every QC in the last batch has to pass.' };
+            if (!qc.canEnd) return { ok: false, text: cap(qc.endReason) + (/[.!?]$/.test(qc.endReason) ? '' : '.') };
+            if (qc.canEnd) {
+                const all = n > 0 && runs.every(r => verdictOf(r) === 'pass');
+                return { ok: true, text: (all ? (n === 1 ? 'The QC in the last batch passed.' : 'All ' + n + ' QCs in the last batch passed.')
+                                              : 'QC only can end now.') + ' Ending it is logged with your name.' };
+            }
+        }
         if (!n) return { ok: false, text: 'Run a QC batch first: every QC in it has to pass.' };
         const passed = runs.filter(r => verdictOf(r) === 'pass').length;
         if (passed === n) {
@@ -600,7 +610,8 @@
             let peaks;
             if (isNow) {
                 const who = U.actorName(cal.saved_by);
-                peaks = 'saved ' + clock12(ms(cal.saved_at)) + (who ? ' by ' + who : '') + ' · ' + (c.gcName || 'this GC') + "'s calibration now";
+                const at = clock12(ms(cal.saved_at));
+                peaks = 'saved' + (at ? ' ' + at : '') + (who ? ' by ' + who : '') + ' · ' + (c.gcName || 'this GC') + "'s calibration now";
             } else if (r.state === 'ended') peaks = Number.isInteger(r.sample_id) ? 'peaks not saved' : 'result not in the hub yet';
             else peaks = BUSY.includes(r.state) ? (r.state === 'waiting' ? 'waiting' : 'running') : String(r.state);
             return { label: 'CAL ' + (i + 1), time: start !== null ? clock12(start) : '', peaks, current: isNow,

@@ -164,8 +164,9 @@ module.exports = (t) => {
     for (const reason of RV.REASONS) {
         const g = RV.gateSentence({ decision: reason === 'go' ? 'go' : 'hold', reason, run_id: 2, item: 5 }, ctxG);
         if (!g.text) throw new Error('no sentence for ' + reason);
+        if (/The hub is holding/.test(g.text)) throw new Error(reason + ' falls to the default sentence');
     }
-    t.eq(RV.gateSentence({ reason: 'qc-only' }, ctxG), { text: 'Customer samples wait: GC-2 is QC only', tone: 'bad', action: 'qc-only' });
+    t.eq(RV.gateSentence({ reason: 'qc-only' }, ctxG), { text: 'Customer samples wait: GC-2 is QC only.', tone: 'bad', action: 'qc-only' });
     t.eq(RV.gateSentence({ reason: 'go', run_id: 5 }, ctxG), { text: 'Starting the next vial.', tone: 'info', action: null });
     t.eq(RV.gateSentence({ reason: 'stopped' }, ctxG), { text: 'This sequence has ended: nothing more will start.', tone: 'info', action: null });
     t.eq(RV.gateSentence({ reason: 'control-off', item: 5 }, ctxG),
@@ -285,10 +286,10 @@ module.exports = (t) => {
                    run(32, 32, 'cal', 'ended', 100, { started_at: iso(NOW - 60 * MIN), sample_id: 502 }),
                    run(33, 33, 'cal', 'waiting', 100)],
         calibration: { sample_id: 502, saved_by: 'Ryan C (10.0.0.5)', saved_at: iso(NOW - 40 * MIN) },
-        samples_before_fail: before, pairing: [], can_end: false, end_reason: 'every QC in the batch has to pass' };
+        samples_before_fail: before, pairing: [] };
     const qv = RV.fromQcView(qcBody);
     t.eq(qv.qcOnly, { since: iso(NOW - 90 * MIN), by: 'QC check', reason: 'qc-failed' });
-    t.eq([qv.qcName, qv.lemUid, qv.lastPassAt, qv.canEnd], ['AF26', 'gc2-agilent-8890', '2026-12-01 10:41:00', false]);
+    t.eq([qv.qcName, qv.lemUid, qv.lastPassAt, qv.canEnd], ['AF26', 'gc2-agilent-8890', '2026-12-01 10:41:00', null]);
     t.eq(qv.batch.id, 'b1');
     t.eq(qv.batch.runs.length, 3);
     t.eq(qv.calRuns.map(r => r.id), [31, 32, 33]);
@@ -303,7 +304,7 @@ module.exports = (t) => {
         [1, null, 'XQ', '2026-12-01 09:00:00', 1]);
     t.eq(alt.calibration, { sample_id: 7, saved_by: 'Ryan C (10.0.0.5)', saved_at: iso(NOW) });
     t.eq(RV.fromQcView(null), { qcOnly: null, qcOnlyEndedAt: null, qcName: null, lemUid: null, limits: null, trigger: null,
-        lastPassAt: null, batch: null, calRuns: [], calibration: null, samplesBefore: [], pairing: [], canEnd: false, endReason: null });
+        lastPassAt: null, batch: null, calRuns: [], calibration: null, samplesBefore: [], pairing: [], canEnd: null, endReason: null });
 
     // ── the banner: the failed cuts against LEM's limits (spec §11) ───────
     t.eq(RV.bannerView(qv, { gcName: 'GC-2' }), {
@@ -421,5 +422,22 @@ module.exports = (t) => {
     t.eq(RV.vialStates(D, S, {})[1].state, 'done');
     t.eq(RV.vialStates(D.slice(0, 2), S, {})[1].state, 'qc-fail');
     t.eq(RV.vialStates(D.concat([run(5, 5, 'qc', 'running', 2)]), S, {})[1].state, 'running');
+    // review nits
+    t.eq(RV.gateSentence({ reason: 'surprise' }, ctxG).text, 'The hub is holding the next vial (surprise).');
+    t.eq(RV.statePill({ sequence: { state: 'running' }, runs: [run(1, 1, 'sample', 'running', null)], gate: null }), { text: 'Running', tone: 'run' });
+    t.eq(RV.runningPill([run(1, 1, 'sample', 'running', null, { name: '26-1' })]), 'Running 26-1');
+    const noTime = Object.assign({}, qv, { calibration: { sample_id: 502, saved_by: 'Ryan C (10.0.0.5)', saved_at: null } });
+    t.eq(RV.calRowsView(noTime, { iid: 'gc2', gcName: 'GC-2', nowMs: NOW })[1].peaks, "saved by Ryan C · GC-2's calibration now");
+    t.eq(/ {2}/.test(RV.calRowsView(Object.assign({}, qv, { calibration: { sample_id: 502, saved_by: null, saved_at: null } }),
+        { gcName: 'GC-2', nowMs: NOW })[1].peaks), false);
+    // the server's can_end / end_reason win when it sends them
+    const sv = RV.fromQcView({ can_end: false, end_reason: 'every QC in the batch has to pass', batch: [q(41, 'pass'), q(42, 'pass')] });
+    t.eq([sv.canEnd, sv.endReason], [false, 'every QC in the batch has to pass']);
+    t.eq(RV.endView(sv), { ok: false, text: 'Every QC in the batch has to pass.' });
+    t.eq(RV.endView(Object.assign({}, sv, { canEnd: false, endReason: null })), { ok: false, text: 'Not yet: every QC in the last batch has to pass.' });
+    const sy = RV.fromQcView({ can_end: true, batch: [q(41, 'pass')] });
+    t.eq(RV.endView(sy), { ok: true, text: 'The QC in the last batch passed. Ending it is logged with your name.' });
+    t.eq(RV.endView(RV.fromQcView({ can_end: true, batch: [q(41, 'pass'), q(42, 'fail')] })).ok, true);   // the server decides
+    t.eq(RV.endView(RV.fromQcView({ can_end: 'yes', batch: [q(41, 'pass')] })).ok, true);                 // not boolean: local rule
     // J6 and J7 add their blocks above this line
 };
