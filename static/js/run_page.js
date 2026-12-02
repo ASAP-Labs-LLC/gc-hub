@@ -28,7 +28,7 @@
     const SETUP_HREF = '/instruments/' + enc(IID) + '/run-setup';
     let NAME = MAIN.dataset.name || IID;
 
-    const st = { seqs: null, view: null, draftId: null, qc: null, cs: null, setup: null, loaded: false };
+    const st = { seqs: null, view: null, draftId: null, qc: null, cs: null, setup: null, loaded: false, problem: null };
     let qcCount = 3;
     let hlVial = null;
     let hlRun = null;
@@ -46,32 +46,51 @@
     function cycle() { return st.view ? RV.cycleFromEta(st.view.eta, st.view.runs, now()) : SL.DEFAULT_CYCLE_MIN; }
 
     // ── load ────────────────────────────────────────────────────────────────
+    // Everything is read into locals and put in `st` at once, so a render while a
+    // load waits (the 15 s tick, onInstruments) draws the last whole answer; an
+    // older load's answer that comes after a newer one is dropped (loadSeq).
+    let loadSeq = 0;
     async function load(background) {
         const bg = background === true;
-        const [seqs, qc, cs, setup] = await Promise.all([
-            S.getJSON(BASE + '/sequences', bg), S.getJSON(BASE + '/qc', bg),
-            S.getJSON(BASE + '/chemstation', bg), S.getJSON(BASE + '/run-setup', bg)]);
-        const readAt = Date.now();
-        if (seqs.status !== 200 || !seqs.body) {
-            showProblem((seqs.body && seqs.body.error) || ('The hub answered HTTP ' + seqs.status + '.'));
-            return;
-        }
-        st.seqs = seqs.body;
-        st.draftId = Number.isInteger(seqs.body.draft_id) ? seqs.body.draft_id : null;
-        st.qc = qc.status === 200 ? RV.fromQcView(qc.body) : null;
-        st.cs = cs.status === 200 ? RV.fromChemstation(cs.body, readAt) : null;
-        st.setup = setup.status === 200 ? RS.fromChecklist(setup.body, readAt) : null;
-        const active = Number.isInteger(seqs.body.active_id) ? seqs.body.active_id : null;
-        st.view = null;
-        if (active !== null) {
-            const v = await S.getJSON('/api/sequences/' + active, bg);
-            if (v.status === 200) {
-                st.view = RV.fromSequenceView(v.body, Date.now());
-                if (st.view.instrumentName) NAME = st.view.instrumentName;
+        const mine = ++loadSeq;
+        try {
+            const [seqs, qc, cs, setup] = await Promise.all([
+                S.getJSON(BASE + '/sequences', bg), S.getJSON(BASE + '/qc', bg),
+                S.getJSON(BASE + '/chemstation', bg), S.getJSON(BASE + '/run-setup', bg)]);
+            if (mine !== loadSeq) return;
+            const readAt = Date.now();
+            if (seqs.status !== 200 || !seqs.body) {
+                st.problem = (seqs.body && seqs.body.error) || ('The hub answered HTTP ' + seqs.status + '.');
+                if (st.loaded) render(); else showProblem(st.problem);
+                return;
             }
+            const next = {
+                seqs: seqs.body, draftId: Number.isInteger(seqs.body.draft_id) ? seqs.body.draft_id : null,
+                qc: qc.status === 200 ? RV.fromQcView(qc.body) : null,
+                cs: cs.status === 200 ? RV.fromChemstation(cs.body, readAt) : null,
+                setup: setup.status === 200 ? RS.fromChecklist(setup.body, readAt) : null,
+                view: null, problem: null,
+            };
+            const active = Number.isInteger(seqs.body.active_id) ? seqs.body.active_id : null;
+            if (active !== null) {
+                const v = await S.getJSON('/api/sequences/' + active, bg);
+                if (mine !== loadSeq) return;
+                if (v.status === 200) next.view = RV.fromSequenceView(v.body, Date.now());
+                else {
+                    // keep the last view of this sequence rather than an empty page
+                    next.view = st.view && st.view.sequence && st.view.sequence.id === active ? st.view : null;
+                    next.problem = (v.body && v.body.error) || ('The hub answered HTTP ' + v.status + '.');
+                }
+            }
+            Object.assign(st, next);
+            if (st.view && st.view.instrumentName) NAME = st.view.instrumentName;
+            st.loaded = true;
+            render();
+        } catch (e) {
+            if (mine !== loadSeq) return;
+            st.problem = "The hub can't be reached (" + ((e && e.message) || 'no answer') + '). What you see may be out of date.';
+            if (st.loaded) render(); else showProblem(st.problem);
         }
-        st.loaded = true;
-        render();
     }
 
     function showProblem(text) {
@@ -151,6 +170,7 @@
         $('lease-note').hidden = !lease;
         $('lease-text').textContent = lease ? RV.leaseText(lease, st.view.runs, NAME) : '';
         const note = $('gate-note');
+        if (st.problem) { showProblem(st.problem); return; }          // the hub's answer failed: say so first
         if (!st.view || !st.view.gate) { note.hidden = true; return; }
         // a paused sequence shows who paused it and why, with Resume, whatever else holds
         const gate = seqState() === 'paused' ? { decision: 'hold', reason: 'paused' } : st.view.gate;

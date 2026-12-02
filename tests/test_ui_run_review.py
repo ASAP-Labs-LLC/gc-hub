@@ -142,3 +142,73 @@ def test_run_list_arrow_keys_drag_and_remove_redraw_with_focus_kept(hub):
     assert next(r for r in _seq(port, demo)["runs"] if r["id"] == c)["state"] == "removed"
     assert _wait(lambda: _active(drv) == [nxt, "remove"])
     assert _page_errors(drv) == []
+
+
+SLOW_FIRST_VIEW_JS = """
+const f0 = window.fetch;
+let n = 0;
+window.fetch = function (u, o) {
+    if (/\\/api\\/sequences\\/\\d+$/.test(String(u)) && n++ === 0) {
+        // the first load's sequence view comes late, and says something older (paused)
+        return new Promise(res => setTimeout(async () => {
+            const r = await f0(u, o);
+            const b = await r.json();
+            b.sequence.state = 'paused';
+            res(new Response(JSON.stringify(b), {status: 200, headers: {'Content-Type': 'application/json'}}));
+        }, 2500));
+    }
+    return f0(u, o);
+};
+window.GCRunPage.reload();
+setTimeout(() => window.GCRunPage.reload(), 300);
+"""
+
+
+SLOW_VIEWS_JS = """
+const f0 = window.fetch;
+window.__slow = true;
+window.fetch = function (u, o) {
+    if (window.__slow && /\\/api\\/sequences\\/\\d+$/.test(String(u))) return new Promise(r => setTimeout(() => r(f0(u, o)), 3000));
+    return f0(u, o);
+};
+window.GCRunPage.reload();
+"""
+
+
+def test_a_load_never_shows_the_idle_card_during_a_run_and_an_older_answer_loses(hub):
+    drv, port, demo, _pw = hub
+    _open(drv, port, "/instruments/gc2/run")
+    assert _run_ready(drv)
+    # a render while a load waits for the sequence view (the 15 s tick, onInstruments)
+    _js(drv, SLOW_VIEWS_JS)
+    time.sleep(1.0)
+    _js(drv, "window.GCRunPage.render();")
+    assert _js(drv, "return document.getElementById('run-idle').hidden;") is True
+    assert _js(drv, "return document.getElementById('run-grid').hidden;") is False
+    assert _text(drv, "state-pill") != "No sequence running"
+    time.sleep(2.5)
+    _js(drv, "window.__slow = false;")
+    # an older load's answer that comes after a newer one is dropped
+    _open(drv, port, "/instruments/gc2/run")
+    assert _run_ready(drv)
+    _js(drv, SLOW_FIRST_VIEW_JS)
+    time.sleep(3.5)                                       # the first (older) answer has come by now
+    _js(drv, "window.GCRunPage.render();")
+    assert _text(drv, "state-pill") != "Paused"
+    assert _js(drv, "return window.GCRunPage.state.view.sequence.state;") == "running"
+
+
+def test_a_hub_out_of_reach_is_said_in_words(hub):
+    """getJSON's network failure (fetch throws) is a plain line with Try again, the
+    last view kept; never an unhandled rejection or an empty page."""
+    drv, port, demo, _pw = hub
+    _open(drv, port, "/instruments/gc2/run")
+    assert _run_ready(drv)
+    _js(drv, "window.__f0 = window.fetch; window.fetch = () => Promise.reject(new TypeError('Failed to fetch'));"
+             "window.GCRunPage.reload();")
+    assert _wait(lambda: (_text(drv, "run-gate") or "").startswith("The hub can't be reached"))
+    assert _js(drv, "return document.getElementById('run-grid').hidden;") is False
+    assert _js(drv, "return !!document.querySelector('#gate-way button');")
+    _js(drv, "window.fetch = window.__f0; document.querySelector('#gate-way button').click();")
+    assert _wait(lambda: not (_text(drv, "run-gate") or "").startswith("The hub can't be reached"))
+    assert [e for e in _page_errors(drv) if "Failed to fetch" not in e] == []
