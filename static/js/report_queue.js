@@ -374,7 +374,7 @@
 
     // The upload's start only queues the work on the hub (the PDFs are built on its
     // thread), so a minute without an answer means the hub is not answering.
-    const timeouts = { start: 60000, watch: 60000, watchEvery: 5000, quietStream: 20000 };
+    const timeouts = { start: 60000, watch: 60000, watchEvery: 5000, quietStream: 20000, checkWait: 5000 };
 
     async function postJson(url, body, timeoutMs) {
         const ctl = timeoutMs && typeof AbortController === 'function' ? new AbortController() : null;
@@ -433,6 +433,8 @@
         needCreds: false,
         sse: null,
         ids: [],                // queue ids sent, by upload index
+        starts: 0,              // uploads started from this tab (a status asked before one is stale)
+        signIns: 0,             // passwords sent from this tab (a "waiting for it" asked before one is stale)
     };
 
     // ── the top-bar button ──────────────────────────────────────────────────
@@ -479,11 +481,15 @@
             h('div', { className: 'rq-fields' },
                 h('label', { className: 'field' }, h('span', { text: 'Username' }), el.user),
                 h('label', { className: 'field' }, h('span', { text: 'Password' }), el.pass)));
+        // v8.4.0: the username too (the saved one filled in): the saved account
+        // itself may be the wrong one, and no other box asks for it any more
+        el.reauthUser = h('input', { type: 'text', id: 'rq-reauth-user', autocomplete: 'username', spellcheck: 'false' });
         el.reauthPass = h('input', { type: 'password', id: 'rq-reauth-pass', autocomplete: 'current-password' });
         el.reauth = h('form', { className: 'rq-reauth', role: 'alert', 'data-testid': 'rq-reauth', hidden: true,
                                 onsubmit: (e) => { e.preventDefault(); submitCreds(); } },
-            h('p', { text: 'QBench refused the sign-in. Enter the password again and the upload carries on.' }),
+            h('p', { text: 'QBench refused the sign-in. Enter the password again (and the username, if it is not this one) and the upload carries on.' }),
             h('div', { className: 'rq-fields' },
+                h('label', { className: 'field' }, h('span', { text: 'Username' }), el.reauthUser),
                 h('label', { className: 'field' }, h('span', { text: 'Password' }), el.reauthPass),
                 h('button', { type: 'submit', className: 'btn btn-primary btn-sm', 'data-testid': 'rq-reauth-submit',
                               text: 'Sign in again' })));
@@ -712,13 +718,12 @@
     }
 
     // ── Upload to QBench ────────────────────────────────────────────────────
+    /** v8.4.0 (Ryan): Upload starts at once with the saved QBench sign-in.
+        The sign-in box stays hidden until the hub can't use the saved sign-in
+        (``need_password``: startUpload opens it with the hub's reason); then
+        this same button sends the typed password. */
     async function onUpload() {
-        if (up.active) { await startUpload(); return; }
-        if (el.signin.hidden) {
-            up.pending = null;                       // Upload sends every unsent report
-            await openSignin(null);
-            return;
-        }
+        if (!up.active && el.signin.hidden) up.pending = null;   // Upload sends every unsent report
         await startUpload();
     }
 
@@ -739,7 +744,7 @@
             : (/Enter the QBench password/.test(line) ? line : line + ' Enter the QBench password to upload.');
         el.signinNote.className = why ? 'rq-reason' : 'caption';
         render();
-        (el.user.value || why ? el.pass : el.user).focus();
+        (el.user.value ? el.pass : el.user).focus();          // v8.4.0: no saved username, ask for it first
     }
 
     /** The reports the sign-in's Start sends: a retry's, else every unsent one. */
@@ -763,17 +768,39 @@
     }
 
     async function startUpload(subset) {
-        const items = Array.isArray(subset) ? subset : pendingItems();
+        let items = Array.isArray(subset) ? subset : pendingItems();
         if (!items.length || busy.upload) return;
         busy.upload = true;
         el.upload.disabled = true;
         el.msg.textContent = up.active ? 'Adding to the running upload…' : 'Starting the upload…';
+        // v8.4.0: Upload can now beat the sheet's own "is an upload running?"
+        // check: let it answer first (it may attach to another tab's run, or
+        // settle one that ended), for a few seconds at most; any answer asked
+        // before this start is stale from here on (up.starts)
+        if (up.checking) {
+            await Promise.race([up.checking.catch(() => {}),
+                                new Promise(res => setTimeout(res, timeouts.checkWait))]);
+            // what that check found already in the running upload is never sent twice
+            const unsent = new Set(store.unsent().map(x => x.id));
+            items = items.filter(x => unsent.has(x.id));
+            if (!items.length) {
+                busy.upload = false;
+                el.msg.textContent = 'Those reports are already in the running upload.';
+                render();
+                syncButton();
+                return;
+            }
+            el.msg.textContent = up.active ? 'Adding to the running upload…' : 'Starting the upload…';
+        }
+        up.starts++;
+        // the typed sign-in only while its box shows; else the hub's saved one
+        const typed = !el.signin.hidden;
         let res;
         try {
             res = await postJson('/api/qbench-upload', {
                 queue: payloads(items),
-                username: el.user.value.trim(),
-                password: el.pass.value,
+                username: typed ? el.user.value.trim() : '',
+                password: typed ? el.pass.value : '',
             }, timeouts.start);
         } catch (e) {
             if (e && e.timedOut) {
@@ -812,6 +839,13 @@
                 up.states[idx] = up.states[idx] || waitingRow(it, idx);
             });
             el.msg.textContent = `Added ${res.body.count} to the running upload.`;
+            if (!up.sse) {                       // another tab's run: follow it here too
+                up.active = true;
+                up.overall = null;
+                flag(UPLOAD_KEY, '1');
+                el.signin.hidden = true;
+                connect();
+            }
         } else {
             up.states = items.map(waitingRow);
             up.overall = null;
@@ -909,8 +943,10 @@
             if (!up.active) { clearInterval(up.watchdog); up.watchdog = null; return; }
             if (Date.now() - (up.lastMsg || 0) < timeouts.quietStream) return;
             up.lastMsg = Date.now();
+            const starts = up.starts, signIns = up.signIns;
             const st = await uploadStatus();
-            if (!st || !up.active) return;
+            if (!st || !up.active || up.starts !== starts) return;      // v8.4.0: a newer start
+            if (st.active) credsWait(st.creds_needed, signIns);
             if (Array.isArray(st.items) && st.items.length) up.states = st.items.slice();
             if (!st.active) {
                 const ov = st.overall ? overallView(st.overall)
@@ -939,6 +975,7 @@
                 // the stream's opening state: the rows so far and, once the
                 // run has ended, how it ended (a late client never waits)
                 if (Array.isArray(d.items)) up.states = d.items.slice();
+                if (d.active) credsWait(d.creds_needed, up.signIns);     // v8.4.0
                 if (!d.active) {
                     const ov = d.overall ? overallView(d.overall)
                         : { text: 'The upload has ended.', tone: 'info', finished: true };
@@ -966,11 +1003,8 @@
                     up.needCreds = false;
                     up.overall = { text: 'Signed in again. Carrying on…', tone: 'info', finished: false };
                 } else if (d.status === 'credentials_needed') {
-                    up.needCreds = true;
                     up.overall = ov;
-                    if (!sheet || !sheet.open) openSheet();
-                    setTimeout(() => el.reauthPass && el.reauthPass.focus(), 50);
-                    toast('QBench refused the sign-in. Enter the password in the report queue.', 'err');
+                    needPassword();
                 } else {
                     up.overall = ov;
                     if (ov.finished) finish(ov);
@@ -1004,11 +1038,22 @@
     }
 
     /** Pick up a running upload (after a page change, or a lost stream). */
-    async function checkUpload(background) {
+    /** v8.4.0: the check in flight is kept (``up.checking``) so Upload waits for it. */
+    function checkUpload(background) {
+        const p = checkUploadNow(background).finally(() => { if (up.checking === p) up.checking = null; });
+        up.checking = p;
+        return p;
+    }
+
+    async function checkUploadNow(background) {
         if (up.sse) return;
+        const starts = up.starts, signIns = up.signIns;
         let res;
         try { res = await getJson('/api/qbench-upload-status', background); } catch (_e) { return; }
         if (!res.ok) return;
+        // v8.4.0: an upload started while this was asked, so the answer is
+        // stale: a late "not running" must not end the new upload
+        if (up.starts !== starts || up.sse) return;
         const b = res.body;
         if (b.active) {
             adoptRunning(b.items);
@@ -1016,6 +1061,7 @@
             up.states = Array.isArray(b.items) ? b.items.slice() : up.states;
             flag(UPLOAD_KEY, '1');
             connect();
+            credsWait(b.creds_needed, signIns);
         } else {
             // ended (perhaps while this page was away, or the stream was lost):
             // show how, and settle the reports this tab handed over
@@ -1041,15 +1087,45 @@
         el.msg.textContent = 'Stopping the upload…';
     }
 
+    /** The run waits for the password (QBench refused the sign-in): open the
+        sheet's "sign in again" box with the saved username filled in. Once per
+        wait: the stream, the status check and the watchdog may all say so. */
+    function needPassword() {
+        const already = up.needCreds;
+        up.needCreds = true;
+        if (already) { render(); return; }      // a closed sheet stays closed (the watchdog repeats it)
+        if (!sheet || !sheet.open) openSheet();
+        render();
+        toast('QBench refused the sign-in. Enter the password in the report queue.', 'err');
+        (async () => {
+            if (!el.reauthUser.value.trim()) {
+                try {
+                    const c = await getJson('/api/qbench-credentials');
+                    if (c.ok && c.body.username && !el.reauthUser.value.trim()) el.reauthUser.value = c.body.username;
+                } catch (_e) { /* the box stays empty: typed by hand */ }
+            }
+            (el.reauthUser.value.trim() ? el.reauthPass : el.reauthUser).focus();
+        })();
+    }
+
+    /** What the hub's status or snapshot says about the password wait. An
+        answer asked before this tab's last sign-in is stale; "not waiting"
+        clears the box (another tab may have answered it). */
+    function credsWait(needed, signIns) {
+        if (signIns !== up.signIns) return;
+        if (needed) needPassword();
+        else if (up.needCreds) { up.needCreds = false; render(); }
+    }
+
     async function submitCreds() {
-        const username = el.user.value.trim();
+        const username = el.reauthUser.value.trim();
         const password = el.reauthPass.value;
         if (!username || !password) {
-            el.msg.textContent = 'Enter the QBench username (above) and the password.';
-            el.signin.hidden = false;
-            render();
+            el.msg.textContent = 'Enter the QBench username and the password.';
+            (username ? el.reauthPass : el.reauthUser).focus();
             return;
         }
+        up.signIns++;                            // a wait asked about before this is stale
         const r = await postJson('/api/qbench-update-credentials', { username, password });
         el.reauthPass.value = '';
         if (!r.ok) { el.msg.textContent = 'Not sent: ' + (r.body.error || r.status); return; }
