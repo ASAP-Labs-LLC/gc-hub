@@ -160,6 +160,13 @@
             if (!list.length) { out.push({ vial: v, state: 'empty', kind: null, title: 'Vial ' + v + ': empty', runIds: [] }); continue; }
             const states = list.map(r => _runState(r, before, qcOnly));
             let state = PRIORITY.find(p => states.includes(p));
+            const reusable = list.length > 1 && list.some(r => r.kind === 'blank' || r.kind === 'qc' || r.kind === 'cal');
+            if (reusable && state !== 'running') {
+                // a reusable vial shows its LATEST run (highest position), not the worst it ever had
+                let last = 0;
+                list.forEach((r, k) => { if ((r.position || 0) >= (list[last].position || 0)) last = k; });
+                state = states[last];
+            }
             if (state === 'skipped') state = 'done';
             const ring = list.find(r => r.kind === 'blank' || r.kind === 'qc' || r.kind === 'cal');
             const names = Array.from(new Set(list.map(r => r.name)));

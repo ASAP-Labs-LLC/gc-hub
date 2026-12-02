@@ -415,5 +415,11 @@ module.exports = (t) => {
     const ct = RV.vialStates(C, S, {});
     t.eq(ct[2].state, 'before-fail');
     t.eq(ct[1].state, 'qc-fail');
+    // review fix: a reusable vial shows its LATEST run's state, not the worst it ever had
+    const D = [run(1, 1, 'blank', 'ended', 1), run(2, 2, 'qc', 'ended', 2, { verdict: fail }),
+               run(3, 3, 'sample', 'ended', 3), run(4, 4, 'qc', 'ended', 2, { verdict: pass })];
+    t.eq(RV.vialStates(D, S, {})[1].state, 'done');
+    t.eq(RV.vialStates(D.slice(0, 2), S, {})[1].state, 'qc-fail');
+    t.eq(RV.vialStates(D.concat([run(5, 5, 'qc', 'running', 2)]), S, {})[1].state, 'running');
     // J6 and J7 add their blocks above this line
 };
