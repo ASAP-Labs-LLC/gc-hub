@@ -55,6 +55,8 @@ for _name in ("PORT", "GC_PORT", "GC_DATA_DIR", "GC_CAL_CDF"):
 # (they inherit os.environ). A test that needs LEM sets its own stub URL.
 LEM_OFFLINE_URL = "http://127.0.0.1:9"
 os.environ["LEM_URL"] = LEM_OFFLINE_URL
+# v9: nor LabVision's sample list (LABVISION_URL wins over labvision_url).
+os.environ["LABVISION_URL"] = LEM_OFFLINE_URL
 
 _DEPLOY_ENV_VARS = ("PORT", "GC_PORT", "GC_DATA_DIR", "GC_CAL_CDF")
 

@@ -29,7 +29,7 @@
         'analysis_gas_c_start', 'analysis_gas_c_end', 'analysis_oil_c_start', 'analysis_oil_c_end',
         'analysis_x_max_min', 'analysis_spike_min_width_min', 'analysis_range_overlays',
         'analysis_min_width_min', 'analysis_merge_gap_min', 'analysis_spike_report_threshold',
-        'analysis_spike_max_fwhm_min', 'analysis_spike_min_dominance', 'lem_url'];
+        'analysis_spike_max_fwhm_min', 'analysis_spike_min_dominance', 'lem_url', 'labvision_url'];
 
     const SECTIONS = [
         { id: 'browser', title: 'This browser', audience: 'you',
