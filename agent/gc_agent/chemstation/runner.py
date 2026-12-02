@@ -17,7 +17,7 @@ import time
 from .. import util
 from ..client import NetworkError, unreachable
 from . import ops, rules
-from .poller import ERROR_STATES, event, is_idle
+from .poller import ERROR_STATES, PROBLEM_KINDS, event, is_idle
 from .transport import DdeError
 
 log = logging.getLogger("gc_agent.chemstation.runner")
@@ -173,12 +173,23 @@ class Runner:
         self._acq = None
         self._acq_since = None
         self._stuck_raised = None
+        # the offline lease (spec D17); a restart always starts without one
+        self.lease = []
+        self.lease_seq = None
+        self.lease_expires = None
+        self.last_end_ts = None
+        self.hub_unreachable = False
+        if self.ledger.get_kv(LEASE_KEY):
+            log.info("dropping the lease kept before the agent restarted")
+        self.ledger.set_kv(LEASE_KEY, "")
 
     # ── from the heartbeat, the executor and the bridge ──────────────────
     def set_sequence(self, seq_id):
-        """The heartbeat answer's cs_sequence id (None: no active sequence)."""
+        """The heartbeat answer's cs_sequence id (None: no active sequence).
+        Another (or no) sequence ends the lease."""
         if seq_id == self.seq_id:
             return
+        self.void_lease("the hub names sequence %s now" % (seq_id,))
         self.seq_id = seq_id
         self.next_ask = 0.0
         self.backoff = 0
@@ -220,6 +231,7 @@ class Runner:
             self._recover()
         if self.orphan and st is not None and is_idle(st):
             self.orphan = False
+        self._lease_checks(now)
         r = self.runs.in_flight()
         if r is None:
             self._maybe_ask(now)
@@ -242,6 +254,8 @@ class Runner:
     def _maybe_ask(self, now):
         if self.seq_id is None or self.seq_id == self.stopped_seq:
             return
+        if self._lease_due(now):
+            return
         if now < self.next_ask:
             return
         client = self.client_fn()
@@ -254,18 +268,28 @@ class Runner:
         try:
             resp = client.cs_next(seq, body, timeout=self.next_timeout)
         except NetworkError as exc:
+            self.note_try("unreachable")
             self._back_off(now, "network error: %s" % exc)
             return
+        if unreachable(resp):
+            self.note_try("unreachable")
+            self._back_off(now, "HTTP %d, the hub is unreachable" % resp.status)
+            return
+        self.hub_unreachable = False
         if resp.status == 200:
             self.restarted = False
         decision, run, why = parse_next(resp)
         self.last_answer = (decision, why)
         if decision == "go":
+            lease, expires = parse_lease(resp.json, run, now)
+            self.void_lease("the hub said go")
             if self._accept(seq, run):
                 self.backoff = 0
+                self._store_lease(seq, lease, expires)
             else:
                 self._back_off(now, "the hub named a data file this PC already used")
             return
+        self.void_lease("the hub answered: %s" % (why or decision))
         if decision == "hold":
             self.backoff = 0
             self.next_ask = now + HOLD_ASK_S
@@ -428,6 +452,8 @@ class Runner:
 
     def _event(self, now, kind, **kw):
         self.outbox.add_events([event(now, kind, **kw)])
+        if kind in PROBLEM_KINDS:
+            self.void_lease("run problem: %s" % kind)
 
     def _phase(self, r, phase, report=None):
         body = self._body(r, report, None) if report else None
@@ -450,4 +476,69 @@ class Runner:
         self.backoff = 0
         self._silent_since = None
         self._acq = self._acq_since = self._stuck_raised = None
+        if state == "ended":
+            self.last_end_ts = self.clock()
+        else:
+            self.last_end_ts = None
+            self.void_lease("run %d %s" % (r["run_id"], state))
         return None
+
+    # ── the offline lease (spec D17) ──────────────────────────────────────
+    def note_try(self, cls):
+        """One HTTP try's class (outbox deliveries and /next): 'unreachable',
+        'delivered' or 'answered'. Any answer from the hub ends the lease."""
+        self.hub_unreachable = cls == "unreachable"
+        if cls == "answered":
+            self.void_lease("the hub answered an outbox report")
+
+    def void_lease(self, why):
+        if not self.lease and self.lease_seq is None:
+            return
+        if self.lease:
+            log.info("the lease of %d run(s) ended: %s", len(self.lease), why)
+        self.lease = []
+        self.lease_seq = None
+        self.lease_expires = None
+        self._save_lease()
+
+    def _store_lease(self, seq, runs, expires):
+        if not runs:
+            return
+        self.lease = list(runs)
+        self.lease_seq = seq
+        self.lease_expires = expires
+        self._save_lease()
+        log.info("lease: %d run(s) up to run %d, until %s", len(runs), runs[-1]["id"],
+                 util.local_iso(expires))
+
+    def _save_lease(self):
+        value = ""
+        if self.lease:
+            value = json.dumps({"seq_id": self.lease_seq, "runs": self.lease,
+                                "expires_ts": self.lease_expires})
+        self.ledger.set_kv(LEASE_KEY, value)
+
+    def _lease_checks(self, now):
+        if not self.lease:
+            return
+        if self.lease_expires is not None and now >= self.lease_expires:
+            self.void_lease("it expired")
+        elif not self.consent_fn():
+            self.void_lease("remote control was turned off at this PC")
+
+    def _lease_due(self, now):
+        """Start the lease's next run: the previous run ended at least
+        LEASE_WAIT_S ago and the latest try at the hub was unreachable."""
+        if not self.lease or self.last_end_ts is None or not self.hub_unreachable:
+            return False
+        if now - self.last_end_ts < LEASE_WAIT_S:
+            return False
+        run = self.lease.pop(0)
+        seq = self.lease_seq
+        self._save_lease()
+        if not self._accept(seq, run, offline=True):
+            self.void_lease("a lease run's data file was already used")
+            return False
+        log.warning("the hub has been unreachable for %d s: run %d (vial %d) starts from the"
+                    " lease", int(now - self.last_end_ts), run["id"], run["vial"])
+        return True

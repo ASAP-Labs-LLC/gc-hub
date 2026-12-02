@@ -47,6 +47,7 @@ class Kit:
                              transport_fn=lambda: self.cs, consent_fn=lambda: self.consent,
                              block_fn=self.block, busy_for_fn=lambda: self.busy_for,
                              clock=clock, next_timeout=2)
+        self.outbox.on_try = self.runner.note_try
 
     def block(self):
         st = self.status or {}
