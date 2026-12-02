@@ -60,6 +60,7 @@ Ryan's, 2026-12-01, in the brainstorming session (mockups in
 | D15 | A **run setup page** per GC (§14). |
 | D16 | Later, not now: an optional camera on the GC PC sending pictures to the hub (§22). |
 | D17 | **When the hub can't be reached, the GC runs on up to and including the next QC, then waits** for the hub to judge that QC. Every `go` carries a **lease**: the approved runs after it, up to and including the next `qc` run. Results and reports are kept on the PC and sent when the hub is back. No customer sample ever starts after a QC nobody has judged. Alerts stay hub-only (D7): the PC sends none. |
+| D18 | **Roll back from the browser** (Ryan, 2026-12-02): Admin · Server gets **Roll back to <previous version>** (admin password, the version typed to confirm). The hub asks the updater on ASAPSV1 through a `rollback-requested` file (like Restart & install's `switch-requested`); the updater switches to the newest installed release older than the running one, holds the abandoned one so it is never reinstalled by itself, and the GC PCs' agents follow (they install whatever agent the hub serves). No remote desktop needed. |
 
 **Rev 2 changes** (after the blind review): the queue lives only in the hub and the agent asks for each vial by name (no queue copy on the PC, no `start-queue`/`queue-update` ops); the gate holds while any earlier run is unsettled; a QC check needs every LEM test present; verdict and QC only commit together; every hold has a way out (§10); vials and file names freeze at start; the run setup checklist gains a supervised trial (it was circular); method snapshots are deferred (§22).
 
@@ -426,7 +427,7 @@ TDD throughout: a failing test first, then the code. Each lane gets a blind crit
 4. Turn on Allow remote control at the PC (item 8). With someone at the PC and a blank vial, run the trial (item 9) and tick it. Turn on remote control (item 10).
 5. GC-1 joins once its PC runs the agent (the GC-PC cutover in DEPLOY.md) and the same checklist passes.
 
-Rolling back to v8.3.0 is safe for the store (additive) and for a running GC (§18, last row).
+Rolling back to v8.4.0 is safe for the store (additive) and for a running GC (§18, last row). From v9.0.0 on it is a button (D18): Admin · Server > **Roll back to v8.4.0**. The updater on ASAPSV1 must be the copy that understands `rollback-requested` (copied once, before v9.0.0 is installed; DEPLOY.md); with an older updater the hub says the request was not picked up and changes nothing.
 
 ## 21. Open questions (phase 0 and Ryan)
 

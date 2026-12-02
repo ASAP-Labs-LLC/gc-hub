@@ -32,9 +32,10 @@
 | **J** JS logic | `2026-12-01-v9/lane-J-js.md` | P's case files | `sequence_logic.js`, `run_view.js`, `run_setup_logic.js` with node tests |
 | **H** Hub protocol and services | `2026-12-01-v9/lane-H-hub.md` | S, P | `cs_status.py`, `cs_control.py`, `sequences.py`, `qc_check.py`, `alerts.py`, `labvision.py`, `run_setup.py`, `cs_ticker.py`, `chemstation_api.py`, `sequences_api.py`, ingest/heartbeat/route-class/live/hub.start wiring |
 | **U** Pages | `2026-12-01-v9/lane-U-pages.md` | H (routes), J | Run page, builder sheet, run setup page, Settings → Alerts, instrument links, calibration preselect, Selenium smoke |
+| **V** Version rollback | `2026-12-01-v9/lane-V-rollback.md` | — (two repos) | Spec D18: the shared updater (`coa-reviewer/deploy/updater/updater.py`) writes `releases.json` and honours `rollback-requested`; the hub's `restart_update.py`, admin routes and the Admin · Server **Roll back** button |
 | **R** Release | `2026-12-01-v9/lane-R-release.md` | all | End-to-end test (fake agent + fake ChemStation + booted hub), DEPLOY.md (probe, hook macro, rollout), RELEASING notes, CLAUDE.md, version bump, integration critic, tag v9.0.0 |
 
-**Waves:** 1 = S, P, A, J in parallel. 2 = H (after S and P merge). 3 = U. 4 = R.
+**Waves:** 1 = S, P, A, J, V in parallel. 2 = H (after S and P merge). 3 = U. 4 = R.
 
 ### File map
 
@@ -754,6 +755,35 @@ The integration critic gets the merged branch and this section, and answers each
 
 Two ChemStation facts are unknown until the probe runs on GC-2 (spec §21 items 2 and 3): the vial variable and the abort command. `ops.py` defines `VIAL_VARIABLE = None` and `ABORT_COMMAND = None`. While either is `None`, its op refuses with `"not confirmed on this ChemStation yet (phase 0)"`, the heartbeat reports `vial_supported`/`abort_supported` false, and the run setup page shows item 9 as blocked by phase 0. A v9.0.x patch sets them once the probe and a supervised try confirm them. Nothing else waits on them: the read-only bridge, the timeline, sequences, QC verdicts, QC only, alerts and pages all work in v9.0.0.
 
+## 9b. Contracts: version rollback (lane V, spec D18)
+
+**Updater side** (`coa-reviewer/deploy/updater/updater.py`, shared with COA Reviewer; deployed by copying the file to `C:\ASAPApps\updater\` on ASAPSV1, never by a tag):
+
+- Every supervision tick it writes `<app data>\releases.json` atomically: `{"current": "v9.0.0", "previous": "v8.4.0" | null, "installed": ["v9.0.0", "v8.4.0", ...] (newest first), "held": [...], "written_at": <epoch s>, "updater": 2}`. `previous` = `rollback_target(installed, current, held)`: the newest installed release whose semver is **older** than `current` and not held; `null` when none.
+- It honours `<app data>\rollback-requested` (JSON `{"from", "to", "by", "at"}`) each tick, after `honour_switch_request`: refused unless fresh (`MAX_REQUEST_AGE_SECONDS`), not paused, no switch under way, `from` == the running release and `to` == `rollback_target(...)` (so a stale or replayed request never rolls back twice). Claimed by rename to `rollback-accepted` or `rollback-refused` (with `why`), exactly like `switch-requested`. Accepted: `hold_tag(current)`, then `switch(app, to, force=True)` (which health-checks and reverts itself if `to` won't start).
+- COA Reviewer is unaffected: it never writes `rollback-requested`, and `releases.json` is just one more file in its data folder.
+
+**Hub side** (gc-hub):
+
+```python
+# restart_update.py
+RELEASES_FILE = "releases.json"
+ROLLBACK_FILE, ROLLBACK_ACCEPTED_FILE, ROLLBACK_REFUSED_FILE = (
+    "rollback-requested", "rollback-accepted", "rollback-refused")
+RELEASES_MAX_AGE_SECONDS = 120     # older: the updater isn't running (or is an old copy)
+def releases(data_dir, *, now: float) -> dict | None   # the parsed file + "age_seconds"; None if absent/bad
+def rollback_available(rel: dict | None, current_version: str, *, now: float) -> tuple[str | None, str | None]
+    # (target tag, None) or (None, reason in plain words): no file -> "The server's updater can't roll back
+    # from here yet (it needs the v9 copy, see DEPLOY.md)."; stale; current mismatch; previous null ->
+    # "No earlier version is installed on the server."
+def write_rollback_request(data_dir, *, from_tag: str, to_tag: str, by: str, now: float) -> bool  # False if one is pending
+def read_rollback_outcome(data_dir) -> dict | None     # {"state": "accepted"|"refused", "why"?, ...}
+def withdraw_rollback_request(data_dir) -> bool
+# clear_switch_files() also clears the three rollback files at start-up
+```
+
+Routes (session + `ingest_api._admin_body()`, the cross-site guard, like Restart & install): `GET /api/admin/hub/rollback` (session) → `{"current", "target", "reason", "busy": [...], "sequences": [{instrument, state}], "pending": bool, "outcome"}`; `POST /api/admin/hub/rollback` `{password, confirm}` (`confirm` must equal the target tag, case-insensitive, with or without the `v`) → 202 `{"state": "requested", "target"}`, 409 `{error}` when not available, busy (the same reasons Restart refuses for) or already pending. The page polls the GET: `accepted` → "Rolling back: the hub restarts as v8.4.0 within a minute"; `refused` → the updater's reason; nothing claimed after `PICKUP_SECONDS` → the hub withdraws the request and says the updater didn't answer. An active sequence does not block a rollback; the confirm dialog says which GC is running and that it stops after the run in progress.
+
 ## 10. Lane plan index
 
 - [ ] `2026-12-01-v9/lane-S-store.md`
@@ -762,4 +792,5 @@ Two ChemStation facts are unknown until the probe runs on GC-2 (spec §21 items 
 - [ ] `2026-12-01-v9/lane-J-js.md`
 - [ ] `2026-12-01-v9/lane-H-hub.md`
 - [ ] `2026-12-01-v9/lane-U-pages.md`
+- [ ] `2026-12-01-v9/lane-V-rollback.md`
 - [ ] `2026-12-01-v9/lane-R-release.md`
