@@ -188,3 +188,99 @@ def test_parse_csv_not_text():
 def test_parse_csv_unreadable():
     out = sequence_rules.parse_csv('Lab ID\n"' + "x" * 200000 + '"\n')
     assert out["rows"] == [] and out["errors"][0].startswith("The file could not be read as CSV")
+
+
+INVENTORY = {"D2887.M", "SIMDIS.M"}
+
+
+def _run(kind, name, vial=None):
+    return {"kind": kind, "vial": vial, "name": name}
+
+
+GOOD = [_run("blank", "Blank"), _run("qc", "AF26"), _run("sample", "26-1001"),
+        _run("sample", "26-1002", 9)]
+
+
+def test_check_runs_ok():
+    out = sequence_rules.check_runs(GOOD, SETTINGS, INVENTORY, "D2887.M", {})
+    assert out == {"ok": True, "errors": [], "notes": [],
+                   "vials": assign_vials(GOOD, SETTINGS)}
+    assert [v["vial"] for v in out["vials"]] == [1, 2, 3, 9]
+
+
+@pytest.mark.parametrize("method,inventory,message", [
+    (None, INVENTORY, "Choose a method."),
+    ("D2887", INVENTORY, "The method must be a ChemStation method name like D2887.M."),
+    ("D2887.M", set(), "The GC PC hasn't sent its method list yet."),
+    ("OTHER.M", INVENTORY, "OTHER.M is not on the GC PC."),
+    ("d2887.M", INVENTORY, "d2887.M is not on the GC PC."),
+])
+def test_check_runs_method_errors(method, inventory, message):
+    out = sequence_rules.check_runs(GOOD, SETTINGS, inventory, method, {})
+    assert out["ok"] is False
+    assert out["errors"] == [{"row": None, "message": message}]
+
+
+def test_check_runs_no_rows():
+    out = sequence_rules.check_runs([], SETTINGS, INVENTORY, "D2887.M", {})
+    assert out == {"ok": False, "errors": [{"row": None, "message": "Add at least one run."}],
+                   "notes": [], "vials": []}
+
+
+def test_check_runs_too_many_rows():
+    rows = [_run("blank", "Blank") for _ in range(201)]
+    out = sequence_rules.check_runs(rows, SETTINGS, INVENTORY, "D2887.M", {})
+    assert out["errors"] == [{"row": None,
+                              "message": "A sequence holds at most 200 runs; this one has 201."}]
+    rows = rows[:200]
+    assert sequence_rules.check_runs(rows, SETTINGS, INVENTORY, "D2887.M", {})["ok"] is True
+
+
+def test_check_runs_row_errors():
+    rows = [_run("customer", "26-1001"), _run("sample", " 26-1002"), _run("sample", '26"1003'),
+            _run("sample", None), _run("sample", "26-1005", 3), _run("sample", "26-1006", 3),
+            _run("sample", "26-1007", 101)]
+    out = sequence_rules.check_runs(rows, SETTINGS, INVENTORY, "D2887.M", {})
+    assert out["ok"] is False
+    assert out["errors"] == [
+        {"row": 0, "message": "The kind must be one of sample, test, qc, blank, cal."},
+        {"row": 1, "message": sequence_rules.NAME_RULE},
+        {"row": 2, "message": sequence_rules.NAME_RULE},
+        {"row": 3, "message": sequence_rules.NAME_RULE},
+        {"row": 4, "message": "Vial 3 is used by more than one run."},
+        {"row": 5, "message": "Vial 3 is used by more than one run."},
+        {"row": 6, "message": "This vial is not in the tray (1–100)."},
+    ]
+
+
+def test_check_runs_no_vial_left():
+    settings = {"tray_size": 3, "blank_vial": 1, "qc_vial": 2, "cal_vial": 3}
+    out = sequence_rules.check_runs([_run("sample", "26-1001")], settings, INVENTORY,
+                                    "D2887.M", {})
+    assert out["errors"] == [{"row": 0, "message": "No free vial is left in the tray."}]
+
+
+def test_check_runs_notes_never_block():
+    rows = [_run("blank", "Blank"), _run("qc", "AF26"), _run("sample", "26-1001"),
+            _run("sample", "26-1002"), _run("sample", "26-1001"), _run("blank", "Blank"),
+            _run("qc", "AF26"), _run("test", "26-1002"), _run("sample", "26-1002")]
+    already = {"26-1002": "Ran on GC-1 yesterday", "AF26": "Ran on GC-2 today"}
+    out = sequence_rules.check_runs(rows, SETTINGS, INVENTORY, "D2887.M", already)
+    assert out["ok"] is True and out["errors"] == []
+    assert out["notes"] == [
+        {"row": 3, "message": "Ran on GC-1 yesterday · run again?"},
+        {"row": 4, "message": "This Lab ID is also run 3 in this list."},
+        {"row": 8, "message": "This Lab ID is also run 4 in this list."},
+        {"row": 8, "message": "Ran on GC-1 yesterday · run again?"},
+    ]
+
+
+def test_check_runs_matches_lab_ids_case_insensitively():
+    rows = [_run("sample", "26-100a"), _run("sample", "26-100A")]
+    out = sequence_rules.check_runs(rows, SETTINGS, INVENTORY, "D2887.M",
+                                    {"26-100A": "Ran on GC-2 today"})
+    assert out["notes"] == [
+        {"row": 0, "message": "Ran on GC-2 today · run again?"},
+        {"row": 1, "message": "This Lab ID is also run 1 in this list."},
+        {"row": 1, "message": "Ran on GC-2 today · run again?"},
+    ]

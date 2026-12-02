@@ -202,3 +202,67 @@ def parse_csv(text: str) -> dict:
     if not rows and not errors:
         errors.append("The file has no Lab IDs.")
     return {"rows": rows, "errors": errors}
+
+
+NAME_RULE = ("The name must be 1–40 letters, digits, spaces, _ - or ., "
+             "with no space at either end.")
+
+
+def check_runs(rows: list[dict], settings: dict, inventory: set[str], method: str | None,
+               already_run: dict[str, str]) -> dict:
+    """The checks before a draft starts (spec §7 "Checks"); no side effects.
+
+    ``{"ok", "errors": [{"row", "message"}], "notes": [{"row", "message"}],
+    "vials": assign_vials(rows, settings)}``. ``row`` is the 0-based index
+    into ``rows`` (``None`` for the whole sequence); messages never repeat the
+    row number (the page shows them beside the row). ``ok`` is "no errors";
+    notes never block. ``inventory`` is the GC PC's method names (exact
+    match); ``already_run`` maps a Lab ID (matched case-insensitively) to
+    where and when it ran, e.g. ``"Ran on GC-1 yesterday"``. Notes are for
+    ``sample`` runs only: a Lab ID that is in the list more than once, and
+    one that already ran.
+    """
+    errors: list[dict] = []
+    notes: list[dict] = []
+    count = len(rows)
+    if count == 0:
+        errors.append({"row": None, "message": "Add at least one run."})
+    if count > MAX_RUNS:
+        errors.append({"row": None,
+                       "message": f"A sequence holds at most {MAX_RUNS} runs; this one has {count}."})
+    if method is None:
+        errors.append({"row": None, "message": "Choose a method."})
+    elif not cs_rules.valid_method(method):
+        errors.append({"row": None,
+                       "message": "The method must be a ChemStation method name like D2887.M."})
+    elif not inventory:
+        errors.append({"row": None, "message": "The GC PC hasn't sent its method list yet."})
+    elif method not in inventory:
+        errors.append({"row": None, "message": f"{method} is not on the GC PC."})
+    vials = assign_vials(rows, settings)
+    tray = settings["tray_size"]
+    ran = {str(key).casefold(): text for key, text in (already_run or {}).items()}
+    first_at: dict[str, int] = {}
+    for i, (row, vial) in enumerate(zip(rows, vials)):
+        kind, name = row.get("kind"), row.get("name")
+        if kind not in RUN_KINDS:
+            errors.append({"row": i, "message": "The kind must be one of "
+                                                f"{', '.join(RUN_KINDS)}."})
+        if not cs_rules.valid_sample_name(name):
+            errors.append({"row": i, "message": NAME_RULE})
+        if vial["problem"] == "clash":
+            errors.append({"row": i, "message": f"Vial {vial['vial']} is used by more than one run."})
+        elif vial["problem"] == "over-tray":
+            errors.append({"row": i, "message": f"This vial is not in the tray (1–{tray})."})
+        elif vial["problem"] == "no-vial":
+            errors.append({"row": i, "message": "No free vial is left in the tray."})
+        if kind == "sample" and isinstance(name, str):
+            key = name.casefold()
+            if key in first_at:
+                notes.append({"row": i,
+                              "message": f"This Lab ID is also run {first_at[key] + 1} in this list."})
+            else:
+                first_at[key] = i
+            if key in ran:
+                notes.append({"row": i, "message": f"{ran[key]} · run again?"})
+    return {"ok": not errors, "errors": errors, "notes": notes, "vials": vials}
