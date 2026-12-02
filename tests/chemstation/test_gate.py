@@ -73,3 +73,211 @@ def test_dataclasses_are_frozen_and_decision_defaults():
         d.reason = "go"
     with pytest.raises(Exception):
         run(1).state = "ended"
+
+
+def hold(reason, **kw):
+    return Decision("hold", reason, **kw)
+
+
+# Row 1: the sequence is over (or never started) -> stop.
+@pytest.mark.parametrize("state", ["cancelled", "finished", "draft", "something-new"])
+def test_row1_stop(state):
+    assert gate.decide(facts(run(1), seq_state=state)) == Decision("stop", "stopped")
+
+
+def test_row1_starting_is_active():
+    assert gate.decide(facts(run(1), seq_state="starting")) == Decision("go", "go", run_id=1)
+
+
+# Row 2: control off, and the supervised trial.
+def test_row2_control_off_switch():
+    assert gate.decide(facts(run(1), control_ok=False)) == hold("control-off")
+
+
+def test_row2_control_off_names_the_item():
+    assert gate.decide(facts(run(1), control_ok=False, control_item=2)) == hold("control-off",
+                                                                                  item=2)
+
+
+def test_row2_trial_lets_a_blank_on_the_blank_vial_through():
+    f = facts(run(1, "blank", vial=1), run(2, "blank", vial=1), control_ok=False,
+              trial_open=True)
+    assert gate.decide(f) == Decision("go", "go", run_id=1)
+
+
+@pytest.mark.parametrize("upcoming", [
+    run(1, "blank", vial=5),
+    run(1, "blank", vial=None),
+    run(1, "sample", vial=1),
+    run(1, "qc", vial=1),
+    run(1, "test", vial=1),
+    run(1, "cal", vial=1),
+])
+def test_row2_trial_holds_anything_else(upcoming):
+    f = facts(upcoming, control_ok=False, trial_open=True)
+    assert gate.decide(f) == hold("control-off")
+
+
+def test_row2_trial_never_overrides_a_failing_item():
+    f = facts(run(1, "blank", vial=1), control_ok=False, control_item=2, trial_open=True)
+    assert gate.decide(f) == hold("control-off", item=2)
+
+
+def test_row2_trial_closed_holds_the_blank():
+    f = facts(run(1, "blank", vial=1), control_ok=False, trial_open=False)
+    assert gate.decide(f) == hold("control-off")
+
+
+def test_row2_trial_with_nothing_waiting_holds_control_off():
+    f = facts(run(1, "blank", "ended", vial=1), control_ok=False, trial_open=True)
+    assert gate.decide(f) == hold("control-off")
+
+
+def test_row2_trial_still_holds_while_its_blank_runs():
+    f = facts(run(1, "blank", "running", vial=1), run(2, "blank", vial=1), control_ok=False,
+              trial_open=True)
+    assert gate.decide(f) == hold("run-in-progress")
+
+
+# Row 3: paused.
+def test_row3_paused():
+    assert gate.decide(facts(run(1), seq_state="paused")) == hold("paused")
+
+
+# Row 4: a run in progress, including a lost report.
+@pytest.mark.parametrize("state", ["starting", "running"])
+def test_row4_run_in_progress(state):
+    f = facts(run(1, state="ended"), run(2, state=state), run(3))
+    assert gate.decide(f) == hold("run-in-progress")
+
+
+def test_row4_lost_report_holds_until_the_outbox_delivers_it():
+    # The go marked run 2 starting; its "started"/"ended" reports were lost, so the
+    # hub still has it starting an hour later. The agent asks again: nothing starts.
+    f = facts(run(1, state="ended"), run(2, state="starting"), run(3),
+              now=NOW + timedelta(hours=1))
+    assert gate.decide(f) == hold("run-in-progress")
+
+
+# Row 5: a run that needs a person.
+@pytest.mark.parametrize("state", ["failed", "refused", "unknown"])
+def test_row5_needs_a_person(state):
+    f = facts(run(1, state="ended"), run(2, state=state), run(3))
+    assert gate.decide(f) == hold("needs-a-person", run_id=2)
+
+
+def test_row5_names_the_earliest_run():
+    f = facts(run(7, state="unknown", position=4), run(8, state="failed", position=2), run(9))
+    assert gate.decide(f) == hold("needs-a-person", run_id=8)
+
+
+@pytest.mark.parametrize("resolution", ["skip", "ran"])
+def test_row5_resolved_runs_do_not_hold(resolution):
+    f = facts(run(1, state="failed", resolution=resolution), run(2))
+    assert gate.decide(f) == Decision("go", "go", run_id=2)
+
+
+# Row 6: a QC waiting for its verdict.
+def test_row6_waiting_qc():
+    f = facts(run(1, "qc", "ended", ended_at=NOW - timedelta(minutes=10)), run(2))
+    assert gate.decide(f) == hold("waiting-qc", run_id=1)
+
+
+def test_row6_waiting_qc_late_after_verdict_minutes():
+    on_time = facts(run(1, "qc", "ended", ended_at=NOW - timedelta(minutes=20)), run(2))
+    late = facts(run(1, "qc", "ended", ended_at=NOW - timedelta(minutes=20, seconds=1)), run(2))
+    assert gate.decide(on_time) == hold("waiting-qc", run_id=1)
+    assert gate.decide(late) == hold("waiting-qc", run_id=1, late=True)
+    longer = facts(run(1, "qc", "ended", ended_at=NOW - timedelta(minutes=21)), run(2),
+                   verdict_minutes=30)
+    assert gate.decide(longer) == hold("waiting-qc", run_id=1)
+
+
+def test_row6_waiting_qc_without_an_end_time_is_not_late():
+    f = facts(run(1, "qc", "ended", ended_at=None), run(2))
+    assert gate.decide(f) == hold("waiting-qc", run_id=1)
+
+
+def test_row6_waiting_qc_even_with_nothing_left_to_run():
+    f = facts(run(1, "qc", "ended", ended_at=NOW))
+    assert gate.decide(f) == hold("waiting-qc", run_id=1)
+
+
+def test_row6_no_limits():
+    f = facts(run(1, "qc", "ended", verdict="no-verdict", ended_at=NOW), run(2))
+    assert gate.decide(f) == hold("no-limits", run_id=1)
+
+
+def test_row6_an_unexpected_verdict_holds_as_no_limits():
+    f = facts(run(1, "qc", "ended", verdict="maybe", ended_at=NOW), run(2))
+    assert gate.decide(f) == hold("no-limits", run_id=1)
+
+
+@pytest.mark.parametrize("r", [
+    run(1, "qc", "ended", verdict="pass"),
+    run(1, "qc", "ended", verdict="no-verdict", resolution="rerun-qc"),
+    run(1, "qc", "ended", resolution="treat-as-failed"),
+    run(1, "qc", "removed"),
+])
+def test_row6_settled_qc_runs_do_not_hold(r):
+    assert gate.decide(facts(r, run(2))) == Decision("go", "go", run_id=2)
+
+
+# Row 7: QC only holds customer samples.
+@pytest.mark.parametrize("qc_only,latest", [(True, None), (True, "pass"), (False, "fail")])
+def test_row7_qc_only_holds_a_sample(qc_only, latest):
+    f = facts(run(1, "qc", "ended", verdict="fail"), run(2), qc_only=qc_only,
+              latest_first_verdict=latest)
+    assert gate.decide(f) == hold("qc-only")
+
+
+@pytest.mark.parametrize("kind", ["blank", "cal", "qc", "test"])
+def test_row7_qc_only_lets_other_kinds_run(kind):
+    f = facts(run(1, kind, vial=1), run(2), qc_only=True, latest_first_verdict="fail")
+    assert gate.decide(f) == Decision("go", "go", run_id=1)
+
+
+@pytest.mark.parametrize("latest", [None, "pass", "no-verdict"])
+def test_row7_no_hold_without_qc_only_or_a_failed_verdict(latest):
+    f = facts(run(1), latest_first_verdict=latest)
+    assert gate.decide(f) == Decision("go", "go", run_id=1)
+
+
+# Row 8: nothing waiting.
+def test_row8_nothing_to_run():
+    f = facts(run(1, state="ended"), run(2, state="removed"), run(3, state="skipped"))
+    assert gate.decide(f) == hold("nothing-to-run")
+    assert gate.all_settled(f.runs) is True
+
+
+def test_row8_empty_sequence():
+    assert gate.decide(facts()) == hold("nothing-to-run")
+
+
+# Row 9: go with the first waiting run by position.
+def test_row9_go_first_waiting_by_position():
+    f = facts(run(10, position=3), run(11, state="ended", position=1), run(12, position=2),
+              run(13, state="removed", position=0))
+    assert gate.decide(f) == Decision("go", "go", run_id=12)
+
+
+# Two rows apply: the earlier one wins.
+@pytest.mark.parametrize("label,f,expected", [
+    ("1 over 2", facts(run(1), seq_state="cancelled", control_ok=False),
+     Decision("stop", "stopped")),
+    ("2 over 3", facts(run(1), seq_state="paused", control_ok=False, control_item=8),
+     hold("control-off", item=8)),
+    ("3 over 4", facts(run(1, state="running"), run(2), seq_state="paused"), hold("paused")),
+    ("4 over 5", facts(run(1, state="failed"), run(2, state="running"), run(3)),
+     hold("run-in-progress")),
+    ("5 over 6", facts(run(1, "qc", "ended"), run(2, state="refused"), run(3)),
+     hold("needs-a-person", run_id=2)),
+    ("6 over 7", facts(run(1, "qc", "ended", ended_at=NOW), run(2), qc_only=True),
+     hold("waiting-qc", run_id=1)),
+    ("6 no-limits over 7", facts(run(1, "qc", "ended", verdict="no-verdict"), run(2),
+                                 latest_first_verdict="fail"),
+     hold("no-limits", run_id=1)),
+    ("7 over 9", facts(run(1), run(2, "blank", vial=1), qc_only=True), hold("qc-only")),
+])
+def test_earlier_row_wins(label, f, expected):
+    assert gate.decide(f) == expected

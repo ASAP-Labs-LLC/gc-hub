@@ -76,3 +76,55 @@ def _in_order(runs: Iterable[RunFact]) -> list[RunFact]:
 def next_waiting(runs: Iterable[RunFact]) -> RunFact | None:
     """The ``waiting`` run with the lowest position, or ``None``."""
     return next((r for r in _in_order(runs) if r.state == "waiting"), None)
+
+
+def decide(f: GateFacts) -> Decision:
+    """Spec §10, first match wins:
+
+    1. sequence not starting/running/paused (cancelled, finished, or a draft
+       the agent still asks about) → stop ``stopped``;
+    2. control not ok → hold ``control-off`` (with the item), unless a trial
+       window is open, only the switch is off (``control_item is None``) and
+       the next waiting run is a ``blank`` on ``blank_vial``;
+    3. paused → hold ``paused``;
+    4. a run starting or running → hold ``run-in-progress`` (also a run whose
+       report was lost: it stays ``starting`` until the outbox delivers it);
+    5. a failed/refused/unknown run with no resolution → hold ``needs-a-person``;
+    6. an ended, unresolved ``qc`` run: no verdict yet → hold ``waiting-qc``
+       (``late`` past ``verdict_minutes``); a verdict that is not pass or fail
+       → hold ``no-limits``;
+    7. the next waiting run is a ``sample`` and QC only is on or the latest
+       first verdict is a fail → hold ``qc-only``;
+    8. no waiting run → hold ``nothing-to-run``;
+    9. go with the first waiting run by position.
+    """
+    runs = _in_order(f.runs)
+    upcoming = next_waiting(runs)
+    if f.seq_state not in ACTIVE:
+        return Decision("stop", "stopped")
+    if not f.control_ok:
+        trial = (f.trial_open and f.control_item is None and upcoming is not None
+                 and upcoming.kind == "blank" and upcoming.vial == f.blank_vial)
+        if not trial:
+            return Decision("hold", "control-off", item=f.control_item)
+    if f.seq_state == "paused":
+        return Decision("hold", "paused")
+    if any(r.state in IN_FLIGHT for r in runs):
+        return Decision("hold", "run-in-progress")
+    for r in runs:
+        if r.state in NEEDS_A_PERSON and r.resolution is None:
+            return Decision("hold", "needs-a-person", run_id=r.id)
+    for r in runs:
+        if r.kind == "qc" and r.state == "ended" and r.resolution is None:
+            if r.verdict is None:
+                late = (r.ended_at is not None
+                        and f.now - r.ended_at > timedelta(minutes=f.verdict_minutes))
+                return Decision("hold", "waiting-qc", run_id=r.id, late=late)
+            if r.verdict not in JUDGED:
+                return Decision("hold", "no-limits", run_id=r.id)
+    if upcoming is not None and upcoming.kind == "sample" and (
+            f.qc_only or f.latest_first_verdict == "fail"):
+        return Decision("hold", "qc-only")
+    if upcoming is None:
+        return Decision("hold", "nothing-to-run")
+    return Decision("go", "go", run_id=upcoming.id)
