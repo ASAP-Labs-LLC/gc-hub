@@ -252,6 +252,22 @@ Conventions and decisions (where the spec left a choice)
   (``instrument_id, kind, by, at, detail``; ``kind`` one of ``EVENT_KINDS``,
   ``by`` = ``web_auth.actor()``, ``detail`` JSON). v3.0.0 (schema v3 code)
   starts on a v4 database and ignores it (``tests/store/v3_0_0``).
+* **Schema v5** (v9.0, the ChemStation bridge) adds the bridge's latest status
+  per agent (``agents.chemstation`` JSON, ``cs_seen``); per GC on
+  ``instruments`` the bridge settings (``cs_settings`` JSON, validated by
+  ``cs_settings.clean``), the control switch ``cs_control_enabled`` (0/1), the
+  supervised trial window (``cs_trial_until``/``cs_trial_by``) and QC only
+  (``qc_only_since``/``qc_only_by``/``qc_only_reason``, ``qc_only_since`` NULL
+  when off, ``qc_only_ended_at``); and the tables ``cs_checklist``,
+  ``cs_timeline`` (one row per ``(instrument_id, agent_seq)``),
+  ``cs_inventory``, ``cs_requests``, ``sequences`` (at most one ``draft`` and
+  one ``starting``/``running``/``paused`` per instrument: partial unique
+  indexes; ``lease_expires_at``), ``sequence_runs`` (``data_file`` unique when
+  set; ``leased_at``, ``offline``), ``qc_verdicts`` (one per ``(sample_id,
+  revision)``) and ``alert_outbox`` (``dedupe_key`` unique when set). Every read
+  and write of them is ``cs_store.py``. v8.3.0 (schema v4 code) starts on a v5
+  database and ignores them (``tests/store/v8_3_0``); its purge refuses a v5
+  database (tables referencing samples it does not handle), the safe answer.
 * **Rollback safety.** ``migrate`` on a database whose ``user_version`` is
   higher than ``len(MIGRATIONS)`` logs a warning and carries on. It raises
   ``SchemaError`` only if a table or column this code needs is missing.
@@ -571,6 +587,141 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
         "CREATE INDEX instrument_events_inst ON instrument_events(instrument_id, id)",
         "CREATE INDEX instrument_events_at ON instrument_events(at)",
     ),
+    (  # v5 (v9.0, the ChemStation bridge): live status, sequences, QC verdicts, alerts
+        "ALTER TABLE agents ADD COLUMN chemstation TEXT",
+        "ALTER TABLE agents ADD COLUMN cs_seen TEXT",
+        "ALTER TABLE instruments ADD COLUMN cs_settings TEXT",
+        "ALTER TABLE instruments ADD COLUMN cs_control_enabled INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE instruments ADD COLUMN cs_trial_until TEXT",
+        "ALTER TABLE instruments ADD COLUMN cs_trial_by TEXT",
+        "ALTER TABLE instruments ADD COLUMN qc_only_since TEXT",
+        "ALTER TABLE instruments ADD COLUMN qc_only_by TEXT",
+        "ALTER TABLE instruments ADD COLUMN qc_only_reason TEXT",
+        "ALTER TABLE instruments ADD COLUMN qc_only_ended_at TEXT",
+        """CREATE TABLE cs_checklist(
+            instrument_id TEXT NOT NULL,
+            item INTEGER NOT NULL,
+            done_by TEXT,
+            done_at TEXT,
+            note TEXT,
+            PRIMARY KEY(instrument_id, item))""",
+        """CREATE TABLE cs_timeline(
+            id INTEGER PRIMARY KEY,
+            instrument_id TEXT NOT NULL,
+            agent_seq INTEGER NOT NULL,
+            at TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            from_state TEXT,
+            to_state TEXT,
+            method TEXT,
+            data_file TEXT,
+            detail TEXT,
+            received_at TEXT NOT NULL)""",
+        "CREATE UNIQUE INDEX cs_timeline_seq ON cs_timeline(instrument_id, agent_seq)",
+        "CREATE INDEX cs_timeline_at ON cs_timeline(instrument_id, at)",
+        """CREATE TABLE cs_inventory(
+            instrument_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            seen_at TEXT NOT NULL,
+            PRIMARY KEY(instrument_id, name))""",
+        """CREATE TABLE cs_requests(
+            id TEXT PRIMARY KEY,
+            instrument_id TEXT NOT NULL,
+            op TEXT NOT NULL,
+            args TEXT,
+            state TEXT NOT NULL,
+            issued_by TEXT,
+            issued_at TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            delivered_at TEXT,
+            accepted_at TEXT,
+            finished_at TEXT,
+            detail TEXT,
+            error TEXT,
+            status_after TEXT)""",
+        "CREATE INDEX cs_requests_inst ON cs_requests(instrument_id, state, issued_at)",
+        """CREATE TABLE sequences(
+            id INTEGER PRIMARY KEY,
+            instrument_id TEXT NOT NULL,
+            state TEXT NOT NULL,
+            method TEXT,
+            created_by TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT,
+            started_at TEXT,
+            ended_at TEXT,
+            paused_at TEXT,
+            paused_by TEXT,
+            pause_reason TEXT,
+            qc_only_carrier INTEGER NOT NULL DEFAULT 0,
+            first_ask_at TEXT,
+            lease_expires_at TEXT)""",
+        "CREATE INDEX sequences_inst ON sequences(instrument_id, state, id)",
+        "CREATE UNIQUE INDEX sequences_one_active ON sequences(instrument_id) "
+        "WHERE state IN ('starting', 'running', 'paused')",
+        "CREATE UNIQUE INDEX sequences_one_draft ON sequences(instrument_id) WHERE state='draft'",
+        """CREATE TABLE sequence_runs(
+            id INTEGER PRIMARY KEY,
+            sequence_id INTEGER NOT NULL REFERENCES sequences(id),
+            position INTEGER NOT NULL,
+            vial INTEGER,
+            vial_pinned INTEGER NOT NULL DEFAULT 0,
+            name TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            method TEXT,
+            attempt INTEGER NOT NULL DEFAULT 0,
+            data_file TEXT,
+            state TEXT NOT NULL DEFAULT 'waiting',
+            state_detail TEXT,
+            batch_id TEXT,
+            added_in_qc_only INTEGER NOT NULL DEFAULT 0,
+            started_at TEXT,
+            ended_at TEXT,
+            sample_id INTEGER REFERENCES samples(id),
+            resolution TEXT,
+            resolved_by TEXT,
+            note TEXT,
+            leased_at TEXT,
+            offline INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT)""",
+        "CREATE INDEX sequence_runs_seq ON sequence_runs(sequence_id, position)",
+        "CREATE UNIQUE INDEX sequence_runs_file ON sequence_runs(data_file) WHERE data_file IS NOT NULL",
+        "CREATE INDEX sequence_runs_sample ON sequence_runs(sample_id)",
+        """CREATE TABLE qc_verdicts(
+            id INTEGER PRIMARY KEY,
+            sample_id INTEGER NOT NULL REFERENCES samples(id),
+            revision INTEGER NOT NULL,
+            instrument_id TEXT NOT NULL,
+            run_id INTEGER,
+            qc_name TEXT NOT NULL,
+            injection_dt TEXT,
+            at TEXT NOT NULL,
+            outcome TEXT NOT NULL,
+            reason TEXT,
+            cuts TEXT,
+            limits TEXT,
+            first INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT)""",
+        "CREATE UNIQUE INDEX qc_verdicts_rev ON qc_verdicts(sample_id, revision)",
+        "CREATE INDEX qc_verdicts_inst ON qc_verdicts(instrument_id, first, injection_dt)",
+        """CREATE TABLE alert_outbox(
+            id INTEGER PRIMARY KEY,
+            at TEXT NOT NULL,
+            instrument_id TEXT,
+            event TEXT NOT NULL,
+            title TEXT NOT NULL,
+            body TEXT NOT NULL,
+            priority TEXT NOT NULL,
+            click TEXT,
+            dedupe_key TEXT,
+            state TEXT NOT NULL DEFAULT 'pending',
+            tries INTEGER NOT NULL DEFAULT 0,
+            next_try_at TEXT NOT NULL,
+            sent_at TEXT,
+            error TEXT)""",
+        "CREATE INDEX alert_outbox_due ON alert_outbox(state, next_try_at)",
+        "CREATE UNIQUE INDEX alert_outbox_dedupe ON alert_outbox(dedupe_key) WHERE dedupe_key IS NOT NULL",
+    ),
 )
 SCHEMA_VERSION = len(MIGRATIONS)
 # Indexes ``migrate`` ensures on every start, outside the numbered steps (no
@@ -592,7 +743,10 @@ REQUIRED_COLUMNS: dict[str, frozenset[str]] = {
         "id", "name", "method", "enabled", "live_since", "calibration_cdf",
         "calibration_assignments", "calibration_sensitivity", "lem_machine_uid",
         "token_hash", "token_issued_at", "export_path", "method_map", "created_at",
-        "updated_at"}),
+        "updated_at",
+        # + v5
+        "cs_settings", "cs_control_enabled", "cs_trial_until", "cs_trial_by", "qc_only_since",
+        "qc_only_by", "qc_only_reason", "qc_only_ended_at"}),
     "samples": frozenset({
         "id", "instrument_id", "lab_id", "injection_dt", "injection_dt_source",
         "method_name", "legacy_injection_dt", "time_corrected", "cdf_sha256", "cdf_path",
@@ -616,7 +770,9 @@ REQUIRED_COLUMNS: dict[str, frozenset[str]] = {
     "agents": frozenset({
         "instrument_id", "version", "state", "queue_size", "rejected_count", "last_file",
         "last_error", "host", "agent_time", "last_seen", "results_seq", "pending_command",
-        "package_sha256"}),
+        "package_sha256",
+        # + v5
+        "chemstation", "cs_seen"}),
     "instrument_corrections": frozenset({
         "instrument_id", "cut", "value", "updated_at", "updated_by"}),
     "corrections_audit": frozenset({
@@ -648,6 +804,30 @@ REQUIRED_COLUMNS: dict[str, frozenset[str]] = {
         "user_agent", "revoked_at"}),
     # v4
     "instrument_events": frozenset({"id", "instrument_id", "kind", "by", "at", "detail"}),
+    # v5 (v9.0, the ChemStation bridge; every read and write is cs_store.py)
+    "cs_checklist": frozenset({"instrument_id", "item", "done_by", "done_at", "note"}),
+    "cs_timeline": frozenset({
+        "id", "instrument_id", "agent_seq", "at", "kind", "from_state", "to_state", "method",
+        "data_file", "detail", "received_at"}),
+    "cs_inventory": frozenset({"instrument_id", "name", "seen_at"}),
+    "cs_requests": frozenset({
+        "id", "instrument_id", "op", "args", "state", "issued_by", "issued_at", "expires_at",
+        "delivered_at", "accepted_at", "finished_at", "detail", "error", "status_after"}),
+    "sequences": frozenset({
+        "id", "instrument_id", "state", "method", "created_by", "created_at", "updated_at",
+        "started_at", "ended_at", "paused_at", "paused_by", "pause_reason", "qc_only_carrier",
+        "first_ask_at", "lease_expires_at"}),
+    "sequence_runs": frozenset({
+        "id", "sequence_id", "position", "vial", "vial_pinned", "name", "kind", "method",
+        "attempt", "data_file", "state", "state_detail", "batch_id", "added_in_qc_only",
+        "started_at", "ended_at", "sample_id", "resolution", "resolved_by", "note", "leased_at",
+        "offline", "updated_at"}),
+    "qc_verdicts": frozenset({
+        "id", "sample_id", "revision", "instrument_id", "run_id", "qc_name", "injection_dt", "at",
+        "outcome", "reason", "cuts", "limits", "first", "updated_at"}),
+    "alert_outbox": frozenset({
+        "id", "at", "instrument_id", "event", "title", "body", "priority", "click", "dedupe_key",
+        "state", "tries", "next_try_at", "sent_at", "error"}),
 }
 
 

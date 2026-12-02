@@ -95,8 +95,9 @@ def test_v1_to_v2_is_additive(tmp_path):
     with store.connection(db) as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == store.SCHEMA_VERSION
         for t, rows in before.items():            # nothing lost or rewritten
-            assert _dump(conn, t) == rows, t
-            assert [tuple(r) for r in conn.execute(f'PRAGMA table_info("{t}")')] == \
+            n = len(cols_before[t])               # later steps only add columns at the end (v5)
+            assert [r[:n] for r in _dump(conn, t)] == rows, t
+            assert [tuple(r) for r in conn.execute(f'PRAGMA table_info("{t}")')][:n] == \
                 cols_before[t], t
         assert idx_before <= _indexes(conn)
         assert set(NEW_TABLES) <= _tables(conn)
