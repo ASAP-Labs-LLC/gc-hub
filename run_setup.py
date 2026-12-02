@@ -1,0 +1,209 @@
+"""run_setup.py: the run setup checklist per GC (v9, spec §14).
+
+``_facts`` gathers what ``run_setup_rules.items`` needs (master §3.8);
+``checklist`` is the page's answer (it may fetch LEM); ``control_ok`` is the
+gate's (``fetch=False``: no network inside the gate's transaction). Items 7
+and 9 are ticked by a person (``tick_item``); the supervised trial opens a
+60-minute window (``trial``); ``save_settings`` is the settings + control
+switch route (Contract note 20)."""
+from __future__ import annotations
+
+import logging
+from datetime import timedelta
+from typing import Any, Optional
+
+import admin_auth
+import alerts
+import cs_settings
+import cs_status
+import cs_store
+import live
+import qc_check
+import run_setup_rules
+import store
+from cs_status import BadRequest, NotFound, Refused, iso, parse_iso, utc_now
+
+log = logging.getLogger("run_setup")
+
+TRIAL_MINUTES = 60
+TICKABLE = (7, 9)
+SWITCH_ITEMS = tuple(range(1, 10))
+ALLOWED = frozenset({"settings", "control_enabled", "password"})
+
+
+def _db(db):
+    return db if db is not None else admin_auth.hub_db()
+
+
+def _inst(iid: str, db) -> dict:
+    inst = cs_store.cs_instrument.get(iid, db=db)
+    if inst is None:
+        raise NotFound(f"unknown instrument {iid!r}")
+    return inst
+
+
+def _last_started_run(iid: str, db) -> Optional[dict]:
+    best = None
+    for s in cs_store.sequences.list_for(iid, states=None, limit=5, db=db):
+        for r in cs_store.runs.list_for(s["id"], db=db):
+            if r.get("started_at") and (best is None or r["started_at"] > best["started_at"]):
+                best = r
+    return best
+
+
+def _tries(iid: str, db) -> dict:
+    """Item 9's list: the last try of each control (``{op: {at, state, error}|None}``)."""
+    out: dict = {}
+    for op, r in cs_store.requests.last_by_op(iid, db=db).items():
+        out[op] = {"at": r.get("finished_at") or r.get("issued_at"), "state": r.get("state"),
+                   "error": r.get("error")}
+    run = _last_started_run(iid, db)
+    out["run-vial"] = ({"at": run["started_at"], "state": run["state"],
+                        "error": run.get("state_detail")} if run else None)
+    paused = store.instrument_events.latest_by_kind(iid, db=db).get("sequence_paused")
+    out["pause"] = {"at": paused["at"], "state": "done", "error": None} if paused else None
+    return out
+
+
+def _facts(iid: str, *, db, now, fetch) -> dict:
+    inst = _inst(iid, db)
+    raw = store.instruments.get(iid, db=db) or {}
+    settings = inst["settings"]
+    block, seen = cs_store.agent_cs.get(iid, db=db)
+    seen_dt = parse_iso(seen)
+    stats = cs_store.timeline.stats(iid, db=db)
+    specs = qc_check.limits(iid, db=db, now=now, fetch=fetch)
+    qc_cf = next(iter(specs.targets), None) if specs else None
+    tests = list(specs.targets[qc_cf]) if qc_cf else []
+    trial_until = parse_iso(inst.get("trial_until"))
+    return {
+        "bridge_enabled": bool(settings.get("bridge_enabled")),
+        "block": block,
+        "block_age_s": (now - seen_dt).total_seconds() if seen_dt else None,
+        "inst_name": cs_status.cs_name(inst),           # what a go sends (Contract note 10)
+        "cs_inst_name": (block or {}).get("inst_name"),
+        "timeline_starts": stats.get("runs_started", 0),
+        "timeline_ends": stats.get("runs_ended", 0),
+        "timeline_days": stats.get("days", 0),
+        "settings_complete": bool(raw.get("cs_settings")) and bool(settings.get("cal_name"))
+        and bool(settings.get("default_method")),
+        "lem_uid": inst.get("lem_machine_uid"),
+        "qc_name": specs.names.get(qc_cf) if qc_cf else None,
+        "targets": tests,
+        "pairing": qc_check.pairing(iid, db=db, now=now, fetch=fetch) if specs else [],
+        "ever_matched": qc_check.ever_matched(iid, tests, db=db),
+        "alerts_ready": alerts.ready(db=db),
+        "ticks": cs_store.checklist.get(iid, db=db),
+        "consent": block.get("control_enabled") if block else None,
+        "trial": ({"until": inst["trial_until"], "by": inst.get("trial_by")}
+                  if trial_until is not None and trial_until > now else None),
+        "tries": _tries(iid, db),
+        "control_enabled": bool(inst.get("control_enabled")),
+    }
+
+
+def _checklist(iid: str, *, db, now, fetch) -> dict:
+    f = _facts(iid, db=db, now=now, fetch=fetch)
+    items = run_setup_rules.items(f)
+    return {"instrument_id": iid, "items": items, "done": sum(1 for i in items if i["done"]),
+            "total": len(run_setup_rules.ITEMS), "trial": f["trial"],
+            "trial_allowed": run_setup_rules.trial_allowed(items),
+            "control_enabled": f["control_enabled"], "settings": _inst(iid, db)["settings"]}
+
+
+def checklist(iid: str, *, db=None, now=None) -> dict:
+    """``GET /api/instruments/<id>/run-setup`` (may fetch LEM for item 5)."""
+    return _checklist(iid, db=_db(db), now=utc_now(now), fetch=None)
+
+
+def control_ok(iid: str, *, db=None, now=None) -> tuple:
+    """``(ok, first failing item)`` for the gate's row 2; never fetches."""
+    f = _facts(iid, db=_db(db), now=utc_now(now), fetch=False)
+    return run_setup_rules.control_gate(run_setup_rules.items(f), f["control_enabled"])
+
+
+def tick_item(iid: str, item: Any, *, done: Any, by: str, db=None) -> dict:
+    if isinstance(item, bool) or item not in TICKABLE:
+        raise BadRequest("Only items 7 and 9 are ticked by a person.")
+    if not isinstance(done, bool):
+        raise BadRequest("done must be true or false")
+    db = _db(db)
+    now = utc_now()
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            _inst(iid, conn)
+            cs_store.checklist.set(iid, item, done=done, by=by if done else None, at=iso(now),
+                                   db=conn)
+            store.instrument_events.add(conn, iid, "cs_setup_ticked", by=by,
+                                        detail={"item": item, "done": done})
+    live.publish("instrument", {"instrument_id": iid})
+    return _checklist(iid, db=db, now=now, fetch=False)
+
+
+def trial(iid: str, *, confirm: Any, end: bool, by: str, db=None, now=None) -> dict:
+    """Open (typed GC name, items 1-8 done) or end the 60-minute supervised trial."""
+    db = _db(db)
+    now = utc_now(now)
+    inst = _inst(iid, db)
+    name = inst.get("name") or iid
+    if end:
+        with store.connection(db) as conn:
+            with store.write_txn(conn):
+                cs_store.cs_instrument.set_trial(iid, None, None, db=conn)
+                store.instrument_events.add(conn, iid, "cs_trial", by=by, detail={"ended": True})
+    else:
+        if not isinstance(confirm, str) or confirm.strip().casefold() != name.casefold():
+            raise Refused("confirm", f"Type the GC's name ({name}) to start the trial.")
+        if not _checklist(iid, db=db, now=now, fetch=False)["trial_allowed"]:
+            raise Refused("trial-not-allowed", "The trial needs run setup items 1-8 done first.")
+        until = iso(now + timedelta(minutes=TRIAL_MINUTES))
+        with store.connection(db) as conn:
+            with store.write_txn(conn):
+                cs_store.cs_instrument.set_trial(iid, until, by, db=conn)
+                store.instrument_events.add(conn, iid, "cs_trial", by=by, detail={"until": until})
+    log.warning("run setup trial on %s %s by %s", iid, "ended" if end else "opened", by)
+    live.publish("instrument", {"instrument_id": iid})
+    return _checklist(iid, db=db, now=now, fetch=False)
+
+
+def save_settings(iid: str, body: Any, *, by: str, db=None) -> dict:
+    """``POST /api/admin/instruments/<id>/chemstation/settings``: ``settings``
+    (merged into the saved ones, ``cs_settings.clean``) and ``control_enabled``
+    (on only when items 1-9 are done; off always)."""
+    if not isinstance(body, dict):
+        raise BadRequest("expected a JSON object")
+    unknown = set(body) - ALLOWED
+    if unknown:
+        raise BadRequest(f"unknown fields: {', '.join(sorted(unknown))}")
+    db = _db(db)
+    now = utc_now()
+    inst = _inst(iid, db)
+    if "control_enabled" in body and not isinstance(body["control_enabled"], bool):
+        raise BadRequest("control_enabled must be true or false")
+    if "settings" in body and not isinstance(body["settings"], dict):
+        raise BadRequest("settings must be an object")
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            if "settings" in body:
+                clean = cs_settings.clean(body["settings"], base=inst["settings"])
+                cs_store.cs_instrument.set_settings(iid, clean, db=conn)
+                store.instrument_events.add(conn, iid, "cs_settings_saved", by=by,
+                                            detail={"keys": sorted(body["settings"])})
+            if "control_enabled" in body:
+                on = body["control_enabled"]
+                if on and not inst["control_enabled"]:
+                    items = run_setup_rules.items(_facts(iid, db=conn, now=now, fetch=False))
+                    missing = [i["item"] for i in items
+                               if i["item"] in SWITCH_ITEMS and not i["done"]]
+                    if missing:
+                        raise Refused("checklist", f"Finish run setup items 1-9 first "
+                                                   f"(item {missing[0]} isn't done).")
+                if on != bool(inst["control_enabled"]):
+                    cs_store.cs_instrument.set_control(iid, on, db=conn)
+                    store.instrument_events.add(conn, iid, "cs_control_changed", by=by,
+                                                detail={"on": on})
+    log.warning("ChemStation settings of %s saved by %s", iid, by)
+    live.publish("instrument", {"instrument_id": iid})
+    out = _checklist(iid, db=db, now=now, fetch=False)
+    return {"settings": out["settings"], "control_enabled": out["control_enabled"],
+            "checklist": out}
