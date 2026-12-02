@@ -113,3 +113,59 @@ def test_a_settled_sequence_finishes(cshub):
     assert sequences.tick(db=cshub.db)["finished"] == 1
     assert cs_store.sequences.get(seq_id, db=cshub.db)["state"] == "finished"
     assert len(_outbox(cshub.db, "sequence-finished")) == 1
+
+
+def _wedge(cshub):
+    """A go marked the blank starting; the agent's status never shows it."""
+    cshub.ready()
+    seq_id, (blank, _qc) = make_sequence(cshub.db, [{"name": "Blank", "kind": "blank", "vial": 1},
+                                                    {"name": "AF26", "kind": "qc", "vial": 2}])
+    body = sequences.next_for_agent("gc2", seq_id, restarted=False, status=None, db=cshub.db)[1]
+    assert body["run"]["id"] == blank
+    return seq_id, blank
+
+
+def _status(cshub, at, run=None):
+    cs_store.agent_cs.record("gc2", cs_status.clean_block(dict(OK_BLOCK, run=run)),
+                             cs_status.iso(at), db=cshub.db)
+
+
+def test_a_run_the_pc_never_shows_becomes_unknown(cshub):
+    """Integration review: a run left starting/running while the agent's fresh
+    status shows no run (or another one) for longer than stuck_minutes is
+    marked unknown: the sequence pauses for a person, with one alert."""
+    seq_id, blank = _wedge(cshub)
+    t0 = utcnow()
+    _status(cshub, t0)
+    sequences.tick(db=cshub.db, now=t0)
+    assert cs_store.runs.get(blank, db=cshub.db)["state"] == "starting"
+    t1 = t0 + timedelta(minutes=11)
+    _status(cshub, t1, run={"id": blank + 100, "state": "running"})
+    out = sequences.tick(db=cshub.db, now=t1)
+    run = cs_store.runs.get(blank, db=cshub.db)
+    assert out["wedged"] == 1
+    assert run["state"] == "unknown" and run["state_detail"] == "the GC PC shows no run in progress"
+    seq = cs_store.sequences.get(seq_id, db=cshub.db)
+    assert seq["state"] == "paused" and seq["pause_reason"] == "unknown"
+    assert len(_outbox(cshub.db, "sequence-paused")) == 1
+    _status(cshub, t1 + timedelta(minutes=1))
+    sequences.tick(db=cshub.db, now=t1 + timedelta(minutes=1))
+    assert len(_outbox(cshub.db, "sequence-paused")) == 1
+
+
+def test_a_run_the_pc_shows_is_left_alone(cshub):
+    seq_id, blank = _wedge(cshub)
+    t0 = utcnow()
+    for minutes in (0, 11, 30):
+        _status(cshub, t0 + timedelta(minutes=minutes), run={"id": blank, "state": "running"})
+        sequences.tick(db=cshub.db, now=t0 + timedelta(minutes=minutes))
+    assert cs_store.runs.get(blank, db=cshub.db)["state"] == "starting"
+
+
+def test_a_stale_status_never_marks_a_run(cshub):
+    seq_id, blank = _wedge(cshub)
+    t0 = utcnow()
+    _status(cshub, t0)
+    sequences.tick(db=cshub.db, now=t0)
+    sequences.tick(db=cshub.db, now=t0 + timedelta(minutes=11))      # the status is 11 min old
+    assert cs_store.runs.get(blank, db=cshub.db)["state"] == "starting"

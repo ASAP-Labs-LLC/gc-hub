@@ -8,6 +8,7 @@ the commit, through ``cs_status.alert``. ``view`` is read-only."""
 from __future__ import annotations
 
 import logging
+import threading
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
@@ -1164,6 +1165,62 @@ def _tick_starting(db, inst: dict, seq: dict, now: datetime, out: dict) -> bool:
     return True
 
 
+WEDGED_TEXT = "the GC PC shows no run in progress"
+_mismatch_lock = threading.Lock()
+_mismatch_since: dict = {}     # (store, iid, run id) -> when the agent's fresh status first lacked it
+
+
+def _tick_wedged(db, inst: dict, seq: dict, now: datetime, out: dict) -> None:
+    """Integration review: a run left ``starting``/``running`` while the
+    agent's live, fresh status shows no run (or another run) for longer than
+    ``stuck_minutes`` is marked ``unknown``: the sequence pauses for a person,
+    with one alert. (A go lost on the wire is re-sent sooner: Contract note 23.)"""
+    iid = inst["id"]
+    where = str(db)
+    rows = cs_store.runs.list_for(seq["id"], db=db)
+    flight = [r for r in rows if r["state"] in IN_FLIGHT]
+    block, seen = cs_store.agent_cs.get(iid, db=db)
+    seen_dt = parse_iso(seen)
+    fresh = (isinstance(block, dict) and seen_dt is not None
+             and abs((now - seen_dt).total_seconds()) <= live.LIVE_SECONDS)
+    shown = (block or {}).get("run") if fresh else None
+    limit = timedelta(minutes=inst["settings"]["stuck_minutes"])
+    with _mismatch_lock:
+        for key in [k for k in _mismatch_since if k[:2] == (where, iid)
+                    and k[2] not in {r["id"] for r in flight}]:
+            del _mismatch_since[key]
+    for r in flight:
+        key = (where, iid, r["id"])
+        missing = fresh and (not isinstance(shown, dict) or shown.get("id") != r["id"])
+        with _mismatch_lock:
+            if not missing:
+                _mismatch_since.pop(key, None)
+                continue
+            first = _mismatch_since.setdefault(key, now)
+        if now - first <= limit:
+            continue
+        paused_at = None
+        with store.connection(db) as conn:
+            with store.write_txn(conn):
+                cur = cs_store.runs.get(r["id"], db=conn)
+                if cur is None or cur["state"] not in IN_FLIGHT:
+                    continue
+                cs_store.runs.update(r["id"], state="unknown", ended_at=iso(now),
+                                     state_detail=WEDGED_TEXT, db=conn)
+                if _auto_pause(conn, seq, "unknown", now, by=HUB_BY):
+                    paused_at = cs_store.sequences.get(seq["id"], db=conn)["paused_at"]
+        with _mismatch_lock:
+            _mismatch_since.pop(key, None)
+        out["wedged"] += 1
+        log.warning("sequences: run %s of %s marked unknown (%s for %s)", r["id"], iid,
+                    WEDGED_TEXT, now - first)
+        if paused_at is not None:
+            cs_status.alert(iid, "sequence-paused", {"instrument": _name(inst),
+                                                     "reason_code": "unknown", "vial": r["vial"]},
+                            dedupe_key=f"cs-pause:{iid}:{seq['id']}:{paused_at}", db=db, now=now)
+        _published(iid)
+
+
 def _tick_alerts(db, inst: dict, seq: dict, now: datetime, out: dict) -> None:
     iid, name = inst["id"], _name(inst)
     with store.connection(db) as conn:
@@ -1217,7 +1274,7 @@ def tick(*, db=None, now=None) -> dict:
     db = _db(db)
     now = utc_now(now)
     out = {"expired": cs_control.expire_due(db=db, now=now), "reverted": 0, "late": 0,
-           "offline": 0, "trials_ended": 0, "finished": 0}
+           "offline": 0, "trials_ended": 0, "finished": 0, "wedged": 0}
     for row in store.instruments.list(db=db):
         try:
             inst = cs_store.cs_instrument.get(row["id"], db=db)
@@ -1227,6 +1284,7 @@ def tick(*, db=None, now=None) -> dict:
             seq = cs_store.sequences.active_for(row["id"], db=db)
             if seq is None or _tick_starting(db, inst, seq, now, out):
                 continue
+            _tick_wedged(db, inst, seq, now, out)
             _tick_alerts(db, inst, seq, now, out)
             _tick_finish(db, inst, seq, now, out)
         except Exception:  # noqa: BLE001 - one GC never stops the others
