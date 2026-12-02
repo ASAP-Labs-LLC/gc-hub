@@ -314,6 +314,8 @@ class HubRuntime:
         self.conf_fn = conf_fn
         self.paused = paused
         self._pause_lock = threading.Lock()
+        self.cs_ticker = None          # v9: cs_ticker.Ticker (start_chemstation)
+        self.alert_sender = None       # v9: alerts.Sender
 
     def wake_exports(self) -> None:
         """Flush now: call after anything writes a ledger row outside the
@@ -355,6 +357,13 @@ class HubRuntime:
 
     def stop(self, timeout: float = 10.0) -> None:
         global _running
+        for name in ("cs_ticker", "alert_sender"):
+            part = getattr(self, name, None)
+            if part is not None:
+                try:
+                    part.stop(timeout)
+                except Exception:  # noqa: BLE001
+                    log.exception("hub: stopping %s failed", name)
         if self.maintenance is not None:
             self.maintenance.stop(timeout)
         self.worker.stop(timeout)
@@ -383,6 +392,37 @@ def _share_exporter(exporter: Optional[exports.HubExporter]) -> None:
                 log.exception("hub: %s.set_exporter failed", name)
 
 
+def judge_qc(sample_id: int, db) -> None:
+    """v9: judge a QC as soon as its result is final (``qc_check.on_final``);
+    never undoes or blocks the result (spec §9), and never fetches LEM on the
+    Worker (the stored limits; the ChemStation ticker refreshes them and
+    re-judges what could not be judged)."""
+    try:
+        import qc_check
+        qc_check.on_final(sample_id, db=db, fetch=False)
+    except Exception:  # noqa: BLE001
+        log.exception("hub: judging sample %s as a QC failed", sample_id)
+
+
+def start_chemstation(db, notifier: Optional[Notifier]) -> tuple:
+    """v9: the ChemStation ticker and the alert Sender, beside Maintenance.
+    Not paused with processing (Contract note 15); a failure never stops the hub."""
+    ticker = sender = None
+    try:
+        import cs_ticker
+        ticker = cs_ticker.Ticker(db)
+        ticker.start()
+    except Exception:  # noqa: BLE001
+        log.exception("hub: the ChemStation ticker did not start")
+    try:
+        import alerts
+        sender = alerts.Sender(db, notifier=notifier)
+        sender.start()
+    except Exception:  # noqa: BLE001
+        log.exception("hub: the alert sender did not start")
+    return ticker, sender
+
+
 def running() -> Optional[HubRuntime]:
     return _running
 
@@ -394,6 +434,7 @@ def start(app_conf: Optional[dict] = None, *, data_dir=None, notifier: Any = _DE
           maintenance: bool = True,
           maintenance_interval: float = MAINTENANCE_INTERVAL_SECONDS,
           paused: Optional[bool] = None,
+          chemstation: bool = True,
           **worker_kw) -> HubRuntime:
     """Start the hub (see the module docstring) and return its runtime.
 
@@ -431,6 +472,7 @@ def start(app_conf: Optional[dict] = None, *, data_dir=None, notifier: Any = _DE
 
         def final_hook(sample_id: int) -> None:
             exporter.wake()
+            judge_qc(sample_id, db)
             if on_final is not None:
                 on_final(sample_id)
 
@@ -479,6 +521,8 @@ def start(app_conf: Optional[dict] = None, *, data_dir=None, notifier: Any = _DE
                                          seed_attempted_at=seeded_at)
             if not rt.paused:
                 rt.maintenance.start(maintenance_interval)
+    if chemstation:
+        rt.cs_ticker, rt.alert_sender = start_chemstation(db, notifier)
     log.info("hub: started (data %s)%s", data,
              " with processing PAUSED (resume it from the hub tray or the admin API)"
              if rt.paused else "")

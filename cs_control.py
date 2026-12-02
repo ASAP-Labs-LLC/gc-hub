@@ -1,0 +1,193 @@
+"""cs_control.py: control requests for a GC's agent (v9; spec §15, contract §5, §6).
+
+``issue`` records a request (``wake``, ``load-method``, ``abort``) and wakes
+that GC's long-poll; an ``abort`` cancels every undelivered request first.
+``wait_for`` is the agent's ``GET /control?wait=`` (at most 25 s, a
+``threading.Condition`` per instrument, so a request issued mid-wait comes
+back at once). ``report`` takes the agent's outcome; a cancelled or expired
+request answers 409 ("do not run it"). A request not accepted within 2 minutes
+expires (``expire_due``, called by the ticker, and at report time)."""
+from __future__ import annotations
+
+import logging
+import sqlite3
+import threading
+import time
+from datetime import timedelta
+from typing import Any, Callable, Optional
+
+import admin_auth
+import cs_rules
+import cs_status
+import cs_store
+import live
+import store
+from cs_status import BadRequest, NotFound, iso, parse_iso, utc_now
+
+log = logging.getLogger("cs_control")
+
+EXPIRES_AFTER = timedelta(minutes=2)
+WAIT_MAX = 25.0
+POLL_SECONDS = 5.0           # the store is read again this often (issue() wakes waiters at once)
+REPORT_STATES = ("accepted", "done", "refused", "failed")
+ENDED = ("done", "refused", "failed")
+DEAD = ("cancelled", "expired")
+TEXT_MAX = 500
+PUBLIC = ("id", "op", "args", "issued_by", "issued_at", "expires_at")
+
+_conds_lock = threading.Lock()
+_conds: dict = {}          # iid -> Condition
+_gen: dict = {}            # iid -> how many requests were issued (guarded by its Condition)
+
+
+def _db(db):
+    return db if db is not None else admin_auth.hub_db()
+
+
+def _cond_for(iid: str) -> threading.Condition:
+    with _conds_lock:
+        c = _conds.get(iid)
+        if c is None:
+            c = _conds[iid] = threading.Condition()
+        return c
+
+
+def _wake(iid: str) -> None:
+    cond = _cond_for(iid)
+    with cond:
+        _gen[iid] = _gen.get(iid, 0) + 1
+        cond.notify_all()
+
+
+def _clean_args(op: Any, args: Any) -> dict:
+    if op not in cs_store.REQUEST_OPS:
+        raise BadRequest(f"op must be one of {', '.join(cs_store.REQUEST_OPS)}")
+    if args is None:
+        args = {}
+    if not isinstance(args, dict):
+        raise BadRequest("args must be an object")
+    if op == "load-method":
+        if set(args) != {"method"} or not cs_rules.valid_method(args.get("method")):
+            raise BadRequest('load-method needs {"method": "<NAME>.M"}')
+        return {"method": args["method"]}
+    if args:
+        raise BadRequest(f"{op} takes no arguments")
+    return {}
+
+
+def public(req: dict) -> dict:
+    return {k: req.get(k) for k in PUBLIC}
+
+
+def issue(iid: str, op: str, args: Any, *, by: str, db=None, now=None) -> dict:
+    """Record a request for ``iid``'s agent and wake its long-poll."""
+    clean = _clean_args(op, args)
+    db = _db(db)
+    now = utc_now(now)
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            if store.instruments.get(iid, db=conn) is None:
+                raise NotFound(f"unknown instrument {iid!r}")
+            req = cs_store.requests.add(iid=iid, op=op, args=clean, by=by, at=iso(now),
+                                        expires_at=iso(now + EXPIRES_AFTER), db=conn)
+            superseded = (cs_store.requests.cancel_undelivered(iid, except_id=req["id"], db=conn)
+                          if op == "abort" else 0)
+            store.instrument_events.add(conn, iid, "cs_request", by=by, detail={
+                "id": req["id"], "op": op, "args": clean, "superseded": superseded})
+    log.info("control request %s (%s) for %s by %s", req["id"], op, iid, by)
+    _wake(iid)
+    live.publish("instrument", {"instrument_id": iid})
+    return req
+
+
+def wait_for(iid: str, *, wait_s: float, db=None,
+             clock: Callable[[], float] = time.monotonic) -> Optional[dict]:
+    """The oldest pending request (an abort first), marked delivered, or None
+    after ``wait_s`` (0..25) seconds."""
+    db = _db(db)
+    deadline = clock() + max(0.0, min(float(wait_s), WAIT_MAX))
+    cond = _cond_for(iid)
+    while True:
+        with cond:
+            gen = _gen.get(iid, 0)
+        req = _take(iid, db)
+        if req is not None:
+            live.publish("instrument", {"instrument_id": iid})
+            return public(req)
+        left = deadline - clock()
+        if left <= 0:
+            return None
+        with cond:
+            if _gen.get(iid, 0) == gen:
+                cond.wait(min(left, POLL_SECONDS))
+
+
+def _take(iid: str, db) -> Optional[dict]:
+    """The next request, marked delivered; a plain read first, so an idle poll
+    never takes the write lock. A busy store ("database is locked") is just
+    another empty poll, never an error for the agent."""
+    now = store.now_iso()
+    try:
+        if not cs_store.requests.has_pending(iid, now=now, db=db):
+            return None
+        return cs_store.requests.take_next(iid, now=now, db=db)
+    except sqlite3.OperationalError as exc:
+        log.warning("cs_control: the store was busy for %s's poll (%s); polling again", iid, exc)
+        return None
+
+
+def _text(v: Any) -> Optional[str]:
+    return v[:TEXT_MAX] if isinstance(v, str) and v else None
+
+
+def report(iid: str, rid: Any, body: Any, *, db=None, now=None) -> tuple:
+    """The agent's outcome for request ``rid``: ``(status, answer)``."""
+    if not isinstance(body, dict):
+        return 400, {"error": "expected a JSON object"}
+    state = body.get("state")
+    if state not in REPORT_STATES:
+        return 400, {"error": "state must be accepted, done, refused or failed"}
+    raw_after = body.get("status_after")
+    after = cs_status.clean_block(raw_after) if raw_after is not None else None
+    db = _db(db)
+    now = utc_now(now)
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            req = (cs_store.requests.get(rid, db=conn)
+                   if isinstance(rid, str) and 0 < len(rid) <= 64 else None)
+            if req is None or req["instrument_id"] != iid:
+                return 404, {"error": "unknown request"}
+            cur = req["state"]
+            expires = parse_iso(req.get("expires_at"))
+            if cur in ("pending", "delivered") and expires is not None and now >= expires:
+                cs_store.requests.update(rid, state="expired", db=conn)
+                cur = "expired"
+            if cur in DEAD:
+                return 409, {"error": f"the request was {cur}; do not run it", "state": cur}
+            if cur == state:
+                return 200, {"ok": True}
+            if cur in ENDED:
+                return 409, {"error": f"the request already ended ({cur})", "state": cur}
+            fields: dict = {"state": state}
+            for key in ("detail", "error"):
+                if _text(body.get(key)) is not None:
+                    fields[key] = _text(body.get(key))
+            if after is not None:
+                fields["status_after"] = after
+            fields["accepted_at" if state == "accepted" else "finished_at"] = iso(now)
+            cs_store.requests.update(rid, db=conn, **fields)
+            if state in ENDED:
+                store.instrument_events.add(conn, iid, "cs_request", by="agent", detail={
+                    "id": rid, "op": req["op"], "state": state, "error": fields.get("error")})
+    if after is not None:
+        cs_status.record_block(iid, after, db=db, now=now)
+    live.publish("instrument", {"instrument_id": iid})
+    return 200, {"ok": True}
+
+
+def expire_due(*, db=None, now=None) -> int:
+    """Pending/delivered requests past their 2 minutes become ``expired``."""
+    rows = cs_store.requests.expire(now=iso(utc_now(now)), db=_db(db))
+    for iid in {r["instrument_id"] for r in rows}:
+        live.publish("instrument", {"instrument_id": iid})
+    return len(rows)

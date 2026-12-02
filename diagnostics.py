@@ -187,7 +187,7 @@ UPDATER_CONFIG_NAMES = ("config.json",)
 # line), never in ``key: value`` prose (``pass: 3 of 5``, ``auth: ok``).
 _STRONG_WORDS = {"password", "passwd", "passphrase", "secret", "secrets", "token", "tokens",
                  "credential", "credentials", "apikey", "sessionid", "authorization",
-                 "privatekey", "clientsecret"}
+                 "privatekey", "clientsecret", "ntfy"}
 _STRONG_PAIRS = {("api", "key"), ("private", "key"), ("client", "secret"), ("session", "id"),
                  ("secret", "key"), ("access", "key"), ("setup", "code"), ("access", "token"),
                  ("refresh", "token"), ("auth", "token")}
@@ -199,6 +199,20 @@ EXCLUDED_NAME_RE = re.compile(r"^(\.qbench-.*|qbench.*\.json(\.corrupt-.*)?)$", 
 # enough in data that redacting them corrupts it (I2).
 NOT_SECRET = {"pbkdf2_sha256", "pbkdf2", "sha256", "sha512", "sha1", "bcrypt", "scrypt",
               "argon2", "argon2id", "true", "false", "null", "none"}
+
+ALERTS_KV = "alerts_ntfy"          # v9 (alerts.py): its topic and token are secrets
+
+
+def _ntfy_secrets(value: Any) -> list:
+    """The ntfy topic and token in the alerts settings row (whole values, so
+    the known-value pass redacts them wherever they appear)."""
+    try:
+        d = json.loads(value)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(d, dict):
+        return []
+    return [str(d[k]) for k in ("topic", "token") if isinstance(d.get(k), str) and d.get(k)]
 
 
 def _quoted_kv(m):
@@ -658,6 +672,8 @@ def known_secrets(data_dir: Path, db: Optional[Path], extra: Iterable[str] = ())
         conn = store.open_db(db, readonly=True)
         try:
             for key, value in conn.execute("SELECT key, value FROM settings_kv"):
+                if key == ALERTS_KV and value:
+                    exact.extend(_ntfy_secrets(value))
                 if is_secret_key(key) and value:
                     parts = _hash_parts(str(value))
                     (fragments if len(parts) == 2 else exact).extend(parts)

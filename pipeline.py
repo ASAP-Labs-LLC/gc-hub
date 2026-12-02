@@ -970,15 +970,32 @@ def _flag_blank_replaced(conn, cur: dict, src: dict) -> list:
     return users + [x for x in late if x not in users]
 
 
+def _link_run(conn, instrument_id: str, sample_id: int, run_id: Optional[int], lab_id: str,
+              injection_dt: str, source_name: Optional[str], run_folder: Optional[str]) -> None:
+    """v9 (spec §8): link the new sample to the sequence run that made it, in
+    submit's transaction. A savepoint: a failed link is logged and never loses
+    the sample."""
+    try:
+        import cs_status
+        with store.write_txn(conn):
+            cs_status.link_sample(conn, instrument_id, sample_id, run_id=run_id, lab_id=lab_id,
+                                  injection_dt=injection_dt, source_name=source_name,
+                                  run_folder=run_folder)
+    except Exception:  # noqa: BLE001
+        log.exception("pipeline: linking sample %s to a sequence run failed", sample_id)
+
+
 def submit(instrument_id: str, cdf: Union[bytes, bytearray, memoryview, str, os.PathLike],
            mtime: Union[None, datetime, str, float] = None, source_name: Optional[str] = None, *,
            conf: Optional[dict] = None, data_dir=None, db: store.Db = None,
-           notifier: Optional[Notifier] = None, force_backfill: bool = False) -> SubmitResult:
+           notifier: Optional[Notifier] = None, force_backfill: bool = False,
+           run_id: Optional[int] = None, run_folder: Optional[str] = None) -> SubmitResult:
     """Receive one CDF for ``instrument_id`` (``_submit``), then publish the
     live update after the transaction committed: a created (or attached)
     sample as ``sample``, a conflict as ``instrument``."""
     res = _submit(instrument_id, cdf, mtime, source_name, conf=conf, data_dir=data_dir, db=db,
-                  notifier=notifier, force_backfill=force_backfill)
+                  notifier=notifier, force_backfill=force_backfill, run_id=run_id,
+                  run_folder=run_folder)
     if res.outcome == "created":
         live.publish("sample", {"sample_id": res.sample_id})
     elif res.outcome == "conflict":
@@ -989,7 +1006,8 @@ def submit(instrument_id: str, cdf: Union[bytes, bytearray, memoryview, str, os.
 def _submit(instrument_id: str, cdf: Union[bytes, bytearray, memoryview, str, os.PathLike],
             mtime: Union[None, datetime, str, float] = None, source_name: Optional[str] = None, *,
             conf: Optional[dict] = None, data_dir=None, db: store.Db = None,
-            notifier: Optional[Notifier] = None, force_backfill: bool = False) -> SubmitResult:
+            notifier: Optional[Notifier] = None, force_backfill: bool = False,
+            run_id: Optional[int] = None, run_folder: Optional[str] = None) -> SubmitResult:
     """Receive one CDF for ``instrument_id``.
 
     ``cdf`` is the file's bytes or a path (read only, never moved or
@@ -1124,6 +1142,8 @@ def _submit(instrument_id: str, cdf: Union[bytes, bytearray, memoryview, str, os
                 final = month_dir / f"{safe_stem(lab_id)}_{sid}.CDF"
                 store.samples.update(sid, cdf_path=rel_path(final, data_dir), db=conn)
                 store.jobs.enqueue(PROCESS, {"sample_id": sid}, sample_id=sid, db=conn)
+                _link_run(conn, instrument_id, sid, run_id, lab_id, injection_dt, source_name,
+                          run_folder)
                 suspects = ro_match.suspects
                 if suspects:        # never attached (unverifiable time): flag both sides
                     store.samples.update(sid, review_note="; ".join(

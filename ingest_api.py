@@ -404,6 +404,27 @@ def _instrument_name(instrument_id: Optional[str]) -> str:
     return (row or {}).get("name") or instrument_id
 
 
+def _run_header(raw: Optional[str]) -> Optional[int]:
+    """``X-GC-Run`` (v9, contract §5): a decimal run id, else None. A garbled
+    header is ignored, never a 400 (the file still matters)."""
+    if not isinstance(raw, str):
+        return None
+    raw = raw.strip()
+    if not raw or len(raw) > 18 or not raw.isascii() or not raw.isdigit():
+        return None
+    return int(raw)
+
+
+def _run_folder_header(raw: Optional[str]) -> Optional[str]:
+    """``X-GC-Run-Folder`` (v9, lane A): the CDF's parent ``<data file>.D``
+    folder, URL-quoted; its last path part without control characters, or None."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    name = urllib.parse.unquote(raw.strip(), errors="replace")
+    name = _CONTROL.sub("", re.split(r"[\\/]", name)[-1]).strip()
+    return name[:64] or None
+
+
 @bp.route("/api/ingest", methods=["POST"])
 def api_ingest():
     inst, err = _authenticate()
@@ -434,7 +455,9 @@ def api_ingest():
         return _err("not a CDF (NetCDF) file", 415)
     try:
         res = pipeline.submit(inst["id"], body, mtime=mtime, source_name=filename,
-                              data_dir=paths.data_dir(), db=_db(None), notifier=_notifier())
+                              data_dir=paths.data_dir(), db=_db(None), notifier=_notifier(),
+                              run_id=_run_header(request.headers.get("X-GC-Run")),
+                              run_folder=_run_folder_header(request.headers.get("X-GC-Run-Folder")))
     except pipeline.UnknownInstrument as exc:
         return _err(str(exc), 401)
     except pipeline.InstrumentPaused as exc:       # an admin purge of it is running (v4.0)
@@ -486,10 +509,13 @@ def api_agent_heartbeat():
     if len(raw) >= admin_auth.MAX_JSON_BODY:    # a chunked body stops at the cap
         return _err("the heartbeat is too large", 413)
     try:
-        values = _heartbeat_values(json.loads(raw or b"null"))
+        body = json.loads(raw or b"null")
+        values = _heartbeat_values(body)
     except (ValueError, UnicodeDecodeError, RecursionError) as exc:
         return _err(f"bad heartbeat: {str(exc)[:200]}", 400)
     command = record_heartbeat(inst["id"], values, take_command=bool(inst.get("enabled", 1)))
+    if "chemstation" in body:
+        _record_chemstation(inst["id"], body.get("chemstation"))
     now = datetime.now()
     if values["agent_time"]:
         skew = (datetime.strptime(values["agent_time"], _AGENT_TIME)
@@ -507,8 +533,30 @@ def api_agent_heartbeat():
         pkg_sha = ""
     if command:
         log.info("delivered command %r to agent %s", command, inst["id"])
-    return jsonify({"command": command, "agent_package_sha256": pkg_sha,
-                    "server_time": now.strftime(_AGENT_TIME)})
+    answer = {"command": command, "agent_package_sha256": pkg_sha,
+              "server_time": now.strftime(_AGENT_TIME)}
+    answer.update(_chemstation_answer(inst["id"]))
+    return jsonify(answer)
+
+
+def _record_chemstation(instrument_id: str, raw) -> None:
+    """v9: store the heartbeat's chemstation block (never breaks a heartbeat)."""
+    try:
+        import cs_status
+        cs_status.record_block(instrument_id, cs_status.clean_block(raw))
+    except Exception:  # noqa: BLE001
+        log.exception("heartbeat: the chemstation block of %s was not recorded", instrument_id)
+
+
+def _chemstation_answer(instrument_id: str) -> dict:
+    """v9: ``cs_config`` and ``cs_sequence`` (both None if they can't be read:
+    the agent then starts nothing)."""
+    try:
+        import cs_status
+        return cs_status.heartbeat_answer(instrument_id)
+    except Exception:  # noqa: BLE001
+        log.exception("heartbeat: the chemstation answer for %s failed", instrument_id)
+        return {"cs_config": None, "cs_sequence": None}
 
 
 def _int_arg(name: str, default: int) -> int:

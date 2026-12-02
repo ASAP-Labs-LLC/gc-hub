@@ -1,0 +1,553 @@
+"""cs_status.py: the hub's view of each GC's ChemStation (v9; spec §4, §8, §15;
+contract §5, §6).
+
+* ``clean_block`` validates the heartbeat's ``chemstation`` block: unknown
+  keys dropped, strings capped at 200, a bad ``bridge`` stores the whole block
+  as ``{"bridge": "dde-error", "detail": "bad block"}``.
+* ``record_block`` stores it (``cs_store.agent_cs``) and refreshes the live
+  summary; ``heartbeat_answer`` is what the heartbeat adds (``cs_config``,
+  ``cs_sequence``); ``status`` is ``GET /api/instruments/<id>/chemstation``.
+* ``add_events`` / ``set_inventory`` (the agent's timeline and method list)
+  and ``link_sample`` (a sample ↔ its run, inside ``pipeline.submit``'s
+  transaction) are added by later tasks.
+* ``live_summary`` is ``/api/live``'s ``chemstation`` (memory only), filled by
+  ``note_live`` on each heartbeat, event and decision, and by the ticker.
+* ``alert`` is lane H's one way to queue an alert: after the commit, never
+  raising (contract §6 locking rule).
+* ``Refused`` / ``NotFound`` / ``BadRequest``: the three refusals every lane H
+  module raises (409 / 404 / 400); ``sequences.Refused`` is this class.
+* Time helpers. Store stamps are aware UTC ISO strings (``iso``); agent and
+  injection times are naive hub-local ``YYYY-MM-DD HH:MM:SS``
+  (``local_text``, ``to_local``), as ``samples.injection_dt`` is stored.
+"""
+from __future__ import annotations
+
+import copy
+import logging
+import threading
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+import admin_auth
+import cs_rules
+import cs_settings
+import cs_store
+import live
+import store
+
+log = logging.getLogger("cs_status")
+
+BRIDGE_STATES = ("ok", "disabled", "no-chemstation", "dde-error", "cp-busy-stuck")
+BAD_BLOCK = {"bridge": "dde-error", "detail": "bad block"}
+TEXT_MAX = 200
+_STR_KEYS = ("service", "cp_status", "acq_status", "acq_status_since", "method", "data_file",
+             "sample", "inst_name", "polled_at")
+_INT_KEYS = ("method_on", "sequence_on")
+_BOOL_KEYS = ("control_enabled", "abort_supported", "vial_supported")
+_RUN_STATES = ("starting", "running")
+LIVE_KEYS = ("state", "since", "sequence_id", "gate_reason", "eta", "qc_only")
+
+
+# ── refusals ────────────────────────────────────────────────────────────────
+
+class Refused(Exception):
+    """A refusal the person can act on: 409 ``{"error": message, "reason": reason}``."""
+
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason
+        self.message = message
+
+
+class NotFound(LookupError):
+    """An unknown instrument, sequence, run or request: 404."""
+
+
+class BadRequest(ValueError):
+    """A malformed argument: 400."""
+
+
+# ── time ────────────────────────────────────────────────────────────────────
+
+def utc_now(now: Optional[datetime] = None) -> datetime:
+    return now if now is not None else datetime.now(timezone.utc)
+
+
+def iso(dt: datetime) -> str:
+    """An aware datetime as the store's canonical UTC stamp."""
+    return store._ts(dt)
+
+
+def parse_iso(text: Any) -> Optional[datetime]:
+    """A store stamp (aware) as a datetime; None when absent or unreadable."""
+    if not isinstance(text, str) or not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+def local_text(value: Any) -> Optional[str]:
+    """A naive local time (the agent's ``YYYY-MM-DDTHH:MM:SS``, or the space
+    form) as ``samples.injection_dt``'s ``YYYY-MM-DD HH:MM:SS``; None if it is
+    not one (an offset or ``Z`` is refused: agent times are local)."""
+    if not isinstance(value, str) or not value or len(value) > 40:
+        return None
+    try:
+        dt = datetime.fromisoformat(value.strip())
+    except ValueError:
+        return None
+    if dt.tzinfo is not None:
+        return None
+    return store.local_dt(dt.replace(microsecond=0))
+
+
+def to_local(value: Any) -> Optional[str]:
+    """A store stamp (or aware datetime) as hub-local ``YYYY-MM-DD HH:MM:SS``."""
+    dt = value if isinstance(value, datetime) else parse_iso(value)
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return store.local_dt(dt.astimezone().replace(tzinfo=None, microsecond=0))
+
+
+def agent_local_to_utc(value: Any) -> Optional[datetime]:
+    """An agent's naive local time as an aware UTC datetime (the agent and the
+    hub keep local time on the same lab clock; skew is shown on /api/agents)."""
+    text = local_text(value)
+    if text is None:
+        return None
+    return datetime.fromisoformat(text).astimezone(timezone.utc)
+
+
+def _db(db):
+    return db if db is not None else admin_auth.hub_db()
+
+
+# ── the block ───────────────────────────────────────────────────────────────
+
+def clean_block(raw: Any) -> Optional[dict]:
+    """The heartbeat's ``chemstation`` block, cleaned (contract §5)."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or raw.get("bridge") not in BRIDGE_STATES:
+        return dict(BAD_BLOCK)
+    out: dict = {"bridge": raw["bridge"]}
+    for k in _STR_KEYS:
+        v = raw.get(k)
+        out[k] = v[:TEXT_MAX] if isinstance(v, str) else None
+    for k in _INT_KEYS:
+        v = raw.get(k)
+        out[k] = v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 9 else None
+    for k in _BOOL_KEYS:
+        v = raw.get(k)
+        out[k] = v if isinstance(v, bool) else None
+    run = raw.get("run")
+    out["run"] = None
+    if (isinstance(run, dict) and isinstance(run.get("id"), int)
+            and not isinstance(run.get("id"), bool) and run.get("state") in _RUN_STATES):
+        out["run"] = {"id": run["id"], "state": run["state"]}
+    return out
+
+
+def cs_name(inst: dict) -> str:
+    """ChemStation's own name for the GC (``cs_settings.cs_inst_name``), else
+    the hub's display name: what a go sends as ``instrument_name`` and what run
+    setup item 2 compares with ``_InstName$`` (Contract note 10)."""
+    return (inst.get("settings") or {}).get("cs_inst_name") or inst.get("name") or inst["id"]
+
+
+def _state_of(block: Optional[dict]) -> Optional[str]:
+    if not block:
+        return None
+    if block.get("bridge") == "ok" and block.get("acq_status"):
+        return block["acq_status"]
+    return block.get("bridge")
+
+
+def record_block(iid: str, block: Optional[dict], *, db=None, now=None) -> None:
+    """Store a cleaned block (``None``: nothing to store) and publish it live."""
+    if block is None:
+        return
+    now = utc_now(now)
+    cs_store.agent_cs.record(iid, block, iso(now), db=_db(db))
+    block_recorded(iid, block)
+
+
+def block_recorded(iid: str, block: dict) -> None:
+    """After a block was stored (by ``record_block``, or inside ``/next``'s
+    transaction): the live summary and the live event."""
+    note_live(iid, state=_state_of(block), since=local_text(block.get("acq_status_since")))
+    live.publish("instrument", {"instrument_id": iid})
+
+
+def status(iid: str, *, db=None, now=None) -> dict:
+    """``GET /api/instruments/<id>/chemstation``: the block, its age, whether it
+    is live (seen within ``live.LIVE_SECONDS``) and the time in this state."""
+    now = utc_now(now)
+    block, seen = cs_store.agent_cs.get(iid, db=_db(db))
+    seen_dt = parse_iso(seen)
+    age = max(0, int(round((now - seen_dt).total_seconds()))) if seen_dt else None
+    since = local_text((block or {}).get("acq_status_since"))
+    in_state = None
+    if since is not None:
+        local_now = now.astimezone().replace(tzinfo=None)
+        in_state = max(0, int((local_now - datetime.fromisoformat(since)).total_seconds()))
+    return {"instrument_id": iid, "block": block, "seen": seen, "age_s": age,
+            "live": age is not None and age <= live.LIVE_SECONDS, "state": _state_of(block),
+            "since": since, "time_in_state_s": in_state}
+
+
+def heartbeat_answer(iid: str, *, db=None) -> dict:
+    """``{"cs_config", "cs_sequence"}`` for the heartbeat's answer (contract §5):
+    ``cs_config`` is None until the run setup settings were saved once (the raw
+    column, Contract note 4); ``cs_sequence`` names the active sequence, never
+    for a disabled instrument."""
+    db = _db(db)
+    row = store.instruments.get(iid, db=db)
+    if row is None:
+        return {"cs_config": None, "cs_sequence": None}
+    cfg = None
+    if row.get("cs_settings"):
+        s = cs_settings.from_row(row["cs_settings"])
+        cfg = {"enabled": bool(s["bridge_enabled"]), "instrument": s["cs_instrument"],
+               "dde_service": s["dde_service"], "stuck_minutes": s["stuck_minutes"]}
+    seq = cs_store.sequences.active_for(iid, db=db) if row.get("enabled", 1) else None
+    return {"cs_config": cfg, "cs_sequence": {"id": seq["id"]} if seq else None}
+
+
+# ── live (memory only) ──────────────────────────────────────────────────────
+
+_live_lock = threading.Lock()
+_LIVE: dict = {}
+
+
+def note_live(iid: str, **fields) -> None:
+    """Merge ``fields`` (``LIVE_KEYS``) into the instrument's live summary."""
+    try:
+        with _live_lock:
+            cur = _LIVE.setdefault(iid, dict.fromkeys(LIVE_KEYS))
+            for k, v in fields.items():
+                if k in LIVE_KEYS:
+                    cur[k] = copy.deepcopy(v)
+    except Exception:  # noqa: BLE001 - live is never worth failing a caller
+        log.exception("cs_status: live note for %s failed", iid)
+
+
+def live_summary(*, db=None, now=None) -> dict:
+    """``{iid: {state, since, sequence_id, gate_reason, eta, qc_only}}`` from
+    memory (``/api/live`` never reads SQLite)."""
+    with _live_lock:
+        return copy.deepcopy(_LIVE)
+
+
+def reset_live() -> None:
+    """Tests only."""
+    with _live_lock:
+        _LIVE.clear()
+
+
+# ── alerts ──────────────────────────────────────────────────────────────────
+
+def alert(iid: Optional[str], event: str, facts: dict, *, dedupe_key: Optional[str] = None,
+          db=None, now=None) -> Optional[int]:
+    """Queue an alert (``alerts.enqueue``) after a commit. Logs and returns None
+    on any failure; never raises (contract §6)."""
+    try:
+        import alerts
+        facts = {k: v for k, v in (facts or {}).items() if v is not None}
+        return alerts.enqueue(iid, event, facts, dedupe_key=dedupe_key, db=db, now=now)
+    except Exception:  # noqa: BLE001
+        log.exception("cs_status: alert %s for %s could not be queued", event, iid)
+        return None
+
+# ── events and inventory (contract §5) ─────────────────────────────────────
+
+EVENT_KINDS = ("state", "pre-run", "post-run", "method-loaded", "cs-closed", "stuck", "error",
+               "no-injection", "external-run")
+PROBLEM_KINDS = ("stuck", "error", "no-injection", "external-run")
+MAX_EVENTS = 500
+MAX_METHODS = 500
+SEQ_MAX = 2 ** 63
+
+
+def _timeline_row(ev: dict, seq: int, at: str) -> dict:
+    """One cs_timeline row in both spellings (Contract note 3)."""
+    def text(key):
+        v = ev.get(key)
+        return v[:TEXT_MAX] if isinstance(v, str) else None
+    frm, to = text("from"), text("to")
+    return {"agent_seq": seq, "seq": seq, "at": at, "kind": ev["kind"], "from_state": frm,
+            "from": frm, "to_state": to, "to": to, "method": text("method"),
+            "data_file": text("data_file"), "detail": text("detail")}
+
+
+def _clean_events(events: Any) -> tuple:
+    """``(rows to store, highest seq in the batch or -1)``; ``BadRequest`` for
+    a malformed batch. An unknown kind or an unreadable time is acked but not
+    stored (a newer agent keeps draining its outbox)."""
+    if not isinstance(events, list) or len(events) > MAX_EVENTS:
+        raise BadRequest(f"events must be a list of at most {MAX_EVENTS}")
+    rows, last = [], -1
+    for i, ev in enumerate(events):
+        if not isinstance(ev, dict):
+            raise BadRequest(f"event {i + 1} must be an object")
+        seq = ev.get("seq")
+        if isinstance(seq, bool) or not isinstance(seq, int) or not 0 <= seq < SEQ_MAX:
+            raise BadRequest(f"event {i + 1} needs a whole-number seq")
+        if seq <= last:
+            raise BadRequest("seq must increase within a batch")
+        last = seq
+        at = local_text(ev.get("at"))
+        if ev.get("kind") in EVENT_KINDS and at is not None:
+            rows.append(_timeline_row(ev, seq, at))
+    return rows, last
+
+
+SEQ_BASE_KEY = "cs_seq_base:{iid}"    # settings_kv: this agent's epoch (a reinstall restarts seq)
+
+
+def _seq_base(conn, iid: str) -> int:
+    raw = store.settings_kv.get(SEQ_BASE_KEY.format(iid=iid), db=conn)
+    try:
+        base = int(raw) if raw is not None else 0
+    except (TypeError, ValueError):
+        base = 0
+    return max(0, base)
+
+
+_EVENT_FIELDS = ("at", "kind", "from_state", "to_state", "method", "data_file", "detail")
+
+
+def _stored(conn, iid: str, agent_seq: int) -> Optional[tuple]:
+    """The stored event at ``agent_seq`` as ``_EVENT_FIELDS``, or None."""
+    r = conn.execute(f"SELECT {', '.join(_EVENT_FIELDS)} FROM cs_timeline "
+                     "WHERE instrument_id=? AND agent_seq=?", (iid, agent_seq)).fetchone()
+    return tuple(r) if r else None
+
+
+def _event(row: dict) -> tuple:
+    return tuple(row.get(k) for k in _EVENT_FIELDS)
+
+
+FUTURE_SLACK = timedelta(minutes=10)    # an agent time past the hub's clock + this is not trusted
+
+
+def _epoch(conn, iid: str, rows: list, now: datetime) -> int:
+    """The seq base for this batch; a new one when the batch comes from a
+    reinstalled agent (its ledger restarted), placing the whole batch after
+    everything stored, so nothing is dropped:
+
+    * any event whose seq collides with a stored row of a DIFFERENT event
+      (time, kind or data differ) starts a new epoch, whatever its time;
+    * else the first event not dated more than 10 minutes past the hub's
+      clock, at or below the stored maximum with no stored row there, does too.
+
+    A re-send (the same events at those seqs) keeps the base. Only the stored
+    rows decide, never time order."""
+    base = _seq_base(conn, iid)
+    if not rows:
+        return base
+    top = cs_store.timeline.max_seq(iid, db=conn)
+    restarted = False
+    for r in rows:
+        if base + r["agent_seq"] > top:
+            break
+        held = _stored(conn, iid, base + r["agent_seq"])
+        if held is not None and held != _event(r):
+            restarted = True
+            break
+    if not restarted:
+        latest = store.local_dt(now.astimezone().replace(tzinfo=None, microsecond=0) + FUTURE_SLACK)
+        probe = next((r for r in rows if r["at"] <= latest), None)
+        restarted = (probe is not None and base + probe["agent_seq"] <= top
+                     and _stored(conn, iid, base + probe["agent_seq"]) is None)
+    if not restarted:
+        return base
+    new = top + 1 - rows[0]["agent_seq"]
+    store.settings_kv.set(SEQ_BASE_KEY.format(iid=iid), str(new), db=conn)
+    log.warning("cs_status: the agent of %s restarted its event numbering at %s; "
+                "its events are stored after seq %s", iid, rows[0]["agent_seq"], top)
+    return new
+
+
+def add_events(iid: str, events: Any, *, db=None, now=None) -> int:
+    """Store the agent's events and return ``acked_seq`` (in the agent's own
+    numbering; an empty batch: the highest stored). Events already stored are
+    ignored; a reinstalled agent's restarted numbering gets a new epoch base
+    (``_epoch``). A newly stored ``stuck``/``error``/``no-injection``/
+    ``external-run`` pauses an active sequence (if running) and alerts once
+    per pause (spec §10)."""
+    import sequences
+    rows, last = _clean_events(events)
+    db = _db(db)
+    now = utc_now(now)
+    problems: list = []
+    seq_id = vial = pause_key = None
+    name = iid
+    paused = False
+    fresh: list = []
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            base = _epoch(conn, iid, rows, now)
+            for r in rows:
+                n = base + r["agent_seq"]
+                if _stored(conn, iid, n) is None:
+                    fresh.append(dict(r, agent_seq=n, seq=n))
+            if fresh:
+                cs_store.timeline.add_many(iid, fresh, received_at=iso(now), db=conn)
+            # deduplicated by the stored rows (seq and epoch) only, never by
+            # time: a future-dated event must not hide a later hard stop
+            problems = [r for r in fresh if r["kind"] in PROBLEM_KINDS]
+            seq = cs_store.sequences.active_for(iid, db=conn) if problems else None
+            if seq is not None:
+                inst = cs_store.cs_instrument.get(iid, db=conn)
+                name = (inst or {}).get("name") or iid
+                seq_id = seq["id"]
+                vial = sequences.current_vial(conn, seq)
+                if seq["state"] in ("starting", "running"):
+                    sequences.pause(seq_id, by="ChemStation", reason=problems[0]["kind"], conn=conn)
+                    paused = True
+                paused_at = cs_store.sequences.get(seq_id, db=conn)["paused_at"]
+                pause_key = f"cs-pause:{iid}:{seq_id}:{paused_at}"
+            stored_top = cs_store.timeline.max_seq(iid, db=conn)
+    if fresh:
+        live.publish("instrument", {"instrument_id": iid})
+    if seq_id is not None:
+        if paused:
+            live.publish("sequence", {"instrument_id": iid})
+        # one alert per pause (lane H review): the key names the pause, so more
+        # problems while the sequence stays paused add none
+        p = problems[0]
+        alert(iid, "pc-used" if p["kind"] == "external-run" else "sequence-paused",
+              {"instrument": name, "reason_code": p["kind"], "vial": vial,
+               "state": p.get("to_state") or p.get("from_state")},
+              dedupe_key=pause_key, db=db, now=now)
+    return max(last, stored_top - base, 0)
+
+
+def set_inventory(iid: str, names: Any, *, db=None, now=None) -> int:
+    """Replace the PC's method list with the valid names in ``names``."""
+    if not isinstance(names, list) or len(names) > MAX_METHODS:
+        raise BadRequest(f"methods must be a list of at most {MAX_METHODS} names")
+    kept = list(dict.fromkeys(n for n in names if isinstance(n, str) and cs_rules.valid_method(n)))
+    cs_store.inventory.replace(iid, kept, seen_at=iso(utc_now(now)), db=_db(db))
+    live.publish("instrument", {"instrument_id": iid})
+    return len(kept)
+
+# ── run ↔ sample (spec §8) ──────────────────────────────────────────────────
+
+LINK_SLACK = timedelta(minutes=2)
+
+
+def _run_instrument(conn, run: dict) -> Optional[str]:
+    seq = cs_store.sequences.get(run["sequence_id"], db=conn)
+    return seq["instrument_id"] if seq else None
+
+
+def _names_current_file(run: dict, source_name: Optional[str], run_folder: Optional[str]) -> bool:
+    """Plan §3.9 "Attempts": the CDF is the run's CURRENT attempt's file: its
+    stem is the run's ``data_file``, or its folder is ``<data file>.D``
+    (case-insensitive). The Lab ID alone never links (an older attempt has it too)."""
+    data_file = str(run.get("data_file") or "").casefold()
+    if not data_file:
+        return False
+    stem = Path(source_name).stem.casefold() if source_name else ""
+    return stem == data_file or (run_folder or "").strip().casefold() == data_file + ".d"
+
+
+def _header_run(conn, iid: str, run_id: int, source_name: Optional[str],
+                run_folder: Optional[str]):
+    """The X-GC-Run run when it is this instrument's, unlinked, and the file is
+    its current attempt's (Contract note 5, plan §3.9)."""
+    run = cs_store.runs.get(run_id, db=conn)
+    if run is None or run.get("sample_id") is not None:
+        return None
+    if _run_instrument(conn, run) != iid:
+        return None
+    return run if _names_current_file(run, source_name, run_folder) else None
+
+
+def _folder_run(conn, iid: str, run_folder: str):
+    """X-GC-Run-Folder without a usable X-GC-Run: the unlinked run of this
+    instrument whose CURRENT data file is the folder's name without ``.D``
+    (case-insensitive), or None."""
+    name = (run_folder or "").strip()
+    if not name.casefold().endswith(".d") or len(name) < 3:
+        return None
+    return store._row(conn.execute(
+        "SELECT r.* FROM sequence_runs r JOIN sequences s ON s.id = r.sequence_id "
+        "WHERE s.instrument_id=? AND r.sample_id IS NULL AND r.data_file IS NOT NULL "
+        "AND r.data_file = ? COLLATE NOCASE ORDER BY r.id DESC LIMIT 1",
+        (iid, name[:-2])).fetchone())
+
+
+def _name_time_run(conn, iid: str, lab_id: str, injection_dt: str):
+    """No header (spec §8): the unlinked run of this instrument named
+    ``lab_id`` (casefold) whose CURRENT attempt's start..end (± 2 min) holds
+    the injection time, whatever the file is called (the export's name is a
+    phase-0 unknown). ``retry`` clears the window, so an older attempt's CDF
+    can't match the new one. The latest start wins."""
+    try:
+        inj = datetime.fromisoformat(injection_dt)
+    except (TypeError, ValueError):
+        return None
+    best, best_start = None, None
+    for r in cs_store.runs.link_candidates(iid, lab_id, db=conn):
+        start = parse_iso(r.get("started_at"))
+        if r.get("sample_id") is not None or start is None:
+            continue
+        end = parse_iso(r.get("ended_at"))
+        lo = start.astimezone().replace(tzinfo=None) - LINK_SLACK
+        hi = (end.astimezone().replace(tzinfo=None) if end else datetime.now()) + LINK_SLACK
+        if lo <= inj <= hi and (best_start is None or start > best_start):
+            best, best_start = r, start
+    return best
+
+
+def link_sample(conn, iid: str, sample_id: int, *, run_id: Optional[int], lab_id: str,
+                injection_dt: str, source_name: Optional[str],
+                run_folder: Optional[str] = None) -> Optional[int]:
+    """Link a just-received sample to its run inside ``pipeline.submit``'s
+    transaction (``conn``); the run id, or None (a manual run). With X-GC-Run
+    only the run's current data file links it; X-GC-Run-Folder alone links the
+    run whose current data file it names, else (and without a header) the
+    run's name and its current attempt's window decide."""
+    if run_id is not None:
+        run = _header_run(conn, iid, run_id, source_name, run_folder)
+    else:
+        run = _folder_run(conn, iid, run_folder) if run_folder else None
+        if run is None:            # a folder that names no run: the name and the window
+            run = _name_time_run(conn, iid, lab_id, injection_dt)
+    if run is None:
+        return None
+    cs_store.runs.update(run["id"], sample_id=sample_id, db=conn)
+    return run["id"]
+
+
+def refresh_live(*, db=None, now=None) -> None:
+    """Rebuild every instrument's live summary from the store (the ticker,
+    every 15 s; also right after a hub restart)."""
+    import sequences
+    db = _db(db)
+    now = utc_now(now)
+    for row in store.instruments.list(db=db):
+        iid = row["id"]
+        try:
+            block, _seen = cs_store.agent_cs.get(iid, db=db)
+            inst = cs_store.cs_instrument.get(iid, db=db)
+            seq = cs_store.sequences.active_for(iid, db=db)
+            fields = {"qc_only": bool(inst and inst.get("qc_only")),
+                      "sequence_id": seq["id"] if seq else None, "gate_reason": None, "eta": None}
+            if block:
+                fields.update(state=_state_of(block), since=local_text(block.get("acq_status_since")))
+            if seq is not None:
+                v = sequences.view(seq["id"], db=db, now=now)
+                fields.update(gate_reason=(v["gate"] or {}).get("reason"), eta=v["eta"])
+            note_live(iid, **fields)
+        except Exception:  # noqa: BLE001 - one GC never stops the others
+            log.exception("cs_status: live refresh for %s failed", iid)

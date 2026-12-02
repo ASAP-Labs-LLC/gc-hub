@@ -66,7 +66,10 @@ def test_heartbeat_results_package(tmp_path):
         # ── heartbeat ─────────────────────────────────────────────────────
         code, body = heartbeat(port, t1)
         assert code == 200, body
-        assert set(body) == {"command", "agent_package_sha256", "server_time"}
+        # v9 (contract §5): the answer adds cs_config and cs_sequence (None until set up)
+        assert set(body) == {"command", "agent_package_sha256", "server_time",
+                             "cs_config", "cs_sequence"}
+        assert body["cs_config"] is None and body["cs_sequence"] is None
         assert body["command"] is None
         assert body["agent_package_sha256"] == info["sha256"]
         assert SERVER_TIME.match(body["server_time"])

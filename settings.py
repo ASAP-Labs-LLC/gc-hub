@@ -107,6 +107,10 @@ DEFAULTS: Dict[str, str] = {
     # (lem_machines.py; read-only GET <lem_url>/api/machines). A bare
     # http(s)://host[:port]; the LEM_URL environment variable wins.
     "lem_url": "https://lem.asaplabs.net",
+    # v9: the sequence builder's "From LabVision" list (labvision.py; read-only
+    # GET <labvision_url>/api/samples). A bare http(s)://host[:port]; the
+    # LABVISION_URL environment variable wins.
+    "labvision_url": "https://labvision.asaplabs.net",
 }
 
 # ---------------------------------------------------------------------------
@@ -146,6 +150,7 @@ ADMIN_KEYS = (
     # D10: the hub fetches from this address server-side, so only an admin
     # may point it elsewhere (validated in app.api_save_settings).
     "lem_url",
+    "labvision_url",       # v9: fetched server-side too (validated in app.api_save_settings)
 )
 
 

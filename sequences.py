@@ -1,0 +1,1233 @@
+"""sequences.py: sequences and runs on a GC (v9; spec §7, §10, §18, D17; contract §6).
+
+The hub decides, the agent acts. Every change to a sequence or its runs is
+one ``store.write_txn``. ``next_for_agent`` reads the facts, asks
+``gate.decide`` and marks the go run ``starting`` (attempt + 1, data file)
+together with its lease in that same transaction. Alerts go out only after
+the commit, through ``cs_status.alert``. ``view`` is read-only."""
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta
+from typing import Any, Optional
+
+import admin_auth
+import cs_control
+import cs_rules
+import cs_status
+import cs_store
+import eta
+import gate
+import live
+import run_setup
+import sequence_rules
+import store
+from cs_status import BadRequest, NotFound, Refused, iso, parse_iso, utc_now  # noqa: F401 (contract: sequences.Refused)
+
+log = logging.getLogger("sequences")
+
+AUTO_BY = "ChemStation"
+HUB_BY = "hub"
+PROBLEM_STATES = ("failed", "refused", "unknown")
+IN_FLIGHT = ("starting", "running")
+NAME_MAX = 100
+METHOD_MAX = 64
+LEASE_HOURS = 12
+
+
+def _db(db):
+    return db if db is not None else admin_auth.hub_db()
+
+
+def _inst(iid: str, conn) -> dict:
+    inst = cs_store.cs_instrument.get(iid, db=conn)
+    if inst is None:
+        raise NotFound(f"unknown instrument {iid!r}")
+    return inst
+
+
+def _name(inst: dict) -> str:
+    return inst.get("name") or inst["id"]
+
+
+def _seq(seq_id: Any, conn) -> dict:
+    seq = cs_store.sequences.get(seq_id, db=conn) if isinstance(seq_id, int) else None
+    if seq is None:
+        raise NotFound(f"unknown sequence {seq_id}")
+    return seq
+
+
+def _published(iid: str) -> None:
+    live.publish("sequence", {"instrument_id": iid})
+
+
+def _agent_live(conn, iid: str, now: datetime) -> bool:
+    row = conn.execute("SELECT last_seen FROM agents WHERE instrument_id=?", (iid,)).fetchone()
+    return live.agent_liveness(row[0] if row else None, now.timestamp())[0]
+
+
+# ── drafts and checks ───────────────────────────────────────────────────────
+
+def _clean_rows(runs: Any) -> list:
+    if not isinstance(runs, list):
+        raise BadRequest("runs must be a list")
+    if len(runs) > sequence_rules.MAX_RUNS:
+        raise BadRequest(f"a sequence holds at most {sequence_rules.MAX_RUNS} runs")
+    out = []
+    for i, r in enumerate(runs, start=1):
+        if not isinstance(r, dict):
+            raise BadRequest(f"run {i} must be an object")
+        name, kind, vial = r.get("name"), r.get("kind", "sample"), r.get("vial")
+        if not isinstance(name, str) or len(name) > NAME_MAX:
+            raise BadRequest(f"run {i}: name must be text of at most {NAME_MAX} characters")
+        if kind not in sequence_rules.RUN_KINDS:
+            raise BadRequest(f"run {i}: kind must be one of {', '.join(sequence_rules.RUN_KINDS)}")
+        if vial is not None and (isinstance(vial, bool) or not isinstance(vial, int)):
+            raise BadRequest(f"run {i}: vial must be a whole number or empty")
+        out.append({"name": name.strip(), "kind": kind, "vial": vial})
+    return out
+
+
+def _clean_method(method: Any) -> Optional[str]:
+    if method in (None, ""):
+        return None
+    if not isinstance(method, str) or len(method) > METHOD_MAX:
+        raise BadRequest("method must be a method name such as SIMDISTB.M")
+    return method.strip()
+
+
+def _draft_row(r: dict, v: dict) -> dict:
+    return {"name": r["name"], "kind": r["kind"], "vial": v["vial"],
+            "vial_pinned": 1 if v["pinned"] else 0, "method": None, "batch_id": None,
+            "added_in_qc_only": 0, "note": None}
+
+
+def save_draft(iid: str, *, runs: Any, method: Any, by: str, db=None) -> dict:
+    """Save the GC's one draft (created on first save); vials by
+    ``sequence_rules.assign_vials`` (a typed vial is pinned)."""
+    rows = _clean_rows(runs)
+    method = _clean_method(method)
+    db = _db(db)
+    now = utc_now()
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            inst = _inst(iid, conn)
+            vials = sequence_rules.assign_vials(rows, inst["settings"])
+            draft = cs_store.sequences.draft_for(iid, db=conn)
+            if draft is None:
+                seq_id = cs_store.sequences.create(iid, state="draft", by=by, method=method,
+                                                   at=iso(now), db=conn)
+            else:
+                seq_id = draft["id"]
+                cs_store.sequences.update(seq_id, method=method, pause_reason=None, db=conn)
+            cs_store.runs.replace_all(seq_id, [_draft_row(r, v) for r, v in zip(rows, vials)],
+                                      db=conn)
+    _published(iid)
+    return view(seq_id, db=db, now=now)
+
+
+def discard_draft(iid: str, *, by: str, db=None) -> None:
+    db = _db(db)
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            _inst(iid, conn)
+            draft = cs_store.sequences.draft_for(iid, db=conn)
+            if draft is None:
+                raise NotFound("there is no draft to discard")
+            cs_store.sequences.delete_draft(draft["id"], db=conn)
+    log.info("draft %s of %s discarded by %s", draft["id"], iid, by)
+    _published(iid)
+
+
+def already_run(conn, names: list) -> dict:
+    """``{lab id: "Ran on GC-1 2026-11-30"}`` for names with a final run in the hub
+    (``check_runs`` adds " · run again?")."""
+    titles = {r["id"]: r.get("name") or r["id"] for r in store.instruments.list(db=conn)}
+    out: dict = {}
+    for name in dict.fromkeys(n for n in names if n):
+        for s in store.samples.with_lab_id(name, nocase=True, db=conn):
+            if s["status"] == "final":
+                out[name] = (f"Ran on {titles.get(s['instrument_id'], s['instrument_id'])} "
+                             f"{str(s['injection_dt'])[:10]}")
+                break
+    return out
+
+
+def _check(conn, inst: dict, rows: list, method: Optional[str]) -> dict:
+    settings = inst["settings"]
+    method = method or settings.get("default_method")
+    inventory = cs_store.inventory.names(inst["id"], db=conn)
+    already = already_run(conn, [r["name"] for r in rows if r["kind"] == "sample"])
+    out = sequence_rules.check_runs(rows, settings, inventory, method, already)
+    return dict(out, method=method, tray_size=settings["tray_size"], inventory_size=len(inventory))
+
+
+def check(iid: str, *, runs: Any, method: Any, db=None) -> dict:
+    """``POST /api/sequences/check``: ``sequence_rules.check_runs`` plus context; no writes."""
+    rows = _clean_rows(runs)
+    method = _clean_method(method)
+    with store.connection(_db(db)) as conn:
+        return _check(conn, _inst(iid, conn), rows, method)
+
+
+# ── the gate's facts ────────────────────────────────────────────────────────
+
+def run_verdict(conn, r: dict) -> Optional[dict]:
+    """Plan §3.9 "Attempts": the first verdict of the run's CURRENT attempt's
+    sample (``sample_id``; ``retry`` clears it), never an older attempt's."""
+    if r.get("kind") != "qc" or r.get("sample_id") is None:
+        return None
+    return cs_store.verdicts.first_for_sample(r["sample_id"], db=conn)
+
+
+def _run_fact(r: dict, conn) -> gate.RunFact:
+    verdict = None
+    if r["kind"] == "qc":
+        v = run_verdict(conn, r)
+        verdict = v["outcome"] if v else None
+    return gate.RunFact(id=r["id"], position=r["position"], kind=r["kind"], state=r["state"],
+                        vial=r["vial"], resolution=r.get("resolution"), verdict=verdict,
+                        ended_at=parse_iso(r.get("ended_at")))
+
+
+def gate_facts(iid: str, seq: dict, run_rows: list, *, db, now) -> gate.GateFacts:
+    """Everything ``gate.decide`` reads, from ``db`` (inside the caller's
+    transaction for ``/next``); never fetches LEM (``run_setup.control_ok``)."""
+    inst = _inst(iid, db)
+    settings = inst["settings"]
+    ok, item = run_setup.control_ok(iid, db=db, now=now)
+    trial_until = parse_iso(inst.get("trial_until"))
+    since_local = cs_status.to_local(inst["qc_only_ended_at"]) if inst.get("qc_only_ended_at") else None
+    latest = cs_store.verdicts.latest_first(iid, since_local=since_local, db=db)
+    return gate.GateFacts(
+        seq_state=seq["state"], runs=tuple(_run_fact(r, db) for r in run_rows), control_ok=ok,
+        control_item=item, trial_open=bool(trial_until is not None and now < trial_until),
+        blank_vial=settings["blank_vial"], qc_only=inst.get("qc_only") is not None,
+        latest_first_verdict=(latest or {}).get("outcome"),
+        verdict_minutes=settings["verdict_minutes"], now=now)
+
+
+# ── the view ────────────────────────────────────────────────────────────────
+
+def _verdict_view(v: Optional[dict]) -> Optional[dict]:
+    if not v:
+        return None
+    return {"id": v["id"], "outcome": v["outcome"], "reason": v.get("reason"),
+            "cuts": v.get("cuts"), "at": v.get("at"), "revision": v.get("revision")}
+
+
+def _gate_view(conn, iid: str, seq: dict, run_rows: list, now: datetime) -> Optional[dict]:
+    if seq["state"] in cs_store.ACTIVE:
+        d = gate.decide(gate_facts(iid, seq, run_rows, db=conn, now=now))
+        return {"decision": d.decision, "reason": d.reason, "run_id": d.run_id, "item": d.item,
+                "late": d.late}
+    if seq["state"] in ("finished", "cancelled"):
+        return {"decision": "stop", "reason": "stopped", "run_id": None, "item": None,
+                "late": False}
+    return None
+
+
+def _sequence_gaps(conn, iid: str, method: Optional[str]) -> list:
+    """Start-to-start minutes of consecutive runs of this GC and method in a
+    sequence, newest first, at most 20 (spec §13)."""
+    gaps: list = []
+    seqs = sorted(cs_store.sequences.list_for(iid, states=None, limit=20, db=conn),
+                  key=lambda s: s["id"], reverse=True)
+    for s in seqs:
+        starts = sorted(t for t in (parse_iso(r.get("started_at"))
+                                    for r in cs_store.runs.list_for(s["id"], db=conn)
+                                    if r["state"] != "removed"
+                                    and (r.get("method") or s.get("method")) == method)
+                        if t is not None)
+        gaps += [(b - a).total_seconds() / 60 for a, b in reversed(list(zip(starts, starts[1:])))]
+        if len(gaps) >= 20:
+            break
+    return gaps[:20]
+
+
+def _day_gaps(conn, iid: str) -> list:
+    """Minutes between consecutive injections of this GC on the same day."""
+    times = []
+    for (text,) in conn.execute("SELECT injection_dt FROM samples WHERE instrument_id=? "
+                                "ORDER BY injection_dt DESC LIMIT 200", (iid,)).fetchall():
+        try:
+            times.append(datetime.fromisoformat(text))
+        except (TypeError, ValueError):
+            continue
+    times.sort()
+    return [(b - a).total_seconds() / 60 for a, b in zip(times, times[1:])
+            if a.date() == b.date() and b > a]
+
+
+def _held_since(hold: Optional[str], seq: dict, inst: dict, run_rows: list) -> Optional[datetime]:
+    if hold == "paused":
+        return parse_iso(seq.get("paused_at"))
+    if hold == "qc-only":
+        return parse_iso((inst.get("qc_only") or {}).get("since"))
+    if hold == "needs-a-person":
+        ends = [parse_iso(r.get("ended_at")) for r in run_rows
+                if r["state"] in PROBLEM_STATES and r.get("resolution") is None]
+        ends = [e for e in ends if e is not None]
+        return max(ends) if ends else None
+    return None
+
+
+def _eta(conn, inst: dict, seq: dict, run_rows: list, gate_out: Optional[dict],
+         now: datetime) -> Optional[dict]:
+    if seq["state"] in ("finished", "cancelled"):
+        return None
+    method = seq.get("method") or inst["settings"].get("default_method")
+    cycle = eta.cycle_minutes(_sequence_gaps(conn, inst["id"], method), _day_gaps(conn, inst["id"]))
+    current = next((r for r in run_rows if r["state"] in IN_FLIGHT), None)
+    waiting = [r for r in run_rows if r["state"] == "waiting"]
+    hold = None
+    if (gate_out and gate_out["decision"] == "hold"
+            and gate_out["reason"] in ("paused", "qc-only", "needs-a-person")):
+        hold = gate_out["reason"]
+    return eta.estimate(now, current_started_at=parse_iso(current["started_at"]) if current else None,
+                        current_cycle_min=cycle if current else None,
+                        waiting_cycles_min=[cycle] * len(waiting), hold_reason=hold,
+                        held_since=_held_since(hold, seq, inst, run_rows))
+
+
+def view(seq_id: int, *, db=None, now=None) -> dict:
+    """``GET /api/sequences/<id>``: the sequence, its runs (with first
+    verdicts), the gate's answer now, the ETA and the rack's reserved vials."""
+    db = _db(db)
+    now = utc_now(now)
+    with store.connection(db) as conn:
+        seq = _seq(seq_id, conn)
+        inst = _inst(seq["instrument_id"], conn)
+        run_rows = cs_store.runs.list_for(seq_id, db=conn)
+        runs_out = []
+        for r in run_rows:
+            runs_out.append(dict(r, verdict=_verdict_view(run_verdict(conn, r))))
+        gate_out = _gate_view(conn, inst["id"], seq, run_rows, now)
+        estimate = _eta(conn, inst, seq, run_rows, gate_out, now)
+        agent_live = _agent_live(conn, inst["id"], now)
+        lease = lease_view(seq, run_rows, agent_live=agent_live, now=now)
+    s = inst["settings"]
+    return {"sequence": dict(seq, instrument_name=_name(inst)), "runs": runs_out, "gate": gate_out,
+            "eta": estimate, "rack": {"tray_size": s["tray_size"], "blank_vial": s["blank_vial"],
+                                      "qc_vial": s["qc_vial"], "cal_vial": s["cal_vial"]},
+            "agent_live": agent_live, "lease": lease}
+
+# ── start ───────────────────────────────────────────────────────────────────
+
+HOLD_TEXT = {
+    "control-off": "Remote control is off for {name}{item}.",
+    "qc-only": "{name} is in QC only: a customer sample can't run next.",
+    "paused": "The sequence on {name} is paused.",
+    "run-in-progress": "A run is in progress on {name}.",
+    "needs-a-person": "A run on {name} needs a person.",
+    "no-limits": "LEM's limits for the QC are missing.",
+    "nothing-to-run": "There is nothing to run.",
+}
+
+
+def _hold_message(d, name: str) -> str:
+    item = f" (run setup item {d.item})" if d.item else ""
+    return HOLD_TEXT.get(d.reason, "{name} can't start now.").format(name=name, item=item)
+
+
+def _start_refusal(conn, inst: dict, seq: dict, run_rows: list, now: datetime) -> None:
+    """Raise ``Refused`` when the sequence must not start now (spec §7)."""
+    iid, name = inst["id"], _name(inst)
+    if not _agent_live(conn, iid, now):
+        raise Refused("agent-offline", f"{name}'s PC hasn't checked in for over 90 seconds; "
+                                       f"start the sequence when its agent is running.")
+    block, _seen = cs_store.agent_cs.get(iid, db=conn)
+    if not block or block.get("bridge") != "ok":
+        raise Refused("bridge", f"ChemStation isn't answering on {name} "
+                                f"({(block or {}).get('bridge') or 'no status yet'}).")
+    if block.get("method_on") == 1 or block.get("sequence_on") == 1:
+        raise Refused("gc-busy", f"{name} is busy: a run or a ChemStation sequence is in progress.")
+    d = gate.decide(gate_facts(iid, dict(seq, state="running"), run_rows, db=conn, now=now))
+    if d.decision != "go" and d.reason != "waiting-qc":
+        raise Refused(d.reason, _hold_message(d, name))
+
+
+def wake_agent(iid: str, by: str, db) -> None:
+    try:
+        cs_control.issue(iid, "wake", {}, by=by, db=db)
+    except Exception:  # noqa: BLE001 - the agent also finds it in its next heartbeat
+        log.exception("sequences: wake request for %s failed", iid)
+
+
+def _finish_text(v: dict) -> Optional[str]:
+    finish = parse_iso((v.get("eta") or {}).get("finish_at"))
+    return finish.astimezone().strftime("%H:%M") if finish else None
+
+
+def start(iid: str, *, by: str, db=None, now=None) -> dict:
+    """The draft becomes ``starting`` and the agent gets a ``wake``; the
+    agent's first ``/next`` makes it ``running`` (2 minutes, else back to the
+    draft: ``tick``). Refused (409) as ``_start_refusal`` says."""
+    db = _db(db)
+    now = utc_now(now)
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            inst = _inst(iid, conn)
+            draft = cs_store.sequences.draft_for(iid, db=conn)
+            if draft is None:
+                raise Refused("no-draft", f"{_name(inst)} has no draft to start.")
+            if cs_store.sequences.active_for(iid, db=conn) is not None:
+                raise Refused("busy", f"Another sequence is already starting, running or paused "
+                                      f"on {_name(inst)}.")
+            run_rows = cs_store.runs.list_for(draft["id"], db=conn)
+            rows = [{"name": r["name"], "kind": r["kind"],
+                     "vial": r["vial"] if r["vial_pinned"] else None} for r in run_rows]
+            checked = _check(conn, inst, rows, draft.get("method"))
+            if not checked["ok"]:
+                raise Refused("check", checked["errors"][0]["message"])
+            _start_refusal(conn, inst, draft, run_rows, now)
+            for r, v in zip(run_rows, checked["vials"]):
+                cs_store.runs.update(r["id"], vial=v["vial"], vial_pinned=1 if v["pinned"] else 0,
+                                     method=checked["method"], db=conn)
+            cs_store.sequences.update(draft["id"], state="starting", started_at=iso(now),
+                                      method=checked["method"], pause_reason=None,
+                                      first_ask_at=None, db=conn)
+            store.instrument_events.add(conn, iid, "sequence_started", by=by, detail={
+                "sequence_id": draft["id"], "runs": len(run_rows)})
+    log.info("sequence %s on %s started by %s (%d runs)", draft["id"], iid, by, len(run_rows))
+    wake_agent(iid, by, db)
+    v = view(draft["id"], db=db, now=now)
+    cs_status.alert(iid, "sequence-started", {"instrument": _name(inst), "runs": len(run_rows),
+                                              "finish": _finish_text(v)}, db=db, now=now)
+    cs_status.note_live(iid, sequence_id=draft["id"], gate_reason=(v["gate"] or {}).get("reason"))
+    _published(iid)
+    return v
+
+# ── pausing primitives (inside a transaction) ───────────────────────────────
+
+def _pause_in(conn, seq: dict, *, by: str, reason: str, now: datetime) -> dict:
+    if seq["state"] not in cs_store.ACTIVE:
+        raise Refused("not-active", "Only a starting, running or paused sequence can be paused.")
+    if seq["state"] != "paused":
+        cs_store.sequences.update(seq["id"], state="paused", paused_at=iso(now), paused_by=by,
+                                  pause_reason=reason, db=conn)
+        store.instrument_events.add(conn, seq["instrument_id"], "sequence_paused", by=by,
+                                    detail={"sequence_id": seq["id"], "reason": reason})
+    return cs_store.sequences.get(seq["id"], db=conn)
+
+
+def _auto_pause(conn, seq: dict, reason: str, now: datetime, *, by: str = AUTO_BY) -> bool:
+    """Pause a starting/running sequence for a problem; False when it was not
+    running (already paused, finished, cancelled)."""
+    seq = cs_store.sequences.get(seq["id"], db=conn)
+    if seq is None or seq["state"] not in IN_FLIGHT:
+        return False
+    _pause_in(conn, seq, by=by, reason=reason, now=now)
+    return True
+
+
+def current_vial(conn, seq: dict) -> Optional[int]:
+    """The vial of the run starting or running, else of the next waiting run."""
+    rows = cs_store.runs.list_for(seq["id"], db=conn)
+    run = (next((r for r in rows if r["state"] in IN_FLIGHT), None)
+           or next((r for r in rows if r["state"] == "waiting"), None))
+    return run["vial"] if run else None
+
+
+def _ran_count(rows: list) -> int:
+    return sum(1 for r in rows if r["state"] == "ended")
+
+
+def _maybe_finish(conn, seq: dict, now: datetime) -> bool:
+    """Finish an active sequence with nothing waiting or in flight and every
+    run settled (spec §7)."""
+    seq = cs_store.sequences.get(seq["id"], db=conn)
+    if seq is None or seq["state"] not in cs_store.ACTIVE:
+        return False
+    rows = cs_store.runs.list_for(seq["id"], db=conn)
+    if any(r["state"] in ("waiting",) + IN_FLIGHT for r in rows):
+        return False
+    if not gate.all_settled(tuple(_run_fact(r, conn) for r in rows)):
+        return False
+    cs_store.sequences.update(seq["id"], state="finished", ended_at=iso(now),
+                              lease_expires_at=None, db=conn)
+    store.instrument_events.add(conn, seq["instrument_id"], "sequence_finished", by=HUB_BY,
+                                detail={"sequence_id": seq["id"], "runs": _ran_count(rows)})
+    return True
+
+
+# ── /next ───────────────────────────────────────────────────────────────────
+
+LOST_GO_AFTER = timedelta(seconds=15)
+
+
+def _answer(decision: str, reason: str, *, run: Optional[dict] = None,
+            item: Optional[int] = None) -> dict:
+    return {"decision": decision, "reason": reason, "run": run, "item": item, "lease": [],
+            "lease_expires_at": None}
+
+
+def _payload(inst: dict, r: dict, method: Optional[str], data_file: str) -> dict:
+    return {"id": r["id"], "vial": r["vial"], "name": r["name"], "kind": r["kind"],
+            "method": method, "data_file": data_file, "instrument_name": cs_status.cs_name(inst)}
+
+
+def _payload_problem(p: dict, settings: dict) -> Optional[str]:
+    if not cs_rules.valid_sample_name(p["name"]):
+        return f"the name {p['name']!r} is not one ChemStation accepts"
+    if not cs_rules.valid_method(p["method"]):
+        return "it has no valid method"
+    if not cs_rules.valid_data_file(p["data_file"]):
+        return "its data file name is not allowed"
+    if not cs_rules.valid_vial(p["vial"], settings["tray_size"]):
+        return "it has no valid vial"
+    if not cs_rules.valid_sample_name(p["instrument_name"]):
+        return "the GC's name is not one ChemStation accepts"
+    return None
+
+
+def _assignment(inst: dict, seq: dict, r: dict, now: datetime) -> tuple:
+    """``(payload, fields)``: a waiting run that is leased keeps its attempt and
+    data file (D17); any other gets attempt + 1 and a new name."""
+    if r["state"] == "waiting" and r.get("leased_at") and r.get("data_file"):
+        data_file, fields = r["data_file"], {}
+    else:
+        attempt = int(r.get("attempt") or 0) + 1
+        data_file = sequence_rules.data_file_name(inst["id"], r["id"], attempt)
+        fields = {"attempt": attempt, "data_file": data_file}
+    method = r.get("method") or seq.get("method") or inst["settings"].get("default_method")
+    return _payload(inst, r, method, data_file), fields
+
+
+def _with_lease(conn, inst: dict, seq: dict, go_run_id: int, facts, now: datetime,
+                answer: dict) -> dict:
+    """D17: ``gate.lease`` after the go, each run given its data file (kept
+    while it stays leased and unstarted); runs that dropped out lose
+    ``leased_at`` (Contract note 22); ``lease_expires_at`` = now + 12 h."""
+    leased = []
+    for rid in gate.lease(facts, go_run_id):
+        r = cs_store.runs.get(rid, db=conn)
+        if r is None or r["state"] != "waiting":
+            break
+        p, fields = _assignment(inst, seq, r, now)
+        if _payload_problem(p, inst["settings"]):
+            break
+        if fields:
+            fields["leased_at"] = iso(now)
+            cs_store.runs.update(rid, db=conn, **fields)
+        leased.append(p)
+    keep = {p["id"] for p in leased}
+    for r in cs_store.runs.list_for(seq["id"], db=conn):
+        if r["state"] == "waiting" and r.get("leased_at") and r["id"] not in keep:
+            cs_store.runs.update(r["id"], leased_at=None, db=conn)
+    expires = iso(now + timedelta(hours=LEASE_HOURS)) if leased else None
+    cs_store.sequences.update(seq["id"], lease_expires_at=expires, db=conn)
+    answer["lease"], answer["lease_expires_at"] = leased, expires
+    return answer
+
+
+def _void_lease(conn, seq_id: int) -> None:
+    """Any answer but a go voids the agent's lease; the hub mirrors it."""
+    for r in cs_store.runs.list_for(seq_id, db=conn):
+        if r["state"] == "waiting" and r.get("leased_at"):
+            cs_store.runs.update(r["id"], leased_at=None, db=conn)
+    seq = cs_store.sequences.get(seq_id, db=conn)
+    if seq is not None and seq.get("lease_expires_at"):
+        cs_store.sequences.update(seq_id, lease_expires_at=None, db=conn)
+
+
+def lease_view(seq: dict, run_rows: list, *, agent_live: bool, now: datetime) -> Optional[dict]:
+    """The runs the GC may still start on its own: only while the agent is
+    silent and its lease has not expired (spec §10 "The lease")."""
+    if agent_live or seq.get("state") not in cs_store.ACTIVE:
+        return None
+    expires = parse_iso(seq.get("lease_expires_at"))
+    if expires is None or expires <= now:
+        return None
+    leased = sorted((r for r in run_rows if r["state"] == "waiting" and r.get("leased_at")),
+                    key=lambda r: r["position"])
+    if not leased:
+        return None
+    return {"through_run_id": leased[-1]["id"], "through_vial": leased[-1]["vial"],
+            "run_ids": [r["id"] for r in leased], "expires_at": seq["lease_expires_at"]}
+
+
+def _go(conn, inst: dict, seq: dict, run_id: int, facts, now: datetime, after: list) -> dict:
+    run = cs_store.runs.get(run_id, db=conn)
+    payload, fields = _assignment(inst, seq, run, now)
+    problem = _payload_problem(payload, inst["settings"])
+    if problem:
+        cs_store.runs.update(run["id"], state="refused", ended_at=iso(now),
+                             state_detail=f"the hub could not send this run: {problem}", db=conn)
+        if _auto_pause(conn, seq, "refused", now, by=HUB_BY):
+            after.append(("sequence-paused", {"instrument": _name(inst), "reason_code": "refused",
+                                              "vial": run["vial"]}, None))
+        return _answer("hold", "needs-a-person")
+    fields.update(state="starting", started_at=iso(now), ended_at=None, state_detail=None,
+                  method=payload["method"])
+    cs_store.runs.update(run["id"], db=conn, **fields)
+    return _with_lease(conn, inst, seq, run["id"], facts, now, _answer("go", "go", run=payload))
+
+
+def _lost_go(run_rows: list, block: Optional[dict], now: datetime) -> Optional[dict]:
+    """Contract note 23: the one ``starting`` run, when the agent's status
+    shows nothing in flight and the go is over 15 s old."""
+    if block is None or block.get("run") is not None:
+        return None
+    starting = [r for r in run_rows if r["state"] == "starting"]
+    if len(starting) != 1:
+        return None
+    went = parse_iso(starting[0].get("started_at"))
+    if went is None or now - went < LOST_GO_AFTER:
+        return None
+    return starting[0]
+
+
+def _go_again(conn, inst: dict, seq: dict, run: dict, facts, now: datetime) -> dict:
+    log.warning("sequences: re-sending the go for run %s of %s (the first answer was lost)",
+                run["id"], inst["id"])
+    method = run.get("method") or seq.get("method") or inst["settings"].get("default_method")
+    return _with_lease(conn, inst, seq, run["id"], facts, now,
+                       _answer("go", "go", run=_payload(inst, run, method, run["data_file"])))
+
+
+def _next_in(conn, inst: dict, seq: dict, restarted: bool, block: Optional[dict],
+             now: datetime, after: list) -> dict:
+    if seq["state"] == "draft":
+        return _answer("stop", "stopped")
+    if seq["state"] in cs_store.ACTIVE:
+        fields: dict = {}
+        if seq.get("first_ask_at") is None:
+            fields["first_ask_at"] = iso(now)
+        if seq["state"] == "starting":
+            fields["state"] = "running"
+        if fields:
+            cs_store.sequences.update(seq["id"], db=conn, **fields)
+        if restarted and seq.get("first_ask_at") is not None and seq["state"] == "running":
+            if _auto_pause(conn, seq, "restarted", now):
+                after.append(("agent-restarted", {"instrument": _name(inst),
+                                                  "reason_code": "restarted",
+                                                  "vial": current_vial(conn, seq)}, None))
+        seq = cs_store.sequences.get(seq["id"], db=conn)
+    run_rows = cs_store.runs.list_for(seq["id"], db=conn)
+    facts = gate_facts(inst["id"], seq, run_rows, db=conn, now=now)
+    d = gate.decide(facts)
+    if d.decision == "go":
+        return _go(conn, inst, seq, d.run_id, facts, now, after)
+    if d.reason == "run-in-progress" and not restarted:
+        lost = _lost_go(run_rows, block, now)
+        if lost is not None:
+            return _go_again(conn, inst, seq, lost, facts, now)
+    if d.reason == "nothing-to-run" and _maybe_finish(conn, seq, now):
+        after.append(("sequence-finished", {"instrument": _name(inst),
+                                            "runs": _ran_count(run_rows)}, None))
+        return _answer("stop", "stopped")
+    return _answer(d.decision, d.reason, item=d.item)
+
+
+def next_for_agent(iid: str, seq_id: int, *, restarted: bool, status: Optional[dict], db=None,
+                   now=None) -> tuple:
+    """``POST /api/agent/chemstation/sequences/<id>/next`` (contract §5):
+    ``(status, answer)``. The facts, the decision and the go's marks are one
+    transaction (BEGIN IMMEDIATE: two asks never both get a go)."""
+    db = _db(db)
+    now = utc_now(now)
+    block = cs_status.clean_block(status) if status is not None else None
+    after: list = []
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            seq = cs_store.sequences.get(seq_id, db=conn)
+            if seq is None or seq["instrument_id"] != iid:
+                return 404, {"error": "unknown sequence"}
+            inst = _inst(iid, conn)
+            if block is not None:      # the ask's own status counts for the gate (control_ok)
+                cs_store.agent_cs.record(iid, block, iso(now), db=conn)
+            _offline_note(conn, inst, seq, after)
+            answer = _next_in(conn, inst, seq, bool(restarted), block, now, after)
+            if answer["decision"] != "go":
+                _void_lease(conn, seq_id)
+    if block is not None:
+        cs_status.block_recorded(iid, block)
+    for event, facts, key in after:
+        cs_status.alert(iid, event, facts, dedupe_key=key, db=db, now=now)
+    cs_status.note_live(iid, sequence_id=seq_id, gate_reason=answer["reason"])
+    _published(iid)
+    return 200, answer
+
+# ── run reports ─────────────────────────────────────────────────────────────
+
+REPORT_MAP = {"started": "starting", "running": "running", "ended": "ended", "failed": "failed",
+              "refused": "refused", "unknown": "unknown"}
+_RANK = {"waiting": 0, "starting": 1, "running": 2, "ended": 3, "failed": 3, "refused": 3,
+         "unknown": 3}
+
+
+def report_run(iid: str, run_id: int, report: Any, *, db=None, now=None) -> tuple:
+    """``POST /api/agent/chemstation/runs/<id>`` (contract §5): ``(status, answer)``."""
+    if not isinstance(report, dict):
+        return 400, {"error": "expected a JSON object"}
+    state = report.get("state")
+    if state not in REPORT_MAP:
+        return 400, {"error": "state must be one of " + ", ".join(REPORT_MAP)}
+    data_file = report.get("data_file")
+    if not cs_rules.valid_data_file(data_file):
+        return 400, {"error": "data_file must be the run's data file name"}
+    offline = report.get("offline") is True
+    error = report.get("error")
+    error = error[:500] if isinstance(error, str) and error else None
+    at = cs_status.agent_local_to_utc(report.get("at"))
+    raw_after = report.get("status_after")
+    after_block = cs_status.clean_block(raw_after) if raw_after is not None else None
+    db = _db(db)
+    now = utc_now(now)
+    stamp = iso(at or now)
+    after: list = []
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            run = cs_store.runs.get(run_id, db=conn)
+            seq = cs_store.sequences.get(run["sequence_id"], db=conn) if run else None
+            if run is None or seq is None or seq["instrument_id"] != iid:
+                return 404, {"error": "unknown run"}
+            cur = run["state"]
+            if run.get("data_file") != data_file or cur in ("removed", "skipped"):
+                return 409, {"error": "stale attempt"}
+            # Lane H review: the hub voided the lease (a hold the agent never got)
+            # but the agent ran the run's current attempt from it: keep the
+            # report, and pause the sequence for a person.
+            held = cur == "waiting" and not run.get("leased_at")
+            new = REPORT_MAP[state]
+            if new == cur:
+                fields = {}
+                if new == "starting" and at is not None:
+                    fields["started_at"] = stamp          # the agent's own start time
+                if offline and not run.get("offline"):
+                    fields["offline"] = 1
+                if fields:
+                    cs_store.runs.update(run_id, db=conn, **fields)
+                return 200, {"ok": True, "run_state": cur}
+            if _RANK[new] < _RANK.get(cur, 0):
+                return 200, {"ok": True, "run_state": cur}      # an older report: nothing changes
+            if _RANK.get(cur, 0) == 3:
+                # a late report for a run that already ended (e.g. unknown after
+                # ended): nothing changes, and the agent stops resending it
+                log.info("sequences: run %s already %s; a late %s report changes nothing",
+                         run_id, cur, new)
+                return 200, {"ok": True, "run_state": cur}
+            fields = {"state": new}
+            if offline:
+                fields["offline"] = 1
+            if cur == "waiting" or new == "starting":
+                fields["started_at"] = stamp
+            if _RANK[new] == 3:
+                fields["ended_at"] = stamp
+            if new in PROBLEM_STATES:
+                fields["state_detail"] = error or new
+            elif held:
+                fields["state_detail"] = HELD_TEXT
+            cs_store.runs.update(run_id, db=conn, **fields)
+            inst = _inst(iid, conn)
+            if held:
+                log.warning("sequences: run %s of %s ran while the hub had held it", run_id, iid)
+                _auto_pause(conn, seq, "ran-while-held", now, by=HUB_BY)
+                after.append(("sequence-paused", {"instrument": _name(inst), "vial": run["vial"]},
+                              f"ran-while-held:{data_file}"))
+            if new in PROBLEM_STATES:
+                _auto_pause(conn, seq, new, now)
+                if seq["state"] in cs_store.ACTIVE:
+                    after.append(("sequence-paused", {"instrument": _name(inst), "reason_code": new,
+                                                      "vial": run["vial"]}, None))
+            elif new == "ended" and _maybe_finish(conn, seq, now):
+                after.append(("sequence-finished", {
+                    "instrument": _name(inst),
+                    "runs": _ran_count(cs_store.runs.list_for(seq["id"], db=conn))}, None))
+                _offline_note(conn, inst, seq, after)    # the agent may never ask /next again
+    if after_block is not None:
+        cs_status.record_block(iid, after_block, db=db, now=now)
+    for event, facts, key in after:
+        cs_status.alert(iid, event, facts, dedupe_key=key, db=db, now=now)
+    _published(iid)
+    return 200, {"ok": True, "run_state": new}
+
+
+HELD_TEXT = "ran while the hub had held it"
+
+
+def _offline_note(conn, inst: dict, seq: dict, after: list) -> None:
+    """Contract note 24: after reports flagged offline, one default-priority
+    alert per sequence and offline period: the offline runs started since this
+    sequence's last offline-runs alert (its outbox row; so a lease the hub
+    voided, or a sequence the offline runs finished, still counts). The key
+    names the period's first run, so the alert goes at most once."""
+    prefix = f"offline-runs:{seq['id']}:"
+    since = parse_iso(cs_store.outbox.newest_at(key_prefix=prefix, db=conn))
+    fresh = []
+    for r in cs_store.runs.list_for(seq["id"], db=conn):
+        started = parse_iso(r.get("started_at"))
+        if r.get("offline") and started is not None and (since is None or started > since):
+            fresh.append(r["id"])
+    if fresh:
+        after.append(("offline-runs", {"instrument": _name(inst), "runs": len(fresh)},
+                      f"{prefix}{min(fresh)}"))
+
+# ── pause, resume, cancel ───────────────────────────────────────────────────
+
+LEASED_TEXT = "The GC may already be running it; wait until it checks in."
+RESOLVE_ACTIONS = ("retry", "skip", "ran", "rerun-qc", "treat-as-failed")
+
+
+def pause(seq_id: int, *, by: str, reason: str, db=None, conn=None) -> dict:
+    """Pause before the next vial (the run in progress finishes). With ``conn``
+    (inside a caller's transaction) returns the sequence row; else the view."""
+    now = utc_now()
+    if conn is not None:
+        return _pause_in(conn, _seq(seq_id, conn), by=by, reason=reason, now=now)
+    db = _db(db)
+    with store.connection(db) as c:
+        with store.write_txn(c):
+            seq = _pause_in(c, _seq(seq_id, c), by=by, reason=reason, now=now)
+    _published(seq["instrument_id"])
+    return view(seq_id, db=db)
+
+
+def resume(seq_id: int, *, by: str, db=None) -> dict:
+    db = _db(db)
+    now = utc_now()
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            seq = _seq(seq_id, conn)
+            if seq["state"] != "paused":
+                raise Refused("not-paused", "Only a paused sequence can be resumed.")
+            fields = {"state": "running" if seq.get("first_ask_at") else "starting",
+                      "paused_at": None, "paused_by": None, "pause_reason": None}
+            if fields["state"] == "starting":
+                fields["started_at"] = iso(now)       # a fresh 2 minutes for the first ask
+            cs_store.sequences.update(seq_id, db=conn, **fields)
+            store.instrument_events.add(conn, seq["instrument_id"], "sequence_resumed", by=by,
+                                        detail={"sequence_id": seq_id})
+    wake_agent(seq["instrument_id"], by, db)
+    _published(seq["instrument_id"])
+    return view(seq_id, db=db)
+
+
+def cancel(seq_id: int, *, by: str, confirm: Any, db=None) -> dict:
+    db = _db(db)
+    now = utc_now()
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            seq = _seq(seq_id, conn)
+            inst = _inst(seq["instrument_id"], conn)
+            if seq["state"] not in cs_store.ACTIVE:
+                raise Refused("not-active", "Only a starting, running or paused sequence can be "
+                                            "cancelled (discard a draft instead).")
+            if not isinstance(confirm, str) or confirm.strip().casefold() != _name(inst).casefold():
+                raise Refused("confirm", f"Type the GC's name ({_name(inst)}) to cancel.")
+            cs_store.sequences.update(seq_id, state="cancelled", ended_at=iso(now),
+                                      lease_expires_at=None, db=conn)
+            store.instrument_events.add(conn, inst["id"], "sequence_cancelled", by=by,
+                                        detail={"sequence_id": seq_id})
+    log.warning("sequence %s on %s cancelled by %s", seq_id, seq["instrument_id"], by)
+    _published(seq["instrument_id"])
+    return view(seq_id, db=db)
+
+
+# ── edit runs (vials are frozen once started) ──────────────────────────────
+
+VIAL_TEXT = {"clash": "Vial {vial} is already used by another run.",
+             "over-tray": "Vial {vial} is past the tray's last vial.",
+             "no-vial": "No free vial is left in the tray.",
+             "reserved": "Vial {vial} is kept for another kind of run (the blank, QC or CAL vial)."}
+QC_FIRST_TEXT = "Keep a QC before the samples: this would leave a sample with no QC before it."
+QC_SKIP_TEXT = "A QC run can't be skipped: re-run it, or treat it as failed."
+FRONT_KINDS = ("blank", "test")          # plan §3.9: only these may be inserted at the front
+FRONT_TEXT = "Only a blank or a test run can go at the front of the queue."
+
+
+def _front_position(rows: list) -> int:
+    waiting = [r["position"] for r in rows if r["state"] == "waiting"]
+    return min(waiting) if waiting else max((r["position"] for r in rows), default=0) + 1
+
+
+def qc_only_position(rows: list) -> int:
+    """Contract note 13: after the last waiting QC-only run, else first."""
+    added = [r["position"] for r in rows if r["state"] == "waiting" and r.get("added_in_qc_only")]
+    return max(added) + 1 if added else _front_position(rows)
+
+
+def insert_rows(conn, seq: dict, inst: dict, rows: list, *, position: int,
+                added_in_qc_only: bool, reuse_same_name: bool = False) -> list:
+    """Insert runs at ``position`` with frozen-vial rules
+    (``sequence_rules.vial_for_insert``). ``reuse_same_name`` ("Put back in
+    the queue"): a typed vial is a preference that may repeat a vial only runs
+    of the same name used; on a clash the run gets a free vial instead."""
+    existing = [r for r in cs_store.runs.list_for(seq["id"], db=conn)
+                if r["state"] != "removed" and r.get("vial") is not None]
+    given: set = set()
+    out = []
+    for r in rows:
+        if reuse_same_name:
+            used = {x["vial"] for x in existing if x["name"].casefold() != r["name"].casefold()}
+        else:
+            used = {x["vial"] for x in existing}
+        used |= given
+        vial, problem = sequence_rules.vial_for_insert(r["kind"], r.get("vial"), used,
+                                                       inst["settings"])
+        typed = r.get("vial") is not None and problem is None
+        if problem and reuse_same_name and r.get("vial") is not None:
+            vial, problem = sequence_rules.vial_for_insert(r["kind"], None, used, inst["settings"])
+        if problem:
+            # plan §3.9: a run typed onto another kind's saved vial is "reserved"
+            raise Refused("reserved" if problem == "reserved" else "vial",
+                          VIAL_TEXT.get(problem, "No vial for this run.").format(
+                              vial=r.get("vial") if r.get("vial") is not None else vial))
+        given.add(vial)
+        out.append({"name": r["name"], "kind": r["kind"], "vial": vial,
+                    "vial_pinned": 1 if typed else 0, "method": seq.get("method"),
+                    "batch_id": r.get("batch_id"), "added_in_qc_only": 1 if added_in_qc_only else 0,
+                    "note": r.get("note")})
+    return cs_store.runs.insert(seq["id"], out, at_position=position, db=conn)
+
+
+def _ids(arg: Any, what: str) -> list:
+    if (not isinstance(arg, list) or not arg
+            or not all(isinstance(i, int) and not isinstance(i, bool) for i in arg)
+            or len(set(arg)) != len(arg)):
+        raise BadRequest(f"{what} takes a list of run ids, each once")
+    return list(arg)
+
+
+def _insert(conn, seq: dict, inst: dict, rows: list, arg: Any) -> dict:
+    if not isinstance(arg, dict):
+        raise BadRequest('insert takes {"rows": [...], "after": run id | null, "front": bool}')
+    new = _clean_rows(arg.get("rows"))
+    if not new:
+        raise BadRequest("insert needs at least one row")
+    for r in new:
+        if not cs_rules.valid_sample_name(r["name"]):
+            raise BadRequest(f"{r['name']!r} is not a name ChemStation accepts")
+    after = arg.get("after")
+    if after is not None:
+        target = next((r for r in rows if r["id"] == after), None)
+        if target is None:
+            raise NotFound(f"run {after} is not in this sequence")
+        position = target["position"] + 1
+    elif arg.get("front") is True:
+        if any(r["kind"] not in FRONT_KINDS for r in new):
+            raise Refused("front", FRONT_TEXT)
+        position = _front_position(rows)
+    else:
+        position = max((r["position"] for r in rows), default=0) + 1
+    ids = insert_rows(conn, seq, inst, new, position=position,
+                      added_in_qc_only=inst.get("qc_only") is not None)
+    return {"inserted": ids}
+
+
+def _remove(conn, rows: list, arg: Any, leased: set) -> dict:
+    ids = _ids(arg, "remove")
+    by_id = {r["id"]: r for r in rows}
+    for rid in ids:
+        r = by_id.get(rid)
+        if r is None:
+            raise NotFound(f"run {rid} is not in this sequence")
+        if r["state"] != "waiting":
+            raise Refused("not-waiting", "Only waiting runs can be removed.")
+        if rid in leased:
+            raise Refused("leased", LEASED_TEXT)
+    for rid in ids:
+        cs_store.runs.update(rid, state="removed", leased_at=None, db=conn)
+    return {"removed": ids}
+
+
+def _move(conn, seq_id: int, rows: list, arg: Any, leased: set) -> dict:
+    order = _ids(arg, "move")
+    waiting = [r["id"] for r in sorted(rows, key=lambda r: r["position"]) if r["state"] == "waiting"]
+    if sorted(order) != sorted(waiting):
+        raise BadRequest("move takes every waiting run id once, in the new order")
+    for rid in leased:
+        if rid in waiting and waiting.index(rid) != order.index(rid):
+            raise Refused("leased", LEASED_TEXT)
+    cs_store.runs.move(seq_id, order, db=conn)
+    return {"moved": order}
+
+
+def samples_without_qc(rows: list) -> set:
+    """Plan §3.9: the waiting ``sample`` runs with no ``qc`` run (any state but
+    ``removed``) before them in position order."""
+    seen_qc, out = False, set()
+    for r in sorted(rows, key=lambda x: (x["position"], x["id"])):
+        if r["state"] == "removed":
+            continue
+        if r["kind"] == "qc":
+            seen_qc = True
+        elif r["kind"] == "sample" and r["state"] == "waiting" and not seen_qc:
+            out.add(r["id"])
+    return out
+
+
+def _waiting_order(rows: list) -> list:
+    return [r["id"] for r in sorted(rows, key=lambda x: (x["position"], x["id"]))
+            if r["state"] == "waiting"]
+
+
+def check_qc_first(before: list, after: list) -> None:
+    """Refuse (``qc-first``, the caller's transaction rolls back) when the edit
+    from ``before`` to ``after`` leaves a waiting sample with no QC before it
+    that the edit added or moved, or that lost its QC through it. An added
+    sample is never in ``before``, so it is always checked. A sample already
+    without one, and untouched, never blocks an unrelated edit."""
+    old_order, new_order = _waiting_order(before), _waiting_order(after)
+    old_index = {rid: i for i, rid in enumerate(old_order)}
+    moved = {rid for i, rid in enumerate(new_order)
+             if rid in old_index and old_index[rid] != i and len(old_order) == len(new_order)}
+    lacking_before = samples_without_qc(before)
+    if any(rid in moved or rid not in lacking_before for rid in samples_without_qc(after)):
+        raise Refused("qc-first", QC_FIRST_TEXT)
+
+
+def edit_runs(seq_id: int, op: Any, *, by: str, db=None) -> dict:
+    """``{"insert": {...}}`` | ``{"remove": [ids]}`` | ``{"move": [ids]}`` on
+    a starting/running/paused sequence; vials never move (spec §7)."""
+    if not isinstance(op, dict) or len(op) != 1 or next(iter(op)) not in ("insert", "remove", "move"):
+        raise BadRequest('send exactly one of "insert", "remove" or "move"')
+    kind, arg = next(iter(op.items()))
+    db = _db(db)
+    now = utc_now()
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            seq = _seq(seq_id, conn)
+            if seq["state"] not in cs_store.ACTIVE:
+                raise Refused("not-active", "Runs change only while the sequence is starting, "
+                                            "running or paused (edit the draft instead).")
+            inst = _inst(seq["instrument_id"], conn)
+            rows = cs_store.runs.list_for(seq_id, db=conn)
+            lv = lease_view(seq, rows, agent_live=_agent_live(conn, inst["id"], now), now=now)
+            leased = set(lv["run_ids"]) if lv else set()
+            if kind == "insert":
+                detail = _insert(conn, seq, inst, rows, arg)
+            elif kind == "remove":
+                detail = _remove(conn, rows, arg, leased)
+            else:
+                detail = _move(conn, seq_id, rows, arg, leased)
+            check_qc_first(rows, cs_store.runs.list_for(seq_id, db=conn))   # rolls back
+            store.instrument_events.add(conn, inst["id"], "sequence_edited", by=by,
+                                        detail=dict(detail, sequence_id=seq_id))
+    _published(seq["instrument_id"])
+    return view(seq_id, db=db)
+
+
+# ── resolve (every hold has a way out; a QC is never passed by hand) ───────
+
+def _qc_time(conn, run: dict, now: datetime) -> str:
+    """A QC run's time on the instrument clock, for "ran before a failed QC":
+    its sample's injection, else its start, else its end, else now."""
+    if run.get("sample_id") is not None:
+        s = store.samples.get(run["sample_id"], db=conn)
+        if s and s.get("injection_dt"):
+            return store.local_dt(s["injection_dt"])
+    for key in ("started_at", "ended_at"):
+        if run.get(key):
+            local = cs_status.to_local(run[key])
+            if local:
+                return local
+    return cs_status.to_local(now)
+
+
+def resolve_run(seq_id: int, run_id: int, *, action: Any, by: str, db=None) -> dict:
+    if action not in RESOLVE_ACTIONS:
+        raise BadRequest("action must be one of " + ", ".join(RESOLVE_ACTIONS))
+    import qc_check
+    db = _db(db)
+    now = utc_now()
+    finished = qc_only = False
+    noted: list = []
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            seq = _seq(seq_id, conn)
+            run = cs_store.runs.get(run_id, db=conn) if isinstance(run_id, int) else None
+            if run is None or run["sequence_id"] != seq_id:
+                raise NotFound(f"run {run_id} is not in this sequence")
+            inst = _inst(seq["instrument_id"], conn)
+            if action == "skip" and run["kind"] == "qc":
+                raise Refused("qc-skip", QC_SKIP_TEXT)
+            if action in ("retry", "skip", "ran"):
+                if run["state"] not in PROBLEM_STATES or run.get("resolution") is not None:
+                    raise Refused("action", "Only a failed, refused or unknown run can be retried, "
+                                            "skipped or marked as run.")
+                if action == "ran" and run["state"] != "unknown":
+                    raise Refused("action", "Only an unknown run can be marked as run.")
+            else:
+                v = run_verdict(conn, run)
+                if (run["kind"] != "qc" or run["state"] != "ended" or run.get("resolution")
+                        or (v and v["outcome"] in ("pass", "fail"))):
+                    raise Refused("action", "Only a QC run that ended without a verdict can be "
+                                            "re-run or treated as failed.")
+            if action == "retry":
+                # plan §3.9 "Attempts": the old attempt's sample, file and window
+                # go with it (a late CDF of it can't link to the new attempt)
+                cs_store.runs.update(run_id, state="waiting", resolution=None, resolved_by=by,
+                                     note="retried", state_detail=None, started_at=None,
+                                     ended_at=None, leased_at=None, sample_id=None,
+                                     data_file=None, db=conn)
+                waiting = [r["id"] for r in sorted(cs_store.runs.list_for(seq_id, db=conn),
+                                                   key=lambda r: r["position"])
+                           if r["state"] == "waiting"]
+                cs_store.runs.move(seq_id, [run_id] + [i for i in waiting if i != run_id], db=conn)
+            elif action == "skip":
+                cs_store.runs.update(run_id, state="skipped", resolution="skip", resolved_by=by,
+                                     db=conn)
+            elif action == "ran":
+                cs_store.runs.update(run_id, state="ended", ended_at=run.get("ended_at") or iso(now),
+                                     resolution=None if run["kind"] == "qc" else "ran",
+                                     resolved_by=by, note="it ran (a person said so)", db=conn)
+            elif action == "rerun-qc":
+                cs_store.runs.update(run_id, resolution="rerun-qc", resolved_by=by, note="no result",
+                                     db=conn)
+                insert_rows(conn, seq, inst, [{"name": run["name"], "kind": "qc", "vial": None,
+                                               "batch_id": run.get("batch_id")}],
+                            position=_front_position(cs_store.runs.list_for(seq_id, db=conn)),
+                            added_in_qc_only=inst.get("qc_only") is not None)
+            else:
+                cs_store.runs.update(run_id, resolution="treat-as-failed", resolved_by=by, db=conn)
+                qc_only = qc_check.start_qc_only(inst["id"], by=by, reason="QC treated as failed",
+                                                 conn=conn)
+                noted = qc_check.note_samples_before(conn, inst["id"], _qc_time(conn, run, now))
+                current = cs_store.sequences.get(seq_id, db=conn)
+                if current["state"] in IN_FLIGHT:
+                    _pause_in(conn, current, by=by, reason="qc-failed", now=now)
+                store.instrument_events.add(conn, inst["id"], "qc_failed", by=by,
+                                            detail={"run_id": run_id, "treated_as_failed": True})
+            store.instrument_events.add(conn, inst["id"], "run_resolved", by=by, detail={
+                "sequence_id": seq_id, "run_id": run_id, "action": action})
+            if action in ("skip", "ran"):
+                finished = _maybe_finish(conn, seq, now)
+    if qc_only:
+        live.publish("qc", {"instrument_id": inst["id"]})
+        cs_status.note_live(inst["id"], qc_only=True)
+    if noted:
+        live.publish_samples(noted)
+    if finished:
+        cs_status.alert(inst["id"], "sequence-finished", {"instrument": _name(inst)}, db=db, now=now)
+    _published(inst["id"])
+    return view(seq_id, db=db)
+
+# ── tick (cs_ticker, every 15 s) ────────────────────────────────────────────
+
+STARTING_TIMEOUT = timedelta(minutes=2)
+NO_ANSWER = ("{name}: the sequence did not start: the GC PC didn't answer within 2 minutes. "
+             "Nothing ran; it is back in the draft.")
+
+
+def _notify(level: str, message: str) -> None:
+    try:
+        import notifications
+        notifications.get_store().add(level, message)
+    except Exception:  # noqa: BLE001
+        log.exception("sequences: notification failed")
+
+
+def _agent_last_seen(conn, iid: str) -> Optional[str]:
+    row = conn.execute("SELECT last_seen FROM agents WHERE instrument_id=?", (iid,)).fetchone()
+    return row[0] if row else None
+
+
+def _tick_trial(db, inst: dict, now: datetime, out: dict) -> None:
+    until = parse_iso(inst.get("trial_until"))
+    if until is None or until > now:
+        return
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            cs_store.cs_instrument.set_trial(inst["id"], None, None, db=conn)
+            store.instrument_events.add(conn, inst["id"], "cs_trial", by=HUB_BY,
+                                        detail={"ended": "expired"})
+    out["trials_ended"] += 1
+    live.publish("instrument", {"instrument_id": inst["id"]})
+
+
+def _tick_starting(db, inst: dict, seq: dict, now: datetime, out: dict) -> bool:
+    began = parse_iso(seq.get("started_at"))
+    if (seq["state"] != "starting" or seq.get("first_ask_at") is not None or began is None
+            or now - began < STARTING_TIMEOUT):
+        return False
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            cur = cs_store.sequences.get(seq["id"], db=conn)
+            if cur["state"] != "starting" or cur.get("first_ask_at") is not None:
+                return False
+            if cur.get("qc_only_carrier") or cs_store.sequences.draft_for(inst["id"], db=conn):
+                cs_store.sequences.update(seq["id"], state="cancelled", ended_at=iso(now),
+                                          pause_reason="no-answer", db=conn)
+                store.instrument_events.add(conn, inst["id"], "sequence_cancelled", by=HUB_BY,
+                                            detail={"sequence_id": seq["id"], "reason": "no-answer"})
+            else:
+                cs_store.sequences.update(seq["id"], state="draft", started_at=None,
+                                          pause_reason="no-answer", db=conn)
+                store.instrument_events.add(conn, inst["id"], "sequence_edited", by=HUB_BY,
+                                            detail={"sequence_id": seq["id"], "reverted": "no-answer"})
+    out["reverted"] += 1
+    _notify("warning", NO_ANSWER.format(name=_name(inst)))
+    _published(inst["id"])
+    return True
+
+
+def _tick_alerts(db, inst: dict, seq: dict, now: datetime, out: dict) -> None:
+    iid, name = inst["id"], _name(inst)
+    with store.connection(db) as conn:
+        rows = cs_store.runs.list_for(seq["id"], db=conn)
+        late = []
+        for r in rows:
+            ended = parse_iso(r.get("ended_at"))
+            if (r["kind"] == "qc" and r["state"] == "ended" and r.get("resolution") is None
+                    and ended is not None
+                    and now - ended > timedelta(minutes=inst["settings"]["verdict_minutes"])
+                    and run_verdict(conn, r) is None):
+                late.append(r)
+        last_seen = _agent_last_seen(conn, iid)
+        lease = lease_view(seq, rows, agent_live=False, now=now)
+    block, _seen = cs_store.agent_cs.get(iid, db=db)
+    for r in late:
+        if cs_status.alert(iid, "qc-late", {"instrument": name,
+                                            "minutes": inst["settings"]["verdict_minutes"]},
+                           dedupe_key=f"qc-late:{r['id']}", db=db, now=now) is not None:
+            out["late"] += 1
+    is_live, age = live.agent_liveness(last_seen, now.timestamp())
+    if not is_live:
+        facts = {"instrument": name, "minutes": (age or 0) // 60, "reason_code": "agent-offline"}
+        if lease is not None:
+            facts.update(vial=lease["through_vial"], runs=len(lease["run_ids"]))
+        if cs_status.alert(iid, "agent-offline", facts, dedupe_key=f"agent-offline:{iid}:{last_seen}",
+                           db=db, now=now) is not None:
+            out["offline"] += 1
+    elif block is not None and block.get("bridge") != "ok":
+        if cs_status.alert(iid, "agent-offline", {"instrument": name, "state": block.get("bridge"),
+                                                  "reason_code": "agent-offline"},
+                           dedupe_key=f"cs-down:{iid}:{seq['id']}", db=db, now=now) is not None:
+            out["offline"] += 1
+
+
+def _tick_finish(db, inst: dict, seq: dict, now: datetime, out: dict) -> None:
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            done = _maybe_finish(conn, seq, now)
+            runs = _ran_count(cs_store.runs.list_for(seq["id"], db=conn)) if done else 0
+    if done:
+        out["finished"] += 1
+        cs_status.alert(inst["id"], "sequence-finished", {"instrument": _name(inst), "runs": runs},
+                        db=db, now=now)
+        _published(inst["id"])
+
+
+def tick(*, db=None, now=None) -> dict:
+    """The ticker's pass: request expiry, the 2-minute start timeout, QC
+    result late, agent/ChemStation offline, trial expiry, finishing."""
+    db = _db(db)
+    now = utc_now(now)
+    out = {"expired": cs_control.expire_due(db=db, now=now), "reverted": 0, "late": 0,
+           "offline": 0, "trials_ended": 0, "finished": 0}
+    for row in store.instruments.list(db=db):
+        try:
+            inst = cs_store.cs_instrument.get(row["id"], db=db)
+            if inst is None:
+                continue
+            _tick_trial(db, inst, now, out)
+            seq = cs_store.sequences.active_for(row["id"], db=db)
+            if seq is None or _tick_starting(db, inst, seq, now, out):
+                continue
+            _tick_alerts(db, inst, seq, now, out)
+            _tick_finish(db, inst, seq, now, out)
+        except Exception:  # noqa: BLE001 - one GC never stops the others
+            log.exception("sequences: tick for %s failed", row["id"])
+    return out

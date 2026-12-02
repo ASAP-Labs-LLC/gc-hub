@@ -40,7 +40,9 @@ def test_live_end_to_end(tmp_path):
         assert first["reset"] is True
         assert set(first) == {"cursor", "reset", "samples", "instruments", "kinds", "agents",
                               "notifications_unread", "hub", "version", "tasks",
-                        "server_now", "server_today"}
+                        "server_now", "server_today",
+                        "chemstation"}                     # v9 (master §6)
+        assert isinstance(first["chemstation"], dict)
         boot, _, seq = first["cursor"].partition(":")
         assert boot and seq.isdigit()
         # v4.0 lane E: the queue counts and the processing pause too
