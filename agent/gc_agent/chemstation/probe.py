@@ -1,8 +1,10 @@
 """``python -m gc_agent.chemstation.probe``: phase 0's read-only check of
 ChemStation's DDE server (spec §4, §20 step 2).
 
-It reads the service name from ``%WINDIR%\\win.ini`` ``[PCS,<n>]``
-``_DDEOnline`` (never hard-coded), connects, reads SYSTEM's Topics,
+It reads the service name from win.ini ``[PCS,<n>]`` ``_DDEOnline`` (never
+hard-coded): ``%LOCALAPPDATA%\\VirtualStore\\Windows\\win.ini`` when it exists
+(Windows redirects a non-admin program's writes to win.ini there), else
+``%WINDIR%\\win.ini``. It connects, reads SYSTEM's Topics,
 SysItems and Status and every status variable the poller reads, prints one
 line each and exits: 0 connected, 1 no answer, 2 no service name. It never
 executes a command.
@@ -25,7 +27,13 @@ MAX_INI_BYTES = 1024 * 1024
 
 
 def win_ini_path(env=None):
+    """The VirtualStore copy of win.ini when it exists, else %WINDIR%'s."""
     env = os.environ if env is None else env
+    local = env.get("LOCALAPPDATA")
+    if local:
+        virtual = os.path.join(local, "VirtualStore", "Windows", "win.ini")
+        if os.path.isfile(virtual):
+            return virtual
     base = env.get("WINDIR") or env.get("SystemRoot") or "C:\\Windows"
     return os.path.join(base, "win.ini")
 

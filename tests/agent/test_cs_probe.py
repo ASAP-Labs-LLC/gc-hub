@@ -93,3 +93,21 @@ def test_main_dde_unavailable(tmp_path):
     out = io.StringIO()
     assert probe.main(["--win-ini", _ini(tmp_path)], transport_factory=boom, out=out) == 1
     assert "cannot start DDE: DDE needs Windows" in out.getvalue()
+
+
+# ── review fix 10: the VirtualStore copy of win.ini wins when it exists ───
+def test_win_ini_prefers_the_virtualstore_copy(tmp_path):
+    local = tmp_path / "Local"
+    vs = local / "VirtualStore" / "Windows"
+    vs.mkdir(parents=True)
+    (vs / "win.ini").write_text("[PCS,1]\n_DDEOnline=HPCORE\n", encoding="cp1252")
+    win = tmp_path / "Win"
+    win.mkdir()
+    (win / "win.ini").write_text("[PCS,1]\n_DDEOnline=OLDCORE\n", encoding="cp1252")
+    env = {"WINDIR": str(win), "LOCALAPPDATA": str(local)}
+    assert probe.win_ini_path(env) == os.path.join(str(local), "VirtualStore", "Windows",
+                                                   "win.ini")
+    assert probe.dde_service_from_win_ini(1, env=env) == "HPCORE"
+    env["LOCALAPPDATA"] = str(tmp_path / "nowhere")
+    assert probe.win_ini_path(env) == os.path.join(str(win), "win.ini")
+    assert probe.dde_service_from_win_ini(1, env=env) == "OLDCORE"
