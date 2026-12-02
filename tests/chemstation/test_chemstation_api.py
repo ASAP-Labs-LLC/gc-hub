@@ -89,3 +89,10 @@ def test_next_and_run_reports(api, cshub):
     assert post(f"sequences/{seq_id}/next", {"status": "ok"}).status_code == 400
     assert post("sequences/999999/next", {}).status_code == 404
     assert post("runs/abc", {}).status_code == 404
+
+
+@pytest.mark.parametrize("wait", ["%C2%B2", "%D9%A3", "1%C2%B2"])
+def test_a_non_ascii_digit_wait_is_400(api, wait):
+    """Lane H review: '²'.isdigit() is True but int('²') fails: never a 500."""
+    client, _post, h = api
+    assert client.get(P + f"control?wait={wait}", headers=h).status_code == 400

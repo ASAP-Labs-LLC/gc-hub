@@ -83,7 +83,7 @@ def _limit(default: int, cap: int) -> int:
     raw = request.args.get("limit")
     if raw is None or raw == "":
         return default
-    if not raw.isdigit() or len(raw) > 6:
+    if not (raw.isascii() and raw.isdigit()) or len(raw) > 6:     # "²".isdigit() is True
         raise BadRequest(f"limit must be a whole number from 1 to {cap}")
     return max(1, min(int(raw), cap))
 

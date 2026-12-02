@@ -103,3 +103,10 @@ def test_alert_settings_never_show_the_token(client, cshub):
     body = client.get("/api/alerts/settings").get_json()
     assert body["topic"] == "labtopic123" and body["has_token"] is True
     assert "tk_secret_1" not in str(body)
+
+
+@pytest.mark.parametrize("path", ["/api/instruments/gc2/chemstation/timeline?limit=%C2%B2",
+                                  "/api/instruments/gc2/chemstation/requests?limit=%D9%A3",
+                                  "/api/instruments/gc2/sequences?limit=%C2%B2"])
+def test_a_non_ascii_digit_limit_is_400(client, path):
+    assert client.get(path).status_code == 400

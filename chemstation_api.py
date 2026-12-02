@@ -101,7 +101,7 @@ def api_cs_control_wait():
     if err:
         return err
     raw = request.args.get("wait", str(WAIT_MAX))
-    if not raw.isdigit() or len(raw) > 4:
+    if not (raw.isascii() and raw.isdigit()) or len(raw) > 4:     # "²".isdigit() is True
         return _err("wait must be a whole number of seconds (1-25)", 400)
     req = cs_control.wait_for(inst["id"], wait_s=max(1, min(int(raw), WAIT_MAX)))
     if req is None:
