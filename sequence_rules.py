@@ -78,3 +78,51 @@ def assign_vials(rows: list[dict], settings: dict) -> list[dict]:
         for i in indexes:
             out[i]["problem"] = "clash"
     return out
+
+
+def vial_for_insert(kind: str, typed: int | None, used: set[int],
+                    settings: dict) -> tuple[int | None, str | None]:
+    """The vial for a run inserted after start (vials are frozen then).
+
+    Typed: ``(typed, problem)``, problem ``"over-tray"`` outside 1..tray_size,
+    ``"clash"`` when ``typed`` is in ``used`` and it is not a reusable kind on
+    its saved vial, else ``None``. Untyped reusable kind: its saved vial.
+    Otherwise the lowest vial not in ``used`` and not reserved; none left:
+    ``(None, "no-vial")``. ``typed`` must be an ``int`` or ``None``
+    (``ValueError`` otherwise: the route answers 400).
+    """
+    tray = settings["tray_size"]
+    if typed is not None:
+        if not _is_int(typed):
+            raise ValueError("the vial must be a whole number")
+        if not 1 <= typed <= tray:
+            return typed, "over-tray"
+        own = kind in REUSABLE and settings[REUSABLE[kind]] == typed
+        if typed in used and not own:
+            return typed, "clash"
+        return typed, None
+    if kind in REUSABLE:
+        return settings[REUSABLE[kind]], None
+    reserved = _reserved(settings)
+    for vial in range(1, tray + 1):
+        if vial not in used and vial not in reserved:
+            return vial, None
+    return None, "no-vial"
+
+
+def data_file_name(instrument_id: str, run_id: int, attempt: int) -> str:
+    """``<CODE>_R<run id, 6 digits>`` for attempt 1, ``…_<n>`` for attempt n > 1.
+
+    CODE is the instrument id upper-cased with only ``A-Z0-9`` kept, at most 8
+    characters (``"gc2"`` → ``"GC2"``, ``"gc-2"`` → ``"GC2"``). The name always
+    passes ``cs_rules.valid_data_file``; a run id or attempt below 1 is a
+    ``ValueError``.
+    """
+    for label, value in (("run_id", run_id), ("attempt", attempt)):
+        if not _is_int(value) or value < 1:
+            raise ValueError(f"{label} must be a whole number from 1")
+    code = re.sub(r"[^A-Z0-9]", "", str(instrument_id).upper())[:8]
+    name = f"{code}_R{run_id:06d}" + (f"_{attempt}" if attempt > 1 else "")
+    if not cs_rules.valid_data_file(name):
+        raise ValueError(f"{name!r} is not a valid data file name")
+    return name
