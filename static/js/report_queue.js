@@ -433,6 +433,7 @@
         needCreds: false,
         sse: null,
         ids: [],                // queue ids sent, by upload index
+        starts: 0,              // uploads started from this tab (a status asked before one is stale)
     };
 
     // ── the top-bar button ──────────────────────────────────────────────────
@@ -712,13 +713,12 @@
     }
 
     // ── Upload to QBench ────────────────────────────────────────────────────
+    /** v8.4.0 (Ryan): Upload starts at once with the saved QBench sign-in.
+        The sign-in box stays hidden until the hub can't use the saved sign-in
+        (``need_password``: startUpload opens it with the hub's reason); then
+        this same button sends the typed password. */
     async function onUpload() {
-        if (up.active) { await startUpload(); return; }
-        if (el.signin.hidden) {
-            up.pending = null;                       // Upload sends every unsent report
-            await openSignin(null);
-            return;
-        }
+        if (!up.active && el.signin.hidden) up.pending = null;   // Upload sends every unsent report
         await startUpload();
     }
 
@@ -739,7 +739,7 @@
             : (/Enter the QBench password/.test(line) ? line : line + ' Enter the QBench password to upload.');
         el.signinNote.className = why ? 'rq-reason' : 'caption';
         render();
-        (el.user.value || why ? el.pass : el.user).focus();
+        (el.user.value ? el.pass : el.user).focus();          // v8.4.0: no saved username, ask for it first
     }
 
     /** The reports the sign-in's Start sends: a retry's, else every unsent one. */
@@ -766,6 +766,7 @@
         const items = Array.isArray(subset) ? subset : pendingItems();
         if (!items.length || busy.upload) return;
         busy.upload = true;
+        up.starts++;
         el.upload.disabled = true;
         el.msg.textContent = up.active ? 'Adding to the running upload…' : 'Starting the upload…';
         let res;
@@ -1006,9 +1007,13 @@
     /** Pick up a running upload (after a page change, or a lost stream). */
     async function checkUpload(background) {
         if (up.sse) return;
+        const starts = up.starts;
         let res;
         try { res = await getJson('/api/qbench-upload-status', background); } catch (_e) { return; }
         if (!res.ok) return;
+        // v8.4.0: an upload started (or is starting) while this was asked, so the
+        // answer is stale: a late "not running" must not end the new upload
+        if (up.starts !== starts || busy.upload || up.sse) return;
         const b = res.body;
         if (b.active) {
             adoptRunning(b.items);
@@ -1042,6 +1047,14 @@
     }
 
     async function submitCreds() {
+        // v8.4.0: Upload no longer opens the sign-in first, so the username box
+        // may be empty here: the saved username, as the sign-in would show it
+        if (!el.user.value.trim()) {
+            try {
+                const c = await getJson('/api/qbench-credentials');
+                if (c.ok && c.body.username) el.user.value = c.body.username;
+            } catch (_e) { /* asked for below */ }
+        }
         const username = el.user.value.trim();
         const password = el.reauthPass.value;
         if (!username || !password) {

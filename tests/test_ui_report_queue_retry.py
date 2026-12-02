@@ -5,8 +5,9 @@ resubmit." On the compare harness (``tests/ui_compare_harness.py``: the real
 ``_layout.html`` and ``report_queue.js``), with the hub's upload answers and
 stream scripted in the page:
 
-* the saved sign-in can't be read → the sign-in says exactly why and the
-  cursor is in the password box;
+* v8.4.0: Upload goes straight to the hub with the saved sign-in; the
+  sign-in box stays hidden unless the hub can't use the saved sign-in, and
+  then says exactly why and the cursor is in the password box;
 * a failed report shows the hub's reason on its row, is not marked sent, and
   has Retry; "Retry failed (N)" sends every failed one; nothing is cleared;
 * a retry the hub refuses for want of a password opens the sign-in with the
@@ -17,6 +18,7 @@ Skipped when selenium or a Chrome/chromedriver can't be started.
 from __future__ import annotations
 
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -63,8 +65,12 @@ window.fetch = function (url, opts) {
     }
     return reply({status: 'ok'});
   }
-  if (u === '/api/qbench-credentials') return reply({username: 'lab.user', has_password: false, problem: window.__problem});
-  if (u === '/api/qbench-upload-status') return reply({active: false, items: [], skipped: [], overall: null});
+  if (u === '/api/qbench-credentials') return reply({username: window.__credUser === undefined ? 'lab.user' : window.__credUser,
+                                                  has_password: false, problem: window.__problem});
+  if (u === '/api/qbench-upload-status') {
+    const a = reply({active: false, items: [], skipped: [], overall: null});
+    return window.__statusDelay ? new Promise(r => setTimeout(() => r(a), window.__statusDelay)) : a;
+  }
   return __f3.apply(this, arguments);
 };
 window.__emit = (d) => window.__es.onmessage({data: JSON.stringify(d)});
@@ -92,6 +98,67 @@ def uploads(drv):
     return js(drv, "return window.__posted.filter(p => p[0] === '/api/qbench-upload').map(p => p[1])")
 
 
+def test_upload_uses_the_saved_sign_in_without_asking(env):
+    """Ryan (v8.4.0): no password pop-up on Upload; it shows only when the
+    sign-in fails."""
+    drv = open_page(env)
+    js(drv, FAKE)
+    js(drv, "window.__problem = null")
+    final = env["hub"].ids["final"]
+    js(drv, "GCCompare.addToQueue({sample: {sample_id: arguments[0], lab_id: '40304'},"
+            " standards: window.__h.standards, settings: window.__h.settings})", final)
+    js(drv, "document.getElementById('report-queue-btn').click()")
+    signin_hidden = "return document.querySelector('[data-testid=rq-signin]').hidden"
+    assert js(drv, signin_hidden) is True                      # not on the sheet as it opens
+    assert js(drv, "return document.querySelector('[data-testid=rq-upload]').textContent") == "Upload to QBench"
+    js(drv, "document.querySelector('[data-testid=rq-upload]').click()")
+    assert wait(lambda: len(uploads(drv)) == 1)                # one click: the upload starts
+    sent = uploads(drv)[0]
+    assert sent["username"] == "" and sent["password"] == ""   # the hub uses the saved sign-in
+    assert [q["sample_id"] for q in sent["queue"]] == [final]
+    assert wait(lambda: js(drv, "return window.__streams.length") == 1)
+    assert js(drv, signin_hidden) is True                      # and the box never showed
+    js(drv, "__emit({t: 'overall', status: 'done', ok: 1, fail: 0, total: 1, msg: ''})")
+    js(drv, "GCReportQueue.clear(); document.querySelector('[data-testid=report-queue-sheet]').close()")
+
+
+def test_an_upload_clicked_before_the_sheet_s_status_check_answers_keeps_running(env):
+    """v8.4.0: Upload now starts at once, so it can beat the "is an upload
+    running?" check the sheet makes as it opens. That check's late "no" was
+    asked before the start: it must not end the new upload."""
+    drv = open_page(env)
+    js(drv, FAKE)
+    js(drv, "window.__problem = null; window.__statusDelay = 800")
+    final = env["hub"].ids["final"]
+    js(drv, "GCCompare.addToQueue({sample: {sample_id: arguments[0], lab_id: '40304'},"
+            " standards: window.__h.standards, settings: window.__h.settings})", final)
+    js(drv, "document.getElementById('report-queue-btn').click(); document.querySelector('[data-testid=rq-upload]').click()")
+    assert wait(lambda: len(uploads(drv)) == 1)
+    time.sleep(1.5)                                            # the stale "not running" has arrived
+    assert js(drv, "return window.__es.closed") is not True    # the stream is still open
+    assert js(drv, "return document.querySelector('#report-queue-btn .rq-progress').textContent") == "Uploading 0/1"
+    assert js(drv, "return GCReportQueue.items().map(i => !!i.upload_error)") == [False]
+    js(drv, "__emit({t: 'overall', status: 'done', ok: 1, fail: 0, total: 1, msg: ''}); window.__statusDelay = 0")
+    js(drv, "GCReportQueue.clear(); document.querySelector('[data-testid=report-queue-sheet]').close()")
+
+
+def test_no_saved_sign_in_at_all_asks_for_the_username_first(env):
+    drv = open_page(env)
+    js(drv, FAKE)
+    js(drv, "window.__problem = 'The saved QBench sign-in has no password.'; window.__credUser = null")
+    final = env["hub"].ids["final"]
+    js(drv, "GCCompare.addToQueue({sample: {sample_id: arguments[0], lab_id: '40304'},"
+            " standards: window.__h.standards, settings: window.__h.settings})", final)
+    js(drv, "document.getElementById('report-queue-btn').click()")
+    js(drv, "window.__answers.push({status: 400, body: {need_password: true,"
+            " error: 'The saved QBench sign-in has no password. Enter the QBench password to upload.'}})")
+    js(drv, "document.querySelector('[data-testid=rq-upload]').click()")
+    assert wait(lambda: js(drv, "return document.querySelector('[data-testid=rq-signin]').hidden") is False)
+    assert wait(lambda: js(drv, "return document.activeElement.id") == "rq-qb-user")
+    js(drv, "window.__credUser = undefined; window.__problem = null;"
+            "GCReportQueue.clear(); document.querySelector('[data-testid=report-queue-sheet]').close()")
+
+
 def test_a_failed_upload_says_why_and_is_retried_without_clearing(env):
     drv = open_page(env)
     js(drv, FAKE)
@@ -101,16 +168,24 @@ def test_a_failed_upload_says_why_and_is_retried_without_clearing(env):
     js(drv, "GCCompare.addToQueue({sample: {sample_id: arguments[0], lab_id: '40304'},"
             " standards: window.__h.standards, settings: window.__h.settings})", final)
     js(drv, "document.getElementById('report-queue-btn').click()")
+    assert js(drv, "return document.querySelector('[data-testid=rq-signin]').hidden") is True
+    # the hub can't use the saved sign-in (its own words, as api_qbench_upload says it)
+    js(drv, "window.__answers.push({status: 400, body: {need_password: true, error: arguments[0]}})",
+       NO_FILE + ". Enter the QBench password to upload.")
     js(drv, "document.querySelector('[data-testid=rq-upload]').click()")
+    assert wait(lambda: len(uploads(drv)) == 1)
+    assert uploads(drv)[0]["password"] == ""
 
-    # the saved sign-in can't be read: said exactly, the password box focused
+    # only now the sign-in: said exactly, the password box focused
     assert wait(lambda: js(drv, "return document.querySelector('[data-testid=rq-signin-note]').textContent")
-                == NO_FILE + " Enter the QBench password to upload.")
+                == NO_FILE + ". Enter the QBench password to upload.")
+    assert js(drv, "return document.querySelector('[data-testid=rq-signin]').hidden") is False
     assert js(drv, "return document.activeElement.id") == "rq-qb-pass"
     frame(drv, "sign-in with the reason")
     js(drv, "document.getElementById('rq-qb-pass').value = 'pw'; document.querySelector('[data-testid=rq-upload]').click()")
-    assert wait(lambda: len(uploads(drv)) == 1)
-    assert [q["sample_id"] for q in uploads(drv)[0]["queue"]] == [env["sid"], final]
+    assert wait(lambda: len(uploads(drv)) == 2)
+    assert uploads(drv)[1]["password"] == "pw"
+    assert [q["sample_id"] for q in uploads(drv)[1]["queue"]] == [env["sid"], final]
 
     # the run: one uploaded, one failed with the hub's reason
     js(drv, "__emit({t: 'snapshot', active: true, items: [], overall: null})")
@@ -134,8 +209,8 @@ def test_a_failed_upload_says_why_and_is_retried_without_clearing(env):
 
     # Retry: just that report, the queue kept; it goes through this time
     js(drv, "document.querySelector('[data-testid=rq-retry]').click()")
-    assert wait(lambda: len(uploads(drv)) == 2)
-    assert [q["sample_id"] for q in uploads(drv)[1]["queue"]] == [final]
+    assert wait(lambda: len(uploads(drv)) == 3)
+    assert [q["sample_id"] for q in uploads(drv)[2]["queue"]] == [final]
     assert js(drv, "return GCReportQueue.count()") == 2
     assert wait(lambda: js(drv, "return window.__streams.length") == 2)
     js(drv, "__emit({t: 'snapshot', active: true, items: [{idx: 0, sample_id: arguments[0], lab_id: '40304', status: 'waiting', msg: 'Waiting'}], overall: null});"
@@ -157,11 +232,8 @@ def test_retry_failed_and_a_retry_that_needs_the_password(env):
                 " standards: window.__h.standards, settings: window.__h.settings})", sid)
     js(drv, "document.getElementById('report-queue-btn').click()")
     js(drv, "document.querySelector('[data-testid=rq-upload]').click()")
-    assert wait(lambda: not js(drv, "return document.querySelector('[data-testid=rq-signin]').hidden"))
-    assert js(drv, "return document.querySelector('[data-testid=rq-signin-note]').textContent") == \
-        "Leave the password empty to use the saved QBench sign-in."
-    js(drv, "document.querySelector('[data-testid=rq-upload]').click()")
     assert wait(lambda: len(uploads(drv)) == 1)
+    assert js(drv, "return document.querySelector('[data-testid=rq-signin]').hidden") is True
     # both fail; then the stream is lost and the run ends while the page is away
     js(drv, "__emit({t: 'item', idx: 0, total: 2, sample_id: arguments[0], lab_id: '40304', status: 'failed', msg: 'Chrome could not start: session not created'});",
        final)
@@ -206,8 +278,6 @@ def test_a_silent_stream_never_leaves_the_sheet_waiting(env):
     js(drv, "GCCompare.addToQueue({sample: {sample_id: arguments[0], lab_id: '40304'},"
             " standards: window.__h.standards, settings: window.__h.settings})", final)
     js(drv, "document.getElementById('report-queue-btn').click()")
-    js(drv, "document.querySelector('[data-testid=rq-upload]').click()")
-    assert wait(lambda: not js(drv, "return document.querySelector('[data-testid=rq-signin]').hidden"))
     js(drv, "const __sid = arguments[0]; const __f5 = window.fetch; window.fetch = function (u, o) { if (String(u) === '/api/qbench-upload-status')"
             " return Promise.resolve(new Response(JSON.stringify({active: false, skipped: [],"
             " overall: {t: 'overall', status: 'allfailed', ok: 0, fail: 1, total: 1},"
