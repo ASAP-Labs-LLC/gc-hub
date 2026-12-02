@@ -416,3 +416,51 @@ def on_final(sample_id: int, *, db=None, now=None) -> Optional[dict]:
     verdict = qc_gate.judge(_results(store.get_revision(sample_id, rev_no, db=db)), qc_name,
                             specs, columns, forms_for(iid, db=db), now)
     return _record(db, now, inst, s, rev_no, run, qc_name, verdict, specs)
+
+def _rejudge(db, now: datetime, v: dict) -> bool:
+    iid = v["instrument_id"]
+    specs = limits(iid, db=db, now=now)
+    if specs is None:
+        return False
+    s = store.samples.get(v["sample_id"], db=db)
+    rev = store.get_revision(v["sample_id"], v["revision"], db=db)
+    if s is None or rev is None:
+        return False
+    inst = cs_store.cs_instrument.get(iid, db=db)
+    tests = specs.targets.get(str(v["qc_name"]).casefold(), ())
+    verdict = qc_gate.judge(_results(rev), v["qc_name"], specs,
+                            cs_settings.qc_columns_for(inst["settings"], tests),
+                            forms_for(iid, db=db), now)
+    if verdict.outcome == "no-verdict":
+        return False
+    fail = None
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            cur = cs_store.verdicts.first_for_sample(v["sample_id"], db=conn)
+            if cur is None or cur["id"] != v["id"] or cur["outcome"] != "no-verdict":
+                return False
+            cs_store.verdicts.update(v["id"], outcome=verdict.outcome, reason=verdict.reason,
+                                     cuts=[dict(c) for c in verdict.cuts],
+                                     limits=_limits_record(specs), updated_at=iso(now), db=conn)
+            store.instrument_events.add(conn, iid, "qc_verdict", by=QC_BY, detail={
+                "sample_id": v["sample_id"], "revision": v["revision"],
+                "outcome": verdict.outcome, "rejudged": True})
+            if verdict.outcome == "fail":
+                fail = _fail_in(conn, inst, s, verdict, now)
+    _after_verdict(db, now, inst, s, verdict, False, fail)
+    return True
+
+
+def rejudge_pending(*, db=None, now=None) -> int:
+    """Re-judge, in place, every first ``no-verdict`` of a run in an active
+    sequence (the ticker calls it every 60 s); how many changed."""
+    db = _db(db)
+    now = utc_now(now)
+    n = 0
+    for v in cs_store.verdicts.no_verdict_in_active(db=db):
+        try:
+            if _rejudge(db, now, v):
+                n += 1
+        except Exception:  # noqa: BLE001 - one bad verdict never stops the others
+            log.exception("qc_check: re-judging verdict %s failed", v.get("id"))
+    return n
