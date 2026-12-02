@@ -1162,3 +1162,15 @@ def test_inventory_replace_refuses_a_bare_string(db):
     with pytest.raises(ValueError):
         cs_store.inventory.replace("gc2", "SIMDISB.M", seen_at=T1, db=db)   # not its letters
     assert cs_store.inventory.names("gc2", db=db) == {"A.M"}
+
+
+def test_runs_refuse_a_kind_outside_run_kinds(db):
+    assert cs_store.RUN_KINDS == ("sample", "test", "qc", "blank", "cal")
+    seq, _ = _draft_with(db, [{"name": "B", "kind": "blank"}])
+    with pytest.raises(ValueError):
+        cs_store.runs.insert(seq, [{"name": "X", "kind": "bogus"}], at_position=1, db=db)
+    with pytest.raises(ValueError):
+        cs_store.runs.replace_all(seq, [{"name": "X", "kind": "bogus"}], db=db)
+    assert [r["name"] for r in cs_store.runs.list_for(seq, db=db)] == ["B"]
+    for kind in cs_store.RUN_KINDS:
+        cs_store.runs.insert(seq, [{"name": kind, "kind": kind}], at_position=1, db=db)

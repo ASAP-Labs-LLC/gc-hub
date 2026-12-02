@@ -92,6 +92,7 @@ REQUEST_STATES: tuple[str, ...] = ("pending", "delivered", "accepted", "done", "
                                    "failed", "expired", "cancelled")
 OUTBOX_STATES: tuple[str, ...] = ("pending", "sent", "failed")
 VERDICT_OUTCOMES: tuple[str, ...] = ("pass", "fail", "no-verdict")
+RUN_KINDS: tuple[str, ...] = ("sample", "test", "qc", "blank", "cal")
 # What a run row given to runs.replace_all / runs.insert may carry (name and kind required).
 RUN_ROW_KEYS = frozenset({"name", "kind", "vial", "vial_pinned", "method", "batch_id",
                           "added_in_qc_only", "note"})
@@ -382,6 +383,8 @@ def _run_values(seq_id: int, position: int, row: dict, now: str) -> tuple:
     bad = set(row) - RUN_ROW_KEYS
     if bad:
         raise ValueError(f"unknown run fields: {sorted(bad)}")
+    if row.get("kind") is not None:
+        _check(row["kind"], RUN_KINDS, "run kind")
     return (seq_id, position, row.get("vial"), 1 if row.get("vial_pinned") else 0,
             row.get("name"), row.get("kind"), row.get("method"), row.get("batch_id"),
             1 if row.get("added_in_qc_only") else 0, row.get("note"), now)
