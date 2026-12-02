@@ -431,6 +431,15 @@ def _item(drv, n, script):
     return _js(drv, "const li = document.querySelector('li[data-item=\"' + arguments[0] + '\"]'); " + script, n)
 
 
+def _type_field(drv, el_id, text):
+    """Type into a field as a person does (trusted input events): the item being
+    edited is never redrawn by a live reload or the 15 s redraw meanwhile."""
+    from selenium.webdriver.common.keys import Keys
+    el = drv.find_element("id", el_id)
+    el.send_keys(Keys.COMMAND if sys.platform == "darwin" else Keys.CONTROL, "a")
+    el.send_keys(text)
+
+
 def test_run_setup_page_checklist_settings_ticks_trial_switch(hub):
     import re
     drv, port, demo, pw = hub
@@ -454,26 +463,29 @@ def test_run_setup_page_checklist_settings_ticks_trial_switch(hub):
     assert _js(drv, "return !!document.querySelector('[data-testid=use-cs-name]');") is False     # GC-2's names agree
     assert _js(drv, "return Array.from(document.getElementById('rs-default_method').options)"
                     ".map(o => o.value).filter(Boolean);") == ["D7096.M", "SIMDISB.M"]
-    # item 10: locked until 1-9; the trial (item 9) needs 1-8
+    # item 10: locked until 1-9; the trial (item 9) needs 1-8; GC-2's PC hasn't passed phase 0
+    # (its status block: no vial variable, no abort), so both, and item 9's tick, say that first
     assert _js(drv, "return document.querySelector('[data-testid=control-switch]').disabled;") is True
-    assert _text(drv, "control-text").startswith("Off · locked until ")
+    assert _text(drv, "control-text") == "Off · waits for the phase 0 check at the GC PC"
     assert _js(drv, "return document.querySelector('[data-testid=start-trial]').disabled;") is True
-    assert _text(drv, "trial-why").startswith("needs ")
+    assert _text(drv, "trial-why") == "Waits for the phase 0 check at the GC PC"
+    assert _js(drv, "return document.querySelector('[data-testid=tick-9]').disabled;") is True
+    assert _text(drv, "tick9-why") == "Waits for the phase 0 check at the GC PC"
     # item 6 points at Settings → Alerts
     assert _item(drv, 6, "return li.querySelector('a').getAttribute('href');") == "/settings#alerts"
 
     # a bad setting is refused in its item (the QC vial on the Blank's), nothing saved
-    _js(drv, "document.getElementById('rs-qc_vial').value = '1';")
+    _type_field(drv, "rs-qc_vial", "1")
     click_when_ready(drv, "[data-testid=save-tray]")
     _unlock(drv, pw)
     assert _wait(lambda: _item(drv, 4, "const m = li.querySelector('.rs-msg'); return m && m.classList.contains('err');"), timeout=30)
     assert get(port, "/api/instruments/gc2/run-setup")[1]["settings"]["qc_vial"] == 2
     # a good one is saved (one unlock), then put back
-    _js(drv, "document.getElementById('rs-qc_vial').value = '3';")
+    _type_field(drv, "rs-qc_vial", "3")
     click_when_ready(drv, "[data-testid=save-tray]")
     assert _wait(lambda: get(port, "/api/instruments/gc2/run-setup")[1]["settings"]["qc_vial"] == 3, timeout=30)
     assert _wait(lambda: _js(drv, "return document.getElementById('rs-qc_vial').value;") == "3")
-    _js(drv, "document.getElementById('rs-qc_vial').value = '2';")
+    _type_field(drv, "rs-qc_vial", "2")
     click_when_ready(drv, "[data-testid=save-tray]")
     assert _wait(lambda: get(port, "/api/instruments/gc2/run-setup")[1]["settings"]["qc_vial"] == 2, timeout=30)
     assert not _js(drv, "return document.getElementById('admin-dialog').open;")
