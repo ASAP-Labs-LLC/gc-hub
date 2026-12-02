@@ -63,6 +63,7 @@ import netctx
 import paths
 import restart_policy
 import restart_update
+import rollback_request
 import supervisor
 import version
 
@@ -232,6 +233,7 @@ import hub_control  # noqa: E402  (hub tray: status, pause/resume processing, st
 app.register_blueprint(hub_control.bp)
 import sample_links; app.register_blueprint(sample_links.bp)  # noqa: E402,E702 (v4.0 sendable links)
 import results_pages; app.register_blueprint(results_pages.bp)  # noqa: E402,E702 (v5.0 lane R: /results, /settings, /help)
+import rollback_api; app.register_blueprint(rollback_api.bp)  # noqa: E402,E702 (v9.0 lane V: Roll back, spec D18)
 import web_auth  # noqa: E402  (sign-in: LabLink sessions, the session gate)
 app.register_blueprint(web_auth.bp)
 # Order matters (before_request runs in registration order): the https
@@ -1116,10 +1118,11 @@ def _tidy_switch_files() -> None:
     if data_dir is None:
         return
     try:
-        removed = restart_update.clear_switch_files(data_dir)
+        removed = (restart_update.clear_switch_files(data_dir)
+                   + rollback_request.clear_rollback_files(data_dir))
         if removed:
-            LOGGER.warning("Removed %d leftover switch file(s) — a new process means "
-                           "the restart already happened", removed)
+            LOGGER.warning("Removed %d leftover switch/rollback file(s) — a new process "
+                           "means the restart already happened", removed)
     except Exception:
         LOGGER.exception("Could not tidy switch files (non-fatal)")
 
@@ -4260,6 +4263,23 @@ hub_control.configure(runtime=lambda: _hub_runtime, shutdown=_shutdown_for_stop,
 # No admin job starts once this process has claimed its restart (Restart &
 # install waiting for the updater's answer, the 3 AM restart about to exit).
 hub_admin.set_restart_claimed(lambda: _restart_claimed)
+
+
+def _release_restart() -> None:
+    """Give back a claimed restart that is not happening after all: a
+    rollback the updater refused, or never answered (rollback_api)."""
+    global _restart_claimed
+    with _restart_lock:
+        _restart_claimed = False
+
+
+# v9.0 lane V (spec D18): Admin · Server > Roll back. A request holds this
+# process's one restart while the updater decides; when the updater takes it
+# the hub's threads stop (as for Restart & install) and the updater kills us.
+rollback_api.configure(claim_restart=_claim_restart, release_restart=_release_restart,
+                       on_taken=_stop_hub, restart=_do_restart,
+                       busy=lambda: hub_control.busy_reasons(export_pass=False),
+                       blocked=hub_control.blocking_reasons)
 
 
 def _wake_exports() -> None:
