@@ -167,3 +167,35 @@ def test_stuck_minutes_from_the_hub_are_bounded(kit):
                         (2, 2), (120, 120)):
         r.set_stuck_minutes(value)
         assert r.stuck_minutes == want
+
+
+# ── review fix 3: no new starts while the agent checks for an update ──────
+def test_no_new_starts_while_held(kit, hub, cs):
+    kit.runner.set_sequence(5)
+    kit.runner.starts_held = True
+    hub.cs_next_script = [(200, go())]
+    kit.step(3, dt=5)
+    assert hub.cs_next_calls == [] and kit.runs.in_flight() is None
+    kit.runner.starts_held = False
+    kit.step()
+    assert len(hub.cs_next_calls) == 1 and kit.runs.in_flight() is not None
+
+
+def test_a_go_arriving_while_starts_are_held_is_not_started_and_asked_again(kit, hub, clock, cs):
+    kit.runner.set_sequence(5)
+    real = kit.client.cs_next
+
+    def cs_next(seq, body, timeout=None):
+        resp = real(seq, body, timeout=timeout)
+        kit.runner.hold_starts(True)          # the update check begins while /next is in flight
+        return resp
+
+    kit.client.cs_next = cs_next
+    hub.cs_next_script = [(200, go()), (200, go())]
+    kit.step()
+    assert kit.runs.in_flight() is None and cs.executed_commands() == []
+    kit.client.cs_next = real
+    kit.runner.hold_starts(False)
+    kit.step(3, dt=5)
+    assert len(hub.cs_next_calls) == 2
+    assert kit.runs.in_flight()["run_id"] == 417

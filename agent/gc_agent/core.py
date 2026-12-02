@@ -441,9 +441,6 @@ class Agent:
             return self.bridge.snapshot()
         return disabled_block(self._control_enabled() if consent is None else consent)
 
-    def _cs_busy(self):
-        return self.bridge is not None and self.bridge.busy()
-
     def request_heartbeat(self):
         """Heartbeat at the next tick (a wake: learn cs_sequence now). Any thread."""
         self._hb_now.set()
@@ -470,6 +467,22 @@ class Agent:
             self.bridge.set_sequence(sid)
             self.bridge.set_stuck_minutes(stuck)
 
+    def _try_update(self, now):
+        """The hourly or sha-mismatch self-update, never while a ChemStation
+        run is held or in flight: the bridge stops starting new runs first,
+        then the busy check and the download run; starts are allowed again
+        unless the agent is switching (spec §18)."""
+        bridge = self.bridge
+        if bridge is not None:
+            bridge.hold_starts(True)
+        try:
+            if bridge is not None and bridge.busy():
+                return
+            self._update(now)
+        finally:
+            if bridge is not None and self.exit_code is None:
+                bridge.hold_starts(False)
+
     def _update(self, now):
         self._next_update = now + UPDATE_EVERY
         if not self.updates_enabled or self.client is None:
@@ -491,8 +504,8 @@ class Agent:
             return self.exit_code
         self._maybe_reload()
         self._sync_bridge()
-        if now >= self._next_update and not self._cs_busy():
-            self._update(now)
+        if now >= self._next_update:
+            self._try_update(now)
             if self.exit_code is not None:
                 return self.exit_code
         self._scan_and_send(now)
@@ -500,8 +513,8 @@ class Agent:
                 or self._hb_now.is_set()):
             self._hb_now.clear()
             self._heartbeat(now)
-        if self.exit_code is None and now >= self._next_update and not self._cs_busy():
-            self._update(now)
+        if self.exit_code is None and now >= self._next_update:
+            self._try_update(now)
         return self.exit_code
 
     def run(self, stop_event=None):

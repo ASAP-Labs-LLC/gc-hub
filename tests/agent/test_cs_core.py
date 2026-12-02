@@ -178,3 +178,38 @@ def test_enabled_turned_off_during_the_method_load_sends_nothing_more(tmp_path, 
     assert [c for c in cs.executed_commands() if not c.startswith("LoadMethod")] == []
     assert run_commands(cs) == []
     assert [(rid, b["state"]) for rid, b in hub.cs_run_reports] == [(417, "refused")]
+
+
+# ── review fix 3: the self-update stops new starts before it looks ────────
+def test_the_self_update_holds_new_starts_while_it_checks(tmp_path, hub, clock, cs, phase0_done,
+                                                         monkeypatch):
+    from cs_kit import cycle
+    from gc_agent import core
+    root = _root(tmp_path, hub, enabled=True, dde_service="HPCORE", control_enabled=True)
+    vd = root / "versions" / "v1"
+    vd.mkdir(parents=True)
+    (vd / "PACKAGE_SHA256").write_text("a" * 64)
+    (vd / "VERSION").write_text("v1\n")
+    (root / "current.txt").write_text("v1\n")
+    a = _agent(root, clock, cs, running_dir=vd)
+    seen = []
+
+    class Updater:
+        def __init__(self, *args):
+            pass
+
+        def check(self):
+            seen.append(a.bridge.runner.starts_held)
+            hub.cs_sequence = {"id": 5}
+            hub.cs_next_script = [(200, go())]
+            a.bridge.set_sequence(5)
+            a.bridge.step()                   # the bridge thread runs meanwhile: a go arrives
+            seen.append(a.bridge.runs.in_flight())
+            return "no-update"
+
+    monkeypatch.setattr(core.updater, "Updater", Updater)
+    a.tick()
+    assert seen[:2] == [True, None]
+    assert a.bridge.runner.starts_held is False
+    cycle(a, clock, 3)
+    assert a.bridge.runs.in_flight() is not None

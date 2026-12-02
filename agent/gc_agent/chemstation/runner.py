@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 
 from .. import util
@@ -184,6 +185,10 @@ class Runner:
         self.last_end_ts = None
         self.hub_unreachable = False
         self.next_unreachable_ts = None     # the latest unreachable /next try
+        # no new starts while the agent checks for a self-update (core); the lock
+        # makes hold_starts(True) and a run's start exclusive
+        self.start_lock = threading.Lock()
+        self.starts_held = False
         if self.ledger.get_kv(LEASE_KEY):
             log.info("dropping the lease kept before the agent restarted")
         self.ledger.set_kv(LEASE_KEY, "")
@@ -213,6 +218,13 @@ class Runner:
 
     def busy(self):
         return self.runs.in_flight() is not None
+
+    def hold_starts(self, on):
+        """Stop (or allow again) new starts: no /next is asked and a go that
+        arrives meanwhile is not started (the hub sends it again). Any
+        thread; once it returns, no run can begin until it is cleared."""
+        with self.start_lock:
+            self.starts_held = bool(on)
 
     def owns_run(self):
         r = self.runs.in_flight()
@@ -257,7 +269,7 @@ class Runner:
         self._finish(r, "unknown", "the agent restarted while this run was %s" % r["phase"])
 
     def _maybe_ask(self, now):
-        if self.seq_id is None or self.seq_id == self.stopped_seq:
+        if self.seq_id is None or self.seq_id == self.stopped_seq or self.starts_held:
             return
         if now < self.next_ask:
             return
@@ -295,9 +307,13 @@ class Runner:
         if decision == "go":
             lease, expires = parse_lease(resp.json, run, now)
             self.void_lease("the hub said go")
-            if self._accept(seq, run):
+            took = self._accept(seq, run)
+            if took == "ok":
                 self.backoff = 0
                 self._store_lease(seq, lease, expires)
+            elif took == "held":
+                self.backoff = 0
+                self.next_ask = now        # asked again once starts are allowed
             else:
                 self._back_off(now, "the hub named a data file this PC already used")
             return "answered"
@@ -324,14 +340,21 @@ class Runner:
         log.info("asking the hub again in %d s (%s)", self.backoff, why)
 
     def _accept(self, seq, run, offline=False):
-        if self.runs.known_data_file(run["data_file"]):
-            log.error("the hub named data file %s, which this PC already used; starting nothing",
-                      run["data_file"])
-            return False
-        self.runs.begin(run, seq, offline=offline)
+        """Begin *run* (phase go): 'ok', 'used' (its data file was used before)
+        or 'held' (starts are held for a self-update check)."""
+        with self.start_lock:
+            if self.starts_held:
+                log.info("run %d not started: the agent is checking for an update; asking"
+                         " again after", run["id"])
+                return "held"
+            if self.runs.known_data_file(run["data_file"]):
+                log.error("the hub named data file %s, which this PC already used; starting"
+                          " nothing", run["data_file"])
+                return "used"
+            self.runs.begin(run, seq, offline=offline)
         log.info("%s: run %d, vial %d, %s, %s -> %s", "lease" if offline else "go", run["id"],
                  run["vial"], run["kind"], run["method"], run["data_file"])
-        return True
+        return "ok"
 
     def _watch(self, r, st, now):
         ph = r["phase"]
@@ -569,7 +592,12 @@ class Runner:
         run = self.lease.pop(0)
         seq = self.lease_seq
         self._save_lease()
-        if not self._accept(seq, run, offline=True):
+        took = self._accept(seq, run, offline=True)
+        if took == "held":
+            self.lease.insert(0, run)
+            self._save_lease()
+            return
+        if took != "ok":
             self.void_lease("a lease run's data file was already used")
             return
         log.warning("the hub has been unreachable for %d s: run %d (vial %d) starts from the"

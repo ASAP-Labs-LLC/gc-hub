@@ -128,6 +128,10 @@ class Bridge:
         """A run is held or in flight (self-update waits; any thread)."""
         return self.runs.in_flight() is not None
 
+    def hold_starts(self, on):
+        """No new run starts while on (the self-update check; any thread)."""
+        self.runner.hold_starts(on)
+
     # ── the block ─────────────────────────────────────────────────────────
     def block(self):
         st = self.status or {}
