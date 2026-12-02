@@ -37,6 +37,7 @@ class Hooks:
         self.claimed = False
         self.busy, self.blocked, self.sequences = [], [], []
         self.updater = None              # fn(data) run on the watcher's 2nd sleep
+        self.on_claim = None             # fn() run as the restart is claimed
         self.sleeps = 0
 
     def claim(self):
@@ -44,6 +45,8 @@ class Hooks:
         if self.claimed:
             return False
         self.claimed = True
+        if self.on_claim:
+            self.on_claim()
         return True
 
     def release(self):
@@ -199,6 +202,20 @@ def test_post_409_during_a_purge_even_with_force(env):
     code, body = _post(env, {"force": True})
     assert code == 409 and body["reason"] == "blocked"
     assert not (env["data"] / "rollback-requested").exists()
+
+
+def test_a_purge_that_started_just_before_the_claim_still_refuses(env):
+    """A purge started between the route's first check and its restart
+    claim (once the claim is held no admin job can start): checked again
+    after the claim, which is given back."""
+    _releases(env["data"])
+    purge = "a purge of gc1 is running and cannot be interrupted"
+    env["hooks"].on_claim = lambda: env["hooks"].blocked.append(purge)
+    code, body = _post(env, {"force": True})
+    assert code == 409 and body["reason"] == "blocked" and body["blocked"] == [purge]
+    assert not (env["data"] / "rollback-requested").exists()
+    assert env["hooks"].calls == ["claim", "release"] and env["hooks"].threads == []
+    assert _get(env)["pending"] is False
 
 
 def test_post_409_while_a_restart_is_under_way(env):

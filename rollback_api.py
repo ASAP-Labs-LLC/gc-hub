@@ -206,6 +206,13 @@ def rollback_start():
         if _call("claim_restart") is not True:
             return _refuse(409, "The hub is already restarting; try again when it is back.",
                            "restarting")
+        # Once the claim is held no admin job can start (hub_admin.job_refusal),
+        # but a purge may have started since the check above: look again.
+        blocked = _list("blocked")
+        if blocked:
+            _call("release_restart")
+            return _refuse(409, "Roll back is not possible now: " + "; ".join(blocked) + ".",
+                           "blocked", busy=busy, blocked=blocked)
         if not rollback_request.write_rollback_request(data, from_tag=v["current"], to_tag=target,
                                                        by=by, now=now):
             _call("release_restart")
