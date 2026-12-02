@@ -39,6 +39,8 @@
     let problems = [];
     let hlVial = null;
     let saveTimer = null;
+    let savePending = false;          // a change not yet sent (scheduleSave .. postDraft)
+    let saving = null;                // the save in flight (a promise)
     let checkTimer = null;
     let checkSeq = 0;
     let dragFrom = null;
@@ -77,6 +79,8 @@
         problems = [];
         saved = 'local';
         saveError = '';
+        savePending = false;
+        saving = null;
         cycleMin = typeof opts.cycleMin === 'number' ? opts.cycleMin : null;
         method = (opts.settings && opts.settings.default_method) || null;
         $('b-title').textContent = opts.gcName + ' · ' + (draftMode() ? 'New sequence' : 'Add runs to the sequence');
@@ -117,7 +121,14 @@
         }
     }
 
-    function close() {
+    /** Close; a change waiting to be saved (the page unlocked) is saved first. A save
+        that fails keeps the sheet open, saying so, with Save again. */
+    async function close() {
+        if (draftMode() && (savePending || saving)) {
+            clearTimeout(saveTimer);
+            const ok = saving ? await saving : (unlocked() ? await saveDraft() : true);
+            if (!ok && saved === 'error') return;
+        }
         closing = true;
         if (dlg.open) dlg.close();
     }
@@ -237,6 +248,7 @@
                         error: 'Not saved: ' + saveError };
         $('b-saved').textContent = words[saved] || '';
         $('b-save').hidden = saved === 'saved' || saved === 'saving';
+        $('b-save').textContent = saved === 'error' ? 'Save again' : 'Save draft';
     }
 
     function highlight(vial) {
@@ -275,24 +287,46 @@
         addRows(names.map(n => ({ typed: n, kind: 'sample', vial: null })));
     }
 
+    const unlocked = () => !!(window.GCAdminUnlock && window.GCAdminUnlock.page && window.GCAdminUnlock.page.get());
+
     function scheduleSave() {
         if (!draftMode()) return;
         saved = 'local';
+        savePending = true;
         renderSaved();
         clearTimeout(saveTimer);
-        saveTimer = setTimeout(() => {
-            const unlocked = window.GCAdminUnlock && window.GCAdminUnlock.page && window.GCAdminUnlock.page.get();
-            if (unlocked) saveDraft();
-        }, 800);
+        saveTimer = setTimeout(() => { if (unlocked()) saveDraft(); }, 800);
     }
 
-    async function saveDraft() {
-        clearTimeout(saveTimer);
-        saved = 'saving';
-        renderSaved();
-        const r = await S.adminPost('/api/admin/instruments/' + enc(o.iid) + '/draft',
-                                    { runs: SL.draftRuns(rows, ctx()), method: method || null }, { quiet: true });
-        if (!r || r.status === 403) { saved = 'local'; renderSaved(); return false; }
+    /** One save at a time: a second call while one is out waits for it, then saves again. */
+    function saveDraft() {
+        const run = async () => {
+            if (saving) await saving;
+            clearTimeout(saveTimer);
+            savePending = false;
+            saved = 'saving';
+            renderSaved();
+            return postDraft();
+        };
+        const p = run();
+        saving = p;
+        p.finally(() => { if (saving === p) saving = null; });
+        return p;
+    }
+
+    async function postDraft() {
+        let r;
+        try {
+            r = await S.adminPost('/api/admin/instruments/' + enc(o.iid) + '/draft',
+                                  { runs: SL.draftRuns(rows, ctx()), method: method || null }, { quiet: true });
+        } catch (_e) {
+            saved = 'error';
+            saveError = "the hub can't be reached.";
+            savePending = true;
+            renderSaved();
+            return false;
+        }
+        if (!r || r.status === 403) { saved = 'local'; savePending = true; renderSaved(); return false; }
         if (r.status === 200) {
             saved = 'saved';
             if (r.body && r.body.sequence && Number.isInteger(r.body.sequence.id)) o.draftId = r.body.sequence.id;
@@ -302,6 +336,7 @@
         }
         saved = 'error';
         saveError = r.status === 409 ? RV.refusalText(r.body) : ((r.body && r.body.error) || ('the hub answered HTTP ' + r.status));
+        savePending = true;
         renderSaved();
         return false;
     }
@@ -565,7 +600,9 @@
     $('b-save').addEventListener('click', () => saveDraft());
     $('b-start').addEventListener('click', () => (draftMode() ? startSequence() : addToSequence()));
     $('b-discard').addEventListener('click', discard);
-    $('b-close').addEventListener('click', close);
+    $('b-close').addEventListener('click', () => close());
+    // Escape: the same close (a pending save first), never the dialog's own
+    dlg.addEventListener('cancel', (ev) => { ev.preventDefault(); close(); });
     dlg.addEventListener('close', () => {
         clearTimeout(saveTimer);
         clearTimeout(checkTimer);

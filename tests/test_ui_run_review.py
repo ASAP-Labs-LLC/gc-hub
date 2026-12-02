@@ -287,3 +287,53 @@ def test_run_setup_keeps_open_details_open_across_a_redraw(hub):
     assert _js(drv, "return document.querySelector(\"li[data-item='4'] details\").open;") is True
     assert len(_js(drv, "return document.querySelector('.rs-timeline').textContent;")) > 0
     assert _page_errors(drv) == []
+
+
+def _gc1_draft_names(port):
+    seqs = get(port, "/api/instruments/gc1/sequences")[1]
+    if seqs["draft_id"] is None:
+        return None
+    runs = get(port, f"/api/sequences/{seqs['draft_id']}")[1]["runs"]
+    return [r["name"] for r in sorted(runs, key=lambda r: r["position"])]
+
+
+def test_the_builder_says_when_a_save_failed_and_saves_before_it_closes(hub):
+    from selenium.webdriver.common.keys import Keys
+    drv, port, demo, pw = hub
+    _open(drv, port, "/instruments/gc1/run")
+    assert _run_ready(drv)
+    click_when_ready(drv, "[data-testid=new-sequence]")
+    assert _wait(lambda: _js(drv, "return document.getElementById('builder').open;"))
+    click_when_ready(drv, "[data-testid=builder-save]")
+    _unlock(drv, pw)
+    assert _wait(lambda: _text(drv, "builder-saved") == "Saved to the hub", timeout=30)
+    # the hub can't be reached: never "Saving…" for ever, and a way to try again
+    _js(drv, "window.__f0 = window.fetch; window.fetch = (u, o) => (o && o.method === 'POST' && /\\/draft$/.test(String(u)))"
+             " ? Promise.reject(new TypeError('Failed to fetch')) : window.__f0(u, o);")
+    drv.find_element("id", "b-scan").send_keys("26-2001", Keys.ENTER)
+    assert _wait(lambda: _text(drv, "builder-saved") == "Not saved: the hub can't be reached.", timeout=10)
+    assert _text(drv, "builder-save") == "Save again"
+    assert _js(drv, "return document.getElementById('b-save').hidden;") is False
+    _js(drv, "window.fetch = window.__f0;")
+    click_when_ready(drv, "[data-testid=builder-save]")
+    assert _wait(lambda: _text(drv, "builder-saved") == "Saved to the hub", timeout=30)
+    assert _gc1_draft_names(port)[-1] == "26-2001"
+    # a change, then Close at once: the pending save goes first
+    drv.find_element("id", "b-scan").send_keys("26-2002", Keys.ENTER)
+    _js(drv, "document.getElementById('b-close').click();")
+    assert _wait(lambda: not _js(drv, "return document.getElementById('builder').open;"), timeout=30)
+    assert _wait(lambda: (_gc1_draft_names(port) or [])[-1:] == ["26-2002"], timeout=10)
+    # and Escape does the same
+    click_when_ready(drv, "[data-testid=new-sequence]")
+    assert _wait(lambda: _js(drv, "return document.getElementById('builder').open;"))
+    assert _wait(lambda: _brows(drv)[-1:] and _brows(drv)[-1][1] == "26-2002")
+    drv.find_element("id", "b-scan").send_keys("26-2003", Keys.ENTER)
+    drv.find_element("id", "b-scan").send_keys(Keys.ESCAPE)
+    assert _wait(lambda: not _js(drv, "return document.getElementById('builder').open;"), timeout=30)
+    assert _wait(lambda: (_gc1_draft_names(port) or [])[-1:] == ["26-2003"], timeout=10)
+    # leave GC-1 as it was
+    click_when_ready(drv, "[data-testid=new-sequence]")
+    click_when_ready(drv, "[data-testid=builder-discard]")
+    click_when_ready(drv, "[data-testid=confirm-ok]")
+    assert _wait(lambda: _gc1_draft_names(port) is None, timeout=30)
+    assert [e for e in _page_errors(drv) if "Failed to fetch" not in e] == []
