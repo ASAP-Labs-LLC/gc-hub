@@ -145,3 +145,51 @@ def test_from_row_returns_a_fresh_copy():
     out = cs_settings.from_row(None)
     out["qc_columns"]["x"] = "2887 T90"
     assert cs_settings.from_row(None)["qc_columns"] == {}
+
+
+LEM = "ASTM D2887/D86 - Distillation in Petroleum Products, "
+
+
+@pytest.mark.parametrize("name,column", [
+    (LEM + "IBP", "2887 IBP"),
+    (LEM + "5% Recovery", "2887 T5"),
+    (LEM + "10% Recovery", "2887 T10"),
+    (LEM + "20% Recovery", "2887 T20"),
+    (LEM + "30% Recovery", "2887 T30"),
+    (LEM + "40% Recovery", "2887 T40"),
+    (LEM + "50% Recovery", "2887 T50"),
+    (LEM + "60% Recovery", "2887 T60"),
+    (LEM + "70% Recovery", "2887 T70"),
+    (LEM + "80% Recovery", "2887 T80"),
+    (LEM + "90% Recovery", "2887 T90"),
+    (LEM + "95% Recovery", "2887 T95"),
+    (LEM + "FBP", "2887 FBP"),
+    ("IBP", "2887 IBP"),
+    ("90% recovery", "2887 T90"),
+    ("  fbp  ", "2887 FBP"),
+    ("Distillation FBP", "2887 FBP"),
+    (LEM + "15% Recovery", None),
+    (LEM + "100% Recovery", None),
+    (LEM + "90% Recovered", None),
+    (LEM + "Density", None),
+    ("IBP, Density", None),
+    ("", None),
+    (None, None),
+    (90, None),
+])
+def test_default_qc_column(name, column):
+    assert cs_settings.default_qc_column(name) == column
+
+
+def test_qc_columns_for_saved_pairing_wins():
+    tests = [LEM + "IBP", LEM + "90% Recovery", "Odd test"]
+    settings = clean({"qc_columns": {LEM + "90% Recovery": "D86 T90", "Odd test": "2887 T50"}})
+    assert cs_settings.qc_columns_for(settings, tests) == {
+        LEM + "IBP": "2887 IBP", LEM + "90% Recovery": "D86 T90", "Odd test": "2887 T50"}
+
+
+def test_qc_columns_for_defaults_and_unpaired():
+    tests = (LEM + "FBP", "Density")
+    assert cs_settings.qc_columns_for(cs_settings.DEFAULTS, tests) == {
+        LEM + "FBP": "2887 FBP", "Density": None}
+    assert cs_settings.qc_columns_for({}, tests) == {LEM + "FBP": "2887 FBP", "Density": None}

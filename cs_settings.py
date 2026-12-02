@@ -148,3 +148,39 @@ def from_row(text: str | None) -> dict:
         return clean({k: v for k, v in raw.items() if k in DEFAULTS})
     except CsSettingsError:
         return copy.deepcopy(DEFAULTS)
+
+
+RECOVERY_LEVELS = (5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 95)
+_ENDING_RE = re.compile(r"(?:^|\s)(ibp|fbp|(\d{1,2})% recovery)$")
+
+
+def default_qc_column(test_name: str) -> str | None:
+    """The result column a LEM test name pairs with by default (spec §9): by
+    the name's ending, case-insensitive, after the last comma if any.
+    ``IBP``/``FBP`` and ``<n>% Recovery`` for n in 5, 10, 20 … 90, 95 map to
+    the ``2887`` columns (LEM's own GC mapping uses them); anything else is
+    ``None`` (an admin pairs it on the run setup page)."""
+    if not isinstance(test_name, str):
+        return None
+    tail = test_name.rsplit(",", 1)[-1].strip().casefold()
+    match = _ENDING_RE.search(tail)
+    if match is None:
+        return None
+    if match.group(1) == "ibp":
+        return "2887 IBP"
+    if match.group(1) == "fbp":
+        return "2887 FBP"
+    level = int(match.group(2))
+    return f"2887 T{level}" if level in RECOVERY_LEVELS else None
+
+
+def qc_columns_for(settings: dict, test_names: Iterable[str]) -> dict[str, str | None]:
+    """``{test name: column or None}``: the saved pairing
+    (``settings["qc_columns"]``) wins, else ``default_qc_column``."""
+    saved = settings.get("qc_columns") if isinstance(settings, Mapping) else None
+    saved = saved if isinstance(saved, Mapping) else {}
+    out: dict[str, str | None] = {}
+    for name in test_names:
+        column = saved.get(name)
+        out[name] = column if column in RESULT_COLUMNS else default_qc_column(name)
+    return out
