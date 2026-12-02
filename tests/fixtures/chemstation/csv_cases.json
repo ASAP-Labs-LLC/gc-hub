@@ -1,0 +1,2648 @@
+{
+ "parse_csv": [
+  {
+   "name": "plain names, LF",
+   "input": "AB-1\nAB-2\n",
+   "expect": {
+    "rows": [
+     {
+      "name": "AB-1",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-2",
+      "vial": null,
+      "kind": null
+     }
+    ],
+    "errors": []
+   }
+  },
+  {
+   "name": "CRLF and CR",
+   "input": "AB-1\r\nAB-2\rAB-3",
+   "expect": {
+    "rows": [
+     {
+      "name": "AB-1",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-2",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-3",
+      "vial": null,
+      "kind": null
+     }
+    ],
+    "errors": []
+   }
+  },
+  {
+   "name": "a leading BOM is dropped",
+   "input": "\ufeffAB-1\nAB-2",
+   "expect": {
+    "rows": [
+     {
+      "name": "AB-1",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-2",
+      "vial": null,
+      "kind": null
+     }
+    ],
+    "errors": []
+   }
+  },
+  {
+   "name": "a BOM later in the file is kept (the name check refuses it)",
+   "input": "AB-1\n\ufeffAB-2",
+   "expect": {
+    "rows": [
+     {
+      "name": "AB-1",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "\ufeffAB-2",
+      "vial": null,
+      "kind": null
+     }
+    ],
+    "errors": []
+   }
+  },
+  {
+   "name": "blank records are skipped but counted",
+   "input": "AB-1\n\n \t\nAB-2\nLab ID\n",
+   "expect": {
+    "rows": [
+     {
+      "name": "AB-1",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-2",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "Lab ID",
+      "vial": null,
+      "kind": null
+     }
+    ],
+    "errors": []
+   }
+  },
+  {
+   "name": "header with vial and kind",
+   "input": "Lab ID,Vial,Kind\nAF26,2,qc\n26-1183,,sample\n26-1184,7,",
+   "expect": {
+    "rows": [
+     {
+      "name": "AF26",
+      "vial": 2,
+      "kind": "qc"
+     },
+     {
+      "name": "26-1183",
+      "vial": null,
+      "kind": "sample"
+     },
+     {
+      "name": "26-1184",
+      "vial": 7,
+      "kind": null
+     }
+    ],
+    "errors": []
+   }
+  },
+  {
+   "name": "header names are trimmed and case-insensitive",
+   "input": " lab_ID ,VIAL\nAB-1, 5 ",
+   "expect": {
+    "rows": [
+     {
+      "name": "AB-1",
+      "vial": 5,
+      "kind": null
+     }
+    ],
+    "errors": []
+   }
+  },
+  {
+   "name": "Customer before Lab ID is a header",
+   "input": "Customer,Lab ID,Vial,Kind\nAcme Fuels,26-1,3,sample",
+   "expect": {
+    "rows": [
+     {
+      "name": "26-1",
+      "vial": 3,
+      "kind": "sample"
+     }
+    ],
+    "errors": []
+   }
+  },
+  {
+   "name": "LabID and Sample ID headers",
+   "input": "LabID\nAB-1",
+   "expect": {
+    "rows": [
+     {
+      "name": "AB-1",
+      "vial": null,
+      "kind": null
+     }
+    ],
+    "errors": []
+   }
+  },
+  {
+   "name": "Sample ID header",
+   "input": "Sample ID,Kind\nAB-1,test",
+   "expect": {
+    "rows": [
+     {
+      "name": "AB-1",
+      "vial": null,
+      "kind": "test"
+     }
+    ],
+    "errors": []
+   }
+  },
+  {
+   "name": "Sample with another column name is a header",
+   "input": "Sample,Vial\nAB-1,4",
+   "expect": {
+    "rows": [
+     {
+      "name": "AB-1",
+      "vial": 4,
+      "kind": null
+     }
+    ],
+    "errors": []
+   }
+  },
+  {
+   "name": "Vial before Lab ID is a header",
+   "input": "Vial,Lab ID\n4,AB-1",
+   "expect": {
+    "rows": [
+     {
+      "name": "AB-1",
+      "vial": 4,
+      "kind": null
+     }
+    ],
+    "errors": []
+   }
+  },
+  {
+   "name": "26-1183,sample is data",
+   "input": "26-1183,sample\n26-1184,sample",
+   "expect": {
+    "rows": [
+     {
+      "name": "26-1183",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "26-1184",
+      "vial": null,
+      "kind": null
+     }
+    ],
+    "errors": []
+   }
+  },
+  {
+   "name": "Sample,Sample is data",
+   "input": "Sample,Sample\nAB-1,x",
+   "expect": {
+    "rows": [
+     {
+      "name": "Sample",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-1",
+      "vial": null,
+      "kind": null
+     }
+    ],
+    "errors": []
+   }
+  },
+  {
+   "name": "a lone Sample line is data",
+   "input": "Sample\nAB-1",
+   "expect": {
+    "rows": [
+     {
+      "name": "Sample",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-1",
+      "vial": null,
+      "kind": null
+     }
+    ],
+    "errors": []
+   }
+  },
+  {
+   "name": "without a header only the first cell is read",
+   "input": "AB-1,9,qc\nAB-2",
+   "expect": {
+    "rows": [
+     {
+      "name": "AB-1",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-2",
+      "vial": null,
+      "kind": null
+     }
+    ],
+    "errors": []
+   }
+  },
+  {
+   "name": "quotes: comma, doubled quote",
+   "input": "Lab ID,Kind\n\"AB,1\",qc\n\"say \"\"hi\"\"\",test",
+   "expect": {
+    "rows": [
+     {
+      "name": "AB,1",
+      "vial": null,
+      "kind": "qc"
+     },
+     {
+      "name": "say \"hi\"",
+      "vial": null,
+      "kind": "test"
+     }
+    ],
+    "errors": []
+   }
+  },
+  {
+   "name": "a newline inside quotes is one record; rows count records",
+   "input": "Lab ID,Vial\n\"A\nB\",x\nC,y",
+   "expect": {
+    "rows": [],
+    "errors": [
+     "Row 2: the vial must be a whole number.",
+     "Row 3: the vial must be a whole number."
+    ]
+   }
+  },
+  {
+   "name": "an unclosed quote runs to the end",
+   "input": "Lab ID\n\"AB-1\nAB-2",
+   "expect": {
+    "rows": [
+     {
+      "name": "AB-1\nAB-2",
+      "vial": null,
+      "kind": null
+     }
+    ],
+    "errors": []
+   }
+  },
+  {
+   "name": "text after a closing quote joins the cell",
+   "input": "Lab ID\n\"AB\"-1\nA\"B",
+   "expect": {
+    "rows": [
+     {
+      "name": "AB-1",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "A\"B",
+      "vial": null,
+      "kind": null
+     }
+    ],
+    "errors": []
+   }
+  },
+  {
+   "name": "a bad vial drops its row",
+   "input": "Lab ID,Vial\nAB-1,2\nAB-2,two\nAB-3,3",
+   "expect": {
+    "rows": [
+     {
+      "name": "AB-1",
+      "vial": 2,
+      "kind": null
+     },
+     {
+      "name": "AB-3",
+      "vial": 3,
+      "kind": null
+     }
+    ],
+    "errors": [
+     "Row 3: the vial must be a whole number."
+    ]
+   }
+  },
+  {
+   "name": "vial forms",
+   "input": "Lab ID,Vial\nA,0\nB,00012\nC,12345\nD,0012\nE, 7 \nF,1.5\nG,-3",
+   "expect": {
+    "rows": [
+     {
+      "name": "A",
+      "vial": 0,
+      "kind": null
+     },
+     {
+      "name": "D",
+      "vial": 12,
+      "kind": null
+     },
+     {
+      "name": "E",
+      "vial": 7,
+      "kind": null
+     }
+    ],
+    "errors": [
+     "Row 3: the vial must be a whole number.",
+     "Row 4: the vial must be a whole number.",
+     "Row 7: the vial must be a whole number.",
+     "Row 8: the vial must be a whole number."
+    ]
+   }
+  },
+  {
+   "name": "a bad kind drops its row; kind is case-insensitive",
+   "input": "Lab ID,Kind\nA,QC\nB,customer\nC, Blank ",
+   "expect": {
+    "rows": [
+     {
+      "name": "A",
+      "vial": null,
+      "kind": "qc"
+     },
+     {
+      "name": "C",
+      "vial": null,
+      "kind": "blank"
+     }
+    ],
+    "errors": [
+     "Row 3: the kind must be one of sample, test, qc, blank, cal."
+    ]
+   }
+  },
+  {
+   "name": "a bad vial and a bad kind: one error, the vial's",
+   "input": "Lab ID,Vial,Kind\nA,x,nope",
+   "expect": {
+    "rows": [],
+    "errors": [
+     "Row 2: the vial must be a whole number."
+    ]
+   }
+  },
+  {
+   "name": "no Lab ID in a row",
+   "input": "Lab ID,Vial\n,3\nB,4",
+   "expect": {
+    "rows": [
+     {
+      "name": "B",
+      "vial": 4,
+      "kind": null
+     }
+    ],
+    "errors": [
+     "Row 2: no Lab ID."
+    ]
+   }
+  },
+  {
+   "name": "an empty file",
+   "input": "",
+   "expect": {
+    "rows": [],
+    "errors": [
+     "The file has no Lab IDs."
+    ]
+   }
+  },
+  {
+   "name": "only a header",
+   "input": "Lab ID,Vial\n",
+   "expect": {
+    "rows": [],
+    "errors": [
+     "The file has no Lab IDs."
+    ]
+   }
+  },
+  {
+   "name": "only blank lines",
+   "input": "\n \n\t\n",
+   "expect": {
+    "rows": [],
+    "errors": [
+     "The file has no Lab IDs."
+    ]
+   }
+  },
+  {
+   "name": "only spaces and tabs are trimmed; other control characters stay",
+   "input": "\tAB-1 \n\u001fAB-2\nAB-3\u00a0",
+   "expect": {
+    "rows": [
+     {
+      "name": "AB-1",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "\u001fAB-2",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-3\u00a0",
+      "vial": null,
+      "kind": null
+     }
+    ],
+    "errors": []
+   }
+  },
+  {
+   "name": "a NUL stays in the name (the name check refuses it)",
+   "input": "A\u0000B\nC",
+   "expect": {
+    "rows": [
+     {
+      "name": "A\u0000B",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "C",
+      "vial": null,
+      "kind": null
+     }
+    ],
+    "errors": []
+   }
+  },
+  {
+   "name": "exactly 200 rows",
+   "input": "AB-1\nAB-2\nAB-3\nAB-4\nAB-5\nAB-6\nAB-7\nAB-8\nAB-9\nAB-10\nAB-11\nAB-12\nAB-13\nAB-14\nAB-15\nAB-16\nAB-17\nAB-18\nAB-19\nAB-20\nAB-21\nAB-22\nAB-23\nAB-24\nAB-25\nAB-26\nAB-27\nAB-28\nAB-29\nAB-30\nAB-31\nAB-32\nAB-33\nAB-34\nAB-35\nAB-36\nAB-37\nAB-38\nAB-39\nAB-40\nAB-41\nAB-42\nAB-43\nAB-44\nAB-45\nAB-46\nAB-47\nAB-48\nAB-49\nAB-50\nAB-51\nAB-52\nAB-53\nAB-54\nAB-55\nAB-56\nAB-57\nAB-58\nAB-59\nAB-60\nAB-61\nAB-62\nAB-63\nAB-64\nAB-65\nAB-66\nAB-67\nAB-68\nAB-69\nAB-70\nAB-71\nAB-72\nAB-73\nAB-74\nAB-75\nAB-76\nAB-77\nAB-78\nAB-79\nAB-80\nAB-81\nAB-82\nAB-83\nAB-84\nAB-85\nAB-86\nAB-87\nAB-88\nAB-89\nAB-90\nAB-91\nAB-92\nAB-93\nAB-94\nAB-95\nAB-96\nAB-97\nAB-98\nAB-99\nAB-100\nAB-101\nAB-102\nAB-103\nAB-104\nAB-105\nAB-106\nAB-107\nAB-108\nAB-109\nAB-110\nAB-111\nAB-112\nAB-113\nAB-114\nAB-115\nAB-116\nAB-117\nAB-118\nAB-119\nAB-120\nAB-121\nAB-122\nAB-123\nAB-124\nAB-125\nAB-126\nAB-127\nAB-128\nAB-129\nAB-130\nAB-131\nAB-132\nAB-133\nAB-134\nAB-135\nAB-136\nAB-137\nAB-138\nAB-139\nAB-140\nAB-141\nAB-142\nAB-143\nAB-144\nAB-145\nAB-146\nAB-147\nAB-148\nAB-149\nAB-150\nAB-151\nAB-152\nAB-153\nAB-154\nAB-155\nAB-156\nAB-157\nAB-158\nAB-159\nAB-160\nAB-161\nAB-162\nAB-163\nAB-164\nAB-165\nAB-166\nAB-167\nAB-168\nAB-169\nAB-170\nAB-171\nAB-172\nAB-173\nAB-174\nAB-175\nAB-176\nAB-177\nAB-178\nAB-179\nAB-180\nAB-181\nAB-182\nAB-183\nAB-184\nAB-185\nAB-186\nAB-187\nAB-188\nAB-189\nAB-190\nAB-191\nAB-192\nAB-193\nAB-194\nAB-195\nAB-196\nAB-197\nAB-198\nAB-199\nAB-200\n",
+   "expect": {
+    "rows": [
+     {
+      "name": "AB-1",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-2",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-3",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-4",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-5",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-6",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-7",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-8",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-9",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-10",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-11",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-12",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-13",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-14",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-15",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-16",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-17",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-18",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-19",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-20",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-21",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-22",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-23",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-24",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-25",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-26",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-27",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-28",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-29",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-30",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-31",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-32",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-33",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-34",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-35",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-36",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-37",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-38",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-39",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-40",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-41",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-42",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-43",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-44",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-45",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-46",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-47",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-48",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-49",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-50",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-51",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-52",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-53",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-54",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-55",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-56",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-57",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-58",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-59",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-60",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-61",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-62",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-63",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-64",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-65",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-66",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-67",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-68",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-69",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-70",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-71",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-72",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-73",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-74",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-75",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-76",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-77",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-78",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-79",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-80",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-81",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-82",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-83",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-84",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-85",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-86",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-87",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-88",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-89",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-90",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-91",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-92",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-93",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-94",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-95",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-96",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-97",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-98",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-99",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-100",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-101",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-102",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-103",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-104",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-105",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-106",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-107",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-108",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-109",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-110",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-111",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-112",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-113",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-114",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-115",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-116",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-117",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-118",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-119",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-120",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-121",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-122",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-123",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-124",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-125",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-126",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-127",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-128",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-129",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-130",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-131",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-132",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-133",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-134",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-135",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-136",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-137",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-138",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-139",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-140",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-141",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-142",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-143",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-144",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-145",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-146",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-147",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-148",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-149",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-150",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-151",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-152",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-153",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-154",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-155",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-156",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-157",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-158",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-159",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-160",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-161",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-162",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-163",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-164",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-165",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-166",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-167",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-168",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-169",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-170",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-171",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-172",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-173",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-174",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-175",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-176",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-177",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-178",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-179",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-180",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-181",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-182",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-183",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-184",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-185",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-186",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-187",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-188",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-189",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-190",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-191",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-192",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-193",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-194",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-195",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-196",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-197",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-198",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-199",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-200",
+      "vial": null,
+      "kind": null
+     }
+    ],
+    "errors": []
+   }
+  },
+  {
+   "name": "201 rows: nothing is added",
+   "input": "AB-1\nAB-2\nAB-3\nAB-4\nAB-5\nAB-6\nAB-7\nAB-8\nAB-9\nAB-10\nAB-11\nAB-12\nAB-13\nAB-14\nAB-15\nAB-16\nAB-17\nAB-18\nAB-19\nAB-20\nAB-21\nAB-22\nAB-23\nAB-24\nAB-25\nAB-26\nAB-27\nAB-28\nAB-29\nAB-30\nAB-31\nAB-32\nAB-33\nAB-34\nAB-35\nAB-36\nAB-37\nAB-38\nAB-39\nAB-40\nAB-41\nAB-42\nAB-43\nAB-44\nAB-45\nAB-46\nAB-47\nAB-48\nAB-49\nAB-50\nAB-51\nAB-52\nAB-53\nAB-54\nAB-55\nAB-56\nAB-57\nAB-58\nAB-59\nAB-60\nAB-61\nAB-62\nAB-63\nAB-64\nAB-65\nAB-66\nAB-67\nAB-68\nAB-69\nAB-70\nAB-71\nAB-72\nAB-73\nAB-74\nAB-75\nAB-76\nAB-77\nAB-78\nAB-79\nAB-80\nAB-81\nAB-82\nAB-83\nAB-84\nAB-85\nAB-86\nAB-87\nAB-88\nAB-89\nAB-90\nAB-91\nAB-92\nAB-93\nAB-94\nAB-95\nAB-96\nAB-97\nAB-98\nAB-99\nAB-100\nAB-101\nAB-102\nAB-103\nAB-104\nAB-105\nAB-106\nAB-107\nAB-108\nAB-109\nAB-110\nAB-111\nAB-112\nAB-113\nAB-114\nAB-115\nAB-116\nAB-117\nAB-118\nAB-119\nAB-120\nAB-121\nAB-122\nAB-123\nAB-124\nAB-125\nAB-126\nAB-127\nAB-128\nAB-129\nAB-130\nAB-131\nAB-132\nAB-133\nAB-134\nAB-135\nAB-136\nAB-137\nAB-138\nAB-139\nAB-140\nAB-141\nAB-142\nAB-143\nAB-144\nAB-145\nAB-146\nAB-147\nAB-148\nAB-149\nAB-150\nAB-151\nAB-152\nAB-153\nAB-154\nAB-155\nAB-156\nAB-157\nAB-158\nAB-159\nAB-160\nAB-161\nAB-162\nAB-163\nAB-164\nAB-165\nAB-166\nAB-167\nAB-168\nAB-169\nAB-170\nAB-171\nAB-172\nAB-173\nAB-174\nAB-175\nAB-176\nAB-177\nAB-178\nAB-179\nAB-180\nAB-181\nAB-182\nAB-183\nAB-184\nAB-185\nAB-186\nAB-187\nAB-188\nAB-189\nAB-190\nAB-191\nAB-192\nAB-193\nAB-194\nAB-195\nAB-196\nAB-197\nAB-198\nAB-199\nAB-200\nAB-201\n",
+   "expect": {
+    "rows": [],
+    "errors": [
+     "The file has 201 rows; a sequence holds at most 200 runs. Nothing was added."
+    ]
+   }
+  },
+  {
+   "name": "201 rows, one bad: only the cap error",
+   "input": "Lab ID,Kind\nAB-1,qc\nAB-2,qc\nAB-3,qc\nAB-4,qc\nAB-5,qc\nAB-6,qc\nAB-7,qc\nAB-8,qc\nAB-9,qc\nAB-10,qc\nAB-11,qc\nAB-12,qc\nAB-13,qc\nAB-14,qc\nAB-15,qc\nAB-16,qc\nAB-17,qc\nAB-18,qc\nAB-19,qc\nAB-20,qc\nAB-21,qc\nAB-22,qc\nAB-23,qc\nAB-24,qc\nAB-25,qc\nAB-26,qc\nAB-27,qc\nAB-28,qc\nAB-29,qc\nAB-30,qc\nAB-31,qc\nAB-32,qc\nAB-33,qc\nAB-34,qc\nAB-35,qc\nAB-36,qc\nAB-37,qc\nAB-38,qc\nAB-39,qc\nAB-40,qc\nAB-41,qc\nAB-42,qc\nAB-43,qc\nAB-44,qc\nAB-45,qc\nAB-46,qc\nAB-47,qc\nAB-48,qc\nAB-49,qc\nAB-50,qc\nAB-51,qc\nAB-52,qc\nAB-53,qc\nAB-54,qc\nAB-55,qc\nAB-56,qc\nAB-57,qc\nAB-58,qc\nAB-59,qc\nAB-60,qc\nAB-61,qc\nAB-62,qc\nAB-63,qc\nAB-64,qc\nAB-65,qc\nAB-66,qc\nAB-67,qc\nAB-68,qc\nAB-69,qc\nAB-70,qc\nAB-71,qc\nAB-72,qc\nAB-73,qc\nAB-74,qc\nAB-75,qc\nAB-76,qc\nAB-77,qc\nAB-78,qc\nAB-79,qc\nAB-80,qc\nAB-81,qc\nAB-82,qc\nAB-83,qc\nAB-84,qc\nAB-85,qc\nAB-86,qc\nAB-87,qc\nAB-88,qc\nAB-89,qc\nAB-90,qc\nAB-91,qc\nAB-92,qc\nAB-93,qc\nAB-94,qc\nAB-95,qc\nAB-96,qc\nAB-97,qc\nAB-98,qc\nAB-99,qc\nAB-100,qc\nAB-101,qc\nAB-102,qc\nAB-103,qc\nAB-104,qc\nAB-105,qc\nAB-106,qc\nAB-107,qc\nAB-108,qc\nAB-109,qc\nAB-110,qc\nAB-111,qc\nAB-112,qc\nAB-113,qc\nAB-114,qc\nAB-115,qc\nAB-116,qc\nAB-117,qc\nAB-118,qc\nAB-119,qc\nAB-120,qc\nAB-121,qc\nAB-122,qc\nAB-123,qc\nAB-124,qc\nAB-125,qc\nAB-126,qc\nAB-127,qc\nAB-128,qc\nAB-129,qc\nAB-130,qc\nAB-131,qc\nAB-132,qc\nAB-133,qc\nAB-134,qc\nAB-135,qc\nAB-136,qc\nAB-137,qc\nAB-138,qc\nAB-139,qc\nAB-140,qc\nAB-141,qc\nAB-142,qc\nAB-143,qc\nAB-144,qc\nAB-145,qc\nAB-146,qc\nAB-147,qc\nAB-148,qc\nAB-149,qc\nAB-150,qc\nAB-151,qc\nAB-152,qc\nAB-153,qc\nAB-154,qc\nAB-155,qc\nAB-156,qc\nAB-157,qc\nAB-158,qc\nAB-159,qc\nAB-160,qc\nAB-161,qc\nAB-162,qc\nAB-163,qc\nAB-164,qc\nAB-165,qc\nAB-166,qc\nAB-167,qc\nAB-168,qc\nAB-169,qc\nAB-170,qc\nAB-171,qc\nAB-172,qc\nAB-173,qc\nAB-174,qc\nAB-175,qc\nAB-176,qc\nAB-177,qc\nAB-178,qc\nAB-179,qc\nAB-180,qc\nAB-181,qc\nAB-182,qc\nAB-183,qc\nAB-184,qc\nAB-185,qc\nAB-186,qc\nAB-187,qc\nAB-188,qc\nAB-189,qc\nAB-190,qc\nAB-191,qc\nAB-192,qc\nAB-193,qc\nAB-194,qc\nAB-195,qc\nAB-196,qc\nAB-197,qc\nAB-198,qc\nAB-199,qc\nAB-200,qc\nAB-201,nope\n",
+   "expect": {
+    "rows": [],
+    "errors": [
+     "The file has 201 rows; a sequence holds at most 200 runs. Nothing was added."
+    ]
+   }
+  },
+  {
+   "name": "200 rows after a header",
+   "input": "Lab ID\nAB-1\nAB-2\nAB-3\nAB-4\nAB-5\nAB-6\nAB-7\nAB-8\nAB-9\nAB-10\nAB-11\nAB-12\nAB-13\nAB-14\nAB-15\nAB-16\nAB-17\nAB-18\nAB-19\nAB-20\nAB-21\nAB-22\nAB-23\nAB-24\nAB-25\nAB-26\nAB-27\nAB-28\nAB-29\nAB-30\nAB-31\nAB-32\nAB-33\nAB-34\nAB-35\nAB-36\nAB-37\nAB-38\nAB-39\nAB-40\nAB-41\nAB-42\nAB-43\nAB-44\nAB-45\nAB-46\nAB-47\nAB-48\nAB-49\nAB-50\nAB-51\nAB-52\nAB-53\nAB-54\nAB-55\nAB-56\nAB-57\nAB-58\nAB-59\nAB-60\nAB-61\nAB-62\nAB-63\nAB-64\nAB-65\nAB-66\nAB-67\nAB-68\nAB-69\nAB-70\nAB-71\nAB-72\nAB-73\nAB-74\nAB-75\nAB-76\nAB-77\nAB-78\nAB-79\nAB-80\nAB-81\nAB-82\nAB-83\nAB-84\nAB-85\nAB-86\nAB-87\nAB-88\nAB-89\nAB-90\nAB-91\nAB-92\nAB-93\nAB-94\nAB-95\nAB-96\nAB-97\nAB-98\nAB-99\nAB-100\nAB-101\nAB-102\nAB-103\nAB-104\nAB-105\nAB-106\nAB-107\nAB-108\nAB-109\nAB-110\nAB-111\nAB-112\nAB-113\nAB-114\nAB-115\nAB-116\nAB-117\nAB-118\nAB-119\nAB-120\nAB-121\nAB-122\nAB-123\nAB-124\nAB-125\nAB-126\nAB-127\nAB-128\nAB-129\nAB-130\nAB-131\nAB-132\nAB-133\nAB-134\nAB-135\nAB-136\nAB-137\nAB-138\nAB-139\nAB-140\nAB-141\nAB-142\nAB-143\nAB-144\nAB-145\nAB-146\nAB-147\nAB-148\nAB-149\nAB-150\nAB-151\nAB-152\nAB-153\nAB-154\nAB-155\nAB-156\nAB-157\nAB-158\nAB-159\nAB-160\nAB-161\nAB-162\nAB-163\nAB-164\nAB-165\nAB-166\nAB-167\nAB-168\nAB-169\nAB-170\nAB-171\nAB-172\nAB-173\nAB-174\nAB-175\nAB-176\nAB-177\nAB-178\nAB-179\nAB-180\nAB-181\nAB-182\nAB-183\nAB-184\nAB-185\nAB-186\nAB-187\nAB-188\nAB-189\nAB-190\nAB-191\nAB-192\nAB-193\nAB-194\nAB-195\nAB-196\nAB-197\nAB-198\nAB-199\nAB-200\n",
+   "expect": {
+    "rows": [
+     {
+      "name": "AB-1",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-2",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-3",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-4",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-5",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-6",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-7",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-8",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-9",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-10",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-11",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-12",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-13",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-14",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-15",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-16",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-17",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-18",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-19",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-20",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-21",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-22",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-23",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-24",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-25",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-26",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-27",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-28",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-29",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-30",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-31",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-32",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-33",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-34",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-35",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-36",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-37",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-38",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-39",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-40",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-41",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-42",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-43",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-44",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-45",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-46",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-47",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-48",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-49",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-50",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-51",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-52",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-53",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-54",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-55",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-56",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-57",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-58",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-59",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-60",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-61",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-62",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-63",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-64",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-65",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-66",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-67",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-68",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-69",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-70",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-71",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-72",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-73",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-74",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-75",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-76",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-77",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-78",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-79",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-80",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-81",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-82",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-83",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-84",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-85",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-86",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-87",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-88",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-89",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-90",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-91",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-92",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-93",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-94",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-95",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-96",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-97",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-98",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-99",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-100",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-101",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-102",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-103",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-104",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-105",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-106",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-107",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-108",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-109",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-110",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-111",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-112",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-113",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-114",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-115",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-116",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-117",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-118",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-119",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-120",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-121",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-122",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-123",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-124",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-125",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-126",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-127",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-128",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-129",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-130",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-131",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-132",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-133",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-134",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-135",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-136",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-137",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-138",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-139",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-140",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-141",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-142",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-143",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-144",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-145",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-146",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-147",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-148",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-149",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-150",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-151",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-152",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-153",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-154",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-155",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-156",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-157",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-158",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-159",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-160",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-161",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-162",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-163",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-164",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-165",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-166",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-167",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-168",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-169",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-170",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-171",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-172",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-173",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-174",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-175",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-176",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-177",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-178",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-179",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-180",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-181",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-182",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-183",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-184",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-185",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-186",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-187",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-188",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-189",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-190",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-191",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-192",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-193",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-194",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-195",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-196",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-197",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-198",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-199",
+      "vial": null,
+      "kind": null
+     },
+     {
+      "name": "AB-200",
+      "vial": null,
+      "kind": null
+     }
+    ],
+    "errors": []
+   }
+  },
+  {
+   "name": "a cell over 1000 characters refuses the file",
+   "input": "Lab ID\nAB-1\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+   "expect": {
+    "rows": [],
+    "errors": [
+     "Row 3: a cell is longer than 1000 characters. Nothing was added."
+    ]
+   }
+  },
+  {
+   "name": "a cell of exactly 1000 characters is read",
+   "input": "Lab ID\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+   "expect": {
+    "rows": [
+     {
+      "name": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "vial": null,
+      "kind": null
+     }
+    ],
+    "errors": []
+   }
+  }
+ ],
+ "split_paste": [
+  {
+   "name": "one per line",
+   "input": "AB-1\nAB-2",
+   "expect": [
+    "AB-1",
+    "AB-2"
+   ]
+  },
+  {
+   "name": "every separator",
+   "input": "AB-1,AB-2;AB-3\tAB-4\r\nAB-5\rAB-6",
+   "expect": [
+    "AB-1",
+    "AB-2",
+    "AB-3",
+    "AB-4",
+    "AB-5",
+    "AB-6"
+   ]
+  },
+  {
+   "name": "empties dropped, spaces and tabs trimmed",
+   "input": " AB-1 ,,; \t;\n\nAB-2 ",
+   "expect": [
+    "AB-1",
+    "AB-2"
+   ]
+  },
+  {
+   "name": "a leading BOM is dropped, a later one kept",
+   "input": "\ufeffAB-1\n\ufeffAB-2",
+   "expect": [
+    "AB-1",
+    "\ufeffAB-2"
+   ]
+  },
+  {
+   "name": "other control characters stay",
+   "input": "\u001fAB-1\nAB-2\u00a0",
+   "expect": [
+    "\u001fAB-1",
+    "AB-2\u00a0"
+   ]
+  },
+  {
+   "name": "order kept, duplicates kept",
+   "input": "B,A,B",
+   "expect": [
+    "B",
+    "A",
+    "B"
+   ]
+  },
+  {
+   "name": "empty",
+   "input": "",
+   "expect": []
+  }
+ ]
+}
