@@ -29,6 +29,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 import admin_auth
+import cs_rules
 import cs_settings
 import cs_store
 import live
@@ -256,3 +257,72 @@ def alert(iid: Optional[str], event: str, facts: dict, *, dedupe_key: Optional[s
     except Exception:  # noqa: BLE001
         log.exception("cs_status: alert %s for %s could not be queued", event, iid)
         return None
+
+# ── events and inventory (contract §5) ─────────────────────────────────────
+
+EVENT_KINDS = ("state", "pre-run", "post-run", "method-loaded", "cs-closed", "stuck", "error",
+               "no-injection", "external-run")
+PROBLEM_KINDS = ("stuck", "error", "no-injection", "external-run")
+MAX_EVENTS = 500
+MAX_METHODS = 500
+SEQ_MAX = 2 ** 63
+
+
+def _timeline_row(ev: dict, seq: int, at: str) -> dict:
+    """One cs_timeline row in both spellings (Contract note 3)."""
+    def text(key):
+        v = ev.get(key)
+        return v[:TEXT_MAX] if isinstance(v, str) else None
+    frm, to = text("from"), text("to")
+    return {"agent_seq": seq, "seq": seq, "at": at, "kind": ev["kind"], "from_state": frm,
+            "from": frm, "to_state": to, "to": to, "method": text("method"),
+            "data_file": text("data_file"), "detail": text("detail")}
+
+
+def _clean_events(events: Any) -> tuple:
+    """``(rows to store, highest seq in the batch or -1)``; ``BadRequest`` for
+    a malformed batch. An unknown kind or an unreadable time is acked but not
+    stored (a newer agent keeps draining its outbox)."""
+    if not isinstance(events, list) or len(events) > MAX_EVENTS:
+        raise BadRequest(f"events must be a list of at most {MAX_EVENTS}")
+    rows, last = [], -1
+    for i, ev in enumerate(events):
+        if not isinstance(ev, dict):
+            raise BadRequest(f"event {i + 1} must be an object")
+        seq = ev.get("seq")
+        if isinstance(seq, bool) or not isinstance(seq, int) or not 0 <= seq < SEQ_MAX:
+            raise BadRequest(f"event {i + 1} needs a whole-number seq")
+        if seq <= last:
+            raise BadRequest("seq must increase within a batch")
+        last = seq
+        at = local_text(ev.get("at"))
+        if ev.get("kind") in EVENT_KINDS and at is not None:
+            rows.append(_timeline_row(ev, seq, at))
+    return rows, last
+
+
+def add_events(iid: str, events: Any, *, db=None, now=None) -> int:
+    """Store the agent's events (only those newer than the highest stored)
+    and return ``acked_seq`` (an empty batch: the highest stored, 0 when none)."""
+    rows, last = _clean_events(events)
+    db = _db(db)
+    now = utc_now(now)
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            before = cs_store.timeline.max_seq(iid, db=conn)
+            fresh = [r for r in rows if r["agent_seq"] > before]
+            if fresh:
+                cs_store.timeline.add_many(iid, fresh, received_at=iso(now), db=conn)
+    if fresh:
+        live.publish("instrument", {"instrument_id": iid})
+    return max(last, before, 0)
+
+
+def set_inventory(iid: str, names: Any, *, db=None, now=None) -> int:
+    """Replace the PC's method list with the valid names in ``names``."""
+    if not isinstance(names, list) or len(names) > MAX_METHODS:
+        raise BadRequest(f"methods must be a list of at most {MAX_METHODS} names")
+    kept = list(dict.fromkeys(n for n in names if isinstance(n, str) and cs_rules.valid_method(n)))
+    cs_store.inventory.replace(iid, kept, seen_at=iso(utc_now(now)), db=_db(db))
+    live.publish("instrument", {"instrument_id": iid})
+    return len(kept)
