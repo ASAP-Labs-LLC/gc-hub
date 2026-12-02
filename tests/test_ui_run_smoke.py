@@ -31,6 +31,9 @@ import ui_setup_demo  # noqa: E402
 from bootapp import booted, browser_sign_in, get, setup_admin  # noqa: E402
 from test_ui_setup_pages_smoke import CONTRAST_JS, THEMES, _driver, _errors, _js, _wait  # noqa: E402
 from test_ui_shell_admin_smoke import BADGE_OVERLAP_JS, _frame_checks  # noqa: E402
+# at 390 px the mobile smoke's check: a closed <details> (Settings' server folders) is still laid
+# out by Chrome, and a box clipped by a scrolling ancestor is not under the badge
+from test_ui_mobile_smoke import BADGE_OVERLAP_JS as PHONE_BADGE_OVERLAP_JS  # noqa: E402
 from ui_wait import click_when_ready  # noqa: E402
 
 SHOTS = os.environ.get("GC_UI_SHOTS")
@@ -73,7 +76,7 @@ def _frame(drv, theme, size, where):
                                   "document.documentElement.clientWidth + 1;")), where
     _js(drv, "window.scrollTo(0, document.documentElement.scrollHeight);")
     time.sleep(0.15)
-    assert _js(drv, BADGE_OVERLAP_JS) == [], where
+    assert _js(drv, PHONE_BADGE_OVERLAP_JS) == [], where
     _js(drv, "window.scrollTo(0, 0);")
     assert _js(drv, CONTRAST_JS) == [], where
 
@@ -83,8 +86,10 @@ def _run_ready(drv):
 
 
 # what the browser logs as an error when a test asks for it: a refused start or
-# setting (a 4xx), LabVision unreachable on a test hub, the QR library's CDN offline
-EXPECTED_REFUSALS = ("cdn.jsdelivr.net", "/api/labvision/", "/draft/start", "/chemstation/settings")
+# setting (a 4xx), LabVision unreachable on a test hub, the QR library's CDN offline,
+# and the Calibration page's own 409 for GC-3, which has no calibration CDF (it says so)
+EXPECTED_REFUSALS = ("cdn.jsdelivr.net", "/api/labvision/", "/draft/start", "/chemstation/settings",
+                     "/api/instruments/gc3/calibration - ")
 
 
 def _page_errors(drv):
@@ -538,3 +543,52 @@ def test_calibration_opens_a_cal_run(hub):
     _open(drv, port, "/calibration?instrument=gc3")
     time.sleep(0.5)
     assert _js(drv, "return document.getElementById('cal-run').hidden;") is True
+    assert _page_errors(drv) == []
+
+
+SWEEP = [("idle", "/instruments/gc1/run"), ("running", "/instruments/gc2/run"), ("qc-only", "/instruments/gc3/run"),
+         ("run-setup", "/instruments/gc2/run-setup"), ("alerts", "/settings#alerts")]
+
+
+def _ready(drv, path, where):
+    if path.endswith("/run"):
+        assert _run_ready(drv), where
+    elif path.endswith("/run-setup"):
+        assert _wait(lambda: _js(drv, "return document.querySelectorAll('[data-testid=setup-item]').length;") == 10), where
+    else:
+        assert _wait(lambda: (_text(drv, "alerts-status") or "Checking…") != "Checking…"), where
+        _js(drv, "document.getElementById('alerts').scrollIntoView();")
+
+
+def test_every_run_page_in_both_themes_at_three_sizes(hub):
+    """AA on every visible text, no sideways scroll, nothing under the version
+    badge, the shell (rail at 1366, full sidebar at 1440, the drawer at 390):
+    the run page idle, running and QC only, run setup, Settings → Alerts, and
+    the builder sheet open over the run page."""
+    drv, port, demo, _pw = hub
+    for theme in THEMES:
+        for size in DESKTOP + [PHONE]:
+            for name, path in SWEEP:
+                where = (name, theme, size)
+                _open(drv, port, path, theme, size)
+                _ready(drv, path, where)
+                time.sleep(0.4)                                     # lists, tray and fonts settled
+                _frame(drv, theme, size, where)
+                _shot(drv, f"{name}-{size[0]}-{theme}.png")
+            # the builder, open over GC-1's run page
+            _open(drv, port, "/instruments/gc1/run", theme, size)
+            assert _run_ready(drv)
+            click_when_ready(drv, "[data-testid=new-sequence]")
+            assert _wait(lambda: _js(drv, "return document.getElementById('builder').open;"))
+            assert _wait(lambda: _js(drv, "return document.querySelectorAll('#b-rows tr[data-i]').length;") >= 2)
+            time.sleep(0.3)
+            where = ("builder", theme, size)
+            assert _js(drv, "return document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1;"), where
+            assert _js(drv, "const b = document.getElementById('builder'); return b.scrollWidth <= b.clientWidth + 1;"), where
+            assert _js(drv, "const b = document.getElementById('builder').getBoundingClientRect();"
+                            "return b.left >= 0 && b.right <= window.innerWidth + 1;"), where
+            assert _js(drv, CONTRAST_JS) == [], where
+            _shot(drv, f"builder-{size[0]}-{theme}.png")
+            _js(drv, "document.getElementById('b-close').click();")
+            assert _wait(lambda: not _js(drv, "return document.getElementById('builder').open;"))
+    assert _page_errors(drv) == []

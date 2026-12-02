@@ -310,10 +310,13 @@ tr.drop-above td { box-shadow: inset 0 2px 0 var(--ink); }
 }
 @media (max-width: 759.98px) {
     .run-bar { padding: var(--s3); }
+    .run-note .note-text { flex-basis: 200px; }          /* beside its glyph; the button below */
     .run-eta { text-align: left; flex-basis: 100%; }
     .run-actions { flex-basis: 100%; }
     .run-actions .btn { flex: 1 1 auto; }
     .run-rack, .run-tl, .run-list, .qc-card, .before-card { padding: var(--s3); }
+    /* the page scrolls, not the list: nothing hides in a clipped box under the version badge */
+    .list-scroll { max-height: none; }
     .tray { --v: 26px; gap: 4px; padding: 8px; }
     .qc-banner { padding: var(--s3); gap: var(--s3); }
     .gc dialog.sheet.builder { width: 100%; height: calc(100dvh - var(--s6)); }
