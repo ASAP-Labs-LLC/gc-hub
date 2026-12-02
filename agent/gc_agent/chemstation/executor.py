@@ -150,7 +150,7 @@ class Executor:
             st = read_status(t)
         except DdeError as exc:
             return self._final(rid, "failed", error="ChemStation did not answer: %s" % exc)
-        if not is_running(st):
+        if not is_running(st) and not self.runner.has_own_run():
             return self._final(rid, "done", detail="cancelled the vial waiting to start"
                                if cancelled else "nothing was running")
         self.runner.note_abort(by)

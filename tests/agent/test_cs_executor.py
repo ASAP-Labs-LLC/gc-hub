@@ -200,3 +200,19 @@ def test_abort_with_consent_off_still_cancels_a_held_go(kit, ex, hub, cs, phase0
     kit.consent = False
     assert ex.handle(req("abort")) == "refused"
     assert kit.runs.in_flight() is None and cs.executed == []
+
+
+# ── review fix 5: an abort in the "sent" window aborts the agent's own run ─
+def test_abort_while_the_run_command_is_queued_sends_the_abort(kit, ex, hub, cs, phase0_done):
+    kit.runner.set_sequence(5)
+    hub.cs_next_script = [(200, go())]
+    kit.step()
+    assert kit.runs.in_flight()["phase"] == "sent"
+    cs.force = ("STANDBY", 0)        # the RunMethod is queued; ChemStation has not left STANDBY
+    assert ex.handle(req("abort")) == "sent"
+    assert cs.executed_commands()[-1] == "TESTABORT"
+    ex.step(read_status(cs))
+    kit.step()
+    assert states(kit, hub)[-1] == (RID, "done")
+    assert hub.cs_run_reports[-1][1]["state"] == "failed"
+    assert hub.cs_run_reports[-1][1]["error"] == "aborted (Ryan)"

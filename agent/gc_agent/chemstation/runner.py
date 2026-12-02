@@ -230,6 +230,12 @@ class Runner:
         r = self.runs.in_flight()
         return self.orphan or (r is not None and r["phase"] in OWNS)
 
+    def has_own_run(self):
+        """This agent sent the run command for the run in flight (it may not
+        show in ChemStation's status yet): an abort must reach ChemStation."""
+        r = self.runs.in_flight()
+        return r is not None and r["phase"] in OWNS
+
     def holds_go(self):
         r = self.runs.in_flight()
         return r is not None and r["phase"] in HOLDS
