@@ -66,8 +66,31 @@
                  assigned: state.filter(s => s.choice !== '' && s.choice !== 'ignore').length };
     }
 
+    /** v9 lane U: ?sample=<id> -> the sample id, or null. */
+    function sampleParam(search) {
+        const raw = new URLSearchParams(search || '').get('sample');
+        return raw && /^\d{1,18}$/.test(raw) ? parseInt(raw, 10) : null;
+    }
+
+    /** v9 lane U: the line for a CAL run opened from the run page's QC card.
+        meta = GET /api/samples/<id>/metadata; calibration = the QC view's
+        `calibration` ({sample_id}) or null when unknown. */
+    function preselect(meta, calibration, instrumentId, gcName) {
+        if (!meta) return { mode: 'missing', text: 'That run is not in the hub.' };
+        const when = meta.injection_datetime ? ' (' + String(meta.injection_datetime).slice(0, 16).replace('T', ' ') + ')' : '';
+        const what = 'CAL run ' + meta.lab_id + when;
+        if (meta.instrument !== instrumentId) {
+            return { mode: 'other', text: what + ' was received from ' + meta.instrument + ', not ' + gcName + ': a calibration must come from the same GC.' };
+        }
+        if (calibration && calibration.sample_id === meta.sample_id) {
+            return { mode: 'current', text: what + ' is ' + gcName + "'s calibration run: assign its peaks and save." };
+        }
+        return { mode: 'offer', text: what + ' is not ' + gcName + "'s calibration run yet. Use it to assign its peaks here: its peak " +
+                                      'assignments start empty, and until you save, ' + gcName + "'s new results wait for a calibration." };
+    }
+
     const pure = { RT_TOL, priorFromAssignments, matchChoices, bpFor, assignmentsFor, choiceOptions,
-                   savedText, counts };
+                   savedText, counts, sampleParam, preselect };
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = pure;
         return;
@@ -289,6 +312,39 @@
         }
     }
 
+    // v9 lane U: /calibration?instrument=<id>&sample=<id> (the run page's QC card, "Open")
+    let gcName = null;
+    async function preselectRun(sid) {
+        const json = (path) => fetch(path, { headers: { Accept: 'application/json' } }).then(r => root.GCSession.readJson(r));
+        let meta, qc;
+        try {
+            [meta, qc] = await Promise.all([json('/api/samples/' + sid + '/metadata'),
+                                            json('/api/instruments/' + encodeURIComponent(INSTRUMENT) + '/qc')]);
+        } catch (e) {
+            $('cal-run').hidden = false;
+            $('cal-run-text').textContent = "That CAL run could not be read: the hub can't be reached (" + ((e && e.message) || 'no answer') + ').';
+            $('cal-run-use').hidden = true;
+            return;
+        }
+        const cal = qc.status === 200 && qc.body && qc.body.calibration && typeof qc.body.calibration === 'object' ? qc.body.calibration : null;
+        // the GC's display name from the QC view (the crumb may still read the id while the list loads)
+        if (qc.status === 200 && qc.body && typeof qc.body.instrument_name === 'string' && qc.body.instrument_name) gcName = qc.body.instrument_name;
+        const p = preselect(meta.status === 200 ? meta.body : null, cal, INSTRUMENT, gcName || INSTRUMENT);
+        $('cal-run').hidden = false;
+        $('cal-run-text').textContent = p.text;
+        $('cal-run-use').hidden = p.mode !== 'offer';
+        $('cal-run-use').onclick = () => useRun(sid);
+    }
+
+    async function useRun(sid) {
+        const r = await root.GCShell.adminPost('/api/admin/instruments/' + encodeURIComponent(INSTRUMENT) + '/calibration-cdf', { sample_id: sid });
+        if (!r || r.status !== 200) return;
+        $('cal-run-use').hidden = true;
+        $('cal-run-text').textContent = 'This CAL run is ' + (gcName || INSTRUMENT) +
+            "'s calibration run now: assign its peaks, then Save calibration.";
+        load();
+    }
+
     function init() {
         if (!$('cal-page')) return;
         $('crumb-inst').textContent = INSTRUMENT;
@@ -305,6 +361,8 @@
         document.addEventListener('gc:theme', drawChart);
         loadInstruments();
         load();
+        const sid = sampleParam(location.search);
+        if (sid !== null) preselectRun(sid);
     }
 
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

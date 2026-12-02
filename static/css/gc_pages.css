@@ -126,3 +126,7 @@ details.more[open] > summary { margin-bottom: var(--s2); }
 .tbl.bf .why { display: block; margin-top: 2px; font-size: var(--fs-xs); color: var(--text-muted); }
 .tbl.bf tr.can:hover .why, .tbl.bf tr.is-sel .why { color: var(--text-muted-sunken); }
 .tbl.bf.dragging, .tbl.bf.dragging * { user-select: none; -webkit-user-select: none; }
+
+/* v9 lane U: an instrument card's run line; above the card's whole-card link */
+.inst-card .run-row { position: relative; z-index: 1; display: flex; justify-content: space-between; align-items: baseline; gap: var(--s2); font-size: var(--fs-xs); color: var(--text-muted); }
+.inst-card .run-row span { min-width: 0; overflow-wrap: anywhere; }
