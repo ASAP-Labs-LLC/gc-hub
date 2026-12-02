@@ -48,6 +48,9 @@ class FakeQBench:
             self.world.die_on_get = False
             self.dead = True
             raise WebDriverException("chrome not reachable")
+        if self.world.die_always and "#attachments" in url and self.signed_in:
+            self.dead = True
+            raise WebDriverException("chrome not reachable")
         self.current_url = url
 
     @property
@@ -83,6 +86,8 @@ class World:
         self.logins = 0
         self.saved = []
         self.die_on_get = False
+        self.die_always = False        # every browser dies on its attachments page
+        self.stale_input = False       # the file input goes stale (the browser lives)
 
     def make_driver(self, headless=True):
         d = FakeQBench(self, len(self.browsers) + 1)
@@ -111,6 +116,8 @@ def world(monkeypatch):
             el = mock.MagicMock()
 
             def send_keys(path):
+                if w.stale_input:
+                    raise q.StaleElementReferenceException("stale element reference")
                 w.saved.append(Path(path).stem)
             el.send_keys.side_effect = send_keys
             return el
@@ -184,3 +191,78 @@ def test_cancel_quits_the_session_s_browser(world, tmp_path):
         q._cancelled.clear()
         assert _attach(b, session=s) is True      # a stopped run's session is not reused dead
         assert len(world.browsers) == 2
+
+
+def test_a_browser_that_still_works_is_never_replaced(world, tmp_path):
+    """A stale element (the browser lives) used to drop the browser and sign
+    in on a new one, per report: 3 reports, 4 sign-ins."""
+    world.stale_input = True
+    with q.Session() as s:
+        assert [_attach(p, session=s) for p in _pdfs(tmp_path, 3)] == [False, False, False]
+        assert len(world.browsers) == 1 and world.logins == 1
+
+
+def test_a_browser_that_keeps_dying_is_replaced_once_per_run(world, tmp_path):
+    world.die_always = True
+    with q.Session() as s:
+        results = [_attach(p, session=s) for p in _pdfs(tmp_path, 3)]
+    assert results == [False, False, False]
+    assert len(world.browsers) == 2 and world.logins == 2
+    assert "Chrome kept failing" in q.last_failure()
+
+
+def test_a_refused_sign_in_during_the_check_is_raised(world, tmp_path, monkeypatch):
+    world.die_on_get = True
+    (pdf,) = _pdfs(tmp_path, 1)
+    calls = []
+
+    def login(driver, *a, **k):
+        calls.append(driver.n)
+        if driver.n == 2:
+            raise q.LoginFailedError("Account locked: too many attempts")
+        driver.signed_in = True
+    monkeypatch.setattr(q, "_login", login)
+    with q.Session() as s:
+        with pytest.raises(q.LoginFailedError):
+            _attach(pdf, session=s)
+    assert calls == [1, 2]
+
+
+def test_stop_never_opens_a_browser_to_check(world, tmp_path, monkeypatch):
+    """Stop lands in a sleep; the next call fails with an error that is not
+    a WebDriverException (urllib3's MaxRetryError): no new browser, no sign-in."""
+    (pdf,) = _pdfs(tmp_path, 1)
+
+    class Stopped:
+        def __init__(self, *a, **k):
+            pass
+
+        def until(self, *_a, **_k):
+            q._cancelled.set()
+            raise ConnectionError("Max retries exceeded (the browser was quit)")
+    monkeypatch.setattr(q, "WebDriverWait", Stopped)
+    with q.Session() as s:
+        assert _attach(pdf, session=s) is False
+    assert len(world.browsers) == 1 and world.logins == 1
+    q._cancelled.clear()
+
+
+def test_stop_reaches_a_replacement_browser(world, tmp_path):
+    world.die_on_get = True
+    (pdf,) = _pdfs(tmp_path, 1)
+    with q.Session() as s:
+        s.browser()
+        s.drop()
+        d = s.browser()
+        with q._driver_lock:
+            assert q._active_driver is d
+        q.cancel_upload()
+        assert d.quit_calls == 1
+    q._cancelled.clear()
+
+
+def test_a_hub_stop_closes_every_open_run_browser(world):
+    s = q.Session()
+    d = s.browser()
+    q.close_all_sessions()
+    assert d.quit_calls == 1 and s.driver is None

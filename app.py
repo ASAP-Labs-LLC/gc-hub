@@ -3297,15 +3297,19 @@ def _load_qbench_credentials() -> tuple[str, str]:
     return u, p
 
 
-def _save_qbench_credentials(username: str, password: str) -> None:
-    """Persist credentials back to the shared file (called on first successful upload)."""
+def _save_qbench_credentials(username: str, password: str) -> bool:
+    """Persist credentials back to the shared file (called on first successful
+    upload). True when written (v8.4.0: a failed write is tried again after
+    the next success, never counted as saved)."""
     path = _qbench_login_file()
     try:
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(f"{username}\n{password}\n")
         LOGGER.info("QBench credentials saved to %s", path)
+        return True
     except Exception as exc:
         LOGGER.warning("Could not save QBench credentials to %s: %s", path, exc)
+        return False
 
 
 def _one_line(text, limit: int = 240) -> str:
@@ -3713,6 +3717,13 @@ def api_qbench_upload():
                                  exc_info=exc)
                     return f"{type(exc).__name__}: {_one_line(str(exc)) or 'no detail'}"
 
+                if _upload_stop.is_set():          # v8.4.0: Stop while its PDF was built
+                    with _upload_items_lock:
+                        _upload_accepting = False
+                    _stopped_early("Not uploaded: the upload was stopped.")
+                    _emit_overall("cancelled", "Upload cancelled")
+                    return
+
                 try:
                     result = qbench_pdf_uploader.attach_pdf_to_sample(
                         lab_id, pdf_path,
@@ -3731,8 +3742,7 @@ def api_qbench_upload():
                         _uploaded(idx, item)
                         _emit_item(idx, lab_id, "ok", step=steps_per + 2, msg="Uploaded")
                         if not _creds_saved and username and password:
-                            _save_qbench_credentials(username, password)
-                            _creds_saved = True
+                            _creds_saved = _save_qbench_credentials(username, password)
                     else:
                         fail_count += 1
                         reason = _uploader_failure()
@@ -3779,7 +3789,7 @@ def api_qbench_upload():
                                 _upload_accepting = False
                             fail_count += _stopped_early(
                                 "Not uploaded: the upload ended waiting for the QBench password.")
-                            _emit_overall("allfailed",
+                            _emit_overall("allfailed" if not ok_count else "partial",
                                           "Upload aborted: no credentials within 5 min")
                             return
 
@@ -3821,8 +3831,7 @@ def api_qbench_upload():
                             _emit_item(idx, lab_id, "ok",
                                        step=steps_per + 2, msg="Uploaded")
                             if not _creds_saved and username and password:
-                                _save_qbench_credentials(username, password)
-                                _creds_saved = True
+                                _creds_saved = _save_qbench_credentials(username, password)
                         else:
                             fail_count += 1
                             _emit_item(idx, lab_id, "failed",
@@ -4230,6 +4239,14 @@ def _stop_hub() -> None:
             rt.stop(timeout=5.0)
         except Exception:
             LOGGER.exception("Could not stop the hub cleanly")
+    # v8.4.0: a QBench upload keeps one Chrome open for its whole run; a stop
+    # or restart exits without the upload thread's own cleanup
+    try:
+        close_all = getattr(qbench_pdf_uploader, "close_all_sessions", None)
+        if close_all is not None:
+            close_all()
+    except Exception:
+        LOGGER.exception("Could not close the QBench upload's browser")
 
 
 def _restart_hub() -> None:
