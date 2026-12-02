@@ -304,18 +304,43 @@ def _clean_events(events: Any) -> tuple:
 
 def add_events(iid: str, events: Any, *, db=None, now=None) -> int:
     """Store the agent's events (only those newer than the highest stored)
-    and return ``acked_seq`` (an empty batch: the highest stored, 0 when none)."""
+    and return ``acked_seq``. A new ``stuck``/``error``/``no-injection``/
+    ``external-run`` while a sequence is active pauses it (if running) and
+    alerts once per event (spec §10)."""
+    import sequences
     rows, last = _clean_events(events)
     db = _db(db)
     now = utc_now(now)
+    problems: list = []
+    seq_id = vial = None
+    name = iid
+    paused = False
     with store.connection(db) as conn:
         with store.write_txn(conn):
             before = cs_store.timeline.max_seq(iid, db=conn)
             fresh = [r for r in rows if r["agent_seq"] > before]
             if fresh:
                 cs_store.timeline.add_many(iid, fresh, received_at=iso(now), db=conn)
+            problems = [r for r in fresh if r["kind"] in PROBLEM_KINDS]
+            seq = cs_store.sequences.active_for(iid, db=conn) if problems else None
+            if seq is not None:
+                inst = cs_store.cs_instrument.get(iid, db=conn)
+                name = (inst or {}).get("name") or iid
+                seq_id = seq["id"]
+                vial = sequences.current_vial(conn, seq)
+                if seq["state"] in ("starting", "running"):
+                    sequences.pause(seq_id, by="ChemStation", reason=problems[0]["kind"], conn=conn)
+                    paused = True
     if fresh:
         live.publish("instrument", {"instrument_id": iid})
+    if seq_id is not None:
+        if paused:
+            live.publish("sequence", {"instrument_id": iid})
+        for p in problems:
+            alert(iid, "pc-used" if p["kind"] == "external-run" else "sequence-paused",
+                  {"instrument": name, "reason_code": p["kind"], "vial": vial,
+                   "state": p.get("to_state") or p.get("from_state")},
+                  dedupe_key=f"cs-event:{iid}:{p['agent_seq']}", db=db, now=now)
     return max(last, before, 0)
 
 
