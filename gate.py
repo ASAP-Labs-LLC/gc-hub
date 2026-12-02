@@ -99,7 +99,8 @@ def _coverage(f: GateFacts, runs: list[RunFact], sample: RunFact) -> Decision | 
 
     The nearest ``qc`` run before it (highest position below it, not
     ``removed``) decides: first verdict ``pass`` with resolution none or
-    ``ran`` covers it; ``fail`` or ``treat-as-failed`` → ``qc-only``;
+    ``ran`` covers it, but only when the run ``ended`` (or is ``unknown``
+    and resolved ``ran``); ``fail`` or ``treat-as-failed`` → ``qc-only``;
     anything else (no verdict, ``no-verdict``, ``rerun-qc``, skipped) →
     ``waiting-qc`` (``late`` as in row 6). No such run: QC only is on or the
     latest first verdict is a fail → ``qc-only``.
@@ -115,7 +116,8 @@ def _coverage(f: GateFacts, runs: list[RunFact], sample: RunFact) -> Decision | 
     if q.resolution == "treat-as-failed":
         return Decision("hold", "qc-only")
     if q.state != "skipped" and q.resolution != "rerun-qc":
-        if q.verdict == "pass" and q.resolution in (None, "ran"):
+        counted = q.state == "ended" or (q.state == "unknown" and q.resolution == "ran")
+        if q.verdict == "pass" and q.resolution in (None, "ran") and counted:
             return None
         if q.verdict == "fail":
             return Decision("hold", "qc-only")
