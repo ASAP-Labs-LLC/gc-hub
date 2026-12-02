@@ -136,3 +136,27 @@ def test_the_setting():
     assert "labvision_url" not in settings_mod.OPERATOR_KEYS
     src = (ROOT / "app.py").read_text(encoding="utf-8")
     assert '"labvision_url" in changed and not lem_machines.valid_setting_url' in src
+
+
+def test_a_failure_pauses_asking_for_30_seconds(cshub, lv, monkeypatch):
+    """Lane H review: like LEM's list, a failed LabVision is not asked again
+    for 30 s (each open builder page would otherwise wait 8 s on it)."""
+    clock = [100.0]
+    monkeypatch.setattr(labvision, "_clock", lambda: clock[0])
+    lv.mode = "500"
+    first = labvision.samples_for_date(DAY, db=cshub.db)
+    assert first["error"] == labvision.ERR_UNREACHABLE and len(lv.hits) == 1
+    clock[0] += 10
+    again = labvision.samples_for_date(date(2026, 12, 2), db=cshub.db)
+    assert again == {"samples": [], "source": "unavailable", "error": labvision.ERR_UNREACHABLE}
+    assert len(lv.hits) == 1
+    lv.mode = "good"
+    clock[0] += 21
+    assert labvision.samples_for_date(DAY, db=cshub.db)["source"] == "live" and len(lv.hits) == 2
+
+
+def test_the_cache_keeps_14_days_at_most(cshub, lv):
+    for d in range(1, 21):
+        labvision.samples_for_date(date(2026, 11, d), db=cshub.db)
+    assert len(labvision._cache) <= labvision.CACHE_DAYS == 14
+    assert (labvision.resolve_url({}), "2026-11-20") in labvision._cache

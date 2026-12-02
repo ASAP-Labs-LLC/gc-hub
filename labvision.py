@@ -31,6 +31,8 @@ PATH = "/api/samples"
 D2887_TESTS = ("D2887",)          # spec §21 q6: LabVision's D2887 test names (phase 0)
 TIMEOUT_SECONDS = 8
 CACHE_SECONDS = 60
+CACHE_DAYS = 14                   # at most this many dates kept (the newest asked)
+RETRY_AFTER_FAILURE_SECONDS = 30  # like lem_machines: a failed LabVision is left alone this long
 MAX_SAMPLES = 1000
 ERR_UNREACHABLE = "LabVision could not be reached."
 ERR_UNREADABLE = "LabVision's answer could not be read."
@@ -39,6 +41,7 @@ _LAB_KEYS = ("lab_id", "labId", "sample_id", "sampleId", "id")
 
 _lock = threading.Lock()
 _cache: dict = {}          # (url, day) -> (monotonic, samples)
+_failed: dict = {}         # url -> (monotonic, error sentence) of the last failed fetch
 _clock: Callable[[], float] = time.monotonic
 
 
@@ -46,6 +49,7 @@ def reset_cache() -> None:
     """Tests only."""
     with _lock:
         _cache.clear()
+        _failed.clear()
 
 
 def _db(db):
@@ -119,6 +123,12 @@ def samples_for_date(day: date, *, db=None, now=None, fetch: Optional[Callable] 
         hit = _cache.get(key)
     if hit is not None and _clock() - hit[0] <= CACHE_SECONDS:
         return {"samples": _annotate(hit[1], db), "source": "live"}
+    with _lock:
+        failed = _failed.get(base)
+    if failed is not None and _clock() - failed[0] < RETRY_AFTER_FAILURE_SECONDS:
+        if hit is not None:
+            return {"samples": _annotate(hit[1], db), "source": "cached", "error": failed[1]}
+        return {"samples": [], "source": "unavailable", "error": failed[1]}
     query = urllib.parse.urlencode([("start", day.isoformat()), ("end", day.isoformat())]
                                    + [("test", t) for t in D2887_TESTS])
     error = None
@@ -133,8 +143,13 @@ def samples_for_date(day: date, *, db=None, now=None, fetch: Optional[Callable] 
         error = ERR_UNREACHABLE
     if error is None:
         with _lock:
+            _failed.pop(base, None)
             _cache[key] = (_clock(), samples)
+            while len(_cache) > CACHE_DAYS:              # drop the date asked longest ago
+                del _cache[min(_cache, key=lambda k: _cache[k][0])]
         return {"samples": _annotate(samples, db), "source": "live"}
+    with _lock:
+        _failed[base] = (_clock(), error)
     if hit is not None:
         return {"samples": _annotate(hit[1], db), "source": "cached", "error": error}
     return {"samples": [], "source": "unavailable", "error": error}
