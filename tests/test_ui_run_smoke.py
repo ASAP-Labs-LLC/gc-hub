@@ -167,8 +167,10 @@ def test_run_page_idle_running_and_qc_only(hub):
     assert _js(drv, "return document.querySelectorAll('#tray .vial').length;") == 100
     assert vial(9)[0] == "running" and vial(3)[0] == "done" and vial(10)[0] == "waiting" and vial(40)[0] == "empty"
     assert "k-blank" in vial(1)[1] and "k-qc" in vial(2)[1]
-    assert _text(drv, "state-pill") == "Running vial 9"
-    assert _text(drv, "running-pill") == "Running 26-1189 · vial 9"
+    # one pill for the sequence's state, one for the run injecting, the latest QC's (lane U review)
+    assert _text(drv, "state-pill") == "Running"
+    assert _text(drv, "running-pill") == "26-1189 · vial 9"
+    assert _text(drv, "qc-pill").startswith("QC passed ")
     assert _js(drv, "return document.getElementById('eta-small').textContent;") == "9 of 40 runs · 31 left"
     assert _js(drv, "return document.querySelectorAll('#timeline .tl-blk').length;") == 40
     assert _text(drv, "timeline-caption").startswith("now ")
@@ -193,13 +195,19 @@ def test_run_page_idle_running_and_qc_only(hub):
     assert _wait(lambda: _text(drv, "state-pill") == "Paused", timeout=30)
     assert _text(drv, "run-gate").startswith("Paused by Test Operator")
     click_when_ready(drv, "[data-testid=resume]")
-    assert _wait(lambda: _text(drv, "state-pill") == "Running vial 9", timeout=30)
+    assert _wait(lambda: _text(drv, "state-pill") == "Running", timeout=30)
     assert not _js(drv, "return document.getElementById('admin-dialog').open;")
 
     # ── QC only: GC-3 ──────────────────────────────────────────────────────
     _open(drv, port, "/instruments/gc3/run")
     assert _run_ready(drv)
     assert _js(drv, "return document.getElementById('qc-only-pill').hidden;") is False
+    # QC only holds the samples: the state is "held before" the first waiting sample's vial,
+    # and the ETA is on hold (spec §13), whatever the estimate says
+    assert _text(drv, "state-pill") == "Held before vial 12 · 23 waiting"
+    assert _js(drv, "return document.getElementById('eta-big').textContent;") == "on hold"
+    small = _js(drv, "return document.getElementById('eta-small').textContent;")
+    assert small.startswith("was ~") and small.endswith(" · a new time when it resumes")
     assert _js(drv, "return document.getElementById('qcb-title').textContent;") == \
         "AF26 failed (90% cut): GC-3 is QC only until someone ends it"
     assert "The 9 samples run between the last good QC" in _js(drv, "return document.getElementById('qcb-text').textContent;")
@@ -243,12 +251,12 @@ def test_a_refused_bar_action_stays_in_the_bar(hub):
     assert _js(drv, "return document.getElementById('bar-msg').hidden;") is False
     time.sleep(6)                                   # a toast would have gone by now
     assert _text(drv, "bar-msg") == "Only a paused sequence can be resumed."
-    assert _wait(lambda: _text(drv, "state-pill") == "Running vial 9", timeout=30)
+    assert _wait(lambda: _text(drv, "state-pill") == "Running", timeout=30)
     click_when_ready(drv, "[data-testid=pause]")
     assert _wait(lambda: _text(drv, "state-pill") == "Paused", timeout=30)
     assert _js(drv, "return document.getElementById('bar-msg').hidden;") is True
     click_when_ready(drv, "[data-testid=resume]")
-    assert _wait(lambda: _text(drv, "state-pill") == "Running vial 9", timeout=30)
+    assert _wait(lambda: _text(drv, "state-pill") == "Running", timeout=30)
     assert [e for e in _page_errors(drv) if "/resume" not in e] == []      # the refused resume's 409 only
 
 

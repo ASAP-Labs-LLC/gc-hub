@@ -138,18 +138,41 @@ module.exports = (t) => {
         { big: 'finished 11:34 am', small: '4 of 7 runs · 3 left' });
     t.eq(RV.etaText({ sequence: { state: 'cancelled' }, runs: [], eta: null }, NOW), { big: 'cancelled', small: '0 of 0 runs · 0 left' });
     t.eq(RV.etaText(null, NOW), { big: '', small: '' });
+    // spec §13 (lane U review): paused, needs a person or QC only is on hold whatever the
+    // estimate says: "was ~<when it was due>"
+    t.eq(RV.etaText(Object.assign({}, running, { sequence: { state: 'paused' } }), NOW),
+        { big: 'on hold', small: 'was ~12:34 pm · a new time when it resumes' });
+    t.eq(RV.etaText(Object.assign({}, running, { gate: { reason: 'needs-a-person', run_id: 3 } }), NOW),
+        { big: 'on hold', small: 'was ~12:34 pm · a new time when it resumes' });
+    t.eq(RV.etaText(running, NOW, { qcOnly: true }), { big: 'on hold', small: 'was ~12:34 pm · a new time when it resumes' });
+    t.eq(RV.etaText(Object.assign({}, running, { gate: { reason: 'waiting-qc', run_id: 2 } }), NOW),
+        { big: 'done ~12:34 pm', small: '4 of 7 runs · 3 left' });                 // waiting for a QC keeps going
 
     // ── the top bar's pills ───────────────────────────────────────────────
     t.eq(RV.statePill(null), { text: 'No sequence running', tone: '' });
-    t.eq(RV.statePill(running), { text: 'Running vial 4', tone: 'run' });
+    // one pill for the sequence's state, one for the run injecting (lane U review)
+    t.eq(RV.statePill(running), { text: 'Running', tone: 'run' });
     const held = { sequence: { state: 'running' }, runs: B.slice(0, 5), gate: { reason: 'waiting-qc' } };
     t.eq(RV.statePill(held), { text: 'Held · waiting for the QC result', tone: 'held' });
     t.eq(RV.statePill({ sequence: { state: 'running' }, runs: [], gate: { reason: 'go' } }), { text: 'Running', tone: 'run' });
     t.eq(RV.statePill({ sequence: { state: 'paused' }, runs: A, gate: null }), { text: 'Paused', tone: 'held' });
     t.eq(RV.statePill({ sequence: { state: 'starting' }, runs: [], gate: null }), { text: 'Starting · waiting for the GC PC', tone: 'held' });
     t.eq(RV.statePill({ sequence: { state: 'finished' }, runs: [], gate: null }), { text: 'Finished', tone: 'final' });
-    t.eq(RV.runningPill(A), 'Running 26-4 · vial 4');
+    t.eq(RV.runningPill(A), '26-4 · vial 4');
     t.eq(RV.runningPill(B), null);
+    // QC only: the sequence is held before the first waiting sample's vial
+    const qo = { sequence: { state: 'running' }, gate: { reason: 'control-off' },
+                 runs: [run(1, 1, 'qc', 'ended', 2, { verdict: fail }), run(2, 2, 'qc', 'running', 2),
+                        run(3, 3, 'qc', 'waiting', 2), run(4, 4, 'sample', 'waiting', 12), run(5, 5, 'sample', 'waiting', 13)] };
+    t.eq(RV.statePill(qo, { qcOnly: true }), { text: 'Held before vial 12 · 3 waiting', tone: 'held' });
+    t.eq(RV.statePill(qo, { qcOnly: false }), { text: 'Running', tone: 'run' });
+    // the latest judged QC of the sequence (the mockup's "QC passed 10:41")
+    t.eq(RV.qcPill([run(1, 1, 'qc', 'ended', 2, { verdict: Object.assign({ injection_dt: '2026-12-01 10:41:00' }, pass) }),
+                    run(2, 2, 'sample', 'running', 3)]), { text: 'QC passed 10:41 am', tone: 'final' });
+    t.eq(RV.qcPill([run(1, 1, 'qc', 'ended', 2, { verdict: Object.assign({ injection_dt: '2026-12-01 10:41:00' }, pass) }),
+                    run(2, 2, 'qc', 'ended', 2, { verdict: Object.assign({ injection_dt: '2026-12-01 13:05:00' }, fail) })]),
+        { text: 'QC failed 1:05 pm', tone: 'error' });
+    t.eq(RV.qcPill([run(1, 1, 'qc', 'ended', 2)]), null);
 
     // ── D17: the lease banner and its runs ────────────────────────────────
     t.eq(RV.leaseText({ through_run_id: 6, through_vial: 14, run_ids: [5, 6] }, A, 'GC-2'),
@@ -439,7 +462,7 @@ module.exports = (t) => {
     // review nits
     t.eq(RV.gateSentence({ reason: 'surprise' }, ctxG).text, 'The hub is holding the next vial (surprise).');
     t.eq(RV.statePill({ sequence: { state: 'running' }, runs: [run(1, 1, 'sample', 'running', null)], gate: null }), { text: 'Running', tone: 'run' });
-    t.eq(RV.runningPill([run(1, 1, 'sample', 'running', null, { name: '26-1' })]), 'Running 26-1');
+    t.eq(RV.runningPill([run(1, 1, 'sample', 'running', null, { name: '26-1' })]), '26-1');
     const noTime = Object.assign({}, qv, { calibration: { sample_id: 502, saved_by: 'Ryan C (10.0.0.5)', saved_at: null } });
     t.eq(RV.calRowsView(noTime, { iid: 'gc2', gcName: 'GC-2', nowMs: NOW })[1].peaks, "saved by Ryan C · GC-2's calibration now");
     t.eq(/ {2}/.test(RV.calRowsView(Object.assign({}, qv, { calibration: { sample_id: 502, saved_by: null, saved_at: null } }),

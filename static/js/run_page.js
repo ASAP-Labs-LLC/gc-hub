@@ -119,8 +119,9 @@
         if (!recentAdded) { S.addRecent({ href: location.pathname, label: NAME + ' · Run' }); recentAdded = true; }
     }
 
+    // the top bar: the sequence's state, QC only, the run injecting, the latest QC (mockups)
     function renderBar() {
-        const pill = RV.statePill(st.view);
+        const pill = RV.statePill(st.view, { qcOnly: qcOnly() });
         const sp = $('state-pill');
         sp.textContent = pill.text;
         sp.className = 'pill' + (pill.tone ? ' ' + pill.tone : '');
@@ -128,7 +129,11 @@
         const rp = st.view ? RV.runningPill(st.view.runs) : null;
         $('running-pill').hidden = !rp;
         $('running-pill').textContent = rp || '';
-        const eta = RV.etaText(st.view, now());
+        const qp = st.view && !qcOnly() ? RV.qcPill(st.view.runs) : null;
+        $('qc-pill').hidden = !qp;
+        $('qc-pill').textContent = qp ? qp.text : '';
+        $('qc-pill').className = 'pill' + (qp ? ' ' + qp.tone : '');
+        const eta = RV.etaText(st.view, now(), { qcOnly: qcOnly() });
         $('eta-big').textContent = eta.big;
         $('eta-small').textContent = eta.small;
         renderActions();

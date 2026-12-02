@@ -254,8 +254,18 @@
         return (p.done + p.current) + ' of ' + p.total + ' runs · ' + p.left + ' left';
     }
 
-    /** The top bar's ETA: {big: "done ~3:55 pm", small: "9 of 40 runs · 31 left"}. */
-    function etaText(view, nowMs) {
+    /** Held, for the ETA (spec §13): the hub says so, or the sequence is paused, a run
+        needs a person, or the GC is QC only. Waiting for a QC result is not held. */
+    function onHold(view, opts) {
+        const eta = (view && view.eta) || {};
+        const gate = (view && view.gate) || {};
+        return !!(eta.on_hold || (view && view.sequence && view.sequence.state === 'paused') ||
+                  gate.reason === 'needs-a-person' || (opts && opts.qcOnly));
+    }
+
+    /** The top bar's ETA: {big: "done ~3:55 pm", small: "9 of 40 runs · 31 left"};
+        held: {big: "on hold", small: "was ~3:55 pm · a new time when it resumes"}. */
+    function etaText(view, nowMs, opts) {
         const seq = view && view.sequence;
         if (!seq) return { big: '', small: '' };
         if (seq.state === 'finished') {
@@ -265,8 +275,8 @@
         if (seq.state === 'cancelled') return { big: 'cancelled', small: progressText(view.runs) };
         if (!isActive(seq.state)) return { big: '', small: '' };
         const eta = view.eta || {};
-        if (eta.on_hold) {
-            const was = ms(eta.was_due_at);
+        if (onHold(view, opts)) {
+            const was = ms(eta.was_due_at) !== null ? ms(eta.was_due_at) : ms(eta.finish_at);
             return { big: 'on hold', small: (was !== null ? 'was ~' + SL.whenText(was, nowMs) + ' · ' : '') + 'a new time when it resumes' };
         }
         const fin = ms(eta.finish_at);
@@ -274,25 +284,45 @@
         return { big: 'no estimate yet', small: progressText(view.runs) };
     }
 
-    /** {text, tone}: tone '' | run | held | final (the page's pill classes). */
-    function statePill(view) {
+    /** QC only: "Held before vial 12 · 23 waiting" (the first waiting sample's vial). */
+    function heldText(runs) {
+        const waiting = visible(runs).filter(r => r.state === 'waiting');
+        const first = waiting.find(r => r.kind === 'sample');
+        return first ? 'Held before vial ' + first.vial + ' · ' + waiting.length + ' waiting' : null;
+    }
+
+    /** The sequence's state in one pill: {text, tone}: tone '' | run | held | final.
+        opts.qcOnly: QC only holds the samples ("Held before vial N · M waiting"). */
+    function statePill(view, opts) {
         const seq = view && view.sequence;
         if (!seq || seq.state === 'draft') return { text: 'No sequence running', tone: '' };
         if (seq.state === 'starting') return { text: 'Starting · waiting for the GC PC', tone: 'held' };
         if (seq.state === 'paused') return { text: 'Paused', tone: 'held' };
         if (seq.state === 'finished') return { text: 'Finished', tone: 'final' };
         if (seq.state === 'cancelled') return { text: 'Cancelled', tone: '' };
+        const held = opts && opts.qcOnly ? heldText(view.runs) : null;
+        if (held) return { text: held, tone: 'held' };
         const cur = inFlight(view.runs);
-        if (cur) return { text: 'Running' + (Number.isInteger(cur.vial) ? ' vial ' + cur.vial : ''), tone: 'run' };
+        if (cur) return { text: 'Running', tone: 'run' };
         const reason = view.gate && view.gate.reason;
         if (reason && reason !== 'go' && HOLD_WORDS[reason]) return { text: 'Held · ' + HOLD_WORDS[reason], tone: 'held' };
         return { text: 'Running', tone: 'run' };
     }
 
-    /** "Running 26-1187 · vial 9", or null when nothing is in flight. */
+    /** The run injecting: "26-1187 · vial 9", or null when nothing is in flight. */
     function runningPill(runs) {
         const cur = inFlight(runs);
-        return cur ? 'Running ' + cur.name + (Number.isInteger(cur.vial) ? ' · vial ' + cur.vial : '') : null;
+        return cur ? cur.name + (Number.isInteger(cur.vial) ? ' · vial ' + cur.vial : '') : null;
+    }
+
+    /** The sequence's latest judged QC: {text: "QC passed 10:41 am", tone: final|error} or null. */
+    function qcPill(runs) {
+        const judged = visible(runs).filter(r => r.kind === 'qc' && (verdictOf(r) === 'pass' || verdictOf(r) === 'fail'));
+        if (!judged.length) return null;
+        const r = judged.reduce((a, b) => ((b.position || 0) > (a.position || 0) ? b : a));
+        const when = SL.hubClock(r.verdict.injection_dt) || clock12(ms(r.started_at));
+        const ok = verdictOf(r) === 'pass';
+        return { text: 'QC ' + (ok ? 'passed' : 'failed') + (when ? ' ' + when : ''), tone: ok ? 'final' : 'error' };
     }
 
     /** D17: "GC-2 can't reach the hub. It may run on its own up to vial 14 (AF26), then waits." */
@@ -739,7 +769,7 @@
         ACTIVE, IN_FLIGHT, NEEDS_PERSON, LEGEND, STATE_WORDS, MARK_WORDS, HOLD_WORDS, REASONS,
         clock12, kindLabel, isActive, verdictOf, fromSequenceView, beforeFailIds, vialStates,
         plannedStarts, isLeased, timelineBlocks, timelineCaption, progress, progressText, etaText,
-        statePill, runningPill, leaseText, cycleFromEta,
+        statePill, runningPill, qcPill, heldText, onHold, leaseText, cycleFromEta,
         pauseReasonText, gateSentence, runMarks, runStatus, runActions, canMove, refusalText, shortCut, cutRows,
         fromQcView, focusTest, bannerView, endView, stagesView, calRowsView, batchRowsView, beforeView,
         fromChemstation, durationWords, gcStateText, cardText,
