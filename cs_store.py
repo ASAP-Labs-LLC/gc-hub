@@ -454,3 +454,52 @@ class runs:  # noqa: N801
         with store.connection(db) as conn:
             return store._row(conn.execute("SELECT * FROM sequence_runs WHERE data_file=?",
                                            (data_file,)).fetchone())
+
+    @staticmethod
+    def insert(seq_id: int, rows: Sequence[dict], *, at_position: int,
+               db: store.Db = None) -> list[int]:
+        """Insert ``rows`` from ``at_position`` (1-based), moving every run at
+        or after it down by ``len(rows)``."""
+        if not _whole(at_position) or at_position < 1:
+            raise ValueError("at_position must be a whole number from 1")
+        now = store.now_iso()
+        values = [_run_values(seq_id, at_position + i, row, now) for i, row in enumerate(rows)]
+        with store._writing(db) as conn:
+            _require_sequence(conn, seq_id)
+            if values:
+                conn.execute("UPDATE sequence_runs SET position=position+?, updated_at=? "
+                             "WHERE sequence_id=? AND position>=?",
+                             (len(values), now, seq_id, at_position))
+            return [int(conn.execute(_RUN_INSERT, v).lastrowid) for v in values]
+
+    @staticmethod
+    def move(seq_id: int, order: Iterable[int], *, db: store.Db = None) -> None:
+        """Put the sequence's ``waiting`` runs in ``order`` (each waiting run's
+        id once), in the positions the waiting runs hold now; every other run
+        keeps its place. ``ValueError`` for any other list."""
+        ids = list(order)
+        if not all(_whole(i) for i in ids):
+            raise ValueError("order must be a list of run ids")
+        now = store.now_iso()
+        with store._writing(db) as conn:
+            _require_sequence(conn, seq_id)
+            waiting = conn.execute("SELECT id, position FROM sequence_runs WHERE sequence_id=? "
+                                   "AND state='waiting' ORDER BY position, id",
+                                   (seq_id,)).fetchall()
+            if len(ids) != len(set(ids)) or set(ids) != {r[0] for r in waiting}:
+                raise ValueError("order must name every waiting run of the sequence once")
+            for (_rid, position), run_id in zip(waiting, ids):
+                conn.execute("UPDATE sequence_runs SET position=?, updated_at=? WHERE id=?",
+                             (position, now, run_id))
+
+    @staticmethod
+    def link_candidates(iid: str, lab_id: str, *, db: store.Db = None) -> list[dict]:
+        """Runs of ``iid``'s sequences named ``lab_id`` (ASCII case-insensitive,
+        SQLite NOCASE) that have started, newest start first. The caller checks
+        the injection time against each run's start and end."""
+        with store.connection(db) as conn:
+            return store._rows(conn.execute(
+                "SELECT r.* FROM sequence_runs r JOIN sequences s ON s.id = r.sequence_id "
+                "WHERE s.instrument_id=? AND r.name = ? COLLATE NOCASE "
+                "AND r.started_at IS NOT NULL ORDER BY r.started_at DESC, r.id DESC",
+                (iid, lab_id)))

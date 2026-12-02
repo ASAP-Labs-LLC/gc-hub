@@ -505,3 +505,92 @@ JOIN_CASES.update({
     "runs.replace_all": _case_runs_replace_all,
     "runs.update": _case_runs_update,
 })
+
+
+def test_insert_moves_later_runs_down(db):
+    seq, _ids = _draft_with(db, [{"name": n, "kind": "sample"} for n in ("A", "B", "C")])
+    cs_store.sequences.update(seq, state="running", db=db)
+    new = cs_store.runs.insert(seq, [
+        {"name": "X", "kind": "qc", "vial": 2, "batch_id": "b7", "added_in_qc_only": True},
+        {"name": "Y", "kind": "blank", "vial": 1}], at_position=2, db=db)
+    got = cs_store.runs.list_for(seq, db=db)
+    assert [(r["name"], r["position"]) for r in got] == [
+        ("A", 1), ("X", 2), ("Y", 3), ("B", 4), ("C", 5)]
+    assert [r["id"] for r in got if r["name"] in ("X", "Y")] == new
+    x = cs_store.runs.get(new[0], db=db)
+    assert (x["state"], x["batch_id"], x["added_in_qc_only"], x["vial"]) == ("waiting", "b7", 1, 2)
+    end = cs_store.runs.insert(seq, [{"name": "Z", "kind": "test"}], at_position=99, db=db)
+    got = cs_store.runs.list_for(seq, db=db)
+    assert got[-1]["id"] == end[0] and [r["position"] for r in got[:5]] == [1, 2, 3, 4, 5]
+    assert cs_store.runs.insert(seq, [], at_position=1, db=db) == []
+
+
+def test_insert_refusals_change_nothing(db):
+    seq, _ids = _draft_with(db, [{"name": "A", "kind": "sample"}])
+    for bad in (0, -1, True, "2", 1.0):
+        with pytest.raises(ValueError):
+            cs_store.runs.insert(seq, [{"name": "X", "kind": "sample"}], at_position=bad, db=db)
+    with pytest.raises(ValueError):
+        cs_store.runs.insert(seq, [{"name": "X", "kind": "sample", "state": "ended"}],
+                             at_position=1, db=db)
+    with pytest.raises(KeyError):
+        cs_store.runs.insert(999, [{"name": "X", "kind": "sample"}], at_position=1, db=db)
+    assert [(r["name"], r["position"]) for r in cs_store.runs.list_for(seq, db=db)] == [("A", 1)]
+
+
+def test_move_reorders_only_the_waiting_runs(db):
+    seq, ids = _draft_with(db, [{"name": n, "kind": "sample"} for n in "ABCDE"])
+    cs_store.runs.update(ids[0], state="ended", db=db)
+    cs_store.runs.update(ids[2], state="running", db=db)
+    cs_store.runs.move(seq, [ids[4], ids[1], ids[3]], db=db)            # E, B, D
+    got = [(r["name"], r["position"]) for r in cs_store.runs.list_for(seq, db=db)]
+    assert got == [("A", 1), ("E", 2), ("C", 3), ("B", 4), ("D", 5)]
+
+
+@pytest.mark.parametrize("which", ["missing one", "a run not waiting", "twice", "not ids"])
+def test_move_refuses_anything_but_every_waiting_run_once(db, which):
+    seq, ids = _draft_with(db, [{"name": n, "kind": "sample"} for n in "ABCD"])
+    cs_store.runs.update(ids[0], state="ended", db=db)
+    order = {"missing one": [ids[1], ids[2]],
+             "a run not waiting": [ids[0], ids[1], ids[2], ids[3]],
+             "twice": [ids[3], ids[3], ids[1], ids[2]],
+             "not ids": [str(ids[1]), ids[2], ids[3]]}[which]
+    before = cs_store.runs.list_for(seq, db=db)
+    with pytest.raises(ValueError):
+        cs_store.runs.move(seq, order, db=db)
+    assert cs_store.runs.list_for(seq, db=db) == before
+    with pytest.raises(KeyError):
+        cs_store.runs.move(999, [], db=db)
+
+
+def test_link_candidates_match_the_lab_id_on_this_instrument(db):
+    seq, ids = _draft_with(db, [{"name": "AB-40306", "kind": "sample"},
+                                {"name": "ab-40306", "kind": "sample"},
+                                {"name": "AB-40306", "kind": "sample"},
+                                {"name": "AB-40307", "kind": "sample"}])
+    cs_store.runs.update(ids[0], started_at=T0, db=db)
+    cs_store.runs.update(ids[1], started_at=T1, ended_at=T2, db=db)
+    cs_store.runs.update(ids[3], started_at=T1, db=db)                  # ids[2] never started
+    _other, theirs = _draft_with(db, [{"name": "AB-40306", "kind": "sample"}], iid="gc1")
+    cs_store.runs.update(theirs[0], started_at=T2, db=db)
+    got = cs_store.runs.link_candidates("gc2", "Ab-40306", db=db)
+    assert [r["id"] for r in got] == [ids[1], ids[0]]                    # newest start first
+    assert got[0]["ended_at"] == T2
+    assert cs_store.runs.link_candidates("gc2", "40306", db=db) == []   # never a substring
+
+
+def _case_runs_insert(db):
+    seq, _ids = _draft_with(db, [{"name": "A", "kind": "sample"}])
+    return lambda conn: cs_store.runs.insert(seq, [{"name": "B", "kind": "sample"}],
+                                             at_position=1, db=conn)
+
+
+def _case_runs_move(db):
+    seq, ids = _draft_with(db, [{"name": "A", "kind": "sample"}, {"name": "B", "kind": "sample"}])
+    return lambda conn: cs_store.runs.move(seq, [ids[1], ids[0]], db=conn)
+
+
+JOIN_CASES.update({
+    "runs.insert": _case_runs_insert,
+    "runs.move": _case_runs_move,
+})
