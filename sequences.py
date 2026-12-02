@@ -386,3 +386,195 @@ def start(iid: str, *, by: str, db=None, now=None) -> dict:
     cs_status.note_live(iid, sequence_id=draft["id"], gate_reason=(v["gate"] or {}).get("reason"))
     _published(iid)
     return v
+
+# ── pausing primitives (inside a transaction) ───────────────────────────────
+
+def _pause_in(conn, seq: dict, *, by: str, reason: str, now: datetime) -> dict:
+    if seq["state"] not in cs_store.ACTIVE:
+        raise Refused("not-active", "Only a starting, running or paused sequence can be paused.")
+    if seq["state"] != "paused":
+        cs_store.sequences.update(seq["id"], state="paused", paused_at=iso(now), paused_by=by,
+                                  pause_reason=reason, db=conn)
+        store.instrument_events.add(conn, seq["instrument_id"], "sequence_paused", by=by,
+                                    detail={"sequence_id": seq["id"], "reason": reason})
+    return cs_store.sequences.get(seq["id"], db=conn)
+
+
+def _auto_pause(conn, seq: dict, reason: str, now: datetime, *, by: str = AUTO_BY) -> bool:
+    """Pause a starting/running sequence for a problem; False when it was not
+    running (already paused, finished, cancelled)."""
+    seq = cs_store.sequences.get(seq["id"], db=conn)
+    if seq is None or seq["state"] not in IN_FLIGHT:
+        return False
+    _pause_in(conn, seq, by=by, reason=reason, now=now)
+    return True
+
+
+def current_vial(conn, seq: dict) -> Optional[int]:
+    """The vial of the run starting or running, else of the next waiting run."""
+    rows = cs_store.runs.list_for(seq["id"], db=conn)
+    run = (next((r for r in rows if r["state"] in IN_FLIGHT), None)
+           or next((r for r in rows if r["state"] == "waiting"), None))
+    return run["vial"] if run else None
+
+
+def _ran_count(rows: list) -> int:
+    return sum(1 for r in rows if r["state"] == "ended")
+
+
+def _maybe_finish(conn, seq: dict, now: datetime) -> bool:
+    """Finish an active sequence with nothing waiting or in flight and every
+    run settled (spec §7)."""
+    seq = cs_store.sequences.get(seq["id"], db=conn)
+    if seq is None or seq["state"] not in cs_store.ACTIVE:
+        return False
+    rows = cs_store.runs.list_for(seq["id"], db=conn)
+    if any(r["state"] in ("waiting",) + IN_FLIGHT for r in rows):
+        return False
+    if not gate.all_settled(tuple(_run_fact(r, conn) for r in rows)):
+        return False
+    cs_store.sequences.update(seq["id"], state="finished", ended_at=iso(now),
+                              lease_expires_at=None, db=conn)
+    store.instrument_events.add(conn, seq["instrument_id"], "sequence_finished", by=HUB_BY,
+                                detail={"sequence_id": seq["id"], "runs": _ran_count(rows)})
+    return True
+
+
+# ── /next ───────────────────────────────────────────────────────────────────
+
+LOST_GO_AFTER = timedelta(seconds=15)
+
+
+def _answer(decision: str, reason: str, *, run: Optional[dict] = None,
+            item: Optional[int] = None) -> dict:
+    return {"decision": decision, "reason": reason, "run": run, "item": item, "lease": [],
+            "lease_expires_at": None}
+
+
+def _payload(inst: dict, r: dict, method: Optional[str], data_file: str) -> dict:
+    return {"id": r["id"], "vial": r["vial"], "name": r["name"], "kind": r["kind"],
+            "method": method, "data_file": data_file, "instrument_name": cs_status.cs_name(inst)}
+
+
+def _payload_problem(p: dict, settings: dict) -> Optional[str]:
+    if not cs_rules.valid_sample_name(p["name"]):
+        return f"the name {p['name']!r} is not one ChemStation accepts"
+    if not cs_rules.valid_method(p["method"]):
+        return "it has no valid method"
+    if not cs_rules.valid_data_file(p["data_file"]):
+        return "its data file name is not allowed"
+    if not cs_rules.valid_vial(p["vial"], settings["tray_size"]):
+        return "it has no valid vial"
+    if not cs_rules.valid_sample_name(p["instrument_name"]):
+        return "the GC's name is not one ChemStation accepts"
+    return None
+
+
+def _assignment(inst: dict, seq: dict, r: dict, now: datetime) -> tuple:
+    """``(payload, fields)``: a waiting run that is leased keeps its attempt and
+    data file (D17); any other gets attempt + 1 and a new name."""
+    if r["state"] == "waiting" and r.get("leased_at") and r.get("data_file"):
+        data_file, fields = r["data_file"], {}
+    else:
+        attempt = int(r.get("attempt") or 0) + 1
+        data_file = sequence_rules.data_file_name(inst["id"], r["id"], attempt)
+        fields = {"attempt": attempt, "data_file": data_file}
+    method = r.get("method") or seq.get("method") or inst["settings"].get("default_method")
+    return _payload(inst, r, method, data_file), fields
+
+
+def _go(conn, inst: dict, seq: dict, run_id: int, facts, now: datetime, after: list) -> dict:
+    run = cs_store.runs.get(run_id, db=conn)
+    payload, fields = _assignment(inst, seq, run, now)
+    problem = _payload_problem(payload, inst["settings"])
+    if problem:
+        cs_store.runs.update(run["id"], state="refused", ended_at=iso(now),
+                             state_detail=f"the hub could not send this run: {problem}", db=conn)
+        if _auto_pause(conn, seq, "refused", now, by=HUB_BY):
+            after.append(("sequence-paused", {"instrument": _name(inst), "reason_code": "refused",
+                                              "vial": run["vial"]}, None))
+        return _answer("hold", "needs-a-person")
+    fields.update(state="starting", started_at=iso(now), ended_at=None, state_detail=None,
+                  method=payload["method"])
+    cs_store.runs.update(run["id"], db=conn, **fields)
+    return _answer("go", "go", run=payload)
+
+
+def _lost_go(run_rows: list, block: Optional[dict], now: datetime) -> Optional[dict]:
+    """Contract note 23: the one ``starting`` run, when the agent's status
+    shows nothing in flight and the go is over 15 s old."""
+    if block is None or block.get("run") is not None:
+        return None
+    starting = [r for r in run_rows if r["state"] == "starting"]
+    if len(starting) != 1:
+        return None
+    went = parse_iso(starting[0].get("started_at"))
+    if went is None or now - went < LOST_GO_AFTER:
+        return None
+    return starting[0]
+
+
+def _go_again(conn, inst: dict, seq: dict, run: dict, facts, now: datetime) -> dict:
+    log.warning("sequences: re-sending the go for run %s of %s (the first answer was lost)",
+                run["id"], inst["id"])
+    method = run.get("method") or seq.get("method") or inst["settings"].get("default_method")
+    return _answer("go", "go", run=_payload(inst, run, method, run["data_file"]))
+
+
+def _next_in(conn, inst: dict, seq: dict, restarted: bool, block: Optional[dict],
+             now: datetime, after: list) -> dict:
+    if seq["state"] == "draft":
+        return _answer("stop", "stopped")
+    if seq["state"] in cs_store.ACTIVE:
+        fields: dict = {}
+        if seq.get("first_ask_at") is None:
+            fields["first_ask_at"] = iso(now)
+        if seq["state"] == "starting":
+            fields["state"] = "running"
+        if fields:
+            cs_store.sequences.update(seq["id"], db=conn, **fields)
+        if restarted and seq.get("first_ask_at") is not None and seq["state"] == "running":
+            if _auto_pause(conn, seq, "restarted", now):
+                after.append(("agent-restarted", {"instrument": _name(inst),
+                                                  "reason_code": "restarted",
+                                                  "vial": current_vial(conn, seq)}, None))
+        seq = cs_store.sequences.get(seq["id"], db=conn)
+    run_rows = cs_store.runs.list_for(seq["id"], db=conn)
+    facts = gate_facts(inst["id"], seq, run_rows, db=conn, now=now)
+    d = gate.decide(facts)
+    if d.decision == "go":
+        return _go(conn, inst, seq, d.run_id, facts, now, after)
+    if d.reason == "run-in-progress" and not restarted:
+        lost = _lost_go(run_rows, block, now)
+        if lost is not None:
+            return _go_again(conn, inst, seq, lost, facts, now)
+    if d.reason == "nothing-to-run" and _maybe_finish(conn, seq, now):
+        after.append(("sequence-finished", {"instrument": _name(inst),
+                                            "runs": _ran_count(run_rows)}, None))
+        return _answer("stop", "stopped")
+    return _answer(d.decision, d.reason, item=d.item)
+
+
+def next_for_agent(iid: str, seq_id: int, *, restarted: bool, status: Optional[dict], db=None,
+                   now=None) -> tuple:
+    """``POST /api/agent/chemstation/sequences/<id>/next`` (contract §5):
+    ``(status, answer)``. The facts, the decision and the go's marks are one
+    transaction (BEGIN IMMEDIATE: two asks never both get a go)."""
+    db = _db(db)
+    now = utc_now(now)
+    block = cs_status.clean_block(status) if status is not None else None
+    after: list = []
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            seq = cs_store.sequences.get(seq_id, db=conn)
+            if seq is None or seq["instrument_id"] != iid:
+                return 404, {"error": "unknown sequence"}
+            inst = _inst(iid, conn)
+            answer = _next_in(conn, inst, seq, bool(restarted), block, now, after)
+    if block is not None:
+        cs_status.record_block(iid, block, db=db, now=now)
+    for event, facts, key in after:
+        cs_status.alert(iid, event, facts, dedupe_key=key, db=db, now=now)
+    cs_status.note_live(iid, sequence_id=seq_id, gate_reason=answer["reason"])
+    _published(iid)
+    return 200, answer
