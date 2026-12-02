@@ -739,3 +739,299 @@ def _offline_note(conn, inst: dict, seq: dict, after: list) -> None:
     if n:
         after.append(("offline-runs", {"instrument": _name(inst), "runs": n},
                       f"offline-runs:{seq['id']}:{seq['lease_expires_at']}"))
+
+# ── pause, resume, cancel ───────────────────────────────────────────────────
+
+LEASED_TEXT = "The GC may already be running it; wait until it checks in."
+RESOLVE_ACTIONS = ("retry", "skip", "ran", "rerun-qc", "treat-as-failed")
+
+
+def pause(seq_id: int, *, by: str, reason: str, db=None, conn=None) -> dict:
+    """Pause before the next vial (the run in progress finishes). With ``conn``
+    (inside a caller's transaction) returns the sequence row; else the view."""
+    now = utc_now()
+    if conn is not None:
+        return _pause_in(conn, _seq(seq_id, conn), by=by, reason=reason, now=now)
+    db = _db(db)
+    with store.connection(db) as c:
+        with store.write_txn(c):
+            seq = _pause_in(c, _seq(seq_id, c), by=by, reason=reason, now=now)
+    _published(seq["instrument_id"])
+    return view(seq_id, db=db)
+
+
+def resume(seq_id: int, *, by: str, db=None) -> dict:
+    db = _db(db)
+    now = utc_now()
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            seq = _seq(seq_id, conn)
+            if seq["state"] != "paused":
+                raise Refused("not-paused", "Only a paused sequence can be resumed.")
+            fields = {"state": "running" if seq.get("first_ask_at") else "starting",
+                      "paused_at": None, "paused_by": None, "pause_reason": None}
+            if fields["state"] == "starting":
+                fields["started_at"] = iso(now)       # a fresh 2 minutes for the first ask
+            cs_store.sequences.update(seq_id, db=conn, **fields)
+            store.instrument_events.add(conn, seq["instrument_id"], "sequence_resumed", by=by,
+                                        detail={"sequence_id": seq_id})
+    wake_agent(seq["instrument_id"], by, db)
+    _published(seq["instrument_id"])
+    return view(seq_id, db=db)
+
+
+def cancel(seq_id: int, *, by: str, confirm: Any, db=None) -> dict:
+    db = _db(db)
+    now = utc_now()
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            seq = _seq(seq_id, conn)
+            inst = _inst(seq["instrument_id"], conn)
+            if seq["state"] not in cs_store.ACTIVE:
+                raise Refused("not-active", "Only a starting, running or paused sequence can be "
+                                            "cancelled (discard a draft instead).")
+            if not isinstance(confirm, str) or confirm.strip().casefold() != _name(inst).casefold():
+                raise Refused("confirm", f"Type the GC's name ({_name(inst)}) to cancel.")
+            cs_store.sequences.update(seq_id, state="cancelled", ended_at=iso(now),
+                                      lease_expires_at=None, db=conn)
+            store.instrument_events.add(conn, inst["id"], "sequence_cancelled", by=by,
+                                        detail={"sequence_id": seq_id})
+    log.warning("sequence %s on %s cancelled by %s", seq_id, seq["instrument_id"], by)
+    _published(seq["instrument_id"])
+    return view(seq_id, db=db)
+
+
+# ── edit runs (vials are frozen once started) ──────────────────────────────
+
+VIAL_TEXT = {"clash": "Vial {vial} is already used by another run.",
+             "over-tray": "Vial {vial} is past the tray's last vial.",
+             "no-vial": "No free vial is left in the tray.",
+             "reserved": "Vial {vial} is kept for another kind of run (the blank, QC or CAL vial)."}
+QC_FIRST_TEXT = "Keep a QC before the samples: this would leave a sample with no QC before it."
+QC_SKIP_TEXT = "A QC run can't be skipped: re-run it, or treat it as failed."
+
+
+def _front_position(rows: list) -> int:
+    waiting = [r["position"] for r in rows if r["state"] == "waiting"]
+    return min(waiting) if waiting else max((r["position"] for r in rows), default=0) + 1
+
+
+def qc_only_position(rows: list) -> int:
+    """Contract note 13: after the last waiting QC-only run, else first."""
+    added = [r["position"] for r in rows if r["state"] == "waiting" and r.get("added_in_qc_only")]
+    return max(added) + 1 if added else _front_position(rows)
+
+
+def insert_rows(conn, seq: dict, inst: dict, rows: list, *, position: int,
+                added_in_qc_only: bool, reuse_same_name: bool = False) -> list:
+    """Insert runs at ``position`` with frozen-vial rules
+    (``sequence_rules.vial_for_insert``). ``reuse_same_name`` ("Put back in
+    the queue"): a typed vial is a preference that may repeat a vial only runs
+    of the same name used; on a clash the run gets a free vial instead."""
+    existing = [r for r in cs_store.runs.list_for(seq["id"], db=conn)
+                if r["state"] != "removed" and r.get("vial") is not None]
+    given: set = set()
+    out = []
+    for r in rows:
+        if reuse_same_name:
+            used = {x["vial"] for x in existing if x["name"].casefold() != r["name"].casefold()}
+        else:
+            used = {x["vial"] for x in existing}
+        used |= given
+        vial, problem = sequence_rules.vial_for_insert(r["kind"], r.get("vial"), used,
+                                                       inst["settings"])
+        typed = r.get("vial") is not None and problem is None
+        if problem and reuse_same_name and r.get("vial") is not None:
+            vial, problem = sequence_rules.vial_for_insert(r["kind"], None, used, inst["settings"])
+        if problem:
+            # plan §3.9: a run typed onto another kind's saved vial is "reserved"
+            raise Refused("reserved" if problem == "reserved" else "vial",
+                          VIAL_TEXT.get(problem, "No vial for this run.").format(
+                              vial=r.get("vial") if r.get("vial") is not None else vial))
+        given.add(vial)
+        out.append({"name": r["name"], "kind": r["kind"], "vial": vial,
+                    "vial_pinned": 1 if typed else 0, "method": seq.get("method"),
+                    "batch_id": r.get("batch_id"), "added_in_qc_only": 1 if added_in_qc_only else 0,
+                    "note": r.get("note")})
+    return cs_store.runs.insert(seq["id"], out, at_position=position, db=conn)
+
+
+def _ids(arg: Any, what: str) -> list:
+    if (not isinstance(arg, list) or not arg
+            or not all(isinstance(i, int) and not isinstance(i, bool) for i in arg)
+            or len(set(arg)) != len(arg)):
+        raise BadRequest(f"{what} takes a list of run ids, each once")
+    return list(arg)
+
+
+def _insert(conn, seq: dict, inst: dict, rows: list, arg: Any) -> dict:
+    if not isinstance(arg, dict):
+        raise BadRequest('insert takes {"rows": [...], "after": run id | null, "front": bool}')
+    new = _clean_rows(arg.get("rows"))
+    if not new:
+        raise BadRequest("insert needs at least one row")
+    for r in new:
+        if not cs_rules.valid_sample_name(r["name"]):
+            raise BadRequest(f"{r['name']!r} is not a name ChemStation accepts")
+    after = arg.get("after")
+    if after is not None:
+        target = next((r for r in rows if r["id"] == after), None)
+        if target is None:
+            raise NotFound(f"run {after} is not in this sequence")
+        position = target["position"] + 1
+    elif arg.get("front") is True:
+        position = _front_position(rows)
+    else:
+        position = max((r["position"] for r in rows), default=0) + 1
+    ids = insert_rows(conn, seq, inst, new, position=position,
+                      added_in_qc_only=inst.get("qc_only") is not None)
+    return {"inserted": ids}
+
+
+def _remove(conn, rows: list, arg: Any, leased: set) -> dict:
+    ids = _ids(arg, "remove")
+    by_id = {r["id"]: r for r in rows}
+    for rid in ids:
+        r = by_id.get(rid)
+        if r is None:
+            raise NotFound(f"run {rid} is not in this sequence")
+        if r["state"] != "waiting":
+            raise Refused("not-waiting", "Only waiting runs can be removed.")
+        if rid in leased:
+            raise Refused("leased", LEASED_TEXT)
+    for rid in ids:
+        cs_store.runs.update(rid, state="removed", leased_at=None, db=conn)
+    return {"removed": ids}
+
+
+def _move(conn, seq_id: int, rows: list, arg: Any, leased: set) -> dict:
+    order = _ids(arg, "move")
+    waiting = [r["id"] for r in sorted(rows, key=lambda r: r["position"]) if r["state"] == "waiting"]
+    if sorted(order) != sorted(waiting):
+        raise BadRequest("move takes every waiting run id once, in the new order")
+    for rid in leased:
+        if rid in waiting and waiting.index(rid) != order.index(rid):
+            raise Refused("leased", LEASED_TEXT)
+    cs_store.runs.move(seq_id, order, db=conn)
+    return {"moved": order}
+
+
+def sample_without_qc(rows: list) -> bool:
+    """Plan §3.9: a waiting ``sample`` with no ``qc`` run (any state but
+    ``removed``) before it in position order."""
+    seen_qc = False
+    for r in sorted(rows, key=lambda x: (x["position"], x["id"])):
+        if r["state"] == "removed":
+            continue
+        if r["kind"] == "qc":
+            seen_qc = True
+        elif r["kind"] == "sample" and r["state"] == "waiting" and not seen_qc:
+            return True
+    return False
+
+
+def edit_runs(seq_id: int, op: Any, *, by: str, db=None) -> dict:
+    """``{"insert": {...}}`` | ``{"remove": [ids]}`` | ``{"move": [ids]}`` on
+    a starting/running/paused sequence; vials never move (spec §7)."""
+    if not isinstance(op, dict) or len(op) != 1 or next(iter(op)) not in ("insert", "remove", "move"):
+        raise BadRequest('send exactly one of "insert", "remove" or "move"')
+    kind, arg = next(iter(op.items()))
+    db = _db(db)
+    now = utc_now()
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            seq = _seq(seq_id, conn)
+            if seq["state"] not in cs_store.ACTIVE:
+                raise Refused("not-active", "Runs change only while the sequence is starting, "
+                                            "running or paused (edit the draft instead).")
+            inst = _inst(seq["instrument_id"], conn)
+            rows = cs_store.runs.list_for(seq_id, db=conn)
+            lv = lease_view(seq, rows, agent_live=_agent_live(conn, inst["id"], now), now=now)
+            leased = set(lv["run_ids"]) if lv else set()
+            if kind == "insert":
+                detail = _insert(conn, seq, inst, rows, arg)
+            elif kind == "remove":
+                detail = _remove(conn, rows, arg, leased)
+            else:
+                detail = _move(conn, seq_id, rows, arg, leased)
+            if kind in ("remove", "move") and sample_without_qc(
+                    cs_store.runs.list_for(seq_id, db=conn)):
+                raise Refused("qc-first", QC_FIRST_TEXT)     # rolls the edit back
+            store.instrument_events.add(conn, inst["id"], "sequence_edited", by=by,
+                                        detail=dict(detail, sequence_id=seq_id))
+    _published(seq["instrument_id"])
+    return view(seq_id, db=db)
+
+
+# ── resolve (every hold has a way out; a QC is never passed by hand) ───────
+
+def resolve_run(seq_id: int, run_id: int, *, action: Any, by: str, db=None) -> dict:
+    if action not in RESOLVE_ACTIONS:
+        raise BadRequest("action must be one of " + ", ".join(RESOLVE_ACTIONS))
+    import qc_check
+    db = _db(db)
+    now = utc_now()
+    finished = qc_only = False
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            seq = _seq(seq_id, conn)
+            run = cs_store.runs.get(run_id, db=conn) if isinstance(run_id, int) else None
+            if run is None or run["sequence_id"] != seq_id:
+                raise NotFound(f"run {run_id} is not in this sequence")
+            inst = _inst(seq["instrument_id"], conn)
+            if action == "skip" and run["kind"] == "qc":
+                raise Refused("qc-skip", QC_SKIP_TEXT)
+            if action in ("retry", "skip", "ran"):
+                if run["state"] not in PROBLEM_STATES or run.get("resolution") is not None:
+                    raise Refused("action", "Only a failed, refused or unknown run can be retried, "
+                                            "skipped or marked as run.")
+                if action == "ran" and run["state"] != "unknown":
+                    raise Refused("action", "Only an unknown run can be marked as run.")
+            else:
+                v = cs_store.verdicts.first_for_run(run_id, db=conn)
+                if (run["kind"] != "qc" or run["state"] != "ended" or run.get("resolution")
+                        or (v and v["outcome"] in ("pass", "fail"))):
+                    raise Refused("action", "Only a QC run that ended without a verdict can be "
+                                            "re-run or treated as failed.")
+            if action == "retry":
+                cs_store.runs.update(run_id, state="waiting", resolution=None, resolved_by=by,
+                                     note="retried", state_detail=None, ended_at=None,
+                                     leased_at=None, db=conn)
+                waiting = [r["id"] for r in sorted(cs_store.runs.list_for(seq_id, db=conn),
+                                                   key=lambda r: r["position"])
+                           if r["state"] == "waiting"]
+                cs_store.runs.move(seq_id, [run_id] + [i for i in waiting if i != run_id], db=conn)
+            elif action == "skip":
+                cs_store.runs.update(run_id, state="skipped", resolution="skip", resolved_by=by,
+                                     db=conn)
+            elif action == "ran":
+                cs_store.runs.update(run_id, state="ended", ended_at=run.get("ended_at") or iso(now),
+                                     resolution=None if run["kind"] == "qc" else "ran",
+                                     resolved_by=by, note="it ran (a person said so)", db=conn)
+            elif action == "rerun-qc":
+                cs_store.runs.update(run_id, resolution="rerun-qc", resolved_by=by, note="no result",
+                                     db=conn)
+                insert_rows(conn, seq, inst, [{"name": run["name"], "kind": "qc", "vial": None,
+                                               "batch_id": run.get("batch_id")}],
+                            position=_front_position(cs_store.runs.list_for(seq_id, db=conn)),
+                            added_in_qc_only=inst.get("qc_only") is not None)
+            else:
+                cs_store.runs.update(run_id, resolution="treat-as-failed", resolved_by=by, db=conn)
+                qc_only = qc_check.start_qc_only(inst["id"], by=by, reason="QC treated as failed",
+                                                 conn=conn)
+                current = cs_store.sequences.get(seq_id, db=conn)
+                if current["state"] in IN_FLIGHT:
+                    _pause_in(conn, current, by=by, reason="qc-failed", now=now)
+                store.instrument_events.add(conn, inst["id"], "qc_failed", by=by,
+                                            detail={"run_id": run_id, "treated_as_failed": True})
+            store.instrument_events.add(conn, inst["id"], "run_resolved", by=by, detail={
+                "sequence_id": seq_id, "run_id": run_id, "action": action})
+            if action in ("skip", "ran"):
+                finished = _maybe_finish(conn, seq, now)
+    if qc_only:
+        live.publish("qc", {"instrument_id": inst["id"]})
+        cs_status.note_live(inst["id"], qc_only=True)
+    if finished:
+        cs_status.alert(inst["id"], "sequence-finished", {"instrument": _name(inst)}, db=db, now=now)
+    _published(inst["id"])
+    return view(seq_id, db=db)

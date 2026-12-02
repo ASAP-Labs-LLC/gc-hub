@@ -23,11 +23,13 @@ from typing import Any, Optional
 
 import admin_auth
 import cs_settings
+import cs_status
 import cs_store
 import lem_machines
+import live
 import qc_gate
 import store
-from cs_status import iso, parse_iso, utc_now
+from cs_status import BadRequest, NotFound, Refused, iso, parse_iso, utc_now
 
 log = logging.getLogger("qc_check")
 
@@ -207,3 +209,35 @@ def pairing(iid: str, *, db=None, now=None, fetch=None) -> list:
                                    _hub_row(iid, specs, qc_cf, db))
     _record_matches(iid, result, now, db)
     return result
+
+# ── QC only (spec §11) ──────────────────────────────────────────────────────
+
+QC_BY = "QC check"
+
+
+def start_qc_only(iid: str, *, by: str, reason: Any, db=None, conn=None) -> bool:
+    """Turn QC only on (a person, or the verdict's transaction with ``conn``);
+    False when it was already on. With ``conn`` the caller commits and publishes."""
+    if not isinstance(reason, str) or not reason.strip() or len(reason) > 200:
+        raise BadRequest("give a reason (at most 200 characters)")
+    now = utc_now()
+
+    def apply(c) -> bool:
+        if cs_store.cs_instrument.get(iid, db=c) is None:
+            raise NotFound(f"unknown instrument {iid!r}")
+        on = cs_store.cs_instrument.start_qc_only(iid, by=by, reason=reason.strip(), at=iso(now),
+                                                 db=c)
+        if on:
+            store.instrument_events.add(c, iid, "qc_only_started", by=by,
+                                        detail={"reason": reason.strip()})
+        return on
+
+    if conn is not None:
+        return apply(conn)
+    with store.connection(_db(db)) as c:
+        with store.write_txn(c):
+            on = apply(c)
+    if on:
+        live.publish("qc", {"instrument_id": iid})
+        cs_status.note_live(iid, qc_only=True)
+    return on
