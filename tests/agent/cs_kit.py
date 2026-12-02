@@ -78,3 +78,35 @@ class Kit:
 
     def reports(self):
         return [(rid, b["state"]) for rid, b in self.hub.cs_run_reports]
+
+
+def agent_root(tmp_path, hub, chemstation=None):
+    """An agent root with agent.json (watch folder, fast polls)."""
+    from gc_agent import config
+    root = tmp_path / "root"
+    (root / "watch").mkdir(parents=True)
+    cfg = {"hub_url": hub.url, "token": hub.token, "watch_dir": str(root / "watch"),
+           "stable_seconds": 0, "poll_seconds": 1}
+    if chemstation is not None:
+        cfg["chemstation"] = chemstation
+    config.save(root / "agent.json", cfg)
+    return root
+
+
+def make_agent(root, clock, cs):
+    from gc_agent.core import Agent
+    return Agent(str(root), running_dir=str(root / "dev"), clock=clock,
+                 cs_transport_factory=lambda service: cs, cs_threads=False)
+
+
+def cycle(agent, clock, n, dt=5.0):
+    """n turns of the main loop and the bridge, dt seconds apart."""
+    for _ in range(n):
+        agent.tick()
+        if agent.bridge is not None:
+            agent.bridge.step()
+        clock.advance(dt)
+
+
+def run_commands(cs):
+    return [c.split('"')[1] for c in cs.executed_commands() if c.startswith("RunMethod")]
