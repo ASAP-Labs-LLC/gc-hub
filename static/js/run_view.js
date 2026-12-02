@@ -47,6 +47,10 @@
     }
     function kindLabel(kind) { return KIND_LABELS[kind] || 'Sample'; }
     function isActive(state) { return ACTIVE.includes(state); }
+    /** A QC that failed its verdict, or that a person treated as failed. */
+    function qcFailed(r) {
+        return !!r && r.kind === 'qc' && (verdictOf(r) === 'fail' || r.resolution === 'treat-as-failed');
+    }
     function verdictOf(r) { return r && r.verdict && typeof r.verdict.outcome === 'string' ? r.verdict.outcome : null; }
     function inFlight(runs) { return (runs || []).find(r => IN_FLIGHT.includes(r.state)) || null; }
     function visible(runs) { return (runs || []).filter(r => r.state !== 'removed'); }
@@ -117,7 +121,7 @@
         const list = visible(runs);
         const out = new Set();
         list.forEach((r, k) => {
-            if (r.kind !== 'qc' || verdictOf(r) !== 'fail') return;
+            if (!qcFailed(r)) return;
             for (let i = k - 1; i >= 0; i--) {
                 const p = list[i];
                 if (p.kind === 'qc' && verdictOf(p) === 'pass') break;
@@ -129,7 +133,7 @@
 
     function _runState(r, before, qcOnly) {
         if (IN_FLIGHT.includes(r.state)) return 'running';
-        if (r.kind === 'qc' && verdictOf(r) === 'fail') return 'qc-fail';
+        if (qcFailed(r)) return 'qc-fail';
         if (NEEDS_PERSON.includes(r.state) && !r.resolution) return 'problem';
         if (before.has(r.id)) return 'before-fail';
         if (r.state === 'waiting') return qcOnly && r.kind === 'sample' ? 'qc-only-wait' : 'waiting';

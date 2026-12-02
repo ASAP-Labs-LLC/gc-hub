@@ -407,5 +407,13 @@ module.exports = (t) => {
     t.eq(RV.cardText({}, NOW), 'no sequence');
     t.eq(RV.cardText(null, NOW), '');
 
+    // review fix: a QC treated as failed counts as a failed QC (before-fail ids and the tray)
+    const C = [run(1, 1, 'blank', 'ended', 1), run(2, 2, 'qc', 'ended', 2, { verdict: pass }),
+               run(3, 3, 'sample', 'ended', 3),
+               run(4, 4, 'qc', 'failed', 2, { resolution: 'treat-as-failed', resolved_by: 'Ryan' })];
+    t.eq([...RV.beforeFailIds(C)], [3]);
+    const ct = RV.vialStates(C, S, {});
+    t.eq(ct[2].state, 'before-fail');
+    t.eq(ct[1].state, 'qc-fail');
     // J6 and J7 add their blocks above this line
 };
