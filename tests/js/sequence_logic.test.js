@@ -48,7 +48,15 @@ module.exports = (t) => {
     t.eq(SL.assignVials([row('blank'), row('blank', 1)], S), [V(1, false), V(1, true)]);
     // a reusable kind typed onto another vial, and a sample on the blank's vial
     t.eq(SL.assignVials([row('qc', 9), row('qc', 9)], S), [V(9, true, 'clash'), V(9, true, 'clash')]);
-    t.eq(SL.assignVials([row('blank'), row('sample', 1)], S), [V(1, false, 'clash'), V(1, true, 'clash')]);
+    t.eq(SL.assignVials([row('blank'), row('sample', 1)], S), [V(1, false), V(1, true, 'reserved')]);
+    // reserved: a row typed onto another kind's saved vial; over-tray > reserved > clash; the rightful row is not flagged
+    t.eq(SL.assignVials([row('sample', 2), row('qc')], S), [V(2, true, 'reserved'), V(2, false)]);
+    t.eq(SL.assignVials([row('qc', 100)], S), [V(100, true, 'reserved')]);
+    t.eq(SL.assignVials([row('qc', 2)], S), [V(2, true)]);
+    t.eq(SL.assignVials([row('sample', 100)], { tray_size: 50, blank_vial: 1, qc_vial: 2, cal_vial: 100 }), [V(100, true, 'over-tray')]);
+    t.eq(SL.vialForInsert('sample', 2, new Set(), S), [2, 'reserved']);
+    t.eq(SL.vialForInsert('qc', 100, new Set(), S), [100, 'reserved']);
+    t.eq(SL.vialForInsert('sample', 150, new Set(), S), [150, 'over-tray']);
     // over-tray wins over clash: two rows typed onto one vial past the tray stay over-tray
     t.eq(SL.assignVials([row('sample', 150), row('sample', 150)], S),
         [V(150, true, 'over-tray'), V(150, true, 'over-tray')]);
@@ -109,14 +117,13 @@ module.exports = (t) => {
         [{ name: '26-1183', vial: null, kind: null }, { name: '26-"9"', vial: null, kind: null }]);
     // errors name the line; a line with no Lab ID, a bad vial or a bad kind is dropped
     t.eq(SL.parseCsv('Lab ID,Vial,Kind\n,4,\n26-1,0,\n26-2,x7,\n26-3,,standard\n'), {
-        rows: [],
-        errors: ['Line 2: no Lab ID.', 'Line 3: vial "0" is not a whole number from 1 up.',
-                 'Line 4: vial "x7" is not a whole number from 1 up.',
-                 'Line 5: kind "standard" is not one of sample, test, qc, blank, cal.'] });
+        rows: [{ name: '26-1', vial: 0, kind: null }],       // 0 is digits: kept; the vial rules call it over-tray
+        errors: ['Row 2: no Lab ID.', 'Row 4: the vial must be a whole number.',
+                 'Row 5: the kind must be one of sample, test, qc, blank, cal.'] });
     // more than 200 data lines: no rows come back, only the error the builder refuses on
     const big = SL.parseCsv(Array.from({ length: 201 }, (_, i) => 'S' + i).join('\n'));
     t.eq(big.rows.length, 0);
-    t.eq(big.errors, ['The file has 201 rows; a sequence holds at most 200.']);
+    t.eq(big.errors, ['The file has 201 rows; a sequence holds at most 200 runs. Nothing was added.']);
     t.eq(SL.parseCsv(''), { rows: [], errors: ['The file has no Lab IDs.'] });
     t.eq(SL.parseCsv('Lab ID\n'), { rows: [], errors: ['The file has no Lab IDs.'] });
 
@@ -229,6 +236,17 @@ module.exports = (t) => {
     t.eq(SL.builderTray([{ typed: 'x', kind: 'qc', vial: null }], [{ vial: 2, pinned: false, problem: null }], S, ctx)[1],
         { vial: 2, state: 'qc', title: 'Vial 2: AF26' });
 
+    // reserved: the vial's own words; the rightful row has none; the tray shows it red
+    const rsv = [{ typed: '26-1', kind: 'sample', vial: 2 }, { typed: 'x', kind: 'qc', vial: null },
+                 { typed: '26-2', kind: 'sample', vial: 1 }, { typed: '26-3', kind: 'test', vial: 100 }];
+    const rsvA = SL.assignVials(rsv, S);
+    t.eq(SL.rowNotes(rsv, rsvA, S, null).map(n => n.text), [
+        'vial 2 is the QC vial: only the QC can go there', '',
+        'vial 1 is the Blank vial: only a Blank can go there', 'vial 100 is the CAL vial: only the CAL can go there']);
+    t.eq(SL.rowNotes(rsv, rsvA, S, null).map(n => n.bad), [true, false, true, true]);
+    t.eq(SL.builderTray(rsv, rsvA, S, ctx)[1].state, 'clash');
+    t.eq(SL.canStart(rsv, rsvA, 'SIMDISB.M', null), { ok: false, why: 'Fix the vials marked in red first.' });
+
     // ── the count line ────────────────────────────────────────────────────
     t.eq(SL.countText(rows, S), '7 runs · 3 vials pinned by hand');
     t.eq(SL.countText([{ typed: 'Blank', kind: 'blank', vial: 1 }, { typed: 'a', kind: 'sample', vial: 9 }], S),
@@ -266,8 +284,8 @@ module.exports = (t) => {
     // review fixes: a bad Vial/Kind cell drops the row (as Python's parse_csv does)
     t.eq(SL.parseCsv('Lab ID,Vial,Kind\nAF26,x,qc\nAF27,3,bogus\n26-5,4,sample\n'), {
         rows: [{ name: '26-5', vial: 4, kind: 'sample' }],
-        errors: ['Line 2: vial "x" is not a whole number from 1 up.',
-                 'Line 3: kind "bogus" is not one of sample, test, qc, blank, cal.'] });
+        errors: ['Row 2: the vial must be a whole number.',
+                 'Row 3: the kind must be one of sample, test, qc, blank, cal.'] });
     // header rule: some cell is an unambiguous Lab ID name, or "Sample" beside another column name
     t.eq(SL.parseCsv('26-1183,sample\n26-1184,qc\n').rows,
         [{ name: '26-1183', vial: null, kind: null }, { name: '26-1184', vial: null, kind: null }]);
@@ -283,12 +301,11 @@ module.exports = (t) => {
     // the 200-row cap counts every data line, kept or not (as Python does)
     const lines201 = Array.from({ length: 201 }, (_, i) => 'S' + i + ',,' + (i === 5 ? 'bogus' : ''));
     t.eq(SL.parseCsv('Lab ID,Vial,Kind\n' + lines201.join('\n')), { rows: [],
-        errors: ['Line 7: kind "bogus" is not one of sample, test, qc, blank, cal.',
-                 'The file has 201 rows; a sequence holds at most 200.'] });
+        errors: ['The file has 201 rows; a sequence holds at most 200 runs. Nothing was added.'] });
     t.eq(SL.parseCsv('Sample,Sample\n26-1\n').rows, [{ name: 'Sample', vial: null, kind: null }, { name: '26-1', vial: null, kind: null }]);
     // over 200 rows: no rows, only the error
     t.eq(SL.parseCsv(Array.from({ length: 201 }, (_, i) => 'S' + i).join('\n')),
-        { rows: [], errors: ['The file has 201 rows; a sequence holds at most 200.'] });
+        { rows: [], errors: ['The file has 201 rows; a sequence holds at most 200 runs. Nothing was added.'] });
 
     // hubClock: a naive time keeps its digits; a Z or +-hh:mm stamp is an instant, shown local.
     // The zone is forced away from UTC so a shift would fail here.
@@ -315,4 +332,21 @@ module.exports = (t) => {
         try { got = SL.assignVials(c.rows, c.settings); } catch (e) { throw new Error(c.name + ': ' + e.message); }
         try { t.eq(got, caseExpect(c)); } catch (e) { throw new Error('case "' + c.name + '": ' + e.message); }
     }
+
+    // ── the shared CSV cases (lane P): parseCsv and splitPaste match Python's, exactly ──
+    const CSV = path.join(__dirname, '..', 'fixtures', 'chemstation', 'csv_cases.json');
+    if (!fs.existsSync(CSV)) throw new Error('tests/fixtures/chemstation/csv_cases.json is missing: merge lane P first');
+    const csvCases = JSON.parse(fs.readFileSync(CSV, 'utf8'));
+    if (!csvCases.parse_csv || csvCases.parse_csv.length < 20 || !csvCases.split_paste || csvCases.split_paste.length < 5) {
+        throw new Error('csv_cases.json holds too few cases');
+    }
+    for (const c of csvCases.parse_csv) {
+        try { t.eq(SL.parseCsv(c.input), c.expect); } catch (e) { throw new Error('parse_csv case "' + c.name + '": ' + e.message); }
+    }
+    for (const c of csvCases.split_paste) {
+        try { t.eq(SL.splitPaste(c.input), c.expect); } catch (e) { throw new Error('split_paste case "' + c.name + '": ' + e.message); }
+    }
+    // the size limits, built here (Python refuses them too): a text over 1,000,000 characters
+    t.eq(SL.parseCsv('A'.repeat(1000001)), { rows: [], errors: ['The file is too large (more than 1,000,000 characters).'] });
+    t.eq(SL.parseCsv(null), { rows: [], errors: ['The file is not text.'] });
 };
