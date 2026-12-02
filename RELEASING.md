@@ -85,7 +85,7 @@ Homebrew rsync or let CI build it.
 |---|---|---|
 | **PATCH** `v1.2.3 → v1.2.4` | A fix that changes nothing about how the app is used | A crash on an unreadable CDF, a typo in a label, a log message |
 | **MINOR** `v1.2.3 → v1.3.0` | New behaviour, existing behaviour unchanged | A new settings field, a new API route, a new export option |
-| **MAJOR** `v1.2.3 → v2.0.0` | Something a person or another program must know about | A results-CSV column change, a settings key renamed, an API route removed |
+| **MAJOR** `v1.2.3 → v2.0.0` | Something a person or another program must know about | A results-CSV column change, a settings key renamed, an API route removed; v9.0.0: the hub can start runs on a GC |
 
 Two extra rules matter more than the letter of semver, because this app
 deploys itself:

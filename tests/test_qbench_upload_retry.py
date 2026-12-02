@@ -18,6 +18,7 @@ out, its outcome per lab ID from a plan file):
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -236,3 +237,79 @@ def test_item_events_carry_the_sample_id():
     start = src.index("def _emit_item(")
     body = src[start:src.index("def _emit_overall(", start)]
     assert '"sample_id": ' in body
+
+
+def test_the_status_says_when_the_upload_waits_for_the_password(hub):
+    """v8.4.0: the sign-in box shows only when the sign-in fails, so a page
+    opened while the upload waits for the password must learn that it does
+    (the status and the stream's opening snapshot carry creds_needed)."""
+    _api_key(hub, True)
+    code, st = get(hub["port"], "/api/qbench-upload-status")
+    assert code == 200 and st["creds_needed"] is False
+    _plan(hub, **{"40304": "login"})
+    code, body = post(hub["port"], "/api/qbench-upload",
+                      {"queue": [_item(hub)], "username": "lab@example.com", "password": "pw"})
+    assert code == 200 and body["status"] == "started", body
+    assert wait_for(lambda: get(hub["port"], "/api/qbench-upload-status")[1]["creds_needed"] is True,
+                    timeout=60, interval=0.3)
+    code, st = get(hub["port"], "/api/qbench-upload-status")
+    assert st["active"] is True
+    code, _ = post(hub["port"], "/api/qbench-cancel", {})
+    assert code == 200
+    st = _finished(hub)
+    assert st["creds_needed"] is False
+
+
+def test_a_refused_sign_in_on_a_later_report_asks_at_once(hub):
+    """v8.4.0 (Ryan: three reports locked the QBench account): the first
+    refused sign-in, on any report, waits for the password; the same one is
+    never tried again on the next report."""
+    _api_key(hub, True)
+    _plan(hub, **{"40298": "ok", "40304": "login"})
+    queue = [_item(hub, "released"), _item(hub, "final"), _item(hub, "rerun")]
+    code, body = post(hub["port"], "/api/qbench-upload",
+                      {"queue": queue, "username": "lab@example.com", "password": "pw"})
+    assert code == 200 and body["status"] == "started", body
+    assert wait_for(lambda: get(hub["port"], "/api/qbench-upload-status")[1]["creds_needed"] is True,
+                    timeout=60, interval=0.3)
+    code, st = get(hub["port"], "/api/qbench-upload-status")
+    assert [r["status"] for r in st["items"]] == ["ok", "login_failed", "waiting"], st["items"]
+    post(hub["port"], "/api/qbench-cancel", {})
+    _finished(hub)
+
+
+def test_the_saved_sign_in_is_not_rewritten_when_nothing_was_typed(hub):
+    """Each upload used to write qbenchlogin.txt (on the ASAPServer share) back
+    after its first success, even unchanged: now only a typed sign-in is saved."""
+    _api_key(hub, True)
+    _plan(hub, **{"40304": "ok"})
+    hub["login_file"].write_text("lab@example.com\npw\n", encoding="utf-8")
+    os.utime(hub["login_file"], (1_000_000_000, 1_000_000_000))
+    code, body = post(hub["port"], "/api/qbench-upload", {"queue": [_item(hub)]})
+    assert code == 200 and body["status"] == "started", body
+    st = _finished(hub)
+    assert [r["status"] for r in st["items"]] == ["ok"], st
+    assert hub["login_file"].stat().st_mtime == 1_000_000_000
+
+
+def test_a_retyped_password_refused_again_asks_again_on_the_same_report(hub):
+    """One sign-in attempt per password typed: a refused retry asks again for
+    the same report instead of moving on and trying it on the next one."""
+    _api_key(hub, True)
+    _plan(hub, **{"40304": "login", "40298": "ok"})
+    queue = [_item(hub, "final"), _item(hub, "released")]
+    code, body = post(hub["port"], "/api/qbench-upload",
+                      {"queue": queue, "username": "lab@example.com", "password": "pw"})
+    assert code == 200 and body["status"] == "started", body
+    needed = lambda: get(hub["port"], "/api/qbench-upload-status")[1]["creds_needed"]  # noqa: E731
+    assert wait_for(needed, timeout=60, interval=0.2)
+    code, _ = post(hub["port"], "/api/qbench-update-credentials",
+                   {"username": "lab@example.com", "password": "still-wrong"})
+    assert code == 200
+    assert wait_for(lambda: "sign-in refused (#2) for 40304" in _app_log(hub), timeout=60, interval=0.2)
+    assert wait_for(needed, timeout=30, interval=0.2)                # asked again
+    code, st = get(hub["port"], "/api/qbench-upload-status")
+    assert [r["status"] for r in st["items"]] == ["login_failed", "waiting"], st["items"]
+    assert "for 40298" not in _app_log(hub).split("sign-in refused (#2) for 40304")[-1]
+    post(hub["port"], "/api/qbench-cancel", {})
+    _finished(hub)
