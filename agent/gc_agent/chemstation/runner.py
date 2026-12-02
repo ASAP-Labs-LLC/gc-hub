@@ -282,21 +282,69 @@ class Runner:
         if ph in HOLDS:
             return self._start(r, st, now)
         if st is None:
+            if self._silent_since is None:
+                self._silent_since = now
+            if now - self._silent_since >= self.stuck_minutes * 60:
+                return self._finish(r, "unknown", "ChemStation stopped answering for %d min during"
+                                    " the run" % self.stuck_minutes)
             return None
+        self._silent_since = None
         acq = st.get("acq_status")
+        if acq != self._acq:
+            self._acq, self._acq_since, self._stuck_raised = acq, now, None
+        if acq in ERROR_STATES:
+            return self._finish(r, "failed", "ChemStation went to %s during the run" % acq)
+        if r["aborted_by"] and is_idle(st):
+            return self._finish(r, "failed", "aborted (%s)" % r["aborted_by"])
         if ph == "sent":
             if acq in ("RUN", "POSTRUN"):
                 return self._phase(r, "running", report="running")
             if ops.run_started(st):
                 return self._phase(r, "started")
+            if now - r["phase_ts"] >= ops.RUN_START_CHECK_S:
+                return self._finish(r, "failed", "did not start: ChemStation still in STANDBY %d s"
+                                    " after the run command" % ops.RUN_START_CHECK_S)
             return None
         if ph == "started":
             if acq in ("RUN", "POSTRUN"):
                 return self._phase(r, "running", report="running")
-            return None
+            if is_idle(st):
+                return self._no_injection(r, st, now, "back in %s without reaching RUN" % acq)
+            return self._check_stuck(r, now)
         if is_idle(st):
-            return self._finish(r, "ended")
+            if self._data_written(r, st):
+                return self._finish(r, "ended")
+            return self._no_injection(r, st, now, "the run ended but %s was not written"
+                                      % r["data_file"])
         return None
+
+    def _check_stuck(self, r, now):
+        """Spec §5 stuck: the agent's run sits in PRERUN, INJECTING or
+        NOTREADY for stuck_minutes (raised once per state; the run is kept)."""
+        acq = self._acq
+        if acq not in ("PRERUN", "INJECTING", "NOTREADY") or self._stuck_raised == acq:
+            return None
+        if self._acq_since is None or now - self._acq_since < self.stuck_minutes * 60:
+            return None
+        self._stuck_raised = acq
+        self._event(now, "stuck", to=acq, method=r["method"], data_file=r["data_file"],
+                    detail="vial %d: %s for %d min" % (r["vial"], acq, self.stuck_minutes))
+        return None
+
+    def _no_injection(self, r, st, now, why):
+        self._event(now, "no-injection", to=st.get("acq_status"), method=r["method"],
+                    data_file=r["data_file"], detail="vial %d: %s" % (r["vial"], why))
+        return self._finish(r, "failed", "no injection: " + why)
+
+    def _data_written(self, r, st):
+        """ChemStation's _DataFile$ names the run's data file (bare, with
+        .D, or as a path), or <data_path>/<data_file>.D exists."""
+        want = r["data_file"].casefold()
+        got = (st.get("data_file") or "").replace("/", "\\").rsplit("\\", 1)[-1].casefold()
+        if got and got in (want, want + ".d"):
+            return True
+        dp = st.get("data_path")
+        return bool(dp) and os.path.isdir(os.path.join(dp, r["data_file"] + ".D"))
 
     # ── starting a held go ────────────────────────────────────────────────
     def _start(self, r, st, now):
