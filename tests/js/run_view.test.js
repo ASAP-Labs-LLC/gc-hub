@@ -417,7 +417,7 @@ module.exports = (t) => {
     t.eq([cs.abortSupported, cs.live, cs.ageS, cs.timeInStateS, cs.state, cs.since],
         [false, true, 4, 700, 'STANDBY', '2026-12-01 11:22:00']);
     t.eq(RV.fromChemstation(null, NOW), { block: null, ageS: null, live: null, state: null, since: null,
-                                          timeInStateS: null, abortSupported: false, readAt: NOW });
+                                          timeInStateS: null, abortSupported: false, readAt: NOW, bridgeLocked: null });
     t.eq(RV.durationWords(42), '42 s');
     t.eq(RV.durationWords(700), '11 min');
     t.eq(RV.durationWords(7500), '2 h 05 min');
@@ -437,6 +437,15 @@ module.exports = (t) => {
     t.eq(RV.gcStateText(cs, NOW, { bridge_enabled: true }, LOCK), { text: LOCK, tone: '' });
     t.eq(RV.gcStateText(null, NOW, null, LOCK), { text: LOCK, tone: '' });
     t.eq(RV.gcStateText(cs, NOW + 20000, ON, null).text, 'ChemStation STANDBY · method SIMDISB.M · for 12 min');
+    // the GC's own answer carries the lock too: with no run setup answer (or settings) the
+    // "disabled" fallback gives the lock's reason, not agent.json
+    const offBody = Object.assign({}, csBody, { block: { bridge: 'disabled' } });
+    const lockedCs = RV.fromChemstation(Object.assign({}, offBody, { bridge_locked: LOCK }), NOW);
+    t.eq(lockedCs.bridgeLocked, LOCK);
+    t.eq(RV.gcStateText(lockedCs, NOW, null, null), { text: LOCK, tone: '' });
+    t.eq(RV.gcStateText(RV.fromChemstation(Object.assign({}, offBody, { bridge_locked: null }), NOW), NOW, null, null),
+        { text: 'The bridge is off on the GC PC (its agent.json).', tone: 'error' });
+    t.eq(RV.fromChemstation(Object.assign({}, csBody, { bridge_locked: 7 }), NOW).bridgeLocked, null);
     t.eq(RV.gcStateText(RV.fromChemstation(Object.assign({}, csBody, { block: null }), NOW), NOW, ON),
         { text: "The GC PC hasn't reported ChemStation yet.", tone: 'held' });
     t.eq(RV.gcStateText(RV.fromChemstation(Object.assign({}, csBody, { live: false, age_s: 190 }), NOW), NOW, ON),

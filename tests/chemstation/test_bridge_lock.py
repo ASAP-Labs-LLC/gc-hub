@@ -226,3 +226,12 @@ def test_a_gc_never_saved_is_told_off_not_nothing(locked_hub, iid):
 
 def test_unlocked_a_gc_never_saved_still_gets_none(cshub):
     assert cs_status.heartbeat_answer("gc2", db=cshub.db)["cs_config"] is None
+
+
+# ── the GC's ChemStation answer carries the lock's reason (the run page's line) ──
+def test_the_chemstation_status_names_the_lock(locked_hub):
+    assert cs_status.status("gc2", db=locked_hub.db)["bridge_locked"] == TEXT
+
+
+def test_unlocked_the_chemstation_status_names_no_lock(cshub):
+    assert cs_status.status("gc2", db=cshub.db)["bridge_locked"] is None

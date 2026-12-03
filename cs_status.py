@@ -188,7 +188,8 @@ def block_recorded(iid: str, block: dict) -> None:
 
 def status(iid: str, *, db=None, now=None) -> dict:
     """``GET /api/instruments/<id>/chemstation``: the block, its age, whether it
-    is live (seen within ``live.LIVE_SECONDS``) and the time in this state."""
+    is live (seen within ``live.LIVE_SECONDS``), the time in this state, and
+    ``bridge_locked`` (v9.0.1: the lock's reason while locked, else None)."""
     now = utc_now(now)
     block, seen = cs_store.agent_cs.get(iid, db=_db(db))
     seen_dt = parse_iso(seen)
@@ -200,7 +201,8 @@ def status(iid: str, *, db=None, now=None) -> dict:
         in_state = max(0, int((local_now - datetime.fromisoformat(since)).total_seconds()))
     return {"instrument_id": iid, "block": block, "seen": seen, "age_s": age,
             "live": age is not None and age <= live.LIVE_SECONDS, "state": _state_of(block),
-            "since": since, "time_in_state_s": in_state}
+            "since": since, "time_in_state_s": in_state,
+            "bridge_locked": cs_rules.BRIDGE_LOCKED_TEXT if cs_rules.BRIDGE_LOCKED else None}
 
 
 BRIDGE_LOCK_BY = "hub (v9.0.1 bridge lock)"

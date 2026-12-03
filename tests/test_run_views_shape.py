@@ -82,8 +82,9 @@ def test_the_hub_answers_the_fields_the_pages_read(tmp_path):
         # GET /api/instruments/<id>/chemstation (GCRunView.fromChemstation)
         code, cs = get(port, "/api/instruments/gc1/chemstation")
         assert code == 200, cs
-        for k in ("block", "age_s", "live", "state", "since", "time_in_state_s"):
+        for k in ("block", "age_s", "live", "state", "since", "time_in_state_s", "bridge_locked"):
             assert k in cs, k
+        assert cs["bridge_locked"] == (cs_rules.BRIDGE_LOCKED_TEXT if cs_rules.BRIDGE_LOCKED else None)
         assert cs["block"]["acq_status"] == "STANDBY"
 
         # GET /api/instruments/<id>/run-setup (GCRunSetupLogic.fromChecklist)
