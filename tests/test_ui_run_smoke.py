@@ -152,8 +152,8 @@ def test_run_page_idle_running_and_qc_only(hub):
     assert _js(drv, "return document.getElementById('run-idle').hidden;") is False
     assert _js(drv, "return document.getElementById('run-grid').hidden;") is True
     assert _text(drv, "state-pill") == "No sequence running"
-    if cs_rules.BRIDGE_LOCKED:      # v9.0.1: GC-1's row was saved on (v9.0.0); the hub reads it off
-        assert _text(drv, "gc-state") == "The ChemStation bridge is off for this GC: turn it on in Run setup."
+    if cs_rules.BRIDGE_LOCKED:      # v9.0.1: GC-1's row was saved on (v9.0.0); the line gives the lock's reason
+        assert _wait(lambda: _text(drv, "gc-state") == cs_rules.BRIDGE_LOCKED_TEXT)
     else:
         assert "ChemStation STANDBY · method SIMDISB.M" in _text(drv, "gc-state")
     assert _text(drv, "new-sequence") == "New sequence"
@@ -467,6 +467,16 @@ def test_run_setup_page_checklist_settings_ticks_trial_switch(hub):
     assert re.match(r"^\d+ of 10 done · next: \S", _text(drv, "setup-summary"))
     assert re.match(r"^\d+ of 10$", _text(drv, "setup-count"))
     assert _text(drv, "control-pill") == "Remote control locked"
+    if cs_rules.BRIDGE_LOCKED:
+        # v9.0.1: GC-2's row was saved on (v9.0.0); item 1's switch is off and can't be
+        # changed, the item gives the lock's reason, and there is nothing to tick
+        sw = "document.querySelector('[data-testid=bridge-switch]')"
+        assert _js(drv, f"return {sw}.disabled;") is True
+        assert _js(drv, f"return {sw}.checked;") is False
+        assert _text(drv, "bridge-text") == "Bridge off · locked"
+        assert _item(drv, 1, "return li.querySelector('.rs-d').textContent;") == cs_rules.BRIDGE_LOCKED_TEXT
+        assert _item(drv, 1, "return li.dataset.state;") != "done"
+        assert _item(drv, 1, "return li.querySelectorAll('button').length;") == 0
     titles = _js(drv, "return Array.from(document.querySelectorAll('[data-testid=setup-item] h3')).map(h => h.textContent);")
     assert [t.split(" · ")[0] for t in titles] == [str(n) for n in range(1, 11)]
     assert titles[6] == "7 · A week of runs watched"              # the hub's own title (run_setup_rules)

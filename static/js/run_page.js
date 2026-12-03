@@ -214,7 +214,7 @@
         const idle = !st.view;
         $('run-idle').hidden = !idle;
         if (!idle) return;
-        const gs = RV.gcStateText(st.cs, now(), st.setup ? st.setup.settings : null);
+        const gs = RV.gcStateText(st.cs, now(), st.setup ? st.setup.settings : null, st.setup ? st.setup.bridgeLocked : null);
         $('idle-glyph').className = 'glyph ' + ({ error: 'error', held: 'held', final: 'final' }[gs.tone] || 'never');
         $('idle-text').textContent = gs.text;
         const draft = st.draftId !== null;
@@ -521,7 +521,7 @@
             // every run's vial, removed ones included: Remove leaves the tube in the tray
             used: st.view ? st.view.runs.filter(r => Number.isInteger(r.vial)).map(r => r.vial) : [],
             settings: s, qcName: st.qc ? st.qc.qcName : null, calName: s.cal_name || null,
-            gcState: RV.gcStateText(st.cs, now(), st.setup ? st.setup.settings : null),
+            gcState: RV.gcStateText(st.cs, now(), st.setup ? st.setup.settings : null, st.setup ? st.setup.bridgeLocked : null),
             cycleMin: cycle(), onDone: () => reloadSoon(0),
         });
     }

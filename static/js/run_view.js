@@ -737,8 +737,11 @@
     };
 
     /** The GC's live state in one line: {text, tone: ''|final|held|error}.
-        settings: the GC's cs_settings (null when not known yet: no bridge check). */
-    function gcStateText(cs, nowMs, settings) {
+        settings: the GC's cs_settings (null when not known yet: no bridge check).
+        locked: the run setup answer's bridge_locked (v9.0.1: the lock's reason, shown
+        instead of "turn it on", which can't be done while it holds), or null. */
+    function gcStateText(cs, nowMs, settings, locked) {
+        if (typeof locked === 'string' && locked) return { text: locked, tone: '' };
         if (settings && settings.bridge_enabled !== true) {
             return { text: 'The ChemStation bridge is off for this GC: turn it on in Run setup.', tone: '' };
         }

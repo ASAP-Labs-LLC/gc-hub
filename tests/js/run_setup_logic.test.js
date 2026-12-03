@@ -76,6 +76,20 @@ module.exports = (t) => {
     const withS = RS.fromChecklist({ items: [], trial: null, trial_allowed: true, control_enabled: true,
                                      settings: { tray_size: 100 } }, NOW);
     t.eq([withS.trialAllowed, withS.controlEnabled, withS.settings, withS.trial.open], [true, true, { tray_size: 100 }, false]);
+    // v9.0.1: the bridge lock's reason (the hub's bridge_locked; null when unlocked or absent)
+    const LOCK = 'Locked: reading ChemStation over DDE crashed it on GC-2 during phase 0 (Dec 3). ' +
+                 'The bridge stays off until a safe way to read it is confirmed at the PC.';
+    t.eq(RS.fromChecklist({ items: [], bridge_locked: LOCK }, NOW).bridgeLocked, LOCK);
+    t.eq(RS.fromChecklist({ items: [], bridge_locked: null }, NOW).bridgeLocked, null);
+    t.eq(RS.fromChecklist({ items: [], bridge_locked: true }, NOW).bridgeLocked, null);
+    t.eq(cl.bridgeLocked, null);
+    // item 1's switch: locked = off and disabled, whatever a saved row says
+    const locked = RS.fromChecklist({ items: [], bridge_locked: LOCK }, NOW);
+    t.eq(RS.bridgeSwitchView(locked, { bridge_enabled: true }), { on: false, disabled: true, label: 'Bridge off · locked' });
+    t.eq(RS.bridgeSwitchView(locked, null), { on: false, disabled: true, label: 'Bridge off · locked' });
+    t.eq(RS.bridgeSwitchView(withS, { bridge_enabled: true }), { on: true, disabled: false, label: 'Bridge on' });
+    t.eq(RS.bridgeSwitchView(withS, { bridge_enabled: false }), { on: false, disabled: false, label: 'Bridge off' });
+    t.eq(RS.bridgeSwitchView(null, null), { on: false, disabled: false, label: 'Bridge off' });
     // a title the server left out comes from TITLES; junk items are dropped; order by number
     const odd = RS.fromChecklist({ items: [{ item: 2, done: 'yes' }, null, { item: 1, title: 'Bridge on', done: true }] }, NOW);
     t.eq(odd.items.map(i => [i.item, i.title, i.done]), [[1, 'Bridge on', true], [2, 'ChemStation found', false]]);

@@ -143,8 +143,10 @@
                                             "Saved: the hub now sends '" + v.name + "' to the GC PC.") }))];
         },
         1: (it) => {
-            const on = settings().bridge_enabled === true;
-            return [switchEl('bridge-switch', on, on ? 'Bridge on' : 'Bridge off', false, (ev) => {
+            // v9.0.1: while the bridge is locked the switch is off and disabled; the item's
+            // detail (the hub's) gives the reason
+            const v = RS.bridgeSwitchView(st.cl, settings());
+            return [switchEl('bridge-switch', v.on, v.label, v.disabled, v.disabled ? null : (ev) => {
                 const want = ev.target.checked;
                 ev.target.checked = !want;
                 post(ADMIN + '/chemstation/settings', { settings: { bridge_enabled: want } }, it.item,

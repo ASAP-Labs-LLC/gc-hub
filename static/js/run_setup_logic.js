@@ -78,7 +78,16 @@
             trialAllowed: b.trial_allowed === true,
             controlEnabled: b.control_enabled === true,
             settings: b.settings && typeof b.settings === 'object' && !Array.isArray(b.settings) ? b.settings : null,
+            bridgeLocked: str(b.bridge_locked),       // v9.0.1: the lock's reason, or null
         };
+    }
+
+    /** Item 1's switch {on, disabled, label}: while the bridge is locked (v9.0.1) it is off
+        and can't be changed, whatever a saved row says; else it shows the saved setting. */
+    function bridgeSwitchView(cl, settings) {
+        if (cl && cl.bridgeLocked) return { on: false, disabled: true, label: 'Bridge off · locked' };
+        const on = !!settings && settings.bridge_enabled === true;
+        return { on, disabled: false, label: on ? 'Bridge on' : 'Bridge off' };
     }
 
     function _find(items, n) { return (items || []).find(i => i.item === n) || null; }
@@ -231,7 +240,7 @@
 
     const api = {
         TITLES, CONTROL_ITEMS, TRIAL_NEEDS, SWITCH_NEEDS, TRY_OPS, CS_NAME_LABEL, PHASE0_WHY, phase0Ok, tickView,
-        itemTitle, listText, lowerFirst, typedMatches, fromChecklist, summaryText, navText, itemStates,
+        itemTitle, listText, lowerFirst, typedMatches, fromChecklist, bridgeSwitchView, summaryText, navText, itemStates,
         whoText, trialCountdown, trialView, controlView, tryRows, pairingRows, csNameView,
     };
     root.GCRunSetupLogic = api;

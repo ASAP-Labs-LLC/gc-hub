@@ -430,6 +430,13 @@ module.exports = (t) => {
     t.eq(RV.gcStateText(null, NOW, ON), { text: "No word yet from this GC's PC about ChemStation.", tone: 'held' });
     t.eq(RV.gcStateText(cs, NOW, { bridge_enabled: false }),
         { text: 'The ChemStation bridge is off for this GC: turn it on in Run setup.', tone: '' });
+    // v9.0.1: while the bridge is locked the line gives the lock's reason (it can't be turned on)
+    const LOCK = 'Locked: reading ChemStation over DDE crashed it on GC-2 during phase 0 (Dec 3). ' +
+                 'The bridge stays off until a safe way to read it is confirmed at the PC.';
+    t.eq(RV.gcStateText(cs, NOW, { bridge_enabled: false }, LOCK), { text: LOCK, tone: '' });
+    t.eq(RV.gcStateText(cs, NOW, { bridge_enabled: true }, LOCK), { text: LOCK, tone: '' });
+    t.eq(RV.gcStateText(null, NOW, null, LOCK), { text: LOCK, tone: '' });
+    t.eq(RV.gcStateText(cs, NOW + 20000, ON, null).text, 'ChemStation STANDBY · method SIMDISB.M · for 12 min');
     t.eq(RV.gcStateText(RV.fromChemstation(Object.assign({}, csBody, { block: null }), NOW), NOW, ON),
         { text: "The GC PC hasn't reported ChemStation yet.", tone: 'held' });
     t.eq(RV.gcStateText(RV.fromChemstation(Object.assign({}, csBody, { live: false, age_s: 190 }), NOW), NOW, ON),
