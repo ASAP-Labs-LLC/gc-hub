@@ -227,7 +227,9 @@ def check_lem(*, db=None, now=None, fetch=None) -> dict:
     "off": [iid], "errors": [iid], "reachable": bool}``.
 
     *Reading* = LEM lists the GC's machine with a ``last_poll`` at most 30 min
-    old; nothing else. LEM's ``live`` flag is not read: it is false on every
+    old; nothing else. (``last_poll`` is the bench PC's local wall time, read
+    as hub-local: same zone, but the hour repeated when daylight saving ends
+    can read an hour off; ``lem_machines._stamp``.) LEM's ``live`` flag is not read: it is false on every
     machine while LEM's live road is dark, and a flag that comes and goes
     would turn vetting on and off with it (the review's probe). A stale or
     missing ``last_poll`` turns vetting on at once (``since`` = that poll, else

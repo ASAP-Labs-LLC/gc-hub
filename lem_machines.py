@@ -271,9 +271,13 @@ STAMP_MAX = 40
 
 
 def _stamp(value) -> Optional[datetime]:
-    """LEM's ``last_poll``: an ISO time, naive (LEM's local clock, the lab's,
-    read as this machine's local time) or with an offset, as an aware UTC
-    datetime; anything else ``None``."""
+    """LEM's ``last_poll``: an ISO time, naive or with an offset, as an aware
+    UTC datetime; anything else ``None``. A naive one is the bench PC's local
+    wall time (the module stamps it there), read as this hub's local time: the
+    lab's PCs share one time zone, so it is right except in the hour repeated
+    when daylight saving ends, which can read an hour off (the 30-minute
+    staleness rule may then see a fresh poll as stale, or the reverse, for
+    that hour)."""
     if not isinstance(value, str) or not value.strip() or len(value) > STAMP_MAX:
         return None
     try:
