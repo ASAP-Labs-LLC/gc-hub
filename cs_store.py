@@ -968,6 +968,16 @@ class outbox:  # noqa: N801
         return r[0] if r else None
 
     @staticmethod
+    def newest(*, key_prefix: str, db: store.Db = None) -> Optional[dict]:
+        """Lane W: ``{event, at}`` of the newest alert whose ``dedupe_key``
+        starts with ``key_prefix`` (any state), or None."""
+        with store.connection(db) as conn:
+            r = conn.execute("SELECT event, at FROM alert_outbox WHERE dedupe_key IS NOT NULL "
+                             "AND substr(dedupe_key, 1, ?) = ? ORDER BY at DESC, id DESC LIMIT 1",
+                             (len(key_prefix), key_prefix)).fetchone()
+        return {"event": r[0], "at": r[1]} if r else None
+
+    @staticmethod
     def due(*, now: Any, limit: int = 20, db: store.Db = None) -> list[dict]:
         """``pending`` alerts whose ``next_try_at`` is at or before ``now``, soonest first."""
         with store.connection(db) as conn:

@@ -57,3 +57,17 @@ def test_every_rollback_place_warns_about_held_results():
     notes = (ROOT / "docs" / "release-notes" / "v9.0.0.md").read_text(encoding="utf-8")
     assert "Don't roll back while results wait for approval" in notes
     assert "**Vetting** page" in notes
+
+
+def test_the_on_and_off_rule_is_stated_with_its_hysteresis():
+    """Re-review fix 1: on after 30 minutes without a check-in, off (by
+    itself) only after one at most 5 minutes old; every change alerts."""
+    deploy = _flat(_section((ROOT / "DEPLOY.md").read_text(encoding="utf-8"),
+                            "LEM down: results wait for approval (vetting)"))
+    assert "at most 5 minutes old" in deploy and "(5 to 30 minutes) nothing changes" in deploy
+    assert "sent at most once every 30 minutes" not in deploy
+    assert "Every change of state sends its alert" in deploy
+    spec = _flat((ROOT / "docs" / "superpowers" / "specs"
+                  / "2026-12-01-chemstation-bridge-sequences-qc-design.md").read_text(encoding="utf-8"))
+    sec = spec[spec.index("## 23. LEM down"):]
+    assert "at most 5 min old" in sec and "`live` flag is not used" in sec

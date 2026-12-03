@@ -149,16 +149,19 @@ def turn_off(iid: str, *, by: str, db=None, now=None, only_if_none_wait: bool = 
 
 
 def _alert(iid: str, event: str, facts: dict, db, now) -> None:
-    """The vetting-on/-off alert, at most one per GC per ``ALERT_EVERY``
-    (every on/off is still an ``instrument_events`` row and a live event)."""
+    """The vetting-on/-off alert. A change of state always alerts (the phone
+    never says the opposite of the hub); only a repeat of the GC's newest
+    vetting alert (the same event) within ``ALERT_EVERY`` is dropped. Every
+    on/off is also an ``instrument_events`` row and a live event."""
     key = f"vetting:{iid}:"
     try:
-        last = parse_iso(cs_store.outbox.newest_at(key_prefix=key, db=db))
+        last = cs_store.outbox.newest(key_prefix=key, db=db)
     except Exception:  # noqa: BLE001 - an alert is never worth failing the change
         log.exception("vetting: the last alert for %s could not be read", iid)
         last = None
-    if last is not None and now - last < ALERT_EVERY:
-        log.info("vetting: %s alert for %s not sent (one sent %s)", event, iid, iso(last))
+    at = parse_iso(last["at"]) if last else None
+    if last and last["event"] == event and at is not None and now - at < ALERT_EVERY:
+        log.info("vetting: %s alert for %s not sent again (sent %s)", event, iid, iso(at))
         return
     cs_status.alert(iid, event, facts, dedupe_key=key + iso(now), db=db, now=now)
 
@@ -166,9 +169,10 @@ def _alert(iid: str, event: str, facts: dict, db, now) -> None:
 # ── the LEM check (cs_ticker, every 60 s) ───────────────────────────────────
 
 CHECK_KEY = "vetting_check"           # settings_kv: the check's own memory (survives a restart)
-STALE = timedelta(minutes=30)         # last_poll older than this: LEM isn't reading the GC
+STALE = timedelta(minutes=30)         # last_poll older than this: LEM isn't reading the GC (on)
+FRESH = timedelta(minutes=5)          # last_poll at most this old: LEM reads it again (may go off)
 UNREACHABLE = timedelta(minutes=30)   # LEM gave no answer, or none for this GC, this long: on
-ALERT_EVERY = timedelta(minutes=30)   # at most one vetting-on/-off alert per GC this often
+ALERT_EVERY = timedelta(minutes=30)   # a repeat of the same vetting alert for a GC: not sooner
 
 
 def _load_check(db) -> dict:
@@ -226,14 +230,15 @@ def check_lem(*, db=None, now=None, fetch=None) -> dict:
     else a callable ``(base_url) -> payload`` (tests). Returns ``{"on": [iid],
     "off": [iid], "errors": [iid], "reachable": bool}``.
 
-    *Reading* = LEM lists the GC's machine with a ``last_poll`` at most 30 min
-    old; nothing else. (``last_poll`` is the bench PC's local wall time, read
-    as hub-local: same zone, but the hour repeated when daylight saving ends
-    can read an hour off; ``lem_machines._stamp``.) LEM's ``live`` flag is not read: it is false on every
+    Only ``last_poll`` counts (with hysteresis): more than 30 min old turns
+    vetting on at once; at most 5 min old is "reading again" (the check may
+    turn its own vetting off); in between nothing changes. (``last_poll`` is
+    the bench PC's local wall time, read as hub-local: same zone, but the
+    hour repeated when daylight saving ends can read an hour off;
+    ``lem_machines._stamp``.) LEM's ``live`` flag is not read: it is false on every
     machine while LEM's live road is dark, and a flag that comes and goes
-    would turn vetting on and off with it (the review's probe). A stale or
-    missing ``last_poll`` turns vetting on at once (``since`` = that poll, else
-    when the hub first saw none). No usable answer from LEM, or a list
+    would turn vetting on and off with it (the review's probe). A stale
+    ``last_poll`` turns vetting on at once (``since`` = that poll). No usable answer from LEM, or a list
     without the GC's machine, gets 30 minutes' grace (per GC, kept in the
     store) before vetting turns on. Off: only a vetting the check itself
     turned on, only while reading, and only when nothing of the GC waits. A
@@ -268,7 +273,10 @@ def check_lem(*, db=None, now=None, fetch=None) -> dict:
                 state["last_poll"][uid] = iso(r["last_poll"])
             if r["found"]:
                 gc.pop("unknown_since", None)
-                if r["last_poll"] is not None and now - r["last_poll"] <= STALE:
+                age = now - r["last_poll"] if r["last_poll"] is not None else None
+                if age is not None and FRESH < age <= STALE:
+                    continue        # between: no change either way (hysteresis, no flapping)
+                if age is not None and age <= FRESH:
                     gc.pop("problem_since", None)
                     if _suppressed(db, iid):
                         _suppress(db, iid, False)        # seen reading: the check re-arms

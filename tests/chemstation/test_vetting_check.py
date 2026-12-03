@@ -139,22 +139,60 @@ def test_a_machine_back_in_the_list_resets_its_grace(cshub):
     assert st(cshub)["on"] is False                                       # 24 min since it was back
 
 
-def test_vetting_alerts_are_at_most_one_per_gc_per_30_minutes(cshub):
-    stale = lambda t: lem(last_poll=t - timedelta(hours=1))               # noqa: E731
-    check(cshub, stale(T0), T0)                                           # on: alert
-    t = T0 + timedelta(minutes=10)
-    check(cshub, lem(last_poll=t), t)                                     # off: no alert (10 min)
-    t2 = T0 + timedelta(minutes=20)
-    check(cshub, stale(t2), t2)                                           # on again: no alert
+def test_every_state_change_sends_its_alert(cshub):
+    """Re-review fix 1: an on and an off always alert, so the phone never
+    says the opposite of the hub (the reviewer's off-then-on probe)."""
+    t = T0
+    check(cshub, lem(last_poll=t - timedelta(minutes=40)), t)             # on
+    t += timedelta(minutes=1)
+    check(cshub, lem(last_poll=t - timedelta(minutes=2)), t)              # fresh: off
+    t += timedelta(minutes=29)
+    check(cshub, lem(last_poll=t - timedelta(minutes=31)), t)             # stale again: on
+    assert st(cshub)["on"] is True
+    assert [a[0] for a in _alerts(cshub)] == ["vetting-on", "vetting-off", "vetting-on"]
+
+
+def test_a_29_minute_old_check_in_does_not_turn_it_off(cshub):
+    """Re-review fix 1 (hysteresis), the reviewer's sequence: on at T0; a
+    check-in 29 min old is not "reading again" (off needs one at most 5 min
+    old); the same poll going stale changes nothing; no contradicting alert."""
+    check(cshub, lem(last_poll=T0 - timedelta(minutes=40)), T0)           # on
+    t2 = T0 + timedelta(minutes=31)
+    lp = t2 - timedelta(minutes=29)
+    check(cshub, lem(last_poll=lp), t2)
+    assert st(cshub)["on"] is True
+    check(cshub, lem(last_poll=lp), t2 + timedelta(minutes=2))
     assert st(cshub)["on"] is True
     assert [a[0] for a in _alerts(cshub)] == ["vetting-on"]
     kinds = [e["kind"] for e in store.instrument_events.list(instrument_id="gc2", db=cshub.db)]
-    assert kinds.count("vetting_on") == 2 and kinds.count("vetting_off") == 1     # all recorded
-    t3 = T0 + timedelta(minutes=31)
-    check(cshub, lem(last_poll=t3), t3)                                   # 31 min: alerted
-    assert [a[0] for a in _alerts(cshub)] == ["vetting-on", "vetting-off"]
-    vetting.turn_on("gc1", by="Ryan C", reason="another GC", db=cshub.db, now=t3)
-    assert [a[0] for a in _alerts(cshub)][-1] == "vetting-on"             # per GC
+    assert kinds.count("vetting_on") == 1 and kinds.count("vetting_off") == 0
+
+
+@pytest.mark.parametrize("age_min,off", [(5, True), (6, False), (20, False), (30, False)])
+def test_off_needs_a_check_in_at_most_5_minutes_old(cshub, age_min, off):
+    check(cshub, lem(last_poll=T0 - timedelta(hours=1)), T0)
+    t = T0 + timedelta(minutes=40)
+    check(cshub, lem(last_poll=t - timedelta(minutes=age_min)), t)
+    assert st(cshub)["on"] is (not off)
+
+
+@pytest.mark.parametrize("age_min,on", [(30, False), (31, True)])
+def test_on_needs_a_check_in_more_than_30_minutes_old(cshub, age_min, on):
+    check(cshub, lem(last_poll=T0 - timedelta(minutes=age_min)), T0)
+    assert st(cshub)["on"] is on
+
+
+def test_only_a_repeat_of_the_same_event_within_30_minutes_is_not_alerted(cshub):
+    vetting._alert("gc2", "vetting-on", {"instrument": "GC-2"}, cshub.db, T0)
+    vetting._alert("gc2", "vetting-on", {"instrument": "GC-2"}, cshub.db, T0 + timedelta(minutes=10))
+    assert [a[0] for a in _alerts(cshub)] == ["vetting-on"]                # a repeat: dropped
+    vetting._alert("gc2", "vetting-off", {"instrument": "GC-2"}, cshub.db, T0 + timedelta(minutes=11))
+    vetting._alert("gc2", "vetting-on", {"instrument": "GC-2"}, cshub.db, T0 + timedelta(minutes=12))
+    assert [a[0] for a in _alerts(cshub)] == ["vetting-on", "vetting-off", "vetting-on"]
+    vetting._alert("gc1", "vetting-on", {"instrument": "GC-1"}, cshub.db, T0 + timedelta(minutes=12))
+    assert len(_alerts(cshub)) == 4                                        # per GC
+    vetting._alert("gc2", "vetting-on", {"instrument": "GC-2"}, cshub.db, T0 + timedelta(minutes=43))
+    assert len(_alerts(cshub)) == 5                                        # 31 min after the last
 
 
 def test_lem_unreachable_for_30_minutes_turns_it_on(cshub):

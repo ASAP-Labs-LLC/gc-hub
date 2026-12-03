@@ -1138,21 +1138,24 @@ on", and the alert opens it). This also holds results the v1 history import
 brings in while vetting is on.
 
 - **On, by itself:** the hub asks LEM every minute. Vetting turns on for a GC
-  when LEM's machine for it has not checked in (`last_poll`) for 30 minutes,
-  or when for 30 minutes LEM can't be reached or doesn't list that machine.
-  LEM's `live` flag is not used (it is false on every machine while LEM's
-  live road is dark, and a flag that comes and goes would switch vetting on
-  and off). The GC's alert is sent at most once every 30 minutes. Results
-  that went out between LEM stopping and the hub noticing are listed on the
-  page ("went out before vetting turned on"); they can't be pulled back.
-- **Off, by itself:** only when LEM reads the GC again **and** nothing of
-  that GC waits. Vetting a person turned on is never turned off by itself.
+  when LEM's machine for it has not checked in (`last_poll`) for more than 30
+  minutes, or when for 30 minutes LEM can't be reached, doesn't list that
+  machine, or lists it with no check-in. LEM's `live` flag is not used (it is
+  false on every machine while LEM's live road is dark, and a flag that comes
+  and goes would switch vetting on and off). Results that went out between
+  LEM stopping and the hub noticing are listed on the page ("went out before
+  vetting turned on"); they can't be pulled back.
+- **Off, by itself:** only when the machine's check-in is at most 5 minutes
+  old **and** nothing of that GC waits; in between (5 to 30 minutes) nothing
+  changes, so a slow module can't switch vetting on and off. Vetting a person
+  turned on is never turned off by itself.
 - **By hand:** an admin turns it on (with a reason) or off for a GC on the
   Vetting page, the GC's instrument page or its Run setup page (admin
   password). Turning it off approves nothing: what waits still waits. A
   hand-made off stays off until the hub sees LEM reading that GC again.
-- Every on/off is in the GC's Activity and sends an alert ("GC-2: LEM isn't
-  reading it. New results wait for approval in the hub.").
+- Every on/off is in the GC's Activity. Every change of state sends its alert
+  ("GC-2: LEM isn't reading it. New results wait for approval in the hub.");
+  only the same alert again for that GC within 30 minutes is not sent.
 
 **How to approve.** On the Vetting page each GC's waiting results are in
 batches: the results covered by one QC run (the nearest QC before them on
