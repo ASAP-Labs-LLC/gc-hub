@@ -529,6 +529,151 @@ def overview(*, db=None, now=None) -> dict:
     return {"instruments": out, "waiting": total}
 
 
+# ── approval ────────────────────────────────────────────────────────────────
+
+COMMENT_MIN, COMMENT_MAX = 3, 500
+APPROVE_MAX = 500
+BREAK_GLASS = "Admin (break-glass)"      # web_auth.ADMIN_NAME: a shared session, not a person
+
+
+class NoPerson(Exception):
+    """No named person is signed in (none, or the admin break-glass session):
+    403, "sign in with your own account"."""
+
+
+def _ids(sample_ids: Any) -> list:
+    if (not isinstance(sample_ids, list) or not sample_ids or len(sample_ids) > APPROVE_MAX
+            or not all(isinstance(i, int) and not isinstance(i, bool) and i > 0
+                       for i in sample_ids)):
+        raise BadRequest(f"sample_ids must be a list of 1 to {APPROVE_MAX} sample ids")
+    return list(dict.fromkeys(sample_ids))
+
+
+def comment_problem(comment: Any) -> Optional[str]:
+    """Why ``comment`` can't be an approval's explanation (None when it can)."""
+    if not isinstance(comment, str) or len(comment.strip()) < COMMENT_MIN:
+        return f"Write why these results can go out ({COMMENT_MIN} to {COMMENT_MAX} characters)."
+    if len(comment.strip()) > COMMENT_MAX:
+        return f"Keep the comment to {COMMENT_MAX} characters."
+    return None
+
+
+def approve(sample_ids: Any, *, by: Optional[str], comment: Any, override_qc: Any = False,
+            actor: Optional[str] = None, db=None, now=None, notifier=None) -> dict:
+    """Approve held results of one batch (or single samples of it): ``by`` is
+    the signed-in person's name (``web_auth.current_name()``; ``NoPerson``
+    without one, or for the break-glass session), ``comment`` 3–500
+    characters (``BadRequest``), ``override_qc`` exactly ``True`` when the
+    batch's QC failed or wasn't judged (else ``Refused("qc")``). In one
+    transaction: a ``vetting_approvals`` row, ``vetted_at``/``vetted_by``/
+    ``vetting_approval_id`` on every sample, then (injection order) an export
+    row for each that now passes the gate and has none for its current
+    revision, and the ``vetting_approved`` event (``by`` = ``actor``). A
+    sample no longer waiting (approved meanwhile, never held) refuses the
+    whole call (``Refused("not-waiting")``), so a repeat writes nothing.
+    Never changes a result or a verdict."""
+    import pipeline
+    if not isinstance(by, str) or not by.strip() or by.strip() == BREAK_GLASS:
+        raise NoPerson("Approving needs a named person: sign in with your own account.")
+    by = by.strip()
+    ids = _ids(sample_ids)
+    problem = comment_problem(comment)
+    if problem:
+        raise BadRequest(problem)
+    comment = comment.strip()
+    db = _db(db)
+    now = utc_now(now)
+    rows = [store.samples.get(i, db=db) for i in ids]
+    missing = [i for i, r in zip(ids, rows) if r is None]
+    if missing:
+        raise NotFound(f"unknown sample {missing[0]}")
+    iids = {r["instrument_id"] for r in rows}
+    if len(iids) != 1:
+        raise BadRequest("Approve the results of one GC at a time.")
+    iid = iids.pop()
+    if not all(pipeline.waiting_for_approval(r) for r in rows):
+        n = sum(1 for r in rows if not pipeline.waiting_for_approval(r))
+        raise _not_waiting(n)
+    batch_of = {s["sample_id"]: b for b in batches(iid, db=db, now=now) for s in b["samples"]}
+    keys = {batch_of[i]["key"] for i in ids if i in batch_of}
+    if len(keys) != 1 or any(i not in batch_of for i in ids):
+        raise BadRequest("Approve one batch at a time (the results covered by one QC).")
+    batch = batch_of[ids[0]]
+    qc = batch["qc"]
+    if batch["needs_override"] and override_qc is not True:
+        what = ("there is no QC before them" if qc is None else
+                "their QC failed" if qc["outcome"] == "fail" else "their QC wasn't judged")
+        raise cs_status.Refused("qc", f"These results can't be approved as they are: {what}. "
+                                      "Tick that you have checked them to approve them anyway.")
+    overridden = bool(batch["needs_override"])
+    ordered = [s["sample_id"] for s in batch["samples"] if s["sample_id"] in set(ids)]
+    messages, exported = [], 0
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            aid = cs_store.vetting.add_approval(
+                iid=iid, at=now, by=by, comment=comment, sample_ids=ordered,
+                qc_sample_id=qc["sample_id"] if qc else None,
+                qc_outcome=qc["outcome"] if qc else None, qc_overridden=overridden, db=conn)
+            n = cs_store.vetting.mark_vetted(ordered, at=now, by=by, approval_id=aid, db=conn)
+            if n != len(ordered):
+                raise _not_waiting(len(ordered) - n)
+            for sid in ordered:
+                if not store.samples.is_gated(sid, db=conn):
+                    continue                    # e.g. backfill not yet released: its release writes it
+                s = store.samples.get(sid, db=conn)
+                cur = store.get_revision(sid, db=conn)
+                if cur is None or conn.execute(
+                        "SELECT 1 FROM export_rows WHERE sample_id=? AND revision=?",
+                        (sid, cur["revision"])).fetchone():
+                    continue                    # never a second row for a revision
+                _seq, msg = pipeline._append_export_row(conn, iid, sid, cur["revision"],
+                                                        pipeline._line_for(s, cur, None))
+                exported += 1
+                if msg:
+                    messages.append(msg)
+            store.instrument_events.add(conn, iid, "vetting_approved", by=actor or by, detail={
+                "approval_id": aid, "count": len(ordered),
+                "qc_sample_id": qc["sample_id"] if qc else None,
+                "qc_outcome": qc["outcome"] if qc else None, "qc_overridden": overridden})
+    log.warning("vetting: %d result(s) of %s approved by %s (approval %s%s)", len(ordered), iid,
+                actor or by, aid, ", QC overridden" if overridden else "")
+    live.publish_samples(ordered)
+    _changed(iid, db)
+    for msg in messages:
+        pipeline._notify(notifier, "warning", msg)
+    return {"approval_id": aid, "instrument_id": iid, "approved": len(ordered),
+            "exported": exported, "qc_outcome": qc["outcome"] if qc else None,
+            "qc_overridden": overridden}
+
+
+def _not_waiting(n: int) -> cs_status.Refused:
+    return cs_status.Refused("not-waiting", (
+        "1 of these results is" if n == 1 else f"{n} of these results are")
+        + " not waiting for approval (approved already, or never held). Reload the page.")
+
+
+def for_sample(sample_id: int, *, db=None) -> dict:
+    """A sample's vetting for its page: ``{held, waiting, approval: {id,
+    approved_by, approved_at, comment, qc_sample_id, qc_outcome,
+    qc_overridden, count} | None}``."""
+    import pipeline
+    db = _db(db)
+    s = store.samples.get(sample_id, db=db)
+    if s is None:
+        raise NotFound(f"unknown sample {sample_id}")
+    ap = None
+    if s.get("vetting_approval_id"):
+        row = cs_store.vetting.approval(s["vetting_approval_id"], db=db)
+        if row is not None:
+            ap = {"id": row["id"], "approved_by": row["approved_by"],
+                  "approved_at": row["approved_at"], "comment": row["comment"],
+                  "qc_sample_id": row["qc_sample_id"], "qc_outcome": row["qc_outcome"],
+                  "qc_overridden": bool(row["qc_overridden"]),
+                  "count": len(row["sample_ids"] or [])}
+    return {"held": bool(s.get("vetting_hold")), "waiting": pipeline.waiting_for_approval(s),
+            "approval": ap}
+
+
 # ── live (memory only: /api/live never reads SQLite) ────────────────────────
 
 _live_lock = threading.Lock()
