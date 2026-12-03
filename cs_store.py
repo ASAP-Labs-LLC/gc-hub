@@ -80,6 +80,8 @@ API (master plan §4)::
     vetting.turn_on(iid, *, since, by, reason) -> bool / turn_off(iid, *, at) -> bool
     vetting.hold(sample_id, *, db=conn)                  # inside the final write's write_txn
     vetting.waiting(iid) -> [samples] / waiting_counts() -> {iid: n}
+    vetting.qc_candidates(iid, names, *, upto, after=None) / qc_names(iid) / run_links(ids)
+    vetting.sent_since(iid, *, since_local, limit=200) -> (total, [samples])
     vetting.mark_vetted(ids, *, at, by, approval_id, db=conn) -> int
     vetting.add_approval(*, iid, at, by, comment, sample_ids, qc_sample_id, qc_outcome,
                          qc_overridden) -> int / approval(id) -> dict | None
@@ -1065,6 +1067,72 @@ class vetting:  # noqa: N801
             return {r[0]: r[1] for r in conn.execute(
                 "SELECT instrument_id, COUNT(*) FROM samples WHERE vetting_hold=1 "
                 "AND vetted_at IS NULL GROUP BY instrument_id")}
+
+    @staticmethod
+    def qc_candidates(iid: str, names: Iterable[str], *, upto: str, after: Optional[str] = None,
+                      newest: Optional[int] = None, db: store.Db = None) -> list[dict]:
+        """The instrument's samples that may be QC runs, injected at or before
+        ``upto`` (and after ``after``; naive local), oldest first (with
+        ``newest``, only that many of the newest): those with a verdict, those
+        linked to a ``qc`` run, and those whose Lab ID is one of ``names``
+        (ASCII case-insensitive); never a sample linked to a run of another
+        kind. Each row adds ``run_kind`` (``qc`` or None) and ``sequence_id``."""
+        names = sorted({n.strip() for n in names if isinstance(n, str) and n.strip()})
+        marks = ", ".join("?" for _ in names)
+        by_name = f" OR s.lab_id COLLATE NOCASE IN ({marks})" if names else ""
+        where, args = "s.instrument_id=? AND s.injection_dt <= ?", [iid, upto]
+        if after is not None:
+            where += " AND s.injection_dt > ?"
+            args.append(after)
+        with store.connection(db) as conn:
+            return store._rows(conn.execute(
+                "SELECT s.id, s.lab_id, s.injection_dt, s.status, s.current_revision, s.is_blank, "
+                "s.vetting_hold, s.vetted_at, "
+                "(SELECT r.kind FROM sequence_runs r WHERE r.sample_id=s.id "
+                " ORDER BY r.id DESC LIMIT 1) AS run_kind, "
+                "(SELECT r.sequence_id FROM sequence_runs r WHERE r.sample_id=s.id "
+                " ORDER BY r.id DESC LIMIT 1) AS sequence_id "
+                f"FROM samples s WHERE {where} AND COALESCE((SELECT r.kind FROM sequence_runs r "
+                "WHERE r.sample_id=s.id ORDER BY r.id DESC LIMIT 1), 'qc') = 'qc' AND ("
+                "EXISTS (SELECT 1 FROM qc_verdicts v WHERE v.sample_id=s.id) "
+                "OR EXISTS (SELECT 1 FROM sequence_runs r WHERE r.sample_id=s.id AND r.kind='qc')"
+                f"{by_name}) ORDER BY s.injection_dt DESC, s.id DESC LIMIT ?",
+                [*args, *names, newest if newest is not None else -1]))[::-1]
+
+    @staticmethod
+    def qc_names(iid: str, *, db: store.Db = None) -> set[str]:
+        """Every QC name the hub has judged on this instrument (casefolded)."""
+        with store.connection(db) as conn:
+            return {str(r[0]).strip().casefold() for r in conn.execute(
+                "SELECT DISTINCT qc_name FROM qc_verdicts WHERE instrument_id=?", (iid,))}
+
+    @staticmethod
+    def run_links(sample_ids: Sequence[int], *, db: store.Db = None) -> dict[int, dict]:
+        """``{sample_id: {kind, sequence_id}}`` of the run each sample is linked to."""
+        out: dict = {}
+        with store.connection(db) as conn:
+            for sid in sample_ids:
+                r = conn.execute("SELECT kind, sequence_id FROM sequence_runs WHERE sample_id=? "
+                                 "ORDER BY id DESC LIMIT 1", (sid,)).fetchone()
+                if r is not None:
+                    out[sid] = {"kind": r[0], "sequence_id": r[1]}
+        return out
+
+    @staticmethod
+    def sent_since(iid: str, *, since_local: str, limit: int = 200,
+                   db: store.Db = None) -> tuple[int, list[dict]]:
+        """``(total, samples)``: the instrument's samples injected at or after
+        ``since_local`` that are not held and have an export row (they went
+        out), oldest first, at most ``limit``."""
+        sql = ("FROM samples s WHERE s.instrument_id=? AND s.injection_dt >= ? "
+               "AND s.vetting_hold=0 AND EXISTS (SELECT 1 FROM export_rows e "
+               "WHERE e.sample_id=s.id)")
+        with store.connection(db) as conn:
+            total = conn.execute(f"SELECT COUNT(*) {sql}", (iid, since_local)).fetchone()[0]
+            rows = store._rows(conn.execute(
+                f"SELECT s.id, s.lab_id, s.injection_dt, s.status {sql} "
+                "ORDER BY s.injection_dt, s.id LIMIT ?", (iid, since_local, _limit(limit, 1000))))
+        return total, rows
 
     @staticmethod
     def mark_vetted(sample_ids: Sequence[int], *, at: Any, by: str, approval_id: int,

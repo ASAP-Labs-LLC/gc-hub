@@ -313,6 +313,222 @@ def hold_on_final(conn, sample: dict) -> bool:
     return True
 
 
+# ── batches ─────────────────────────────────────────────────────────────────
+
+NO_VERDICT = "The hub has no verdict for this QC."
+LONG_AGO = timedelta(days=3650)       # "last known limits": however old (shown with their age)
+
+
+def _key(row: dict) -> tuple:
+    return (row["injection_dt"] or "", row["id"])
+
+
+def _qc_names(iid: str, db) -> set:
+    """QC names for this GC: every name the hub judged, and LEM's last known
+    QC targets (never fetched here)."""
+    import qc_check
+    names = set(cs_store.vetting.qc_names(iid, db=db))
+    specs = qc_check.limits(iid, db=db, fetch=False)
+    if specs is not None:
+        names |= set(specs.targets) | {n.casefold() for n in specs.names.values()}
+    return names
+
+
+def _qcs_for(iid: str, waiting: list, db) -> list:
+    """The QC samples that can cover ``waiting`` (oldest first): the newest
+    one at or before the first, and every one up to the last."""
+    names = _qc_names(iid, db)
+    first, last = waiting[0]["injection_dt"], waiting[-1]["injection_dt"]
+    rows = (cs_store.vetting.qc_candidates(iid, names, upto=first, newest=1, db=db)
+            + cs_store.vetting.qc_candidates(iid, names, upto=last, after=first, db=db))
+    seen, out = set(), []
+    for r in rows:
+        if r["id"] in seen or r["run_kind"] not in (None, "qc"):
+            continue        # a run of another kind named like the QC is not a QC
+        if r["run_kind"] is None and str(r["lab_id"] or "").strip().casefold() not in names \
+                and not cs_store.verdicts.for_sample(r["id"], db=db):
+            continue
+        seen.add(r["id"])
+        out.append(r)
+    return sorted(out, key=_key)
+
+
+def _short(test: str) -> str:
+    import qc_gate
+    return qc_gate.short_test(str(test or ""))
+
+
+def _cut_rows(cuts) -> list:
+    out = []
+    for c in cuts or ():
+        if isinstance(c, dict):
+            out.append({"test": c.get("test"), "short": _short(c.get("test")),
+                        "value": c.get("value"), "low": c.get("low"), "high": c.get("high"),
+                        "ok": bool(c.get("ok"))})
+    return out
+
+
+def _results(rev: Optional[dict]) -> dict:
+    val = rev.get("results") if rev else None
+    if isinstance(val, str):
+        try:
+            val = json.loads(val)
+        except ValueError:
+            val = None
+    return val if isinstance(val, dict) else {}
+
+
+def _last_known_cuts(iid: str, qc: dict, db, now) -> tuple:
+    """``(cuts, fetched_at)`` of the QC's result against LEM's last known
+    limits, however old; ``([], None)`` when there are none to compare."""
+    import cs_settings
+    import qc_check
+    import qc_gate
+    specs = qc_check.limits(iid, db=db, fetch=False)
+    if specs is None or qc.get("status") != "final":
+        return [], None
+    name = str(qc["lab_id"] or "").strip()
+    tests = specs.targets.get(name.casefold(), ())
+    inst = cs_store.cs_instrument.get(iid, db=db)
+    verdict = qc_gate.judge(_results(store.get_revision(qc["id"], db=db)), name, specs,
+                            cs_settings.qc_columns_for(inst["settings"], tests),
+                            qc_check.forms_for(iid, db=db), max(now, specs.fetched_at),
+                            max_age=LONG_AGO)
+    return _cut_rows(verdict.cuts), (iso(specs.fetched_at) if verdict.cuts else None)
+
+
+def _qc_view(iid: str, qc: dict, db, now) -> dict:
+    verdicts = cs_store.verdicts.for_sample(qc["id"], db=db)
+    v = next((x for x in verdicts if x["revision"] == qc["current_revision"]),
+             verdicts[-1] if verdicts else None)
+    outcome = v["outcome"] if v else None
+    if v is not None:
+        reason = v.get("reason") or ""
+    elif qc.get("status") != "final":
+        reason = f"The QC result is {qc.get('status')}, not final."
+    else:
+        reason = NO_VERDICT
+    cuts, source, fetched = [], None, None
+    if v is not None and v.get("cuts"):
+        cuts, source = _cut_rows(v["cuts"]), "verdict"
+        fetched = (v.get("limits") or {}).get("fetched_at")
+    else:
+        cuts, fetched = _last_known_cuts(iid, qc, db, now)
+        source = "last-known" if cuts else None
+    return {"sample_id": qc["id"], "lab_id": qc["lab_id"], "injection_dt": qc["injection_dt"],
+            "status": qc["status"], "held": bool(qc.get("vetting_hold")),
+            "approved": bool(qc.get("vetted_at")), "outcome": outcome, "reason": reason,
+            "verdict_at": v.get("at") if v else None, "cuts": cuts, "limits_source": source,
+            "limits_fetched_at": fetched, "open_url": f"/samples/{qc['id']}"}
+
+
+def _flags(sample_id: int, db) -> list:
+    cache = store.sample_cache.get(sample_id, db=db) or {}
+    raw = cache.get("flags")
+    try:
+        val = json.loads(raw) if isinstance(raw, str) and raw else raw
+    except ValueError:
+        val = None
+    out = []
+    for f in val if isinstance(val, list) else ():
+        name = (f.get("name") or f.get("label")) if isinstance(f, dict) else f
+        if isinstance(name, str) and name.strip():
+            out.append(name.strip()[:60])
+    return out
+
+
+def _sequence(seq_id: Optional[int]) -> Optional[dict]:
+    return {"id": seq_id, "name": f"Hub sequence {seq_id}"} if seq_id else None
+
+
+def batches(iid: str, *, db=None, now=None) -> list:
+    """The GC's held, unapproved results in injection order, grouped by the QC
+    that covers them: the nearest QC sample injected before them on this GC
+    (a sample linked to a ``qc`` run, judged as a QC, or named like LEM's QC
+    sample), linked to a hub sequence or run by hand. A held QC is in its own
+    batch. Each ``{key, qc: {..., outcome, reason, cuts, limits_source} |
+    None, needs_override, sequence: {id, name} | None, samples: [...]}``;
+    ``needs_override`` unless the QC's verdict is ``pass``."""
+    db = _db(db)
+    now = utc_now(now)
+    waiting = cs_store.vetting.waiting(iid, db=db)
+    if not waiting:
+        return []
+    qcs = _qcs_for(iid, waiting, db)
+    qc_ids = {q["id"] for q in qcs}
+    links = cs_store.vetting.run_links([w["id"] for w in waiting], db=db)
+    groups: dict = {}
+    order: list = []
+    for w in waiting:
+        cover = None
+        for q in qcs:
+            if _key(q) <= _key(w):
+                cover = q
+            else:
+                break
+        k = cover["id"] if cover else None
+        if k not in groups:
+            groups[k] = {"qc": cover, "samples": []}
+            order.append(k)
+        groups[k]["samples"].append(w)
+    out = []
+    for k in order:
+        g = groups[k]
+        qc = _qc_view(iid, g["qc"], db, now) if g["qc"] else None
+        seq_id = (g["qc"] or {}).get("sequence_id") or next(
+            (links[s["id"]]["sequence_id"] for s in g["samples"] if s["id"] in links), None)
+        items = []
+        for s in g["samples"]:
+            kind = links.get(s["id"], {}).get("kind")
+            kind = ("qc" if s["id"] in qc_ids else "blank" if s.get("is_blank") or kind == "blank"
+                    else kind if kind in ("cal", "test") else "sample")
+            items.append({"sample_id": s["id"], "lab_id": s["lab_id"],
+                          "injection_dt": s["injection_dt"], "status": s["status"], "kind": kind,
+                          "flags": _flags(s["id"], db), "review_note": s.get("review_note"),
+                          "open_url": f"/samples/{s['id']}"})
+        out.append({"key": f"qc:{k}" if k is not None else "no-qc", "qc": qc,
+                    "needs_override": qc is None or qc["outcome"] != "pass",
+                    "sequence": _sequence(seq_id), "samples": items})
+    return out
+
+
+def sent_before(iid: str, *, db=None, limit: int = 200) -> dict:
+    """``{total, samples}``: while vetting is on, the GC's results injected at
+    or after ``since`` that went out before the hub noticed (not held, with an
+    export row). They can't be pulled back; the page lists them."""
+    db = _db(db)
+    st = cs_store.vetting.get(iid, db=db)
+    if st is None or st["since"] is None:
+        return {"total": 0, "samples": []}
+    total, rows = cs_store.vetting.sent_since(iid, since_local=cs_status.to_local(st["since"]),
+                                              limit=limit, db=db)
+    return {"total": total, "samples": [
+        {"sample_id": r["id"], "lab_id": r["lab_id"], "injection_dt": r["injection_dt"],
+         "status": r["status"], "open_url": f"/samples/{r['id']}"} for r in rows]}
+
+
+def overview(*, db=None, now=None) -> dict:
+    """``GET /api/vetting``: ``{instruments: [status + batches + sent_before],
+    waiting}`` for every enabled GC and any GC with vetting on or results
+    waiting."""
+    db = _db(db)
+    now = utc_now(now)
+    on = cs_store.vetting.on_ids(db=db)
+    counts = cs_store.vetting.waiting_counts(db=db)
+    out, total = [], 0
+    for row in store.instruments.list(db=db):
+        iid = row["id"]
+        if not (row.get("enabled") or iid in on or counts.get(iid)):
+            continue
+        st = status(iid, db=db)
+        st["batches"] = batches(iid, db=db, now=now)
+        st["sent_before"] = sent_before(iid, db=db)
+        st["lem_machine_uid"] = row.get("lem_machine_uid")
+        total += st["waiting"]
+        out.append(st)
+    return {"instruments": out, "waiting": total}
+
+
 # ── live (memory only: /api/live never reads SQLite) ────────────────────────
 
 _live_lock = threading.Lock()
