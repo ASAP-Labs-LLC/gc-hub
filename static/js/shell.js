@@ -165,7 +165,11 @@
 
     // POST an admin route with the password added. Asks for it when this tab
     // has none (or it expired), and again once after "Incorrect password".
+    // While the hub is still checking another of this address's passwords
+    // (403 "busy") the same request goes again by itself (GCAdminUnlock.sendAdmin);
+    // a "busy" answer that outlasts that keeps the unlock (no verdict on it).
     // -> {status, body} (or the raw Response with opts.raw), or null if cancelled.
+    const sendAdmin = AU && AU.sendAdmin ? AU.sendAdmin : (send) => send();
     async function adminPost(path, payload, opts) {
         let pw = gate.get();
         let error = null;
@@ -175,15 +179,18 @@
                 pw = await askPassword(opts && opts.reason, error);
                 if (pw === null) return null;
             }
-            const r = await fetch(path, {
+            const sent = pw;
+            const r = await sendAdmin(() => fetch(path, {
                 method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-                body: JSON.stringify(Object.assign({}, payload || {}, { password: pw })),
-            });
+                body: JSON.stringify(Object.assign({}, payload || {}, { password: sent })),
+            }));
             if (r.status === 403) {
                 const body = (await window.GCSession.readJson(r)).body;
                 const msg = (body && body.error) || 'The admin password was refused.';
-                gate.clear();
-                syncUnlockChip();
+                if (!AU || !AU.forgetsUnlock || AU.forgetsUnlock({ status: 403, body })) {
+                    gate.clear();
+                    syncUnlockChip();
+                }
                 pw = null;
                 if (/incorrect password/i.test(msg)) { error = 'That password was not accepted. Try again.'; continue; }
                 toast(msg, 'err');

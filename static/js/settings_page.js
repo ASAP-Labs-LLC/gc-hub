@@ -48,17 +48,20 @@
     function lsSet(k, v) { try { window.localStorage.setItem(k, v); } catch (_e) { /* private mode */ } }
 
     // A DELETE with the admin password in its JSON body (the standards route):
-    // the page's one unlock, asked for in the shell's masked dialog.
+    // the page's one unlock, asked for in the shell's masked dialog. "Busy"
+    // (another of this address's password checks still running) goes again
+    // by itself (GCAdminUnlock.sendAdmin) and keeps the unlock.
     async function adminDelete(path, what) {
         const AU = window.GCAdminUnlock;
         for (let attempt = 0; attempt < 3; attempt++) {
             const pw = await AU.ask(what);
             if (!pw) return null;
-            const r = await fetch(path, { method: 'DELETE', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-                                          body: JSON.stringify({ password: pw }) });
+            const r = await AU.sendAdmin(() => fetch(path, { method: 'DELETE',
+                headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                body: JSON.stringify({ password: pw }) }));
             const res = await window.GCSession.readJson(r);
             if (r.status === 403) {
-                AU.refused({ status: 403 });
+                AU.refused({ status: 403, body: res.body });
                 if (/incorrect password/i.test((res.body && res.body.error) || '')) continue;
                 return res;
             }

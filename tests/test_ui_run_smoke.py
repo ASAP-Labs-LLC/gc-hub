@@ -245,8 +245,10 @@ def test_a_refused_bar_action_stays_in_the_bar(hub):
     drv, port, demo, pw = hub
     _open(drv, port, "/instruments/gc2/run")
     assert _run_ready(drv)
-    _js(drv, "window.GCRunPage.state.view.sequence.state = 'paused'; window.GCRunPage.render();")
-    click_when_ready(drv, "[data-testid=resume]")
+    # the page believes it is paused: set, drawn and clicked in one script, so a
+    # live reload (the hub's data: running) can't take Resume away in between
+    assert _js(drv, "window.GCRunPage.state.view.sequence.state = 'paused'; window.GCRunPage.render();"
+                    "const b = document.querySelector('[data-testid=resume]'); if (b) b.click(); return !!b;")
     _unlock(drv, pw)
     assert _wait(lambda: _text(drv, "bar-msg") == "Only a paused sequence can be resumed.", timeout=30)
     assert _js(drv, "return document.getElementById('bar-msg').hidden;") is False
@@ -552,8 +554,10 @@ def test_settings_alerts_section(tmp_path):
             # the form edits the saved server; a test hub's NTFY_URL wins, and the page says so
             assert _js(drv, "return document.getElementById('al-server').value;") == "https://ntfy.sh"
             assert _text(drv, "alerts-override").startswith("Alerts go to http://127.0.0.1:9 for now: NTFY_URL is set")
-            # the builder's LabVision address sits in the LEM section (lane H's admin key)
-            assert _js(drv, "return document.getElementById('set-labvision_url').value;").startswith("http")
+            # the builder's LabVision address sits in the LEM section (lane H's admin key);
+            # that section comes from /api/settings, its own load (not the alerts one)
+            assert _wait(lambda: (_js(drv, "const e = document.getElementById('set-labvision_url');"
+                                           "return e ? e.value : '';") or "").startswith("http"))
             # New topic: the hub makes one (24 URL-safe characters), through the one unlock
             click_when_ready(drv, "[data-testid=alerts-new-topic]")
             _unlock(drv, pw)

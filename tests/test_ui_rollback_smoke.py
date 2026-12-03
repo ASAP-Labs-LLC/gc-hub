@@ -9,6 +9,10 @@
   sideways scroll, nothing under the version badge, WCAG AA);
 * unlocked, a rollback request is written for the updater; the test plays
   the updater refusing it and the page says why and offers the button again;
+  a first answer "busy" (the hub still checking another of this address's
+  passwords: admin_auth's one check at a time) is sent again by itself and
+  keeps the page unlocked (v9 CI: a slow runner's Roll back met the page's
+  own loads after Unlock);
 * with a real version in the badge (``v9.0.0``, wider than ``dev``) nothing
   you can click or type into sits under the badge on ``/admin/hub``, at
   1366x768 and 1440x900, locked and unlocked, from the top of the page to the
@@ -55,6 +59,23 @@ def _text(drv, el_id):
 def _button(drv):
     return _js(drv, "const b = document.getElementById('btn-rollback');"
                     "return [b.textContent, b.disabled];")
+
+
+# The hub's "busy" answer to the first Roll back POST, played in the page (a
+# real one is a 403 the browser logs, and the test keeps the console clean).
+BUSY_ONCE_JS = r"""
+const path = arguments[0];
+const f0 = window.fetch;
+window.__rollbackPosts = 0;
+window.fetch = function (u, o) {
+  if (o && o.method === 'POST' && String(u).endsWith(path) && ++window.__rollbackPosts === 1) {
+    return Promise.resolve(new Response(JSON.stringify({
+      error: 'Another admin password check from this address is in progress. Try again in 1 s.',
+      refusal: 'busy', retry_after: 0.1}), {status: 403, headers: {'Content-Type': 'application/json'}}));
+  }
+  return f0.apply(this, arguments);
+};
+"""
 
 
 def _running_sequence(data: Path) -> str:
@@ -123,12 +144,20 @@ def test_roll_back_in_admin_server(tmp_path):
             drv.find_element("id", "pw").send_keys(pw)
             drv.find_element("id", "btn-unlock").click()
             assert _wait(lambda: _js(drv, "return !document.getElementById('unlocked').hidden;"))
+            # what Unlock loads goes first (the diagnostics sizes come last): a
+            # Roll back sent while those are checked is answered "busy" for real,
+            # which the browser logs; that answer is played below instead
+            assert _wait(lambda: _js(drv, "return document.querySelector('#diag-options .diag-size')"
+                                          ".textContent !== '';"), timeout=20)
             assert _wait(lambda: _button(drv) == ["Roll back to v8.4.0…", False])
+            _js(drv, BUSY_ONCE_JS, "/api/admin/hub/rollback")
             drv.find_element("id", "btn-rollback").click()
             drv.find_element("id", "rollback-typed").send_keys("v8.4.0")
             drv.find_element("id", "btn-rollback-go").click()
             assert _wait(lambda: "Waiting for its answer" in _text(drv, "rollback-msg")), \
                 _text(drv, "rollback-msg")
+            assert _js(drv, "return window.__rollbackPosts;") == 2          # "busy", then sent again
+            assert _js(drv, "return !document.getElementById('unlocked').hidden;")   # still unlocked
             assert _button(drv)[1] is True
             req = json.loads((data / "rollback-requested").read_text(encoding="utf-8"))
             assert (req["from"], req["to"]) == ("dev", "v8.4.0")

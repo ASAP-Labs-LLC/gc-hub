@@ -290,15 +290,17 @@
         setStatus('Saving…');
         $('btn-save').disabled = true;
         try {
-            const r = await fetch('/api/admin/instruments/' + encodeURIComponent(INSTRUMENT) + '/calibration', {
-                method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-                body: JSON.stringify({ assignments: assignmentsFor(STATE), sensitivity: +$('sens').value, password }),
-            });
+            // "busy" (another of this address's password checks still running): sent again by itself
+            const body = JSON.stringify({ assignments: assignmentsFor(STATE), sensitivity: +$('sens').value, password });
+            const r = await U.sendAdmin(() => fetch('/api/admin/instruments/' + encodeURIComponent(INSTRUMENT) + '/calibration', {
+                method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body,
+            }));
             const j = (await root.GCSession.readJson(r)).body || {};
             if (!r.ok || j.error) {
                 const e = new Error(r.status === 403 && /incorrect/i.test(j.error || '')
                     ? 'That admin password was not accepted. Press Save to try again.' : (j.error || ('HTTP ' + r.status)));
                 e.status = r.status;
+                e.body = j;
                 throw e;
             }
             U.accepted(password);

@@ -6,7 +6,10 @@ idle card during a live run, typed confirms, the builder's save, CSV errors
 and the QC-first note, run setup's open <details>.
 
 The hub is tests/run_ui_demo.py's (GC-1 idle, GC-2 running, GC-3 QC only);
-nothing sets an ntfy topic in it (lane U contract note 7).
+nothing sets an ntfy topic in it (lane U contract note 7). Here GC-2's PC
+reports the abort command as supported (its status block), so the run page
+offers Abort from the hub's own data, on every load; the vial variable is
+still unconfirmed, so phase 0 still blocks remote control.
 """
 from __future__ import annotations
 
@@ -25,17 +28,24 @@ pytest.importorskip("flask")
 pytest.importorskip("netCDF4")
 pytest.importorskip("selenium.webdriver")
 
+import cs_store  # noqa: E402
 import run_ui_demo  # noqa: E402
 from bootapp import booted, browser_sign_in, get, setup_admin  # noqa: E402
 from test_ui_run_smoke import _brows, _open, _page_errors, _run_ready, _text, _unlock  # noqa: E402
 from test_ui_setup_pages_smoke import _driver, _js, _wait  # noqa: E402
-from ui_wait import click_when_ready  # noqa: E402
+from ui_wait import click_when_ready, wait_for  # noqa: E402
 
 
 @pytest.fixture(scope="module")
 def hub(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("run-review")
     demo = run_ui_demo.build(tmp)
+    # GC-2's agent says abort works (phase 0 half done: no vial variable yet).
+    # The page reads this on every load; setting it in the page's state
+    # instead was undone by a live reload on a slow runner (v9 CI)
+    block, seen = cs_store.agent_cs.get("gc2", db=demo.db)
+    assert block["vial_supported"] is False
+    cs_store.agent_cs.record("gc2", dict(block, abort_supported=True), seen, db=demo.db)
     with booted(tmp) as (port, _proc, data, _home):
         pw = setup_admin(port, data)
         drv = _driver()
@@ -109,20 +119,41 @@ fire(src, 'dragstart'); fire(dst, 'dragenter'); fire(dst, 'dragover'); fire(dst,
 """
 
 
+def _keys_when_ready(drv, css, keys):
+    """Find ``css`` and send it ``keys`` in one step, retried while the list is
+    redrawn between the find and the keys (a stale or replaced element)."""
+    def attempt():
+        drv.find_element("css selector", css).send_keys(keys)
+        return True
+    assert wait_for(drv, attempt)
+
+
+def _redraw_with_dialog_open(drv, dialog_id):
+    """What a live event or the 15 s tick does on a slow machine while the
+    password or confirm dialog is open: the list is drawn again, so the
+    control that opened the dialog is replaced (v9 CI)."""
+    assert _wait(lambda: _js(drv, "return document.getElementById(arguments[0]).open;", dialog_id))
+    _js(drv, "window.GCRunPage.render();")
+
+
 def test_run_list_arrow_keys_drag_and_remove_redraw_with_focus_kept(hub):
     """The list's own edits: the list redraws as soon as the hub has the change,
     while the focus stays on the moved run's grip (or, for a removed run, moves
-    to the next run's Remove); nothing waits for the focus to leave the list."""
+    to the next run's Remove); nothing waits for the focus to leave the list.
+    A redraw while a dialog is open, or any later one, keeps it there too."""
     from selenium.webdriver.common.keys import Keys
     drv, port, demo, pw = hub
     _open(drv, port, "/instruments/gc2/run")
     assert _run_ready(drv)
     a, b, c = _waiting(port, demo)[3:6]
     # arrow keys: a goes below b
-    drv.find_element("css selector", f'#run-rows .grip[data-move="{a}"]').send_keys(Keys.ARROW_DOWN)
+    _keys_when_ready(drv, f'#run-rows .grip[data-move="{a}"]', Keys.ARROW_DOWN)
+    _redraw_with_dialog_open(drv, "admin-dialog")
     _unlock(drv, pw)
     assert _wait(lambda: _server_order(port, demo).index(a) > _server_order(port, demo).index(b), timeout=30)
     assert _wait(lambda: _order(drv).index(a) > _order(drv).index(b), timeout=10)
+    assert _wait(lambda: _active(drv) == [a, "grip"]), _active(drv)
+    _js(drv, "window.GCRunPage.render();")                         # any later redraw
     assert _active(drv) == [a, "grip"]
     # and back up, with the keyboard still on its grip
     drv.switch_to.active_element.send_keys(Keys.ARROW_UP)
@@ -137,10 +168,13 @@ def test_run_list_arrow_keys_drag_and_remove_redraw_with_focus_kept(hub):
     # Remove: the row goes at once; the keyboard lands on the next run's Remove
     nxt = _order(drv)[_order(drv).index(c) + 1]
     click_when_ready(drv, f'#run-rows tr[data-run="{c}"] [data-action=remove]')
+    _redraw_with_dialog_open(drv, "confirm-dialog")
     click_when_ready(drv, "[data-testid=confirm-ok]")
     assert _wait(lambda: c not in _order(drv), timeout=30)
     assert next(r for r in _seq(port, demo)["runs"] if r["id"] == c)["state"] == "removed"
-    assert _wait(lambda: _active(drv) == [nxt, "remove"])
+    assert _wait(lambda: _active(drv) == [nxt, "remove"]), _active(drv)
+    _js(drv, "window.GCRunPage.render();")                         # any later redraw
+    assert _active(drv) == [nxt, "remove"]
     assert _page_errors(drv) == []
 
 
@@ -264,8 +298,10 @@ def test_a_qc_row_with_no_name_from_lem_says_so_and_waits(hub):
     drv, port, demo, _pw = hub
     _open(drv, port, "/instruments/gc1/run")
     assert _run_ready(drv)
-    _js(drv, "window.GCRunPage.state.qc.qcName = null;")             # LEM names no QC sample
-    click_when_ready(drv, "[data-testid=new-sequence]")
+    # LEM names no QC sample: set and clicked in one script, so a live reload (which
+    # brings LEM's name back) can't come between them
+    assert _js(drv, "window.GCRunPage.state.qc.qcName = null;"
+                    "const b = document.querySelector('[data-testid=new-sequence]'); if (b) b.click(); return !!b;")
     assert _wait(lambda: _js(drv, "return document.getElementById('builder').open;"))
     assert _wait(lambda: _brows(drv) == [["1", "Blank", "blank"], ["2", "—", "qc"]])
     assert _js(drv, "return document.querySelector('#b-rows tr[data-i=\"1\"] .b-note').textContent;") == \
@@ -472,9 +508,8 @@ def test_typed_confirms_wait_for_the_gc_name(hub):
     assert _run_ready(drv)
     _js(drv, "window.__posts = []; const f0 = window.fetch; window.fetch = function (u, o) {"
              " if (o && o.method === 'POST') window.__posts.push(String(u)); return f0(u, o); };")
+    assert _js(drv, "return window.GCRunPage.state.cs.abortSupported;") is True    # the hub's block says so
     for button in ("cancel", "abort"):
-        if button == "abort":                       # phase 0 not confirmed on the fixture's ChemStation
-            _js(drv, "window.GCRunPage.state.cs.abortSupported = true; window.GCRunPage.render();")
         click_when_ready(drv, f"[data-testid={button}]")
         assert _wait(lambda: _js(drv, "return document.getElementById('confirm-dialog').open;"))
         assert _confirm_ok_disabled(drv) is True
@@ -491,11 +526,13 @@ def test_typed_confirms_wait_for_the_gc_name(hub):
     # the 60-minute trial: the typed name and the box
     _open(drv, port, "/instruments/gc2/run-setup")
     assert _wait(lambda: _js(drv, "return document.querySelectorAll('[data-testid=setup-item]').length;") == 10)
-    _js(drv, "const st = window.GCRunSetupPage.state; st.cl.items.forEach(i => { if (i.item <= 8) i.done = true; });"
-             "st.cs.block = Object.assign({}, st.cs.block, {vial_supported: true, abort_supported: true});"   # phase 0 passed
-             "window.GCRunSetupPage.render();")
-    assert _js(drv, "return document.querySelector('[data-testid=start-trial]').disabled;") is False
-    click_when_ready(drv, "[data-testid=start-trial]")
+    # the page's own belief, set, drawn and clicked in one script: a live reload
+    # (the hub's data: phase 0 not passed) can't come between them
+    assert _js(drv, "const st = window.GCRunSetupPage.state; st.cl.items.forEach(i => { if (i.item <= 8) i.done = true; });"
+                    "st.cs.block = Object.assign({}, st.cs.block, {vial_supported: true, abort_supported: true});"   # phase 0 passed
+                    "window.GCRunSetupPage.render();"
+                    "const b = document.querySelector('[data-testid=start-trial]'); const off = b.disabled;"
+                    "b.click(); return off;") is False
     assert _wait(lambda: _js(drv, "return document.getElementById('confirm-dialog').open;"))
     _type_confirm(drv, "GC-2")
     assert _confirm_ok_disabled(drv) is True                    # someone has to be at the PC
@@ -599,11 +636,12 @@ def test_a_refused_run_setup_change_shows_the_hub_s_reason_in_its_item(hub):
     _open(drv, port, "/instruments/gc2/run-setup")
     assert _wait(lambda: _js(drv, "return document.querySelectorAll('[data-testid=setup-item]').length;") == 10)
     # the page believes 1-9 are done and phase 0 passed; the hub knows better
-    _js(drv, "const st = window.GCRunSetupPage.state; st.cl.items.forEach(i => { if (i.item <= 9) i.done = true; });"
-             "st.cs.block = Object.assign({}, st.cs.block, {vial_supported: true, abort_supported: true});"
-             "window.GCRunSetupPage.render();")
-    assert _js(drv, "return document.querySelector('[data-testid=control-switch]').disabled;") is False
-    _js(drv, "document.querySelector('[data-testid=control-switch]').click();")
+    # set, drawn and clicked in one script: a live reload can't come between them
+    assert _js(drv, "const st = window.GCRunSetupPage.state; st.cl.items.forEach(i => { if (i.item <= 9) i.done = true; });"
+                    "st.cs.block = Object.assign({}, st.cs.block, {vial_supported: true, abort_supported: true});"
+                    "window.GCRunSetupPage.render();"
+                    "const b = document.querySelector('[data-testid=control-switch]'); const off = b.disabled;"
+                    "b.click(); return off;") is False
     click_when_ready(drv, "[data-testid=confirm-ok]")
     _unlock(drv, pw)
     assert _wait(lambda: _js(drv, "const m = document.querySelector(\"li[data-item='10'] .rs-msg.err\");"

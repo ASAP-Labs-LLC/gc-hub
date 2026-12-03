@@ -38,12 +38,19 @@ API::
     setup(password, setup_code, *, db=None, client=None)
         # AlreadySet | SetupCodeError (wrong/missing code, throttled) | PasswordError
     change(current, new, *, db=None, client=None)   # WrongPassword / PasswordError
-    check(password, client=None, *, db=None) -> CheckResult(ok, reason, message, retry_after)
+    check(password, client=None, *, db=None)
+        -> CheckResult(ok, reason, message, retry_after, refusal)
         # reason: 'ok' | 'wrong' | 'not-set' | 'throttled' | 'no-store' | 'error'
+        # refusal (a 'throttled' one): 'busy' (another check from this address
+        # is still running, or no hashing slot: try again soon) | 'locked'
+        # (too many wrong passwords, this address or the whole hub)
     check_admin_body(body, *, db=None, client=None) -> bool
         # app._check_admin: body['password']; in a request, the client is the
         # remote address and a refusal other than 'wrong' is remembered so the
-        # route's 403 carries its message (see ``bp``)
+        # route's 403 carries its message, ``refusal`` ('busy' | 'locked' |
+        # 'not-set' | 'no-store' | 'error') and, when throttled,
+        # ``retry_after`` (seconds; see ``bp``). The pages send a request
+        # again by themselves after a 'busy' one (admin_unlock.js sendAdmin)
     host_allowed(host, *, db=None) -> bool
     limit_json_body()                                # request.max_content_length = 64 KiB
     hub_db() -> Path                                 # the default store, migrated once
@@ -79,6 +86,7 @@ import hashlib
 import hmac
 import ipaddress
 import logging
+import math
 import os
 import re
 import secrets
@@ -146,12 +154,17 @@ class _Busy(RuntimeError):
     """No hashing slot became free in time."""
 
 
+BUSY = "busy"         # a throttle refusal that is no verdict on the password: try again soon
+LOCKED = "locked"     # too many wrong passwords: waiting is the only way
+
+
 @dataclass(frozen=True)
 class CheckResult:
     ok: bool
     reason: str
     message: str = ""
     retry_after: float = 0.0
+    refusal: str = ""     # a 'throttled' result: BUSY or LOCKED
 
 
 # ── the store ───────────────────────────────────────────────────────────────
@@ -275,8 +288,10 @@ class _Throttle:
             return max(0.0, st["locked_until"] - _clock()) if st else 0.0
 
     def begin(self, client: str, local: Optional[bool] = None):
-        """Reserve one attempt: ``(ticket, 0, '')`` or ``(None, wait, message)``.
-        The attempt counts as a failure until ``finish`` says otherwise.
+        """Reserve one attempt: ``(ticket, 0, '', '')`` or ``(None, wait,
+        message, refusal)``, refusal ``BUSY`` (this client's other attempt is
+        still running) or ``LOCKED`` (too many failures, the client's or the
+        hub's). The attempt counts as a failure until ``finish`` says otherwise.
         ``local``: the server's own console (``netctx.is_local()``); outside a
         request it defaults to "the client is a loopback address"."""
         with self._lock:
@@ -287,7 +302,7 @@ class _Throttle:
             if not local and len(self._global) >= GLOBAL_FAILURE_BUDGET:
                 wait = self._global[0][0] + GLOBAL_WINDOW_SECONDS - now
                 return None, max(wait, 1.0), (f"Too many wrong admin passwords on this hub. "
-                                              f"Try again in {int(wait) + 1} s.")
+                                              f"Try again in {int(wait) + 1} s."), LOCKED
             st = self._state.get(client)
             if st is None:
                 if len(self._state) >= self.MAX_CLIENTS:
@@ -298,10 +313,10 @@ class _Throttle:
             wait = st["locked_until"] - now
             if wait > 0:
                 return None, wait, (f"Too many wrong admin passwords. "
-                                    f"Try again in {int(wait) + 1} s.")
+                                    f"Try again in {int(wait) + 1} s."), LOCKED
             if st["in_flight"]:
                 return None, 1.0, ("Another admin password check from this address is in "
-                                   "progress. Try again in 1 s.")
+                                   "progress. Try again in 1 s."), BUSY
             ticket = {"client": client, "id": object(), "prev_locked_until": st["locked_until"]}
             st["failures"] += 1
             st["in_flight"] = True
@@ -310,7 +325,7 @@ class _Throttle:
                                                MAX_BACKOFF_SECONDS)
             if not local:     # the server's own console never spends the budget
                 self._global.append((now, ticket["id"]))
-            return ticket, 0.0, ""
+            return ticket, 0.0, "", ""
 
     def finish(self, ticket: dict, outcome: str) -> None:
         """``outcome``: ``'ok'`` (reset the client), ``'fail'`` (keep the count),
@@ -589,7 +604,7 @@ def setup(password: Any, setup_code: Any, *, db=None, client: Optional[str] = No
     if is_set(db=db):
         raise AlreadySet("An admin password is already set.")
     client, local = _request_context(client)
-    ticket, _wait, message = _throttle.begin(client or "?", local)
+    ticket, _wait, message, _refusal = _throttle.begin(client or "?", local)
     if ticket is None:
         raise SetupCodeError(message)
     outcome = "fail"
@@ -623,9 +638,9 @@ def check(password: Any, client: Optional[str] = None, *, db=None) -> CheckResul
     In a request, ``client`` defaults to the request's client address
     (``netctx``) and the hub-wide budget exemption is ``netctx.is_local()``."""
     client, local = _request_context(client)
-    ticket, wait, message = _throttle.begin(client or "?", local)
+    ticket, wait, message, refusal = _throttle.begin(client or "?", local)
     if ticket is None:
-        return CheckResult(False, "throttled", message, wait)
+        return CheckResult(False, "throttled", message, wait, refusal)
     outcome = "refund"
     try:
         try:
@@ -641,7 +656,7 @@ def check(password: Any, client: Optional[str] = None, *, db=None) -> CheckResul
         try:
             ok = _matches(password, stored)
         except _Busy as exc:
-            return CheckResult(False, "throttled", str(exc), 1.0)
+            return CheckResult(False, "throttled", str(exc), 1.0, BUSY)
         if ok:
             outcome = "ok"
             return CheckResult(True, "ok")
@@ -770,12 +785,18 @@ def _json_body():
 @bp.after_app_request
 def _admin_refusal_message(response):
     """Give an admin route's 403 the real reason (not set up / throttled),
-    keeping the route's other keys."""
+    keeping the route's other keys: ``error`` (the words), ``refusal`` (which
+    one, for the page: ``busy`` | ``locked`` | ``not-set`` | ``no-store`` |
+    ``error``) and, when throttled, ``retry_after`` (seconds, rounded up to a
+    tenth). A wrong password is left as the route said it (no ``refusal``)."""
     refusal = g.pop("admin_refusal", None)
     if refusal is not None and response.status_code == 403 and response.is_json:
         body = response.get_json(silent=True)
         body = dict(body) if isinstance(body, dict) else {}
         body["error"] = refusal.message
+        body["refusal"] = refusal.refusal or refusal.reason
+        if refusal.reason == "throttled":
+            body["retry_after"] = math.ceil(max(refusal.retry_after, 0.0) * 10 - 1e-9) / 10
         if refusal.reason == "not-set":
             body["setup_url"] = SETUP_PATH
         response.set_data(jsonify(body).get_data())
