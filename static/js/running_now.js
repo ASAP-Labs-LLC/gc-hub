@@ -213,6 +213,19 @@
         return liveText(live, on.length);
     }
 
+    /** v9 lane W: the sidebar's Vetting item from GCLive.vetting()
+        ({iid: {on, waiting}}): shown while any result waits for approval. */
+    function vettingNav(summary) {
+        let n = 0;
+        for (const v of Object.values(summary && typeof summary === 'object' ? summary : {})) {
+            const w = v && Number.isInteger(v.waiting) && v.waiting > 0 ? v.waiting : 0;
+            n += w;
+        }
+        if (!n) return { show: false, meta: '', title: 'Vetting' };
+        return { show: true, meta: fmtNum(n) + ' waiting',
+                 title: 'Vetting: ' + fmtNum(n) + (n === 1 ? ' result waits' : ' results wait') + ' for approval' };
+    }
+
     /** The processing-paused banner's line, or null. */
     function pausedBanner(hub) {
         if (!hub || hub.processing_paused !== true) return null;
@@ -225,7 +238,7 @@
 
     const pure = { DISMISS_KEY, DISMISS_MAX, fmtNum, progressText, headline, detailLine, metaLine,
                    popoverTitle, summary, dismissKey, visibleTasks, loadDismissed, saveDismissed,
-                   gcChip, gcStrip, gcSummary, pausedBanner };
+                   gcChip, gcStrip, gcSummary, pausedBanner, vettingNav };
     root.GCRunningNow = pure;
     if (typeof module !== 'undefined' && module.exports) module.exports = pure;
     if (typeof document === 'undefined') return;
@@ -409,17 +422,30 @@
         b.textContent = text || '';
     }
 
+    // v9 lane W: "Vetting · N waiting" in the sidebar while results wait for
+    // approval (always shown on the Vetting page itself)
+    function renderVettingNav() {
+        const a = $('nav-vetting');
+        if (!a || !root.GCLive || typeof root.GCLive.vetting !== 'function') return;
+        const v = vettingNav(root.GCLive.vetting());
+        a.hidden = !v.show && document.body.dataset.nav !== 'vetting';
+        a.title = v.title;
+        const meta = $('nav-vetting-count');
+        if (meta) meta.textContent = v.meta;
+    }
+
     function onUpdate(u) {
         last = { tasks: u.tasks || [], hub: u.hub || null, boot: u.boot || last.boot };
         renderIndicator();
         renderStrip();
         renderGcSummary();
         renderBanner();
+        renderVettingNav();
     }
 
     function mount() {
         if (!root.GCLive || !($('running-now') || $('gc-strip') || $('paused-banner')
-                               || $('gc-summary'))) return;
+                               || $('gc-summary') || $('nav-vetting'))) return;
         const toggle = (which) => (e) => { e.stopPropagation(); setOpen(openPop === which ? null : which); };
         if ($('running-now')) $('running-now').addEventListener('click', toggle('tasks'));
         if ($('gc-strip')) $('gc-strip').addEventListener('click', toggle('gcs'));

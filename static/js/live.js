@@ -35,6 +35,7 @@
                            agentLive(agent, now) applies the hub's 90 s rule to
                            it (v4.0 lane E review: a timer re-renders from these).
      serverToday()         the hub's own date ("YYYY-MM-DD"; day headings).
+     vetting()             v9 lane W: /api/live's vetting summary {iid: {on, waiting}}
      chemstation()         v9: /api/live's ChemStation summary per instrument
                            ({iid: {state, since, sequence_id, gate_reason, eta,
                            qc_only}}, a copy); its change counts as a change.
@@ -78,7 +79,7 @@
 
     function initialState() {
         return { cursor: null, agents: [], notifications_unread: null, hub: null, version: null,
-                 tasks: [], server_today: null, seen: false, chemstation: {} };
+                 tasks: [], server_today: null, seen: false, chemstation: {}, vetting: {} };
     }
 
     function _same(a, b) {
@@ -150,6 +151,9 @@
         // v9 lane U: the ChemStation summary per instrument (cs_status.live_summary); absent keeps the last
         const chemstation = response.chemstation && typeof response.chemstation === 'object' && !Array.isArray(response.chemstation)
             ? JSON.parse(JSON.stringify(response.chemstation)) : (state.chemstation || {});
+        // v9 lane W: LEM-down vetting per instrument {on, waiting} (vetting.live_summary); absent keeps the last
+        const vetting = response.vetting && typeof response.vetting === 'object' && !Array.isArray(response.vetting)
+            ? JSON.parse(JSON.stringify(response.vetting)) : (state.vetting || {});
         const version = typeof response.version === 'string' ? response.version : state.version;
         const versionChanged = !!(state.version && version && version !== state.version);
         const reset = !!response.reset || !state.seen;
@@ -159,9 +163,10 @@
         const changed = reset || samples.length > 0 || instruments.length > 0 || kinds.length > 0
             || versionChanged || _agentsKey(state.agents) !== _agentsKey(agents)
             || state.notifications_unread !== unread || !_same(state.hub, hub)
-            || !_same(state.tasks || [], tasks) || dayChanged || !_same(state.chemstation || {}, chemstation);
+            || !_same(state.tasks || [], tasks) || dayChanged || !_same(state.chemstation || {}, chemstation)
+            || !_same(state.vetting || {}, vetting);
         const next = { cursor: response.cursor, agents, notifications_unread: unread, hub,
-                       version, tasks, server_today: today, seen: true, chemstation };
+                       version, tasks, server_today: today, seen: true, chemstation, vetting };
         const update = changed
             ? { reset, samples, instruments, kinds, agents: agents.map(a => Object.assign({}, a)),
                 notifications_unread: unread, hub: Object.assign({}, hub), version,
@@ -348,6 +353,7 @@
             hub: () => (state.hub ? Object.assign({}, state.hub) : null),
             serverToday: () => state.server_today,
             chemstation: () => JSON.parse(JSON.stringify(state.chemstation || {})),
+            vetting: () => JSON.parse(JSON.stringify(state.vetting || {})),
             status: () => {
                 // backstop: whatever stalled the poll, an old answer is not "connected"
                 const st = Object.assign({}, status);
@@ -383,7 +389,8 @@
     const api = {
         start: () => page.start(), stop: () => page.stop(), subscribe: fn => page.subscribe(fn),
         agents: () => page.agents(), tasks: () => page.tasks(), hub: () => page.hub(),
-        serverToday: () => page.serverToday(), chemstation: () => page.chemstation(), agentAge, agentLive, LIVE_SECONDS,
+        serverToday: () => page.serverToday(), chemstation: () => page.chemstation(),
+        vetting: () => page.vetting(), agentAge, agentLive, LIVE_SECONDS,
         status: () => page.status(), pollNow: () => page.pollNow(),
         bgFetch, nextDelay, initialState, applyResponse, pollUrl, statusText, agoText, createPoller,
         POLL_TIMEOUT_MS, STALE_MS,

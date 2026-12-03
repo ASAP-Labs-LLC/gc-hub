@@ -130,6 +130,16 @@ module.exports = (t) => {
     t.eq(R.gcSummary([A()], NOW), '1 of 1 GC live');
     t.eq(R.gcSummary([], NOW), '');
 
+    // ── v9 lane W: the sidebar's "Vetting · N waiting" ──
+    t.eq(R.vettingNav({}), { show: false, meta: '', title: 'Vetting' });
+    t.eq(R.vettingNav(null), { show: false, meta: '', title: 'Vetting' });
+    t.eq(R.vettingNav({ gc1: { on: true, waiting: 0 } }), { show: false, meta: '', title: 'Vetting' });
+    t.eq(R.vettingNav({ gc1: { on: true, waiting: 2 }, gc2: { on: false, waiting: 1 } }),
+         { show: true, meta: '3 waiting', title: 'Vetting: 3 results wait for approval' });
+    t.eq(R.vettingNav({ gc1: { on: true, waiting: 1 } }),
+         { show: true, meta: '1 waiting', title: 'Vetting: 1 result waits for approval' });
+    t.eq(R.vettingNav({ gc1: { waiting: 'x' }, gc2: null }).show, false);
+
     // ── the processing-paused banner ──
     t.eq(R.pausedBanner(null), null);
     t.eq(R.pausedBanner({ processing_paused: false }), null);
