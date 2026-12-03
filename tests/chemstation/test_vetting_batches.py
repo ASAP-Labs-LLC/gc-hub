@@ -173,3 +173,50 @@ def test_the_overview_lists_every_gc(cshub, no_lem):
     assert by["gc1"]["on"] is False and by["gc1"]["batches"] == []
     assert got["waiting"] == 1
     assert cs_status.parse_iso(by["gc2"]["since"]) is not None
+
+
+# ── review ruling 5: a QC that no longer vouches for the batch ───────────────
+
+def test_a_qc_more_than_24_hours_before_counts_as_no_qc(cshub, no_lem):
+    cshub.seed_limits()
+    q = _af26(cshub, "2026-12-01 08:00:00")
+    a = _sample(cshub, "26-1180", "2026-12-01 09:00:00")
+    b = _sample(cshub, "26-1181", "2026-12-02 08:00:01")         # 24 h and a second after it
+    _hold(cshub, a, b)
+    (bt,) = vetting.batches("gc2", db=cshub.db)
+    assert bt["qc"]["outcome"] == "pass" and bt["needs_override"] is True
+    assert bt["qc_problem"] == {"code": "old",
+                                "text": "This QC ran more than 24 hours before some of these results."}
+
+
+def test_a_qc_within_24_hours_still_counts(cshub, no_lem):
+    cshub.seed_limits()
+    _af26(cshub, "2026-12-01 08:00:00")
+    a = _sample(cshub, "26-1180", "2026-12-02 08:00:00")          # exactly 24 h
+    _hold(cshub, a)
+    (bt,) = vetting.batches("gc2", db=cshub.db)
+    assert bt["qc_problem"] is None and bt["needs_override"] is False
+
+
+def test_a_calibration_saved_after_the_qc_counts_as_no_qc(cshub, no_lem):
+    cshub.seed_limits()
+    _af26(cshub, "2026-12-03 08:00:00")
+    a = _sample(cshub, "26-1180", "2026-12-03 10:00:00")
+    _hold(cshub, a)
+    before = datetime(2026, 12, 3, 7, 0).astimezone().astimezone(timezone.utc)
+    store.instrument_events.add(cshub.db, "gc2", "calibration_saved", by="Ryan C",
+                                at=cs_status.iso(before))
+    (bt,) = vetting.batches("gc2", db=cshub.db)
+    assert bt["qc_problem"] is None                                # saved before the QC: fine
+    after = datetime(2026, 12, 3, 9, 0).astimezone().astimezone(timezone.utc)
+    store.instrument_events.add(cshub.db, "gc2", "calibration_saved", by="Ryan C",
+                                at=cs_status.iso(after))
+    (bt,) = vetting.batches("gc2", db=cshub.db)
+    assert bt["needs_override"] is True
+    assert bt["qc_problem"] == {"code": "calibrated",
+                                "text": "The calibration was saved after this QC ran."}
+    with pytest.raises(cs_status.Refused) as got:
+        vetting.approve([a], by="Ryan C", comment="checked it", override_qc=False, db=cshub.db)
+    assert got.value.reason == "qc" and "calibration was saved after this QC" in got.value.message
+    out = vetting.approve([a], by="Ryan C", comment="checked it", override_qc=True, db=cshub.db)
+    assert out["qc_overridden"] is True

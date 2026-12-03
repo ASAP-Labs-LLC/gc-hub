@@ -107,6 +107,8 @@
                           text: 'Approve batch (' + ids.length + ')', onclick: () => openDialog(g, b, ids) }));
         const parts = [head];
         if (q.reason) parts.push(h('p', { className: 'vb-reason ' + q.tone, 'data-testid': 'vb-reason', text: q.reason }));
+        const problem = V.problemLine(b);
+        if (problem) parts.push(h('p', { className: 'vb-reason held', 'data-testid': 'vb-problem', text: problem }));
         const cuts = V.cutRows(b.qc);
         if (cuts.length) {
             parts.push(h('div', { className: 'vb-scroll' }, h('table', { className: 'tbl vb-cuts', 'data-testid': 'vb-cuts' },

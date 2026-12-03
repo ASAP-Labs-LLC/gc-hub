@@ -91,6 +91,16 @@ module.exports = (t) => {
     const none = V.dialogModel(gc, batch(null, 2), [10, 11], me);
     t.eq(none.qc, 'No QC before these results');
     t.eq(none.tick, "I've checked these results although there is no QC before them");
+    // review ruling 5: a QC that no longer vouches for the batch counts as no QC
+    const oldQc = Object.assign(batch(QC_PASS, 2), { needs_override: true,
+        qc_problem: { code: 'old', text: 'This QC ran more than 24 hours before some of these results.' } });
+    const old = V.dialogModel(gc, oldQc, [10, 11], me);
+    t.eq(old.warn, 'There is no valid QC before these results: this QC ran more than 24 hours before some of these results. Approve only what you have checked.');
+    t.eq(old.tick, "I've checked these results although there is no valid QC before them");
+    t.eq(V.problemLine(oldQc), 'Counts as no QC: This QC ran more than 24 hours before some of these results.');
+    t.eq(V.problemLine(batch(QC_PASS)), '');
+    const failOld = V.dialogModel(gc, Object.assign(batch(QC_FAIL, 2), { qc_problem: oldQc.qc_problem }), [10], me);
+    t.eq(failOld.tick, "I've checked these results although the QC failed");     // the worse news first
     const glass = V.dialogModel(gc, batch(QC_PASS), [10], { name: 'Admin (break-glass)', can_approve: false });
     t.eq(glass.blocked, 'Approving needs your own account: sign out and sign in with it. Approvals are kept in your name.');
     t.eq(V.dialogModel(gc, batch(QC_PASS), [10], null).blocked !== null, true);

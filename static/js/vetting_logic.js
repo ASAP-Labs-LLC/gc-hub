@@ -97,10 +97,19 @@
         return { qc: 'QC', blank: 'Blank', cal: 'Calibration', test: 'Test' }[kind] || '';
     }
 
-    function _why(qc) {
+    function _why(qc, problem) {
         if (!qc) return { warn: 'There is no QC before these results.', tick: 'there is no QC before them' };
         if (qc.outcome === 'fail') return { warn: 'The QC for these results failed', tick: 'the QC failed', reason: qc.reason };
+        if (problem) return { warn: 'There is no valid QC before these results', tick: 'there is no valid QC before them',
+                              reason: _lower(problem.text) };
         return { warn: "The QC for these results wasn't judged", tick: "the QC wasn't judged", reason: qc.reason };
+    }
+
+    const _lower = (t) => { const x = String(t || ''); return x.charAt(0).toLowerCase() + x.slice(1); };
+
+    /** Why the batch's QC counts as no QC (review ruling 5), or ''. */
+    function problemLine(b) {
+        return b && b.qc_problem ? 'Counts as no QC: ' + String(b.qc_problem.text || '') : '';
     }
 
     /** The approval pop-up for ``ids`` of batch ``b`` on GC ``gc``. */
@@ -108,7 +117,7 @@
         const n = (ids || []).length;
         const s = qcSummary(b && b.qc);
         const needs = !!(b && b.needs_override);
-        const why = needs ? _why(b.qc) : null;
+        const why = needs ? _why(b.qc, b.qc_problem) : null;
         const warn = why ? (why.reason ? why.warn + ': ' + String(why.reason).replace(/\.$/, '') + '.' : why.warn)
             + ' Approve only what you have checked.' : null;
         const can = !!(me && me.can_approve);
@@ -173,7 +182,7 @@
     }
 
     const api = { COMMENT_MIN, COMMENT_MAX, commentProblem, commentCount, shortTime, person, waitingText,
-                  pageTotal, statusLine, qcSummary, cutRows, limitsNote, batchTitle, batchMeta, kindLabel,
+                  pageTotal, statusLine, qcSummary, cutRows, limitsNote, batchTitle, batchMeta, kindLabel, problemLine,
                   dialogModel, canConfirm, approveBody, answerText, sentBeforeText, toggleModel };
     root.GCVetting = api;
     if (typeof module !== 'undefined' && module.exports) module.exports = api;

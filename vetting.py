@@ -453,6 +453,32 @@ def _flags(sample_id: int, db) -> list:
     return out
 
 
+QC_COVERS = timedelta(hours=24)       # a QC vouches for results injected this long after it
+
+
+def _qc_problem(qc: dict, samples: list, calibrated_local: Optional[str]) -> Optional[dict]:
+    """Why a batch's QC counts as no QC (review ruling 5): it ran more than
+    24 h before one of the batch's results, or the GC's calibration was saved
+    after it. None when it still vouches for them."""
+    from datetime import datetime as _dt
+    try:
+        ran = _dt.fromisoformat(str(qc["injection_dt"]))
+        latest = max(_dt.fromisoformat(str(x["injection_dt"])) for x in samples)
+    except (TypeError, ValueError):
+        return None
+    if latest - ran > QC_COVERS:
+        return {"code": "old", "text": "This QC ran more than 24 hours before some of these results."}
+    if calibrated_local and calibrated_local > str(qc["injection_dt"]):
+        return {"code": "calibrated", "text": "The calibration was saved after this QC ran."}
+    return None
+
+
+def _calibrated_local(iid: str, db) -> Optional[str]:
+    """When the GC's calibration was last saved, as hub-local naive time."""
+    ev = store.instrument_events.latest_by_kind(iid, db=db).get("calibration_saved")
+    return cs_status.to_local(ev["at"]) if ev and ev.get("at") else None
+
+
 def _sequence(seq_id: Optional[int]) -> Optional[dict]:
     return {"id": seq_id, "name": f"Hub sequence {seq_id}"} if seq_id else None
 
@@ -463,8 +489,11 @@ def batches(iid: str, *, db=None, now=None) -> list:
     (a sample linked to a ``qc`` run, judged as a QC, or named like LEM's QC
     sample), linked to a hub sequence or run by hand. A held QC is in its own
     batch. Each ``{key, qc: {..., outcome, reason, cuts, limits_source} |
-    None, needs_override, sequence: {id, name} | None, samples: [...]}``;
-    ``needs_override`` unless the QC's verdict is ``pass``."""
+    None, qc_problem: {code, text} | None, needs_override, sequence: {id,
+    name} | None, samples: [...]}``; ``needs_override`` unless the QC's
+    verdict is ``pass`` and it still vouches for them (``qc_problem``: it ran
+    more than 24 h before one of them, or a calibration was saved after it:
+    the batch then counts as having no QC)."""
     db = _db(db)
     now = utc_now(now)
     waiting = cs_store.vetting.waiting(iid, db=db)
@@ -487,10 +516,12 @@ def batches(iid: str, *, db=None, now=None) -> list:
             groups[k] = {"qc": cover, "samples": []}
             order.append(k)
         groups[k]["samples"].append(w)
+    calibrated = _calibrated_local(iid, db)
     out = []
     for k in order:
         g = groups[k]
         qc = _qc_view(iid, g["qc"], db, now) if g["qc"] else None
+        problem = _qc_problem(g["qc"], g["samples"], calibrated) if g["qc"] else None
         seq_id = (g["qc"] or {}).get("sequence_id") or next(
             (links[s["id"]]["sequence_id"] for s in g["samples"] if s["id"] in links), None)
         items = []
@@ -503,7 +534,8 @@ def batches(iid: str, *, db=None, now=None) -> list:
                           "flags": _flags(s["id"], db), "review_note": s.get("review_note"),
                           "open_url": f"/samples/{s['id']}"})
         out.append({"key": f"qc:{k}" if k is not None else "no-qc", "qc": qc,
-                    "needs_override": qc is None or qc["outcome"] != "pass",
+                    "qc_problem": problem,
+                    "needs_override": qc is None or qc["outcome"] != "pass" or problem is not None,
                     "sequence": _sequence(seq_id), "samples": items})
     return out
 
@@ -620,8 +652,12 @@ def approve(sample_ids: Any, *, by: Optional[str], comment: Any, override_qc: An
     batch = batch_of[ids[0]]
     qc = batch["qc"]
     if batch["needs_override"] and override_qc is not True:
+        problem = batch.get("qc_problem")
         what = ("there is no QC before them" if qc is None else
-                "their QC failed" if qc["outcome"] == "fail" else "their QC wasn't judged")
+                "their QC failed" if qc["outcome"] == "fail" else
+                "there is no valid QC before them (" + problem["text"][:1].lower()
+                + problem["text"][1:].rstrip(".") + ")"
+                if problem else "their QC wasn't judged")
         raise cs_status.Refused("qc", f"These results can't be approved as they are: {what}. "
                                       "Tick that you have checked them to approve them anyway.")
     overridden = bool(batch["needs_override"])
