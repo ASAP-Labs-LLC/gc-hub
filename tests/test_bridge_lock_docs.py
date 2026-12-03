@@ -26,7 +26,10 @@ def test_deploy_states_the_lock_the_findings_and_the_old_probe_warning():
     assert "it only reads two files" in sec and "ChemStation.ini" in sec
     assert "**D7096**" in sec and "PRERUN" in sec
     assert "Locked off in v9.0.1" in sec
-    assert "Don't roll back to v9.0.0" in sec
+    # what a rollback does now (review fix 2)
+    for part in ("**Rolling back to v9.0.0**", "Roll back anyway", "stored off",
+                 "`chemstation.enabled` false", "v9.0.0 has no lock", "v8.x has no bridge"):
+        assert part in sec, part
 
 
 def test_spec_and_master_plan_record_the_phase_0_findings():
@@ -45,6 +48,7 @@ def test_release_notes_and_claude_md():
     notes = _read(ROOT / "docs" / "release-notes" / "v9.0.1.md")
     assert notes.startswith("**v9.0.1: A safety fix. The ChemStation bridge can't be turned on.**")
     for part in ("ChemStation crashed", "## What doesn't change", "Vetting", "Building sequences",
-                 "the QC check of every QC result", "Don't roll back to v9.0.0"):
+                 "the QC check of every QC result", "**Rolling back to v9.0.0**",
+                 "Roll back anyway", "starts with the bridge off", "v9.0.0 has no lock"):
         assert part in notes, part
     assert "**v9.0.1 bridge lock**" in _read(ROOT / "CLAUDE.md")

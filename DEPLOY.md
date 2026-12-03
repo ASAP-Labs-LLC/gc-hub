@@ -1021,17 +1021,27 @@ reading ChemStation over DDE crashes it ([Phase 0](#phase-0-on-a-gc-pc-once-per-
 below). Until a later, supervised phase 0 proves a safe way to read it:
 
 - Run setup item 1 (**Bridge on**) is greyed out and says why; the hub
-  refuses `bridge_enabled: true` and any DDE service name, and reads a GC
-  saved "on" under v9.0.0 as off.
-- The hub never tells an agent to turn its bridge on, and the agents (which
-  update themselves within the hour) never start it, whatever `agent.json`
-  says; their DDE code refuses before it starts. The GC PC's tray shows no
-  ChemStation status, and the run page's ChemStation line gives the reason.
+  refuses `bridge_enabled: true` and any DDE service name. At every start
+  it stores each GC's saved bridge setting off (no DDE service), with an
+  entry in the GC's activity, and it tells every GC's agent "off", even a
+  GC whose run setup was never saved.
+- The agents (which update themselves within the hour) never start the
+  bridge, whatever `agent.json` says, and write `chemstation.enabled` false
+  (no DDE service) into their own `agent.json`; their DDE code refuses
+  before it starts. The GC PC's tray shows no ChemStation status, and the
+  run page's ChemStation line gives the reason.
 - Nothing else changes: vetting, building sequences, the QC check of every
   QC result, alerts and results work as in v9.0.0. Nothing ran a GC remotely
   in v9.0.0 either.
-- **Don't roll back to v9.0.0**: it lets the bridge be turned on again, and
-  the GC PCs follow the hub back.
+- **Rolling back to v9.0.0** (Admin · Server > Roll back) lists "v9.0.0 has
+  no bridge lock" and needs **Roll back anyway**, so it stays possible in an
+  emergency. v9.0.0 then starts with every GC's bridge off: the hub's saved
+  settings were stored off, and each GC PC's `agent.json` has
+  `chemstation.enabled` false, so the GC PCs, which follow the hub back,
+  start with it off too. But v9.0.0 has no lock: anyone could switch the
+  bridge back on in Run setup, and that crashed ChemStation. Don't, and
+  upgrade again as soon as you can. (Rolling back further, to v8.x, is as
+  before: v8.x has no bridge.)
 
 **In v9.0.0 remote control can't be switched on at all.** Checklist step 9
 (each control tried once) waits for the phase 0 check at each GC PC (below),
