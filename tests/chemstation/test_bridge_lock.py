@@ -235,3 +235,17 @@ def test_the_chemstation_status_names_the_lock(locked_hub):
 
 def test_unlocked_the_chemstation_status_names_no_lock(cshub):
     assert cs_status.status("gc2", db=cshub.db)["bridge_locked"] is None
+
+
+# ── starting a sequence: refused with the lock's reason; building is unaffected ──
+def test_starting_a_sequence_gives_the_lock_s_reason(cshub, monkeypatch):
+    import sequences
+    from lane_h_helpers import METHOD
+    cshub.ready()                                 # a GC ready before the upgrade, agent live
+    monkeypatch.setattr(cs_rules, "BRIDGE_LOCKED", True)
+    rows = [{"name": "Blank", "kind": "blank"}, {"name": "AF26", "kind": "qc"},
+            {"name": "26-1183", "kind": "sample"}]
+    sequences.save_draft("gc2", runs=rows, method=METHOD, by="Ryan", db=cshub.db)
+    with pytest.raises(cs_status.Refused) as exc:
+        sequences.start("gc2", by="Ryan", db=cshub.db, now=utcnow())
+    assert (exc.value.reason, exc.value.message) == ("bridge", TEXT)
