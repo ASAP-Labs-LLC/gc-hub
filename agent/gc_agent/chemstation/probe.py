@@ -1,17 +1,28 @@
-"""``python -m gc_agent.chemstation.probe``: phase 0's read-only check of
-ChemStation's DDE server (spec §4, §20 step 2).
+"""``python -m gc_agent.chemstation.probe``: phase 0's check of a GC PC's
+ChemStation settings. **v9.0.1: it only reads files.**
 
-It reads the service name from win.ini ``[PCS,<n>]`` ``_DDEOnline`` (never
-hard-coded): ``%LOCALAPPDATA%\\VirtualStore\\Windows\\win.ini`` when it exists
-(Windows redirects a non-admin program's writes to win.ini there), else
-``%WINDIR%\\win.ini``. It connects, reads SYSTEM's Topics,
-SysItems and Status and every status variable the poller reads, prints one
-line each and exits: 0 connected, 1 no answer, 2 no service name. It never
-executes a command.
+v9.0.0's probe connected to ChemStation's DDE server and read SYSTEM and
+status items; on GC-2 (2026-12-03) its first request timed out and
+ChemStation (ChemMain.exe) died with an access violation, twice (DEPLOY.md
+"Phase 0"). So this probe never opens DDE, and no flag turns that back on.
+Never run an older agent's probe.
 
-win.ini is read with a tolerant line reader rather than configparser:
+It prints, for every ``[PCS,n]`` section of win.ini and of ChemStation.ini,
+``_DDEOnLine`` (the DDE service name; on GC-2 it is in ChemStation.ini and
+changes every time ChemStation starts), ``InstName``, ``_SEQPATH$``,
+``_METHPATH$``, ``_DATAPATH$`` and ``REV``, then a line saying the DDE
+requests are disabled. Exit 0 when either file has a ``[PCS,n]`` section,
+else 2.
+
+Both files are read with a tolerant line reader rather than configparser:
 win.ini can have lines before the first section, duplicate sections and
-``%`` signs, which configparser refuses or interpolates."""
+``%`` signs, which configparser refuses or interpolates. ChemStation.ini is
+UTF-16 LE with a BOM on GC-2; UTF-8 and ANSI are read too. Keys match
+case-insensitively (GC-2's key is ``_DDEOnLine``).
+
+The bridge's own service lookup (``dde_service_from_win_ini``) reads win.ini
+only, on purpose: ChemStation.ini stays out of it until the crash is
+understood."""
 from __future__ import annotations
 
 import argparse
@@ -19,23 +30,35 @@ import os
 import sys
 
 from . import rules
-from .poller import STATUS_ITEMS
-from .transport import TOPIC_CPNOWAIT, TOPIC_SYSTEM, DdeError
 
-SYSTEM_ITEMS = ("Topics", "SysItems", "Status")
 MAX_INI_BYTES = 1024 * 1024
+REPORT_KEYS = ("_DDEOnLine", "InstName", "_SEQPATH$", "_METHPATH$", "_DATAPATH$", "REV")
+DDE_DISABLED_LINE = ("DDE requests: disabled in this version. Reading ChemStation over DDE "
+                     "crashed ChemStation on GC-2 during phase 0 (Dec 3); see DEPLOY.md. "
+                     "This probe only reads files.")
+
+
+def _ini_path(name, env=None):
+    """The VirtualStore copy of %WINDIR%\\<name> when it exists (Windows
+    redirects a non-admin program's writes there), else %WINDIR%'s."""
+    env = os.environ if env is None else env
+    local = env.get("LOCALAPPDATA")
+    if local:
+        virtual = os.path.join(local, "VirtualStore", "Windows", name)
+        if os.path.isfile(virtual):
+            return virtual
+    base = env.get("WINDIR") or env.get("SystemRoot") or "C:\\Windows"
+    return os.path.join(base, name)
 
 
 def win_ini_path(env=None):
     """The VirtualStore copy of win.ini when it exists, else %WINDIR%'s."""
-    env = os.environ if env is None else env
-    local = env.get("LOCALAPPDATA")
-    if local:
-        virtual = os.path.join(local, "VirtualStore", "Windows", "win.ini")
-        if os.path.isfile(virtual):
-            return virtual
-    base = env.get("WINDIR") or env.get("SystemRoot") or "C:\\Windows"
-    return os.path.join(base, "win.ini")
+    return _ini_path("win.ini", env)
+
+
+def chemstation_ini_path(env=None):
+    """ChemStation's own ini (GC-2: C:\\Windows\\ChemStation.ini)."""
+    return _ini_path("ChemStation.ini", env)
 
 
 def _decode(data):
@@ -43,7 +66,12 @@ def _decode(data):
         return data.decode("utf-16", "replace")
     if data.startswith(b"\xef\xbb\xbf"):
         return data[3:].decode("utf-8", "replace")
-    return data.decode("cp1252", "replace")
+    if len(data) >= 2 and data[0] != 0 and data[1] == 0:        # UTF-16 LE without a BOM
+        return data.decode("utf-16-le", "replace")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", "replace")
 
 
 def read_sections(text):
@@ -66,22 +94,39 @@ def read_sections(text):
     return out
 
 
-def dde_services(path=None, env=None):
-    """{instrument number: _DDEOnline value} for every [PCS,n] in win.ini."""
-    p = path or win_ini_path(env)
+def _read_text(path):
+    """The file's text, or None when it can't be read."""
     try:
-        with open(p, "rb") as fh:
-            data = fh.read(MAX_INI_BYTES)
+        with open(path, "rb") as fh:
+            return _decode(fh.read(MAX_INI_BYTES))
     except OSError:
-        return {}
+        return None
+
+
+def _pcs(sections):
     out = {}
-    for name, keys in read_sections(_decode(data)).items():
+    for name, keys in sections.items():
         if not name.startswith("pcs,"):
             continue
         try:
             n = int(name[4:])
         except ValueError:
             continue
+        out.setdefault(n, keys)
+    return dict(sorted(out.items()))
+
+
+def pcs_sections(path):
+    """{instrument number: {key (casefolded): value}} for every [PCS,n] in the
+    file at *path* ({} when it can't be read)."""
+    text = _read_text(path)
+    return {} if text is None else _pcs(read_sections(text))
+
+
+def dde_services(path=None, env=None):
+    """{instrument number: _DDEOnline value} for every [PCS,n] in win.ini."""
+    out = {}
+    for n, keys in pcs_sections(path or win_ini_path(env)).items():
         v = keys.get("_ddeonline")
         if v:
             out[n] = v
@@ -90,72 +135,44 @@ def dde_services(path=None, env=None):
 
 def dde_service_from_win_ini(instrument, path=None, env=None):
     """The DDE service for ChemStation instrument *instrument*, or None
-    (absent, or not a valid service name)."""
+    (absent, or not a valid service name). win.ini only (see the module)."""
     v = dde_services(path, env).get(instrument)
     return v if v is not None and rules.valid_dde_service(v) else None
 
 
-def _read(t, topic, item, label, out):
-    try:
-        v = t.request(topic, item)
-    except DdeError as exc:
-        out.write("%-22s ERROR %s: %s\n" % (label, type(exc).__name__, exc))
-        return None
-    out.write("%-22s %s\n" % (label, v))
-    return v
+def report(label, path, out):
+    """Print one file's [PCS,n] sections; True when it has any."""
+    text = _read_text(path)
+    out.write("%s: %s\n" % (label, path))
+    if text is None:
+        out.write("  not found or can't be read\n")
+        return False
+    sections = _pcs(read_sections(text))
+    if not sections:
+        out.write("  no [PCS,n] section\n")
+        return False
+    for n, keys in sections.items():
+        out.write("  [PCS,%d]\n" % n)
+        for key in REPORT_KEYS:
+            value = keys.get(key.casefold())
+            out.write("    %s=%s\n" % (key, value if value is not None else "(not in this section)"))
+    return True
 
 
-def run(t, out):
-    """Read SYSTEM's items and the status variables, one line each.
-    Returns {label: value or None}. Never executes."""
-    got = {}
-    for item in SYSTEM_ITEMS:
-        label = "SYSTEM " + item
-        got[label] = _read(t, TOPIC_SYSTEM, item, label, out)
-    for _key, item in STATUS_ITEMS:
-        got[item] = _read(t, TOPIC_CPNOWAIT, item, item, out)
-    return got
-
-
-def main(argv=None, transport_factory=None, env=None, out=None):
-    ap = argparse.ArgumentParser(prog="python -m gc_agent.chemstation.probe",
-                                 description="Read-only check of ChemStation's DDE server.")
-    ap.add_argument("--instrument", type=int, default=1, help="ChemStation instrument (1-8)")
-    ap.add_argument("--service", default=None, help="DDE service name (default: win.ini)")
+def main(argv=None, env=None, out=None):
+    ap = argparse.ArgumentParser(
+        prog="python -m gc_agent.chemstation.probe",
+        description="Read ChemStation's settings from win.ini and ChemStation.ini. "
+                    "Files only: it never talks to ChemStation.")
     ap.add_argument("--win-ini", default=None, help="path to win.ini (default %%WINDIR%%)")
+    ap.add_argument("--chemstation-ini", default=None,
+                    help="path to ChemStation.ini (default %%WINDIR%%)")
     a = ap.parse_args(argv)
     out = out or sys.stdout
-    if not rules.valid_instrument_number(a.instrument):
-        out.write("--instrument must be 1-8\n")
-        return 2
-    path = a.win_ini or win_ini_path(env)
-    services = dde_services(path)
-    out.write("win.ini: %s\n" % path)
-    if services:
-        for n in sorted(services):
-            out.write("  [PCS,%d] _DDEOnline=%s\n" % (n, services[n]))
-    else:
-        out.write("  no [PCS,n] section with _DDEOnline\n")
-    service = a.service if a.service is not None else services.get(a.instrument)
-    if not service or not rules.valid_dde_service(service):
-        out.write("no usable DDE service name for instrument %d\n" % a.instrument)
-        return 2
-    out.write("service: %s\n" % service)
-    if transport_factory is None:
-        from .dde import DdeTransport
-        transport_factory = DdeTransport
-    try:
-        t = transport_factory(service)
-    except DdeError as exc:
-        out.write("cannot start DDE: %s\n" % exc)
-        return 1
-    try:
-        got = run(t, out)
-    finally:
-        t.close()
-    ok = got.get("SYSTEM Status") is not None
-    out.write("result: %s\n" % ("connected" if ok else "no answer from ChemStation"))
-    return 0 if ok else 1
+    found = report("win.ini", a.win_ini or win_ini_path(env), out)
+    found = report("ChemStation.ini", a.chemstation_ini or chemstation_ini_path(env), out) or found
+    out.write(DDE_DISABLED_LINE + "\n")
+    return 0 if found else 2
 
 
 if __name__ == "__main__":
