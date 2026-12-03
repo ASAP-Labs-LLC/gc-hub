@@ -7,6 +7,8 @@
     <b id="crumb-name">{{ instrument_id }}</b>
   </nav>
   <span class="spacer"></span>
+  {#- v9 lane W: "Vetting on · N waiting" while LEM isn't reading this GC (running_now.js) -#}
+  <a class="pill held" href="/vetting" data-vetting-for="{{ instrument_id }}" data-testid="vetting-pill" hidden></a>
   <a class="btn btn-ghost btn-sm" id="open-guide" href="/setup?instrument={{ instrument_id|urlencode }}">Open the setup guide</a>
   <a class="btn btn-sm" id="open-run" data-testid="open-run" href="/instruments/{{ instrument_id|urlencode }}/run">Run</a>
   <a class="btn btn-ghost btn-sm" id="open-run-setup" data-testid="open-run-setup" href="/instruments/{{ instrument_id|urlencode }}/run-setup">Run setup</a>

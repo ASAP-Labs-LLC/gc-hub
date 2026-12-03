@@ -139,6 +139,12 @@ module.exports = (t) => {
     t.eq(R.vettingNav({ gc1: { on: true, waiting: 1 } }),
          { show: true, meta: '1 waiting', title: 'Vetting: 1 result waits for approval' });
     t.eq(R.vettingNav({ gc1: { waiting: 'x' }, gc2: null }).show, false);
+    // a GC page's pill (data-vetting-for): shown while vetting is on or results wait
+    t.eq(R.vettingPill(null), null);
+    t.eq(R.vettingPill({ on: false, waiting: 0 }), null);
+    t.eq(R.vettingPill({ on: true, waiting: 0 }), { text: 'Vetting on', title: "LEM isn't reading this GC: new results wait for approval" });
+    t.eq(R.vettingPill({ on: true, waiting: 3 }), { text: 'Vetting on · 3 waiting', title: "LEM isn't reading this GC: new results wait for approval" });
+    t.eq(R.vettingPill({ on: false, waiting: 1 }), { text: '1 waiting for approval', title: 'Results held while vetting was on still wait for approval' });
 
     // ── the processing-paused banner ──
     t.eq(R.pausedBanner(null), null);

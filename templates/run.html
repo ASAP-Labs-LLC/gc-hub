@@ -14,6 +14,8 @@
     <b>Run</b>
   </nav>
   <span class="spacer"></span>
+  {#- v9 lane W: "Vetting on · N waiting" while LEM isn't reading this GC (running_now.js) -#}
+  <a class="pill held" href="/vetting" data-vetting-for="{{ instrument_id }}" data-testid="vetting-pill" hidden></a>
   <a class="btn btn-ghost btn-sm" id="setup-link" data-testid="run-setup-link" href="/instruments/{{ instrument_id|urlencode }}/run-setup">Run setup</a>
 {% endblock %}
 {% block content %}

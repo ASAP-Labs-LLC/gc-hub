@@ -1,15 +1,53 @@
 {% extends "_layout.html" %}
 {#- v9 lane W (spec D19, §23): the Vetting page. While LEM isn't reading a GC,
-    its new results wait here, in batches by the QC that covers them, until a
-    signed-in person approves them with a comment. static/js/vetting_page.js
-    draws it from /api/vetting, worded by vetting_logic.js. Text only; no
-    inline script. -#}
+    its new results wait here, in batches by the QC run that covers them,
+    until a signed-in person approves them with a comment (no admin
+    password: the approval is kept in their name). static/js/vetting_page.js
+    draws it from /api/vetting, worded by vetting_logic.js (GCVetting), and
+    follows /api/live. Text only; no inline script. -#}
 {% block title %}Vetting{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/controls.css') }}?v=1">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/vetting.css') }}?v=1">{% endblock %}
 {% block topbar %}
   <nav class="crumbs" aria-label="Breadcrumb"><b>Vetting</b></nav>
+  <span class="pill" id="vet-total-pill" data-testid="vetting-total-pill" hidden></span>
   <span class="spacer"></span>
 {% endblock %}
 {% block content %}
 <main class="content vet" id="main" data-testid="vetting-page">
+  <header class="vet-intro">
+    <h1>Results waiting for approval</h1>
+    <p>While LEM isn't reading a GC, its new results stay here and don't go to the results file or QBench.
+      Look at each batch with its QC, then approve it. Your name, the time and your comment are kept with the results.</p>
+    <p class="vet-total" id="vet-total" data-testid="vetting-total" role="status" aria-live="polite">Loading…</p>
+    <p class="vet-msg err" id="vet-error" data-testid="vetting-error" role="alert" hidden></p>
+  </header>
+  <div class="vet-gcs" id="vet-gcs" data-testid="vetting-gcs"></div>
 </main>
+
+<dialog class="sheet vet-dialog" id="approve-dialog" data-testid="approve-dialog" aria-labelledby="ap-title">
+  <form method="dialog" class="form" id="ap-form">
+    <h2 id="ap-title"></h2>
+    <p class="ap-qc" id="ap-qc" data-testid="approve-qc"></p>
+    <ul class="ap-samples" id="ap-samples" data-testid="approve-samples" aria-label="The results you are approving"></ul>
+    <p class="ap-warn" id="ap-warn" data-testid="approve-warning" role="alert" hidden></p>
+    <label class="check ap-tick" id="ap-tick-wrap" hidden><input type="checkbox" id="ap-tick" data-testid="approve-tick">
+      <span id="ap-tick-text"></span></label>
+    <label class="field ap-comment"><span>Why can these results go out? (required)</span>
+      <textarea id="ap-comment" data-testid="approve-comment" rows="3" maxlength="500" spellcheck="true"></textarea></label>
+    <p class="caption ap-count" id="ap-count" aria-live="polite"></p>
+    <p class="caption ap-owner" id="ap-owner" data-testid="approve-owner"></p>
+    <p class="ap-error" id="ap-error" data-testid="approve-error" role="alert" hidden></p>
+    <div class="actions">
+      <button type="button" class="btn" id="ap-cancel" data-testid="approve-cancel">Cancel</button>
+      <button type="submit" class="btn btn-primary" id="ap-ok" data-testid="approve-confirm">Approve</button>
+    </div>
+  </form>
+</dialog>
+{% include "_confirm_dialog.html" %}
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/vetting_logic.js') }}?v=1"></script>
+<script src="{{ url_for('static', filename='js/confirm_dialog.js') }}?v=1"></script>
+<script src="{{ url_for('static', filename='js/vetting_page.js') }}?v=1"></script>
 {% endblock %}

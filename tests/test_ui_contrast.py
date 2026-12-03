@@ -168,6 +168,12 @@ PAIRS = [
     # v9 lane U: the run pages (run.css): the builder sheet's notes and a clashing vial
     ("--warn-text", ["--bg-elevated"], TEXT, "a builder row's note"),
     ("--pill-error-fg", ["--bg-elevated", "--bad-soft"], TEXT, "a clashing vial number in the builder"),
+    # v9 lane W: the Vetting page (vetting.css) and a held sample's approval line (samples.css)
+    ("--warn-text", ["--bg-card"], TEXT, "a batch's QC not judged, results sent before vetting"),
+    ("--st-error", ["--bg-card"], TEXT, "a QC cut out of LEM's limits"),
+    ("--pill-error-fg", ["--bg-elevated", "--bad-soft"], TEXT, "the approval pop-up's red warning"),
+    ("--pill-error-fg", ["--bg-elevated"], TEXT, "approving needs your own account"),
+    ("--text-muted", ["--bg-card"], TEXT, "a sample's approval line"),
     ("--accent", ["--bg-card"], UI, "a focused dot's ring"),
     ("--accent", ["--bg"], UI, "focus ring"),
     ("--accent", ["--sidebar-bg"], UI, "focus ring in the sidebar"),
