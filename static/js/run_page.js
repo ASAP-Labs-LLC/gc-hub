@@ -547,6 +547,25 @@
     rows.addEventListener('focusin', rowHover);
     rows.addEventListener('mouseleave', () => highlight(null, null));
     rows.addEventListener('focusout', () => { setTimeout(() => { if (pendingList && !listBusy() && st.view) renderList(); }, 0); });
+    // A list control that opens a dialog (Remove's confirm, the admin password) gets
+    // the focus back when it closes; but a redraw while the dialog is open (a live
+    // event, the 15 s tick, a load) replaces that control, the dialog's focus goes
+    // nowhere and every later redraw has nothing to keep. So the list remembers its
+    // last focused control until the focus goes somewhere else (not into a dialog),
+    // and a dialog that closes onto nothing puts it back on that run's control.
+    let lastListFocus = null;
+    document.addEventListener('focusin', (ev) => {
+        const t = ev.target;
+        if (rows.contains(t)) lastListFocus = focusKey();
+        else if (!(t && t.closest && t.closest('dialog'))) lastListFocus = null;
+    }, true);
+    document.addEventListener('close', () => {
+        // the focus is still on the closed dialog's control (or the page) when it
+        // could not go back: anywhere but the list or another open dialog
+        const a = document.activeElement;
+        const kept = a && (rows.contains(a) || (a.closest && a.closest('dialog[open]')));
+        if (lastListFocus && st.view && !kept) restoreFocus(lastListFocus);
+    }, true);
     rows.addEventListener('keydown', (ev) => {
         const g = ev.target.closest('.grip');
         if (!g || g.disabled || (ev.key !== 'ArrowUp' && ev.key !== 'ArrowDown')) return;

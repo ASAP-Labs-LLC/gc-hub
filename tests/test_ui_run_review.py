@@ -33,7 +33,7 @@ import run_ui_demo  # noqa: E402
 from bootapp import booted, browser_sign_in, get, setup_admin  # noqa: E402
 from test_ui_run_smoke import _brows, _open, _page_errors, _run_ready, _text, _unlock  # noqa: E402
 from test_ui_setup_pages_smoke import _driver, _js, _wait  # noqa: E402
-from ui_wait import click_when_ready  # noqa: E402
+from ui_wait import click_when_ready, wait_for  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -119,20 +119,41 @@ fire(src, 'dragstart'); fire(dst, 'dragenter'); fire(dst, 'dragover'); fire(dst,
 """
 
 
+def _keys_when_ready(drv, css, keys):
+    """Find ``css`` and send it ``keys`` in one step, retried while the list is
+    redrawn between the find and the keys (a stale or replaced element)."""
+    def attempt():
+        drv.find_element("css selector", css).send_keys(keys)
+        return True
+    assert wait_for(drv, attempt)
+
+
+def _redraw_with_dialog_open(drv, dialog_id):
+    """What a live event or the 15 s tick does on a slow machine while the
+    password or confirm dialog is open: the list is drawn again, so the
+    control that opened the dialog is replaced (v9 CI)."""
+    assert _wait(lambda: _js(drv, "return document.getElementById(arguments[0]).open;", dialog_id))
+    _js(drv, "window.GCRunPage.render();")
+
+
 def test_run_list_arrow_keys_drag_and_remove_redraw_with_focus_kept(hub):
     """The list's own edits: the list redraws as soon as the hub has the change,
     while the focus stays on the moved run's grip (or, for a removed run, moves
-    to the next run's Remove); nothing waits for the focus to leave the list."""
+    to the next run's Remove); nothing waits for the focus to leave the list.
+    A redraw while a dialog is open, or any later one, keeps it there too."""
     from selenium.webdriver.common.keys import Keys
     drv, port, demo, pw = hub
     _open(drv, port, "/instruments/gc2/run")
     assert _run_ready(drv)
     a, b, c = _waiting(port, demo)[3:6]
     # arrow keys: a goes below b
-    drv.find_element("css selector", f'#run-rows .grip[data-move="{a}"]').send_keys(Keys.ARROW_DOWN)
+    _keys_when_ready(drv, f'#run-rows .grip[data-move="{a}"]', Keys.ARROW_DOWN)
+    _redraw_with_dialog_open(drv, "admin-dialog")
     _unlock(drv, pw)
     assert _wait(lambda: _server_order(port, demo).index(a) > _server_order(port, demo).index(b), timeout=30)
     assert _wait(lambda: _order(drv).index(a) > _order(drv).index(b), timeout=10)
+    assert _wait(lambda: _active(drv) == [a, "grip"]), _active(drv)
+    _js(drv, "window.GCRunPage.render();")                         # any later redraw
     assert _active(drv) == [a, "grip"]
     # and back up, with the keyboard still on its grip
     drv.switch_to.active_element.send_keys(Keys.ARROW_UP)
@@ -147,10 +168,13 @@ def test_run_list_arrow_keys_drag_and_remove_redraw_with_focus_kept(hub):
     # Remove: the row goes at once; the keyboard lands on the next run's Remove
     nxt = _order(drv)[_order(drv).index(c) + 1]
     click_when_ready(drv, f'#run-rows tr[data-run="{c}"] [data-action=remove]')
+    _redraw_with_dialog_open(drv, "confirm-dialog")
     click_when_ready(drv, "[data-testid=confirm-ok]")
     assert _wait(lambda: c not in _order(drv), timeout=30)
     assert next(r for r in _seq(port, demo)["runs"] if r["id"] == c)["state"] == "removed"
-    assert _wait(lambda: _active(drv) == [nxt, "remove"])
+    assert _wait(lambda: _active(drv) == [nxt, "remove"]), _active(drv)
+    _js(drv, "window.GCRunPage.render();")                         # any later redraw
+    assert _active(drv) == [nxt, "remove"]
     assert _page_errors(drv) == []
 
 
