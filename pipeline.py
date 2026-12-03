@@ -1709,6 +1709,10 @@ class Worker:
                 store.samples.set_status(sid, "final", db=conn)
                 if clear_review and cur.get("review_note"):
                     store.samples.update(sid, review_note=_review_note(conn, sid, None), db=conn)
+                # Lane W (spec §23): while LEM isn't reading this GC the result is held,
+                # here, before the export decision below (never a moment it could go out).
+                import vetting
+                vetting.hold_on_final(conn, store.samples.get(sid, db=conn))
                 if store.samples.is_gated(sid, db=conn):
                     _seq, lem_msg = _append_export_row(conn, cur["instrument_id"], sid, rev, line)
                 if src is not None:

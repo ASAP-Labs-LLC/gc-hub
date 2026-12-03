@@ -138,6 +138,26 @@ def turn_off(iid: str, *, by: str, db=None, now=None) -> bool:
     return True
 
 
+# ── the hold ────────────────────────────────────────────────────────────────
+
+def hold_on_final(conn, sample: dict) -> bool:
+    """Inside the transaction that makes ``sample`` final (``conn`` in
+    ``write_txn``; ``pipeline.Worker._write_final`` calls it after the
+    revision and status, before the export decision): hold it when vetting is
+    on for its GC, or its injection time is at or after ``vetting_since``.
+    A sample already held keeps its hold and its approval (a reprocess or a
+    Replace never clears either). True when it was held just now."""
+    if sample is None or sample.get("vetting_hold"):
+        return False
+    st = cs_store.vetting.get(sample["instrument_id"], db=conn)
+    if st is None or st["since"] is None:
+        return False
+    # vetting is on (since is set only while on): every result made final now waits,
+    # whatever its injection time (the "at or after since" rule is part of it)
+    cs_store.vetting.hold(sample["id"], db=conn)
+    return True
+
+
 # ── live (memory only: /api/live never reads SQLite) ────────────────────────
 
 _live_lock = threading.Lock()
