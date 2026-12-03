@@ -75,6 +75,8 @@ def test_the_overview_says_when_the_session_cannot_approve(app, cshub):
     app.who["session"] = {"name": "Admin (break-glass)", "method": "admin"}
     assert app.test_client().get("/api/vetting").get_json()["me"] == {
         "name": "Admin (break-glass)", "can_approve": False}
+    app.who["session"] = {"name": "Someone", "method": "admin"}
+    assert app.test_client().get("/api/vetting").get_json()["me"]["can_approve"] is False
 
 
 def test_admin_on_and_off(app, cshub):
@@ -116,7 +118,8 @@ def test_approve(app, cshub):
 def test_approve_needs_no_password_but_a_named_person(app, cshub):
     q, a = _held_batch(cshub)
     c = app.test_client()
-    for session in (None, {"name": "Admin (break-glass)", "method": "admin"}):
+    for session in (None, {"name": "Admin (break-glass)", "method": "admin"},
+                    {"name": "Ryan C", "method": "admin"}):      # the sign-in method decides
         app.who["session"] = session
         r = c.post("/api/vetting/approve", json={"sample_ids": [q, a], "comment": COMMENT})
         assert r.status_code == 403, session

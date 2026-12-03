@@ -11,7 +11,8 @@ app's cross-site guard covers the POSTs.
 * ``POST /api/vetting/approve`` ``{sample_ids, comment, override_qc?}``: the
   signed-in person approves a batch. **No admin password**: the owner is
   the session's own account (``web_auth.current_name()``); a session with
-  no named person (the break-glass admin) is 403 ``named-person``.
+  no named person, or the break-glass admin (sign-in method ``admin``), is
+  403 ``named-person``.
 
 Refusals: ``Refused`` → 409 ``{error, reason}``, ``NotFound`` → 404,
 ``BadRequest`` → 400.
@@ -68,10 +69,14 @@ def _no_store(exc):
     return _ok({"error": str(exc)}, 503)
 
 
+def _method():
+    s = web_auth.current_user()
+    return s.get("method") if isinstance(s, dict) else None
+
+
 def _me() -> dict:
     name = web_auth.current_name()
-    ok = isinstance(name, str) and bool(name.strip()) and name.strip() != vetting.BREAK_GLASS
-    return {"name": name, "can_approve": ok}
+    return {"name": name, "can_approve": vetting.can_approve(name, _method())}
 
 
 def _wake_exports() -> None:
@@ -132,7 +137,7 @@ def api_vetting_approve():
     body = admin_auth.get_json_object()
     if not isinstance(body, dict):
         return _ok({"error": "Expected a JSON object"}, 400)
-    out = vetting.approve(body.get("sample_ids"), by=web_auth.current_name(),
+    out = vetting.approve(body.get("sample_ids"), by=web_auth.current_name(), method=_method(),
                           comment=body.get("comment"), override_qc=body.get("override_qc", False),
                           actor=web_auth.actor(), db=_db(), notifier=_notify)
     if out["exported"]:

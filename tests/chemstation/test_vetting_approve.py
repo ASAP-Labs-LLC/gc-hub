@@ -146,13 +146,21 @@ def test_the_comment_is_trimmed(cshub, no_lem):
     assert cs_store.vetting.approval(out["approval_id"], db=cshub.db)["comment"] == "ok to go"
 
 
-@pytest.mark.parametrize("by", [None, "", "   ", "Admin (break-glass)"])
-def test_only_a_named_person_can_approve(cshub, no_lem, by):
+@pytest.mark.parametrize("by,method", [(None, "password"), ("", "password"), ("   ", "card"),
+                                       ("Admin (break-glass)", "admin"),
+                                       ("Ryan C", "admin")])     # the method decides, not the name
+def test_only_a_named_person_can_approve(cshub, no_lem, by, method):
     q, a, b = _batch(cshub)
     with pytest.raises(vetting.NoPerson):
-        vetting.approve([q, a, b], by=by, comment=COMMENT, override_qc=False, actor="x",
-                        db=cshub.db)
+        vetting.approve([q, a, b], by=by, method=method, comment=COMMENT, override_qc=False,
+                        actor="x", db=cshub.db)
     assert _rows(cshub) == []
+
+
+def test_a_named_person_signed_in_by_card_can_approve(cshub, no_lem):
+    q, a, b = _batch(cshub)
+    out = vetting.approve([q, a, b], by="Ryan C", method="card", comment=COMMENT, db=cshub.db)
+    assert out["approved"] == 3
 
 
 @pytest.mark.parametrize("ids", [[], None, "1", [True], [1.5], list(range(1, 503))])
@@ -278,3 +286,12 @@ def test_the_approval_shows_on_each_sample(cshub, no_lem):
                                                   "approval": None}
     assert json.loads(json.dumps(got)) == got
     assert isinstance(datetime.fromisoformat(got["approval"]["approved_at"]), datetime)
+
+
+def test_the_break_glass_method_is_web_auths():
+    """The check reads the session's sign-in method; it must be the one
+    web_auth gives the admin break-glass session."""
+    from pathlib import Path as _P
+    assert vetting.BREAK_GLASS_METHOD in store.WEB_SESSION_METHODS
+    src = (_P(vetting.__file__).parent / "web_auth.py").read_text(encoding="utf-8")
+    assert f'_start_session(ADMIN_NAME, "{vetting.BREAK_GLASS_METHOD}"' in src

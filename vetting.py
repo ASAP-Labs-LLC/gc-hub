@@ -584,7 +584,15 @@ def overview(*, db=None, now=None) -> dict:
 
 COMMENT_MIN, COMMENT_MAX = 3, 500
 APPROVE_MAX = 500
-BREAK_GLASS = "Admin (break-glass)"      # web_auth.ADMIN_NAME: a shared session, not a person
+# The admin break-glass sign-in (web_auth's session method "admin", one of
+# store.WEB_SESSION_METHODS) is a shared session, not a person: it can't approve.
+BREAK_GLASS_METHOD = "admin"          # pinned to web_auth by tests/chemstation/test_vetting_approve.py
+
+
+def can_approve(name: Any, method: Any) -> bool:
+    """A named person signed in with their own account (never the break-glass
+    session, whatever its name)."""
+    return isinstance(name, str) and bool(name.strip()) and method != BREAK_GLASS_METHOD
 
 
 class NoPerson(Exception):
@@ -610,10 +618,12 @@ def comment_problem(comment: Any) -> Optional[str]:
 
 
 def approve(sample_ids: Any, *, by: Optional[str], comment: Any, override_qc: Any = False,
-            actor: Optional[str] = None, db=None, now=None, notifier=None) -> dict:
+            method: Optional[str] = None, actor: Optional[str] = None, db=None, now=None,
+            notifier=None) -> dict:
     """Approve held results of one batch (or single samples of it): ``by`` is
-    the signed-in person's name (``web_auth.current_name()``; ``NoPerson``
-    without one, or for the break-glass session), ``comment`` 3–500
+    the signed-in person's name (``web_auth.current_name()``) and ``method``
+    the session's sign-in method (``NoPerson`` without a name, or for the
+    break-glass session: ``can_approve``), ``comment`` 3–500
     characters (``BadRequest``), ``override_qc`` exactly ``True`` when the
     batch's QC failed or wasn't judged (else ``Refused("qc")``). In one
     transaction: a ``vetting_approvals`` row, ``vetted_at``/``vetted_by``/
@@ -626,7 +636,7 @@ def approve(sample_ids: Any, *, by: Optional[str], comment: Any, override_qc: An
     (``Refused("not-ready")``: approve its new result once it is in).
     Never changes a result or a verdict."""
     import pipeline
-    if not isinstance(by, str) or not by.strip() or by.strip() == BREAK_GLASS:
+    if not can_approve(by, method):
         raise NoPerson("Approving needs a named person: sign in with your own account.")
     by = by.strip()
     ids = _ids(sample_ids)
