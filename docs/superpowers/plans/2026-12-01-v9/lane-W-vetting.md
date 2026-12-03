@@ -17,7 +17,13 @@ Part of `../2026-12-01-v9-chemstation-bridge.md`; read its §0 rules and §9c co
 5. **Backfill and held need both.** `release_backfill` of a still-held sample keeps the release and writes no export row (returns `None`); approving a still-unreleased backfill sample marks it approved and writes no row. Whichever comes second writes the row.
 6. **A batch is one GC + one covering QC.** Covering QC = the nearest QC sample injected before (or at, for the QC itself) on that GC: a sample linked to a `qc` run, or with a `qc_verdicts` row, or whose Lab ID is a known QC name (past verdicts, LEM's last-known targets). The QC sample is in its own batch. Samples with no QC before them form a batch with no QC (counts as "not judged"). `approve` takes the ids of one batch (or a single sample); ids from two batches → 400. QC outcome for the batch: the verdict of the QC's current revision, else its newest verdict; `pass` approves plainly, anything else needs `override_qc: true` (409 `reason: "qc"`).
 7. **Who approves.** `web_auth.current_name()`; a session with no named person (none, or the admin break-glass session `Admin (break-glass)`) → 403 `reason: "named-person"`. `vetted_by` = `web_auth.actor()`-style `"<name> (<address>)"` is NOT used: the approval stores the name (`approved_by`), the event's `by` is the actor.
-8. **Manual on/off lives on the Vetting page** (per GC, admin password), and the run page / instrument page link to it with the GC's state. (Spec says "on its Run setup / instrument page": the control is one click from both.)
+8. **Manual on/off lives on the Vetting page** (per GC, admin password), and the run, run setup and instrument pages carry a "Vetting on · N waiting" pill linking to it (`data-vetting-for`, `running_now.js`). (Spec says "on its Run setup / instrument page": the control is one click from both.)
+9. **The check never undoes a person's on.** Auto-off applies only to a vetting the LEM check turned on (`vetting_by = "LEM check"`); a person's on stays until a person turns it off.
+10. **An empty or `warming` answer from LEM counts as no answer** (the 30-minute rule), not as "machine missing": LEM restarting with LabCore down answers `{machines: [], warming: true}` and would otherwise turn every GC on at once.
+11. **Extra route** `GET /api/samples/<id>/vetting` (the sample page's approval line); `/api/samples/<id>/metadata` and `/api/files` rows carry `vetting: {held, approved}`.
+12. **`vetting_approvals` is the audit**: `purge.RECORD_COLUMNS` (new fate) keeps its row untouched and it never keeps a sample from being purged.
+
+Status: W1–W12 done (commits `v9 W: …` on `v9/W`); the coordinator's refinements (batches however the GC ran; the pop-up with a required comment and the signed-in owner, no password; `vetting_approvals`) are part of W1, W6, W7, W8 and W10.
 
 ## Tasks
 
@@ -79,3 +85,7 @@ Part of `../2026-12-01-v9-chemstation-bridge.md`; read its §0 rules and §9c co
 ### W12 Docs
 - Files: `DEPLOY.md` (what vetting is, how to approve, the v8.4.0 rollback warning), `docs/release-notes/v9.0.0.md` (one plain bullet + the rollback line), `tests/test_deploy_docs*.py` if one pins sections
 - Commit: `v9 W: DEPLOY.md and release notes for vetting`
+
+## Suggested CLAUDE.md lines (lane R owns CLAUDE.md)
+
+- **LEM-down vetting** (v9 lane W; spec D19, §23) — `vetting.py`: while LEM isn't reading a GC (the ticker's `check_lem` every 60 s: `last_poll` older than 30 min, machine missing, `live: false` where the live road was seen working in 24 h, or no usable answer for 30 min; or an admin), a result made final is held (`samples.vetting_hold`, set by `hold_on_final` inside `pipeline.Worker._write_final`'s transaction, before the export decision) and `store.GATE_SQL`'s `(vetting_hold=0 OR vetted_at IS NOT NULL)` keeps it out of the results file and QBench. `/vetting` (`vetting_api.py`, `vetting_page.js` over `vetting_logic.js`) lists held results in batches by the nearest QC before them; `POST /api/vetting/approve` (session, no admin password; the signed-in name, never the break-glass session; a 3–500 character comment; `override_qc` when the QC failed/wasn't judged) writes a `vetting_approvals` row, the samples' approval and their export rows in one transaction. Auto-off only for the check's own vetting, only while LEM reads the GC and nothing waits; a person's off sticks until LEM is seen reading again. `/api/live` carries `vetting {iid: {on, waiting}}` (sidebar "Vetting · N waiting"). v8.4.0 has no vetting gate: approve before rolling back (DEPLOY.md).

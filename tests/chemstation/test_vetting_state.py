@@ -138,3 +138,19 @@ def test_an_approval_row_round_trips(cshub):
     with store.connection(cshub.db) as conn:
         raw = conn.execute("SELECT sample_ids FROM vetting_approvals WHERE id=?", (aid,)).fetchone()[0]
     assert json.loads(raw) == [3, 1, 2]
+
+
+def test_the_workers_final_hook_refreshes_the_live_count(cshub):
+    """hub.note_vetting (chained after the QC judge on every final result):
+    a held result shows in /api/live's vetting count at once."""
+    import hub
+    vetting.reset_live()
+    sid = cshub.final_sample("gc2", "40304", "2026-12-01 09:00:00")
+    hub.note_vetting(sid, cshub.db)
+    assert vetting.live_summary() == {}                       # not held: nothing to refresh
+    with store.connection(cshub.db) as conn:
+        with store.write_txn(conn):
+            cs_store.vetting.hold(sid, db=conn)
+    hub.note_vetting(sid, cshub.db)
+    assert vetting.live_summary() == {"gc2": {"on": False, "waiting": 1}}
+    hub.note_vetting(999999, cshub.db)                        # never raises
