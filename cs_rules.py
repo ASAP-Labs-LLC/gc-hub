@@ -17,6 +17,18 @@ DDE_SERVICE_RE = re.compile(r"[A-Za-z0-9 _.-]{1,64}")
 INSTRUMENT_NUMBER = range(1, 9)
 TRAY_MAX = 150
 
+# v9.0.1: reading ChemStation over DDE crashed it on GC-2 during phase 0
+# (2026-12-03, DEPLOY.md). While locked the hub refuses ``bridge_enabled: true``
+# and any ``dde_service``, reads every stored row as off, and never sends an
+# agent ``enabled: True`` or a service name; the agent has its own lock
+# (``agent/gc_agent/chemstation/rules.py``). Read it as ``cs_rules.BRIDGE_LOCKED``
+# at call time (never ``from cs_rules import``). No setting or flag lifts it:
+# only a release, after a supervised phase 0 proves a safe reader.
+BRIDGE_LOCKED = True
+BRIDGE_LOCKED_TEXT = ("Locked: reading ChemStation over DDE crashed it on GC-2 during phase 0 "
+                      "(Dec 3). The bridge stays off until a safe way to read it is confirmed "
+                      "at the PC.")
+
 
 def _matches(value, pattern: re.Pattern) -> bool:
     return isinstance(value, str) and pattern.fullmatch(value) is not None

@@ -206,7 +206,8 @@ def heartbeat_answer(iid: str, *, db=None) -> dict:
     """``{"cs_config", "cs_sequence"}`` for the heartbeat's answer (contract §5):
     ``cs_config`` is None until the run setup settings were saved once (the raw
     column, Contract note 4); ``cs_sequence`` names the active sequence, never
-    for a disabled instrument."""
+    for a disabled instrument. While ``cs_rules.BRIDGE_LOCKED`` (v9.0.1)
+    ``enabled`` is always False and ``dde_service`` None, whatever the row says."""
     db = _db(db)
     row = store.instruments.get(iid, db=db)
     if row is None:
@@ -214,8 +215,11 @@ def heartbeat_answer(iid: str, *, db=None) -> dict:
     cfg = None
     if row.get("cs_settings"):
         s = cs_settings.from_row(row["cs_settings"])
-        cfg = {"enabled": bool(s["bridge_enabled"]), "instrument": s["cs_instrument"],
-               "dde_service": s["dde_service"], "stuck_minutes": s["stuck_minutes"]}
+        locked = cs_rules.BRIDGE_LOCKED
+        cfg = {"enabled": bool(s["bridge_enabled"]) and not locked,
+               "instrument": s["cs_instrument"],
+               "dde_service": None if locked else s["dde_service"],
+               "stuck_minutes": s["stuck_minutes"]}
     seq = cs_store.sequences.active_for(iid, db=db) if row.get("enabled", 1) else None
     return {"cs_config": cfg, "cs_sequence": {"id": seq["id"]} if seq else None}
 

@@ -3,8 +3,8 @@ view-shape seam test): ``ui_setup_demo.build`` (GC-1 checked in, GC-2 set
 up) plus ChemStation facts and three run states, written through
 ``cs_store`` (master plan §4) before the hub boots.
 
-* ``gc1`` (GC-1): idle. Bridge on, a fresh ``chemstation`` block (STANDBY,
-  SIMDISB.M), two methods in its inventory, no sequence and no draft. LEM's
+* ``gc1`` (GC-1): idle. Bridge saved on (a v9.0.0 row; v9.0.1's lock reads
+  it off), a fresh ``chemstation`` block (STANDBY, SIMDISB.M), two methods in its inventory, no sequence and no draft. LEM's
   last answer for its machine (the stored "last good" limits) names AF26 as
   its QC sample, so the builder's QC row is LEM's name, not a made-up one.
 * ``gc2`` (GC-2): a running sequence of 40 runs: Blank and AF26 first (AF26
@@ -62,8 +62,13 @@ def _local(dt: datetime) -> str:
 
 
 def _settings(db, iid: str) -> None:
-    cs_store.cs_instrument.set_settings(iid, cs_settings.clean(
-        {"bridge_enabled": True, "default_method": SIMDIS, "cal_name": CAL}), db=db)
+    """Saved with the bridge on, as v9.0.0 stored it: written as-is, because
+    v9.0.1's bridge lock refuses to save it (the hub reads such a row as off)."""
+    row = dict(cs_settings.DEFAULTS, bridge_enabled=True, default_method=SIMDIS, cal_name=CAL)
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            conn.execute("UPDATE instruments SET cs_settings=? WHERE id=?",
+                         (json.dumps(row, sort_keys=True), iid))
 
 
 def _block(name: str, acq: str, now: datetime, **over) -> dict:

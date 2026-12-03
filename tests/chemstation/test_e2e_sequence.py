@@ -3,7 +3,11 @@ control threads) on the fake ChemStation, a LEM stub whose AF26 limits no
 result can meet, and a sequence of Blank, AF26 and two samples. The AF26
 fails: the hub holds before the first sample, turns on QC only, pauses the
 sequence and queues one urgent alert with no Lab ID in it. Nothing after the
-AF26 is injected (the fake's own record of every run, not the hub's)."""
+AF26 is injected (the fake's own record of every run, not the hub's).
+
+v9.0.1: the bridge lock is lifted here (hub and agent, test-only) so this
+keeps covering the remote-control path for when a later release unlocks it;
+the lock itself is tested in test_bridge_lock.py and tests/agent/test_cs_lock.py."""
 from __future__ import annotations
 
 import json
@@ -26,12 +30,14 @@ pytest.importorskip("netCDF4")
 
 import cdf_fixtures  # noqa: E402
 import corrections  # noqa: E402
+import cs_rules  # noqa: E402
 import cs_settings  # noqa: E402
 import cs_store  # noqa: E402
 import instruments  # noqa: E402
 import qc_check  # noqa: E402
 import store  # noqa: E402
-from bootapp import booted, get, post, setup_admin, wait_for  # noqa: E402
+from bootapp import (TEST_USER, booted, get, post, setup_admin, sign_in,  # noqa: E402
+                     unlocked_bridge_cmd, wait_for)
 from ingest_helpers import prepared  # noqa: E402
 from test_lem_machines import Stub  # noqa: E402
 from fakes.fake_chemstation import FakeChemStation, Timing  # noqa: E402
@@ -141,12 +147,15 @@ def lem():
 
 def test_a_failed_qc_holds_the_samples_pauses_and_alerts(tmp_path, lem, monkeypatch):
     lem.body = _lem_body()
+    monkeypatch.setattr(cs_rules, "BRIDGE_LOCKED", False)     # see the module docstring
     hub = prepared(tmp_path)                                  # tmp/data: gc1 calibrated, tokens
     _seed(hub, lem.body)
     monkeypatch.setattr(ops, "VIAL_VARIABLE", "TESTVIAL")     # lane A's phase-0 stand-ins
     monkeypatch.setattr(ops, "ABORT_COMMAND", "TESTABORT")
 
-    with booted(tmp_path, extra_env={"LEM_URL": lem.url}) as (port, _proc, data_dir, _home):
+    with booted(tmp_path, extra_env={"LEM_URL": lem.url},
+                cmd=unlocked_bridge_cmd()) as (port, _proc, data_dir, _home):
+        sign_in(port, data_dir, TEST_USER)                    # booted(cmd=) leaves it to us
         pw = setup_admin(port, data_dir)
         db = data_dir / store.DB_FILENAME
 

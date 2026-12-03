@@ -14,6 +14,7 @@ from typing import Any, Optional
 
 import admin_auth
 import alerts
+import cs_rules
 import cs_settings
 import cs_status
 import cs_store
@@ -132,8 +133,10 @@ def _facts(iid: str, *, db, now, fetch) -> dict:
     qc_cf = next(iter(specs.targets), None) if specs else None
     tests = list(specs.targets[qc_cf]) if qc_cf else []
     trial_until = parse_iso(inst.get("trial_until"))
+    locked = cs_rules.BRIDGE_LOCKED
     return {
-        "bridge_enabled": bool(settings.get("bridge_enabled")),
+        "bridge_locked": cs_rules.BRIDGE_LOCKED_TEXT if locked else None,
+        "bridge_enabled": bool(settings.get("bridge_enabled")) and not locked,
         "block": block,
         "block_age_s": (now - seen_dt).total_seconds() if seen_dt else None,
         "inst_name": cs_status.cs_name(inst),           # what a go sends (Contract note 10)
@@ -164,7 +167,8 @@ def _checklist(iid: str, *, db, now, fetch) -> dict:
     return {"instrument_id": iid, "items": items, "done": sum(1 for i in items if i["done"]),
             "total": len(run_setup_rules.ITEMS), "trial": f["trial"],
             "trial_allowed": run_setup_rules.trial_allowed(items),
-            "control_enabled": f["control_enabled"], "settings": _inst(iid, db)["settings"]}
+            "control_enabled": f["control_enabled"], "settings": _inst(iid, db)["settings"],
+            "bridge_locked": f["bridge_locked"]}
 
 
 def checklist(iid: str, *, db=None, now=None) -> dict:

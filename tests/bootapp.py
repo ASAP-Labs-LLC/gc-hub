@@ -230,6 +230,16 @@ def _stop(proc, log) -> None:
         log.close()
 
 
+def unlocked_bridge_cmd() -> list:
+    """``booted(cmd=...)`` for a hub with v9.0.1's bridge lock lifted
+    (``cs_rules.BRIDGE_LOCKED = False``, then app.py as ``__main__``), for the
+    tests of the remote-control path a later release unlocks. Test-only: the
+    hub itself has no setting or flag that lifts the lock."""
+    code = ("import sys, runpy, cs_rules; cs_rules.BRIDGE_LOCKED = False; "
+            "sys.argv = ['app.py', '--no-tray']; runpy.run_path('app.py', run_name='__main__')")
+    return [sys.executable, "-c", code]
+
+
 @contextlib.contextmanager
 def booted(tmp: Path, *, args=("--no-tray",), cmd=None, extra_env=None, wait=60.0,
            sign_in_as=TEST_USER):

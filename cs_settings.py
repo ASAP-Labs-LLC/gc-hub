@@ -65,6 +65,8 @@ def clean(raw: Mapping | None, *, base: Mapping | None = None) -> dict:
     An unknown key, or any rule broken, raises ``CsSettingsError``. Empty
     strings in ``dde_service``, ``cs_inst_name``, ``cal_name`` and
     ``default_method`` mean ``None``. Returns a new dict; neither argument is changed.
+    While ``cs_rules.BRIDGE_LOCKED`` (v9.0.1), ``bridge_enabled`` true or any
+    ``dde_service`` is refused with ``cs_rules.BRIDGE_LOCKED_TEXT``.
     """
     out = copy.deepcopy(dict(DEFAULTS if base is None else base))
     if raw is not None:
@@ -84,12 +86,16 @@ def clean(raw: Mapping | None, *, base: Mapping | None = None) -> dict:
 
     if not isinstance(out["bridge_enabled"], bool):
         raise CsSettingsError("bridge_enabled", "Bridge on must be true or false.")
+    if cs_rules.BRIDGE_LOCKED and out["bridge_enabled"]:
+        raise CsSettingsError("bridge_enabled", cs_rules.BRIDGE_LOCKED_TEXT)
     if not cs_rules.valid_instrument_number(out["cs_instrument"]):
         raise CsSettingsError("cs_instrument",
                               "The ChemStation instrument number must be a whole number from 1 to 8.")
     if not cs_rules.valid_dde_service(out["dde_service"]):
         raise CsSettingsError("dde_service", "The DDE service name must be 1–64 letters, digits, "
                                              "spaces, _ . or -, or empty to read it from win.ini.")
+    if cs_rules.BRIDGE_LOCKED and out["dde_service"] is not None:
+        raise CsSettingsError("dde_service", cs_rules.BRIDGE_LOCKED_TEXT)
     if out["cs_inst_name"] is not None and not cs_rules.valid_sample_name(out["cs_inst_name"]):
         raise CsSettingsError("cs_inst_name", "ChemStation's instrument name must be 1–40 letters, "
                                               "digits, spaces, _ - or ., with no space at either "
@@ -135,7 +141,9 @@ def clean(raw: Mapping | None, *, base: Mapping | None = None) -> dict:
 def from_row(text: str | None) -> dict:
     """The stored JSON, cleaned. Keys this version doesn't know are dropped
     (a newer release's row after a rollback); anything unreadable or invalid
-    gives a copy of ``DEFAULTS`` (bridge off)."""
+    gives a copy of ``DEFAULTS`` (bridge off). While ``cs_rules.BRIDGE_LOCKED``
+    a row saved on (before v9.0.1) reads as off with no DDE service; its other
+    settings are kept."""
     if not isinstance(text, str) or not text.strip():
         return copy.deepcopy(DEFAULTS)
     try:
@@ -144,8 +152,11 @@ def from_row(text: str | None) -> dict:
         return copy.deepcopy(DEFAULTS)
     if not isinstance(raw, dict):
         return copy.deepcopy(DEFAULTS)
+    raw = {k: v for k, v in raw.items() if k in DEFAULTS}
+    if cs_rules.BRIDGE_LOCKED:
+        raw.update(bridge_enabled=False, dde_service=None)
     try:
-        return clean({k: v for k, v in raw.items() if k in DEFAULTS})
+        return clean(raw)
     except CsSettingsError:
         return copy.deepcopy(DEFAULTS)
 

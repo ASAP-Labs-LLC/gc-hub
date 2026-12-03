@@ -17,6 +17,7 @@ for _p in (TESTS.parent, TESTS, TESTS / "golden"):
 pytest.importorskip("flask")
 pytest.importorskip("netCDF4")
 
+import cs_rules  # noqa: E402
 import run_ui_demo  # noqa: E402
 from bootapp import booted, get, post  # noqa: E402
 from hub_boot import SIMDIS  # noqa: E402
@@ -88,14 +89,25 @@ def test_the_hub_answers_the_fields_the_pages_read(tmp_path):
         # GET /api/instruments/<id>/run-setup (GCRunSetupLogic.fromChecklist)
         code, rs = get(port, "/api/instruments/gc2/run-setup")
         assert code == 200, rs
-        assert {"items", "done", "total", "trial", "trial_allowed", "control_enabled", "settings"} <= set(rs)
+        assert {"items", "done", "total", "trial", "trial_allowed", "control_enabled", "settings",
+                "bridge_locked"} <= set(rs)
         assert rs["total"] == 10 and [i["item"] for i in rs["items"]] == list(range(1, 11))
         assert {"item", "title", "done", "detail", "who", "blocked_by"} <= set(rs["items"][0])
         assert rs["settings"]["default_method"] == SIMDIS
         assert "cs_inst_name" in rs["settings"]
         code, rs3 = get(port, "/api/instruments/gc3/run-setup")
-        assert code == 200 and rs3["items"][1]["item"] == 2 and rs3["items"][1].get("action") == "use-cs-name"
-        assert rs["items"][1].get("action") != "use-cs-name"          # GC-2's ChemStation says "GC-2"
+        assert code == 200 and rs3["items"][1]["item"] == 2
+        if cs_rules.BRIDGE_LOCKED:
+            # v9.0.1: the demo's rows were saved on (v9.0.0); the hub reads them off, item 1
+            # gives the lock's reason and item 2 waits for it, so there is nothing to offer
+            assert rs["bridge_locked"] == cs_rules.BRIDGE_LOCKED_TEXT
+            assert rs["settings"]["bridge_enabled"] is False and rs["settings"]["dde_service"] is None
+            assert (rs["items"][0]["done"], rs["items"][0]["detail"]) == (False, cs_rules.BRIDGE_LOCKED_TEXT)
+            assert (rs3["items"][1]["action"], rs3["items"][1]["blocked_by"]) == (None, 1)
+        else:
+            assert rs["bridge_locked"] is None
+            assert rs3["items"][1].get("action") == "use-cs-name"
+            assert rs["items"][1].get("action") != "use-cs-name"      # GC-2's ChemStation says "GC-2"
 
         # GET /api/alerts/settings (alerts_settings.js)
         code, al = get(port, "/api/alerts/settings")

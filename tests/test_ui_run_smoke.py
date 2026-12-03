@@ -26,6 +26,7 @@ pytest.importorskip("flask")
 pytest.importorskip("netCDF4")
 pytest.importorskip("selenium.webdriver")
 
+import cs_rules  # noqa: E402
 import run_ui_demo  # noqa: E402
 import ui_setup_demo  # noqa: E402
 from bootapp import booted, browser_sign_in, get, setup_admin  # noqa: E402
@@ -151,7 +152,10 @@ def test_run_page_idle_running_and_qc_only(hub):
     assert _js(drv, "return document.getElementById('run-idle').hidden;") is False
     assert _js(drv, "return document.getElementById('run-grid').hidden;") is True
     assert _text(drv, "state-pill") == "No sequence running"
-    assert "ChemStation STANDBY · method SIMDISB.M" in _text(drv, "gc-state")
+    if cs_rules.BRIDGE_LOCKED:      # v9.0.1: GC-1's row was saved on (v9.0.0); the hub reads it off
+        assert _text(drv, "gc-state") == "The ChemStation bridge is off for this GC: turn it on in Run setup."
+    else:
+        assert "ChemStation STANDBY · method SIMDISB.M" in _text(drv, "gc-state")
     assert _text(drv, "new-sequence") == "New sequence"
     assert _wait(lambda: _text(drv, "run-setup-link").startswith("Run setup · "))
     assert _text(drv, "run-setup-link").endswith(" of 10")
@@ -518,6 +522,8 @@ def test_run_setup_page_checklist_settings_ticks_trial_switch(hub):
     assert _page_errors(drv) == []
 
 
+@pytest.mark.skipif(cs_rules.BRIDGE_LOCKED, reason="v9.0.1 bridge lock: item 2 waits for item 1, "
+                                                   "which the lock keeps open, so nothing is offered")
 def test_run_setup_uses_chemstation_s_name(hub):
     """Item 2 on GC-3, whose ChemStation calls it "GC 3": the button saves that name
     as cs_settings.cs_inst_name (what the hub sends as a go's instrument_name)."""

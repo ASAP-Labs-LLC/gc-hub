@@ -5,8 +5,16 @@ import json
 
 import pytest
 
+import cs_rules
 import cs_settings
 from cs_settings import CsSettingsError, clean
+
+
+@pytest.fixture()
+def unlocked(monkeypatch):
+    """The settings rules as they are once the v9.0.1 bridge lock is lifted
+    (the lock itself: test_bridge_lock.py)."""
+    monkeypatch.setattr(cs_rules, "BRIDGE_LOCKED", False)
 
 
 def test_defaults_are_the_contract():
@@ -36,7 +44,7 @@ def test_clean_none_is_a_copy_of_the_defaults():
     assert cs_settings.DEFAULTS["qc_columns"] == {}
 
 
-def test_clean_updates_base_with_known_keys():
+def test_clean_updates_base_with_known_keys(unlocked):
     base = clean({"tray_size": 50, "cal_vial": 50})
     out = clean({"bridge_enabled": True, "cal_name": "CAL MIX", "default_method": "D2887.M",
                  "qc_columns": {"T90 test": "2887 T90"}}, base=base)
@@ -112,7 +120,7 @@ def test_clean_refuses_a_non_mapping():
     assert info.value.field == "_"
 
 
-def test_clean_accepts_the_edges():
+def test_clean_accepts_the_edges(unlocked):
     out = clean({"tray_size": 150, "blank_vial": 150, "qc_vial": 149, "cal_vial": 1,
                  "stuck_minutes": 2, "verdict_minutes": 240, "cs_instrument": 8,
                  "dde_service": "HPCore", "cal_name": "C" * 40,
@@ -124,7 +132,7 @@ def test_error_is_a_value_error():
     assert issubclass(CsSettingsError, ValueError)
 
 
-def test_from_row_round_trip():
+def test_from_row_round_trip(unlocked):
     saved = clean({"bridge_enabled": True, "tray_size": 60, "cal_vial": 60, "cs_inst_name": "GC 2"})
     assert cs_settings.from_row(json.dumps(saved)) == saved
 
@@ -135,7 +143,7 @@ def test_from_row_bad_or_absent_gives_defaults(text):
     assert cs_settings.from_row(text) == cs_settings.DEFAULTS
 
 
-def test_from_row_drops_keys_from_a_newer_release():
+def test_from_row_drops_keys_from_a_newer_release(unlocked):
     text = json.dumps({"bridge_enabled": True, "camera": {"on": True}})
     out = cs_settings.from_row(text)
     assert out["bridge_enabled"] is True and "camera" not in out

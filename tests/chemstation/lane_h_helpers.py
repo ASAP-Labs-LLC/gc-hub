@@ -2,7 +2,11 @@
 for why). ``cshub`` is a hub data folder with gc1, gc2 (GC-2, on LEM machine
 UID2) and gc3 (disabled), a token for each, and GC_DATA_DIR pointing at it.
 ``CsHub.ready()`` makes every control item (1, 2, 3, 5, 8) pass for real and
-turns the hub switch on: it is also what an end-to-end test must seed."""
+turns the hub switch on: it is also what an end-to-end test must seed.
+
+v9.0.1: ``cshub`` lifts the bridge lock (``cs_rules.BRIDGE_LOCKED``) for the
+test, so these tests keep covering the remote-control path for when a later
+release unlocks it; ``test_bridge_lock.py`` puts the lock back and tests it."""
 from __future__ import annotations
 
 import json
@@ -166,7 +170,9 @@ def set_admin_password(db, monkeypatch) -> str:
 
 @pytest.fixture()
 def cshub(tmp_path, monkeypatch):
+    import cs_rules
     import distill
+    monkeypatch.setattr(cs_rules, "BRIDGE_LOCKED", False)        # see the module docstring
     distill._CAL_CACHE.clear()
     h = CsHub(tmp_path)
     monkeypatch.setenv("GC_DATA_DIR", str(h.data))

@@ -104,7 +104,9 @@ def _item(n: int, done: bool, detail: str, blocked_by: int | None, action: str |
 def items(f: Mapping) -> list[dict]:
     """The ten checklist items (spec §14's table) from ``f``.
 
-    ``f`` keys: ``bridge_enabled``, ``block`` (the agent's ``chemstation``
+    ``f`` keys: ``bridge_locked`` (``cs_rules.BRIDGE_LOCKED_TEXT`` while the
+    v9.0.1 lock holds, else ``None``: item 1 is then never done and says why),
+    ``bridge_enabled``, ``block`` (the agent's ``chemstation``
     dict or ``None``), ``block_age_s``, ``inst_name`` (the name the hub sends
     as a run's ``instrument_name``: ``cs_settings`` ``cs_inst_name``, else the
     instrument's display name), ``cs_inst_name`` (the name ChemStation
@@ -125,9 +127,13 @@ def items(f: Mapping) -> list[dict]:
     fresh = block is not None and sane and age <= BLOCK_MAX_AGE_S
     out: list[dict] = []
 
-    # 1 Bridge on
-    one = g("bridge_enabled") is True and fresh and block.get("bridge") != "disabled"
-    if g("bridge_enabled") is not True:
+    # 1 Bridge on (v9.0.1: never while the bridge lock holds; its reason is the detail)
+    locked = _text(g("bridge_locked"))
+    one = (locked is None and g("bridge_enabled") is True and fresh
+           and block.get("bridge") != "disabled")
+    if locked is not None:
+        detail = locked
+    elif g("bridge_enabled") is not True:
         detail = "Turn the bridge on here; the hub sends it to the GC PC."
     elif block is None:
         detail = "Waiting for the GC PC's agent to report ChemStation's status."
