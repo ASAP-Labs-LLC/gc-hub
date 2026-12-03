@@ -74,6 +74,14 @@ def test_the_sample_list_says_which_results_wait(hub_app):
     assert rows[hub.ids["blank"]]["vetting"] == {"held": False, "approved": False}
 
 
+def test_the_sample_metadata_says_held_and_approved(hub_app):
+    port, hub, _ = hub_app
+    code, body = get(port, f"/api/samples/{hub.ids['rerun']}/metadata")
+    assert code == 200 and body["vetting"] == {"held": True, "approved": True}
+    code, body = get(port, f"/api/samples/{hub.ids['blank']}/metadata")
+    assert body["vetting"] == {"held": False, "approved": False}
+
+
 # ── the routes in the real app (session gate, cross-site guard, live) ─────────
 
 def test_the_vetting_routes_need_a_session(hub_app):

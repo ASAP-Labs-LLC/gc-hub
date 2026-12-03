@@ -334,6 +334,33 @@ module.exports = async (t) => {
     t.eq(L.backfillReason({ injection_dt: '2026-09-20 13:30:00' }, { name: 'GC-1', live_since: '2026-09-22 00:00:00' }, BF.whyText),
          'Backfill · not released · injected Sep 20 13:30 · before GC-1 went live (Sep 22 00:00)');
 
+    // ── v9 lane W (spec §23): a result held while LEM wasn't reading its GC ──
+    const held = L.rowStatus(row(8, { vetting: { held: true, approved: false } }));
+    t.eq(held, { group: 'final', glyph: 'held', text: 'Final',
+                 reason: "Waiting for approval · LEM wasn't reading this GC",
+                 fix: { label: 'Vetting', href: '/vetting' } });
+    t.eq(L.rowStatus(row(8, { vetting: { held: true, approved: true } })), L.rowStatus(row(8)));
+    t.eq(L.rowStatus(row(8, { backfill: true, vetting: { held: true, approved: false } })).fix.label, 'Vetting');
+    t.eq(L.rowStatus(row(8, { status: 'error', vetting: { held: true, approved: false } })).group, 'error');
+    t.eq(L.waitingForApproval(row(8, { vetting: { held: true, approved: false } })), true);
+    t.eq(L.waitingForApproval(row(8)), false);
+    t.eq(L.waitingForApproval(null), false);
+    // the sample's approval, one line (text only)
+    const ap = { approved_by: 'Ryan C', approved_at: '2026-12-03T18:42:00+00:00', comment: 'Checked the chart',
+                 qc_outcome: 'pass', qc_overridden: false, count: 3 };
+    t.eq(L.approvalLine(ap, 'Dec 3 10:42'), 'Approved by Ryan C, Dec 3 10:42 (batch of 3): “Checked the chart”');
+    t.eq(L.approvalLine(Object.assign({}, ap, { qc_outcome: 'fail', qc_overridden: true, count: 1 }), 'Dec 3 10:42'),
+         'Approved by Ryan C, Dec 3 10:42, although the QC failed: “Checked the chart”');
+    t.eq(L.approvalLine(Object.assign({}, ap, { qc_outcome: 'no-verdict', qc_overridden: true }), 'Dec 3 10:42'),
+         'Approved by Ryan C, Dec 3 10:42 (batch of 3), although the QC wasn’t judged: “Checked the chart”');
+    t.eq(L.approvalLine(Object.assign({}, ap, { qc_outcome: null, qc_overridden: true }), 'Dec 3 10:42'),
+         'Approved by Ryan C, Dec 3 10:42 (batch of 3), with no QC before them: “Checked the chart”');
+    t.eq(L.approvalLine(null, 'x'), '');
+    t.eq(L.vettingLine({ held: true, waiting: true, approval: null }, ''), "Waiting for approval: LEM wasn't reading this GC");
+    t.eq(L.vettingLine({ held: false, waiting: false, approval: null }, ''), '');
+    t.eq(L.vettingLine({ held: true, waiting: false, approval: ap }, 'Dec 3 10:42'),
+         'Approved by Ryan C, Dec 3 10:42 (batch of 3): “Checked the chart”');
+
     // ── v6: stacking chromatograms ──────────────────────────────────────
     const s1 = { kind: 'sample', id: 11, label: '40304', sub: 'GC-1 · Sep 25 14:23' };
     const s2 = { kind: 'sample', id: 12, label: '40304 (2)' };

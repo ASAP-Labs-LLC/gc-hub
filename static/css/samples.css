@@ -112,6 +112,10 @@
 .d-reason.held { color: var(--warn-text); }
 .d-reason.error { color: var(--st-error); }
 .d-reason a, .d-reason button.fix { font-size: var(--fs-sm); }
+/* v9 lane W: a held result's approval (or "waiting for approval") under the header */
+.d-approval { grid-column: 1 / -1; margin: 0; display: flex; flex-wrap: wrap; gap: var(--s2); align-items: baseline; font-size: var(--fs-sm); color: var(--text-muted); overflow-wrap: anywhere; }
+.d-approval.held { color: var(--warn-text); }
+.d-approval a { font-size: var(--fs-sm); }
 .more-wrap { position: relative; }
 .more-btn { width: 36px; height: 36px; border: 1px solid var(--border); border-radius: 50%; color: var(--text); }
 .d-menu { top: calc(100% + 6px); bottom: auto; left: auto; right: 0; width: 220px; }

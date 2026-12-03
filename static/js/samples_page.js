@@ -203,7 +203,7 @@
         instrument's live-since facts are in (v6). */
     function statusOf(f) {
         const st = L.rowStatus(f);
-        if (f && f.backfill && !f.released && st.group === 'final') {
+        if (f && f.backfill && !f.released && st.group === 'final' && !L.waitingForApproval(f)) {
             const info = S.backfillInfo[f.instrument];
             st.reason = L.backfillReason(f, info ? Object.assign({}, info, { name: S.names[f.instrument] || f.instrument }) : null,
                                          window.GCBackfill ? window.GCBackfill.whyText : null);
@@ -668,7 +668,31 @@
                  injection_dt: m.injection_datetime, injection_dt_source: m.injection_dt_source, status: m.status,
                  error: m.error, backfill: m.backfill, released: !!m.released_at, method_name: m.method_name,
                  current_revision: m.current_revision, time_corrected: m.time_corrected, flags: [], best_fit: null,
-                 qbench_uploaded_at: m.qbench_uploaded_at };
+                 qbench_uploaded_at: m.qbench_uploaded_at, vetting: m.vetting || null };
+    }
+
+    /** v9 lane W (spec §23): the held result's line under the header: waiting
+        for approval, or who approved it, when and why (GET …/vetting, asked
+        again when the row's approval changes). Text only. */
+    async function renderApproval(row) {
+        const el = $('d-approval');
+        const v = row && row.vetting;
+        if (!v || !v.held) { el.hidden = true; el.replaceChildren(); return; }
+        const e = entry(row.sample_id);
+        const key = v.approved ? 'approved' : 'waiting';
+        if (!e.vetting || e.vettingKey !== key) {
+            const r = await getJSON('/api/samples/' + row.sample_id + '/vetting', true);
+            if (!r.ok || !S.row || S.row.sample_id !== row.sample_id) return;
+            e.vetting = r.body;
+            e.vettingKey = key;
+        }
+        const ap = e.vetting.approval;
+        const when = ap && window.GCUi ? window.GCUi.clockTime(ap.approved_at) : '';
+        const text = L.vettingLine(e.vetting, when);
+        el.hidden = !text;
+        el.className = 'd-approval' + (e.vetting.waiting ? ' held' : '');
+        el.replaceChildren(h('span', { text }),
+            ...(e.vetting.waiting ? [h('a', { className: 'link-btn', href: '/vetting', text: 'Vetting' })] : []));
     }
 
     function renderHeader(row, meta) {
@@ -697,6 +721,7 @@
             reason.hidden = true;
             reason.replaceChildren();
         }
+        renderApproval(row).catch(err => console.error('[samples] approval', err));
         const cdf = $('act-cdf');
         cdf.setAttribute('href', '/api/samples/' + row.sample_id + '/cdf');
         $('btn-add-queue').disabled = row.status !== 'final';

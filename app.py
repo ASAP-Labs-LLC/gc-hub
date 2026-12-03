@@ -2022,6 +2022,8 @@ def api_sample_metadata(sample_id: int):
         "review_note": s.get("review_note"),
         "backfill": s["backfill"],
         "released_at": s["released_at"],
+        # lane W (spec §23): held for approval, and approved yet (the approval: …/vetting)
+        "vetting": {"held": bool(s.get("vetting_hold")), "approved": bool(s.get("vetted_at"))},
         "current_revision": s["current_revision"],
         "qbench_revision": s["qbench_revision"],
         "qbench_uploaded_at": s["qbench_uploaded_at"],

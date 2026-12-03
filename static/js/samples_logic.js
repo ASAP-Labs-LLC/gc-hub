@@ -48,12 +48,22 @@
 
     /** {group, glyph, text, reason, fix} of a list row / sample. ``fix`` is
         {label, href} (a page that fixes it) or {label, action} (a button). */
+    /** v9 lane W (spec §23): held while LEM wasn't reading its GC, not yet approved. */
+    function waitingForApproval(r) {
+        return !!(r && r.vetting && r.vetting.held && !r.vetting.approved);
+    }
+
     function rowStatus(r) {
         const s = (r && r.status) || '';
         const inst = _inst(r);
         const err = r && r.error ? String(r.error) : '';
         switch (s) {
         case 'final':
+            if (waitingForApproval(r)) {
+                return { group: 'final', glyph: 'held', text: 'Final',
+                         reason: "Waiting for approval · LEM wasn't reading this GC",
+                         fix: { label: 'Vetting', href: '/vetting' } };
+            }
             if (r.backfill && !r.released) {
                 return { group: 'final', glyph: 'final', text: 'Final', reason: 'Backfill · not released',
                          fix: { label: 'Release backfill', href: '/instruments/' + inst + '#backfill' } };
@@ -84,6 +94,26 @@
             return { group: 'held', glyph: 'held', text: s || 'Unknown', reason: err || ('Status: ' + (s || 'unknown')),
                      fix: null };
         }
+    }
+
+    /** v9 lane W: a sample's approval (``GET /api/samples/<id>/vetting``'s
+        ``approval``) as one line; ``when`` is its time as the page shows it. */
+    function approvalLine(ap, when) {
+        if (!ap) return '';
+        const n = Number(ap.count) || 0;
+        let line = 'Approved by ' + String(ap.approved_by || 'someone') + (when ? ', ' + when : '');
+        if (n > 1) line += ' (batch of ' + n + ')';
+        if (ap.qc_overridden) {
+            line += ap.qc_outcome === 'fail' ? ', although the QC failed'
+                : ap.qc_outcome ? ', although the QC wasn’t judged' : ', with no QC before them';
+        }
+        return line + ': “' + String(ap.comment || '') + '”';
+    }
+    /** The detail header's vetting line: waiting, approved, or '' (never held). */
+    function vettingLine(v, when) {
+        if (!v || !v.held) return '';
+        if (v.approval) return approvalLine(v.approval, when);
+        return v.waiting ? "Waiting for approval: LEM wasn't reading this GC" : '';
     }
 
     /** A final row's second line: its best fit, else its method. */
@@ -823,7 +853,7 @@
         selection, selectedIds, toggle, extend, paint, selectShown, selectAllMatching, clear, keepOnly, bulkBar,
         CHUNK, BULK_LIMIT, chunks, runChunks, outcomeText, filterText, confirmText, countsText,
         resultRows, dataRows, d86TableNote, dataTableText, curveFromTable, historyItems, carbonTicks, CHART_CONFIG, chartLayout, step, queueItem,
-        isChecked, pressBox, chartReason, backfillReason,
+        isChecked, pressBox, chartReason, backfillReason, waitingForApproval, approvalLine, vettingLine,
         OVERLAY_MAX, overlayKey, overlayState, overlayParse, overlayStringify, overlayAdd, overlayRemove, overlayClear,
         overlayMode, overlayShown, overlayAddText, traceStyles, plotlyText, overlayTraces, dashArray,
         curvePct, curveSeries, tempText, curvePointLabel, niceTicks, curveXTicks, curveScale, curveHit, curveFind,
