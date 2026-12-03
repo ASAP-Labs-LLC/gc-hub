@@ -214,3 +214,116 @@ def test_refusal_hook_only_overrides_error(db, monkeypatch):
     body = r.get_json()
     assert body["field"] == "password"
     assert "/admin/setup" in body["error"]
+
+
+# ── v9 CI: a throttle refusal says which one, and when to try again ─────────
+# The pages send an admin request again by themselves when the hub answers
+# "busy" (another password check from this address is still running); never
+# after a wrong password or "locked". The 403 body says which it is.
+
+CLIENT = "10.20.30.40"          # not loopback: the hub-wide budget applies
+
+
+def _gated(db, monkeypatch):
+    from flask import Flask, jsonify, request
+    monkeypatch.setattr(admin_auth, "hub_db", lambda: db)
+    app = Flask(__name__)
+    app.register_blueprint(admin_auth.bp)
+
+    @app.route("/gated", methods=["POST"])
+    def gated():
+        ok = admin_auth.check_admin_body(request.get_json(silent=True))
+        return (jsonify({"ok": True}), 200) if ok else (jsonify({"error": "Incorrect password",
+                                                                  "field": "password"}), 403)
+    client = app.test_client()
+    return lambda pw: client.post("/gated", json={"password": pw},
+                                  environ_base={"REMOTE_ADDR": CLIENT})
+
+
+def test_busy_refusal_carries_refusal_and_retry_after(db, monkeypatch):
+    monkeypatch.setattr(admin_auth, "ITERATIONS", 1000)      # speed only
+    _setup(db, "correct horse")
+    admin_auth.reset_throttle()
+    post = _gated(db, monkeypatch)
+    hashing, release = threading.Event(), threading.Event()
+    real = admin_auth._hash
+
+    def held(*a):
+        hashing.set()
+        release.wait(10)
+        return real(*a)
+    monkeypatch.setattr(admin_auth, "_hash", held)
+    other = threading.Thread(target=admin_auth.check, args=("correct horse", CLIENT), kwargs={"db": db})
+    other.start()                                  # another check from this address, still running
+    try:
+        assert hashing.wait(10)
+        r = post("correct horse")
+    finally:
+        release.set()
+        other.join()
+    assert r.status_code == 403
+    body = r.get_json()
+    assert body["error"] == ("Another admin password check from this address is in progress. "
+                             "Try again in 1 s.")                       # kept as is
+    assert body["refusal"] == "busy"
+    assert body["retry_after"] == 1.0
+    assert body["field"] == "password"
+    assert post("correct horse").status_code == 200                       # once it is done
+
+
+def test_no_hashing_slot_is_busy_too(db, monkeypatch):
+    _setup(db, "correct horse")
+    admin_auth.reset_throttle()
+    post = _gated(db, monkeypatch)
+
+    def no_slot(*_a):
+        raise admin_auth._Busy("the hub is busy checking passwords; try again")
+    monkeypatch.setattr(admin_auth, "_matches", no_slot)
+    body = post("correct horse").get_json()
+    assert (body["refusal"], body["retry_after"]) == ("busy", 1.0)
+
+
+def test_locked_refusal_carries_refusal_and_retry_after(db, monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(admin_auth, "_clock", clock)
+    monkeypatch.setattr(admin_auth, "ITERATIONS", 1000)      # speed only
+    _setup(db, "correct horse")
+    admin_auth.reset_throttle()
+    post = _gated(db, monkeypatch)
+    for _ in range(admin_auth.FREE_ATTEMPTS):
+        r = post("wrong guess")
+        assert r.status_code == 403
+        assert r.get_json() == {"error": "Incorrect password", "field": "password"}   # no refusal: never retried
+    r = post("correct horse")
+    assert r.status_code == 403
+    body = r.get_json()
+    assert body["error"].startswith("Too many wrong admin passwords.")
+    assert body["refusal"] == "locked"
+    assert body["retry_after"] == 1.0
+    clock.t += body["retry_after"]
+    assert post("correct horse").status_code == 200
+
+
+def test_hub_wide_lockout_is_locked(db, monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(admin_auth, "_clock", clock)
+    monkeypatch.setattr(admin_auth, "ITERATIONS", 1000)      # speed only
+    _setup(db, "correct horse")
+    admin_auth.reset_throttle()
+    post = _gated(db, monkeypatch)
+    for i in range(admin_auth.GLOBAL_FAILURE_BUDGET):
+        assert admin_auth.check("wrong", client=f"172.16.{i // 200}.{i % 200}", db=db).reason == "wrong"
+    body = post("correct horse").get_json()
+    assert body["error"].startswith("Too many wrong admin passwords on this hub.")
+    assert body["refusal"] == "locked"
+    assert body["retry_after"] == admin_auth.GLOBAL_WINDOW_SECONDS
+
+
+def test_not_set_refusal_names_itself(db, monkeypatch):
+    post = _gated(db, monkeypatch)
+    r = post("anything at all")
+    assert r.status_code == 403
+    body = r.get_json()
+    assert body["refusal"] == "not-set"
+    assert body["setup_url"] == "/admin/setup"
+    assert "retry_after" not in body                   # waiting does not help

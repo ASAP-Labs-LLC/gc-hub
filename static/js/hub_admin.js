@@ -206,8 +206,10 @@
   }
 
   // One admin call at a time, with the unlocked password (or ``opts.password``,
-  // the one being checked by Unlock); a 403 locks again. A request that
-  // hangs is abandoned after CALL_TIMEOUT_MS, so it never blocks the queue.
+  // the one being checked by Unlock); a 403 locks again, except "busy" (the
+  // hub was still checking another of this address's passwords: the call goes
+  // again by itself, GCAdminUnlock.sendAdmin). A request that hangs is
+  // abandoned after CALL_TIMEOUT_MS, so it never blocks the queue.
   function call(path, body, opts) {
     const run = async () => {
       const password = (opts && opts.password) || unlock.get();
@@ -216,29 +218,34 @@
         e.status = 0;
         throw e;
       }
-      const ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
-      const timer = ctl ? setTimeout(() => ctl.abort(), CALL_TIMEOUT_MS) : null;
+      const send = async () => {
+        const ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
+        const timer = ctl ? setTimeout(() => ctl.abort(), CALL_TIMEOUT_MS) : null;
+        try {
+          return await fetch(path, {
+            method: "POST", headers: {"Content-Type": "application/json"}, cache: "no-store",
+            body: JSON.stringify(Object.assign({password}, body || {})),
+            signal: ctl ? ctl.signal : undefined,
+          });
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      };
       let r;
       try {
-        r = await fetch(path, {
-          method: "POST", headers: {"Content-Type": "application/json"}, cache: "no-store",
-          body: JSON.stringify(Object.assign({password}, body || {})),
-          signal: ctl ? ctl.signal : undefined,
-        });
+        r = await window.GCAdminUnlock.sendAdmin(send);
       } catch (err) {
         const e = new Error(err && err.name === "AbortError"
           ? "The hub did not answer within 30 s; try again." : "Could not reach the hub.");
         e.status = 0;
         throw e;
-      } finally {
-        if (timer) clearTimeout(timer);
       }
       const j = (await window.GCSession.readJson(r)).body || {};
       if (!r.ok || j.error) {
         const e = new Error((j && j.error) || ("HTTP " + r.status));
         e.status = r.status;
         e.body = j;
-        if (r.status === 403) unlock.forget();
+        if (window.GCAdminUnlock.forgetsUnlock(e)) unlock.forget();
         throw e;
       }
       return j;
