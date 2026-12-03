@@ -298,8 +298,10 @@ def test_a_qc_row_with_no_name_from_lem_says_so_and_waits(hub):
     drv, port, demo, _pw = hub
     _open(drv, port, "/instruments/gc1/run")
     assert _run_ready(drv)
-    _js(drv, "window.GCRunPage.state.qc.qcName = null;")             # LEM names no QC sample
-    click_when_ready(drv, "[data-testid=new-sequence]")
+    # LEM names no QC sample: set and clicked in one script, so a live reload (which
+    # brings LEM's name back) can't come between them
+    assert _js(drv, "window.GCRunPage.state.qc.qcName = null;"
+                    "const b = document.querySelector('[data-testid=new-sequence]'); if (b) b.click(); return !!b;")
     assert _wait(lambda: _js(drv, "return document.getElementById('builder').open;"))
     assert _wait(lambda: _brows(drv) == [["1", "Blank", "blank"], ["2", "—", "qc"]])
     assert _js(drv, "return document.querySelector('#b-rows tr[data-i=\"1\"] .b-note').textContent;") == \
