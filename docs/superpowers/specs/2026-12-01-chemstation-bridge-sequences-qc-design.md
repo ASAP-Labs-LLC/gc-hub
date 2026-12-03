@@ -101,7 +101,7 @@ New package `agent/gc_agent/chemstation/`, shipped in the hub-built agent packag
 | Module | Does |
 |---|---|
 | `dde.py` | Thin DDEML client over `ctypes` (DdeInitializeW, DdeConnect, DdeClientTransaction, DdeDisconnect, DdeUninitialize). CF_TEXT, decoded cp1252. Behind a `Transport` interface (`request(topic, item)`, `execute(topic, command, wait)`) so everything above it runs against an in-memory double. |
-| `probe.py` | Reads the service name from `win.ini` `[PCS,<n>]` `_DDEOnline` (never hard-coded), connects, reads `SYSTEM` Status and the status variables. `python -m gc_agent.chemstation.probe` prints a report and exits; never executes a command. |
+| `probe.py` | Reads the service name from `win.ini` `[PCS,<n>]` `_DDEOnline` (never hard-coded) for the bridge. `python -m gc_agent.chemstation.probe` prints a report and exits. **v9.0.1: files only** (win.ini and ChemStation.ini); its DDE requests crashed ChemStation on GC-2 (§21, "Phase 0 findings"). |
 | `poller.py` | Reads the status set every 5 s (2 s while a run it started is in flight): `ACQSTATUS$`, `_MethodOn`, `_SequenceOn`, `_MethPath$`, `_MethFile$`, `_DataPath$`, `_DataFile$`, `_SAMPLE$`, `_InstName$`, plus SYSTEM Status (BUSY/READY). Keeps the last snapshot, the time it entered the current ACQSTATUS$, and every transition (an event). |
 | `ops.py` | The allowlist (below). Each op: argument validator, preconditions on a fresh read, the exact command string(s), a post-check. No other code builds a command string. |
 | `runner.py` | The vial runner (§5). |
@@ -423,7 +423,7 @@ TDD throughout: a failing test first, then the code. Each lane gets a blind crit
 ## 20. Rollout
 
 1. Tag v9.0.0 (MAJOR: new behaviour and pages; schema v5, additive). The agent package ships with it; agents update themselves.
-2. On GC-2: run `python -m gc_agent.chemstation.probe` with ChemStation idle and read the report (phase 0). Record the answers to §21 in this spec.
+2. On GC-2: run `python -m gc_agent.chemstation.probe` with ChemStation idle and read the report (phase 0). Record the answers to §21 in this spec. Done 2026-12-03: the probe's DDE requests crashed ChemStation, so v9.0.1 locks the bridge off and the probe only reads files (§21, "Phase 0 findings").
 3. Run setup items 1–6 on GC-2; watch a week (item 7).
 4. Turn on Allow remote control at the PC (item 8). With someone at the PC and a blank vial, run the trial (item 9) and tick it. Turn on remote control (item 10).
 5. GC-1 joins once its PC runs the agent (the GC-PC cutover in DEPLOY.md) and the same checklist passes.
@@ -440,6 +440,20 @@ Rolling back to v8.4.0 is safe for the store (additive) and for a running GC (§
 6. Does LabCore's `/api/samples` need a sign-in? Which test names are "D2887" in LabVision?
 7. Does the GC-1 PC run the same ChemStation revision?
 8. Does ChemStation report NOTREADY (not STANDBY) while the oven cools, as §4's wait rule assumes?
+
+### Phase 0 findings (2026-12-03, GC-2)
+
+From the GC-2 PC's phase 0 report and the coordinator's reading of its HPCORELOG.
+
+- **Reading ChemStation over DDE crashes it.** v9.0.0's probe (normal user, ChemStation open and idle) connected; its first request, SYSTEM `Topics`, timed out (`DMLERR_DATAACKTIMEOUT`, 0x4002) and every later one found no server: ChemMain.exe 1.167.13.0 had died with an access violation (c0000005, fault module unknown, offset 0x83EC8B55, i.e. the x86 prologue bytes `55 8B EC 83` used as an address). Reproduced twice (10:41, 11:00); HPCORELOG has nothing between 10:33:44 and the restart at 10:41:47. Suspects (untested): the Unicode client (`DdeInitializeW`) against an ANSI-era DDE server; the SYSTEM `Topics` request itself. Suggested next test, supervised and with no sequence loaded: an ANSI (`DdeInitializeA`) client that reads only `CPNOWAIT` `ACQSTATUS$`. About 13 older ChemMain.exe crashes since June 2026 have a different signature (not the probe).
+- **v9.0.1 locks the bridge off** until a supervised phase 0 proves a safe reader: the hub refuses `bridge_enabled: true` and any `dde_service` and never sends an agent `enabled: true` (`cs_rules.BRIDGE_LOCKED`); the agent never starts the bridge and `DdeTransport` refuses before `DdeInitializeW` (`chemstation.rules.BRIDGE_LOCKED`); the probe only reads files.
+- **Service name (Q1):** not in win.ini (GC-2's has no `[PCS]` sections). It is in `C:\Windows\ChemStation.ini` (UTF-16 LE with a BOM), `[PCS,1]`, key `_DDEOnLine` (capital L); `_DDEOffLine=` is empty. It changes at every ChemStation start (`hpcore12856`, then `hpcore23360`): apparently `hpcore<PID>`, so a saved `dde_service` goes stale at the next restart. The bridge's own lookup still reads only win.ini: it must not read ChemStation.ini before the crash is understood.
+- **Instrument name:** GC-2's ChemStation calls it **`D7096`** (`InstName`). The hub sends the GC's display name unless `cs_inst_name` is set, so run setup item 2 will offer "Use 'D7096'".
+- **Paths (`[PCS,1]`):** `_SEQPATH$=C:\CHEM32\1\SEQUENCE\`, `_METHPATH$=C:\Chem32\1\METHODS\`, `_DATAPATH$=C:\Chem32\1\DATA\`. After a restart ChemStation loads `_SEQFILE$` (`DEF_GC1.S`).
+- **CDF (Q4, where):** inside each run's `.D` folder, named after it (`049F4901.D\049F4901.CDF`), written about 2 min after the run's report and about 13 min after injection. Whether names like `GC2_R000417` are allowed is still open.
+- **Revision (Q7, GC-2's side):** ChemStation B.04.03-SP1 [87] (ChemStation.ini `REV=B.04.03`); Agilent 6890, firmware A.03.08.
+- **States (Q8), from HPCORELOG's AcqSetNewAcqCpStatus, 2026-11-26 to 12-03:** per run RUN about 11.6 min, POSTRUN about 2 min, PRERUN (seconds), NOTREADY about 5.2 min (the oven cooling), PRERUN about 1.7 min, then RUN. Counts: PRERUN 161, NOTREADY 86, RUN 74, POSTRUN 74, STANDBY **0**. So NOTREADY while the oven cools (yes), and **PRERUN means ready when idle**: after the sequence ended (10:33:44) ChemStation sat in PRERUN, idle and ready, until the crash.
+- **Must fix before the bridge is unlocked (not changed in v9.0.1):** the poller's `not_ready()` treats PRERUN with `_MethodOn` 0 as "idle and not ready" (§4's wait rule), so the runner would raise a false "stuck" event `stuck_minutes` (10) after every sequence; and run-vial's precondition starts a vial only at STANDBY (`run_started` checks it left STANDBY), which GC-2's log never showed. Confirm what `ACQSTATUS$` itself reads when idle once a safe reader exists (the log's names may differ from the DDE variable's).
 
 ## 22. Later
 

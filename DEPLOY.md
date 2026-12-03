@@ -1016,6 +1016,23 @@ checklist is done, run sequences on it one vial at a time. Nothing controls a
 GC after the upgrade: control is off on every GC until its checklist (Run
 setup page) is finished, and the PC's own **Allow remote control** is off.
 
+**v9.0.1: the bridge is locked off.** Phase 0 on GC-2 (Dec 3) found that
+reading ChemStation over DDE crashes it ([Phase 0](#phase-0-on-a-gc-pc-once-per-gc-with-chemstation-idle),
+below). Until a later, supervised phase 0 proves a safe way to read it:
+
+- Run setup item 1 (**Bridge on**) is greyed out and says why; the hub
+  refuses `bridge_enabled: true` and any DDE service name, and reads a GC
+  saved "on" under v9.0.0 as off.
+- The hub never tells an agent to turn its bridge on, and the agents (which
+  update themselves within the hour) never start it, whatever `agent.json`
+  says; their DDE code refuses before it starts. The GC PC's tray shows no
+  ChemStation status, and the run page's ChemStation line gives the reason.
+- Nothing else changes: vetting, building sequences, the QC check of every
+  QC result, alerts and results work as in v9.0.0. Nothing ran a GC remotely
+  in v9.0.0 either.
+- **Don't roll back to v9.0.0**: it lets the bridge be turned on again, and
+  the GC PCs follow the hub back.
+
 **In v9.0.0 remote control can't be switched on at all.** Checklist step 9
 (each control tried once) waits for the phase 0 check at each GC PC (below),
 and a v9.0.x update turns on **Run vial** and **Abort**. Until then the hub
@@ -1048,20 +1065,42 @@ PC and are sent when the hub is back; the PC sends no phone alerts.
 
 ### Phase 0 on a GC PC (once per GC, with ChemStation idle)
 
+**What phase 0 found on GC-2 (2026-12-03).** v9.0.0's probe connected to
+ChemStation over DDE; its first request timed out and ChemStation
+(ChemMain.exe) died with an access violation. It happened twice (10:41 and
+11:00), with ChemStation open and idle. Other findings:
+
+- The DDE service name is not in `win.ini`: it is in
+  `C:\Windows\ChemStation.ini` (`[PCS,1]`, `_DDEOnLine`), and it changes every
+  time ChemStation starts (`hpcore12856`, then `hpcore23360`).
+- GC-2's ChemStation calls the instrument **D7096**; B.04.03-SP1, Agilent
+  6890. Data, methods and sequences are under `C:\Chem32\1\`; each run's
+  `.CDF` is written inside its `.D` folder about 2 minutes after the run's
+  report (about 13 minutes after injection).
+- While idle and ready, ChemStation sits in **PRERUN**, not STANDBY. The
+  bridge's run rules assume STANDBY; they must change before it is unlocked.
+
+**Never run an older agent's probe** (v9.0.0's `gc_agent\chemstation\probe.py`,
+from any version folder older than v9.0.1): it opens DDE and crashed
+ChemStation on GC-2. Check `current.txt` first.
+
 1. On the GC PC, open a Command Prompt in the agent's running version
-   (`%LOCALAPPDATA%\ASAPLabs\gc-agent\versions\<the version in current.txt>`)
-   and run `python -m gc_agent.chemstation.probe`, with the Python that runs
-   the agent (the `python.exe` beside the `pythonw.exe` named in
-   `agent.json`). It only reads; it never sends a command to the instrument.
-2. Read the report. It lists the DDE service name from `win.ini`, whether
-   ChemStation answered, the status variables it read (the method and data
-   folders among them), and the instrument name. Send the report to whoever
-   maintains the hub: it answers the spec's open question 1 and the folder
-   half of question 4. Open questions 2 (the vial variable) and 3 (the abort
-   command) are answered with someone at the PC during a supervised try,
-   then shipped as a v9.0.x patch. Until then, **Run vial** and **Abort**
-   refuse with "not confirmed on this ChemStation yet (phase 0)", run setup
-   item 9 shows "Blocked by phase 0", and remote control can't be turned on.
+   (`%LOCALAPPDATA%\ASAPLabs\gc-agent\versions\<the version in current.txt>`,
+   v9.0.1 or later) and run `python -m gc_agent.chemstation.probe`, with the
+   Python that runs the agent (the `python.exe` beside the `pythonw.exe`
+   named in `agent.json`). **Since v9.0.1 it only reads two files**,
+   `win.ini` and `C:\Windows\ChemStation.ini`; it never talks to ChemStation,
+   and no option makes it. `--win-ini` and `--chemstation-ini` read other
+   copies.
+2. Read the report. For each `[PCS,n]` section of each file it lists
+   `_DDEOnLine` (the DDE service name), `InstName` (ChemStation's name for
+   the instrument), the sequence, method and data folders and `REV`, then
+   says the DDE requests are disabled. Send it to whoever maintains the hub.
+   The vial variable and the abort command (spec §21, questions 2 and 3)
+   wait for a safe way to read ChemStation; until then **Run vial** and
+   **Abort** refuse with "not confirmed on this ChemStation yet (phase 0)",
+   run setup item 9 shows "Blocked by phase 0", and remote control can't be
+   turned on.
 
 ### The hook macro (optional, read-only)
 
@@ -1085,6 +1124,7 @@ phase 0 on GC-2 before anyone relies on the macro.
 ### Run setup, per GC (Instruments > GC > Run setup)
 
 1. **Bridge on** (admin): sends the bridge settings to the GC's agent.
+   **Locked off in v9.0.1** (above): the switch is greyed out and says why.
 2. **ChemStation found**: automatic, once the agent reaches ChemStation and
    ChemStation's instrument name matches the one the hub sends (the page
    offers "Use '<name>'" when they differ; the PC refuses every vial until
