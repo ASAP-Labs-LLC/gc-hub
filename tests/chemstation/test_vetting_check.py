@@ -96,34 +96,65 @@ def test_a_stale_last_poll_turns_vetting_on_since_lems_last_poll(cshub):
     assert st(cshub, "gc1")["on"] is False                 # gc1 has no LEM machine
 
 
-def test_a_fresh_last_poll_keeps_it_off_even_with_live_false(cshub):
-    """LEM marks every machine live: false while its live road is dark (0 of 17 on
-    2026-10-01); a fresh heartbeat is the reading signal then."""
-    for minutes in (0, 10, 29):
-        check(cshub, lem(live=False, last_poll=T0 - timedelta(minutes=minutes)), T0)
+def test_a_fresh_last_poll_keeps_it_off_whatever_live_says(cshub):
+    """Reading = a fresh last_poll, nothing else: LEM's live flag is ignored
+    (it is false on every machine while LEM's live road is dark)."""
+    for minutes, live in ((0, False), (10, None), (29, False)):
+        check(cshub, lem(live=live, last_poll=T0 - timedelta(minutes=minutes)), T0)
     assert st(cshub)["on"] is False and _alerts(cshub) == []
 
 
-def test_live_false_turns_it_on_once_the_live_road_is_seen_working(cshub):
-    check(cshub, lem(live=True, last_poll=T0), T0)
-    assert st(cshub)["on"] is False
-    later = T0 + timedelta(minutes=5)
-    check(cshub, lem(live=False, last_poll=T0 + timedelta(minutes=1)), later)
+def test_an_alternating_live_flag_never_flaps(cshub):
+    """The review's probe: live true/false every minute with a fresh
+    last_poll turns nothing on or off and sends no alert."""
+    t, seen = T0, []
+    for i in range(6):
+        check(cshub, lem(live=(i % 2 == 0), last_poll=t - timedelta(seconds=30)), t)
+        seen.append(st(cshub)["on"])
+        t += timedelta(minutes=1)
+    assert seen == [False] * 6 and _alerts(cshub) == []
+    assert [e for e in store.instrument_events.list(instrument_id="gc2", db=cshub.db)
+            if e["kind"].startswith("vetting")] == []
+
+
+def test_a_machine_missing_from_lems_list_counts_as_unreachable(cshub):
+    check(cshub, lem(last_poll=T0 - timedelta(minutes=5)), T0)          # known first
+    gone = lem(uid="someone-else", last_poll=T0)
+    check(cshub, gone, T0 + timedelta(minutes=1))
+    check(cshub, gone, T0 + timedelta(minutes=30))
+    assert st(cshub)["on"] is False                                       # 29 min: grace
+    check(cshub, gone, T0 + timedelta(minutes=31))
     s = st(cshub)
-    assert s["on"] and s["since"] == cs_status.iso(T0 + timedelta(minutes=1))
+    assert s["on"] and s["reason"] == "LEM doesn't list this GC's machine."
+    assert s["since"] == cs_status.iso(T0 - timedelta(minutes=5))         # the last known poll
+    assert _alerts(cshub)[-1][1] == "GC-2: LEM isn't reading it"
 
 
-def test_the_live_road_counts_for_24_hours_after_it_was_seen(cshub):
-    check(cshub, lem(live=True, last_poll=T0), T0)
-    much_later = T0 + timedelta(hours=25)
-    check(cshub, lem(live=False, last_poll=much_later), much_later)
-    assert st(cshub)["on"] is False
+def test_a_machine_back_in_the_list_resets_its_grace(cshub):
+    gone = lem(uid="someone-else", last_poll=T0)
+    check(cshub, gone, T0)
+    check(cshub, lem(last_poll=T0 + timedelta(minutes=20)), T0 + timedelta(minutes=20))
+    check(cshub, gone, T0 + timedelta(minutes=21))
+    check(cshub, gone, T0 + timedelta(minutes=45))
+    assert st(cshub)["on"] is False                                       # 24 min since it was back
 
 
-def test_a_machine_missing_from_lems_list_turns_it_on(cshub):
-    check(cshub, lem(uid="someone-else", last_poll=T0), T0)
-    s = st(cshub)
-    assert s["on"] and s["since"] == cs_status.iso(T0)       # when the hub first saw it
+def test_vetting_alerts_are_at_most_one_per_gc_per_30_minutes(cshub):
+    stale = lambda t: lem(last_poll=t - timedelta(hours=1))               # noqa: E731
+    check(cshub, stale(T0), T0)                                           # on: alert
+    t = T0 + timedelta(minutes=10)
+    check(cshub, lem(last_poll=t), t)                                     # off: no alert (10 min)
+    t2 = T0 + timedelta(minutes=20)
+    check(cshub, stale(t2), t2)                                           # on again: no alert
+    assert st(cshub)["on"] is True
+    assert [a[0] for a in _alerts(cshub)] == ["vetting-on"]
+    kinds = [e["kind"] for e in store.instrument_events.list(instrument_id="gc2", db=cshub.db)]
+    assert kinds.count("vetting_on") == 2 and kinds.count("vetting_off") == 1     # all recorded
+    t3 = T0 + timedelta(minutes=31)
+    check(cshub, lem(last_poll=t3), t3)                                   # 31 min: alerted
+    assert [a[0] for a in _alerts(cshub)] == ["vetting-on", "vetting-off"]
+    vetting.turn_on("gc1", by="Ryan C", reason="another GC", db=cshub.db, now=t3)
+    assert [a[0] for a in _alerts(cshub)][-1] == "vetting-on"             # per GC
 
 
 def test_lem_unreachable_for_30_minutes_turns_it_on(cshub):
@@ -177,7 +208,7 @@ def _held(cshub, iid="gc2", lab="40304", dt="2026-12-03 07:30:00") -> int:
 def test_reading_again_with_nothing_waiting_turns_it_off(cshub):
     check(cshub, lem(last_poll=T0 - timedelta(hours=1)), T0)
     assert st(cshub)["on"]
-    later = T0 + timedelta(minutes=10)
+    later = T0 + timedelta(minutes=40)        # past the 30-minute alert spacing
     check(cshub, lem(last_poll=later), later)
     s = st(cshub)
     assert s["on"] is False and s["ended_at"] == cs_status.iso(later)
@@ -193,18 +224,18 @@ def test_never_off_while_results_wait(cshub):
     sid = _held(cshub)
     for minutes in (10, 20, 30):
         t = T0 + timedelta(minutes=minutes)
-        check(cshub, lem(live=True, last_poll=t), t)
+        check(cshub, lem(last_poll=t), t)
         assert st(cshub)["on"] is True, minutes
     store.samples.update(sid, vetted_at=store.now_iso(), vetted_by="Ryan C", db=cshub.db)
     t = T0 + timedelta(minutes=40)
-    check(cshub, lem(live=True, last_poll=t), t)
+    check(cshub, lem(last_poll=t), t)
     assert st(cshub)["on"] is False
 
 
 def test_a_person_turned_it_on_so_only_a_person_turns_it_off(cshub):
     vetting.turn_on("gc2", by="Ryan C (10.0.0.5)", reason="LEM numbers look wrong", db=cshub.db,
                     now=T0)
-    check(cshub, lem(live=True, last_poll=T0), T0 + timedelta(minutes=1))
+    check(cshub, lem(last_poll=T0), T0 + timedelta(minutes=1))
     assert st(cshub)["on"] is True and st(cshub)["by"] == "Ryan C (10.0.0.5)"
 
 

@@ -80,7 +80,9 @@ def test_unknown_instrument(cshub):
 
 
 def test_turn_off_approves_nothing(cshub):
-    vetting.turn_on("gc2", by="Ryan C", reason="LEM down", db=cshub.db)
+    from datetime import timedelta
+    vetting.turn_on("gc2", by="Ryan C", reason="LEM down", db=cshub.db,
+                    now=utcnow() - timedelta(hours=1))   # its alert an hour ago: this off alerts
     sid = cshub.final_sample("gc2", "40304", "2026-12-01 09:00:00")
     with store.connection(cshub.db) as conn:
         with store.write_txn(conn):

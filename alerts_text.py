@@ -28,7 +28,7 @@ CUT_LABELS = ("IBP", "5%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%
               "95%", "FBP")
 REASON_CODES = ("stuck", "error", "no-injection", "refused", "failed", "unknown",
                 "external-run", "restarted", "agent-offline",
-                "lem-stopped", "lem-unreachable")       # lane W: why vetting turned on
+                "lem-stopped", "lem-missing", "lem-unreachable")   # lane W: why vetting turned on
 CS_STATES = ("STANDBY", "PRERUN", "INJECTING", "RUN", "POSTRUN", "NOTREADY", "ERROR", "BREAK",
              "READY", "BUSY")
 _NAME_RE = re.compile(r"[A-Za-z0-9 _.\-]{1,40}")

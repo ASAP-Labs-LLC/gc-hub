@@ -129,6 +129,8 @@ def test_events_and_priorities():
      "GC-2: LEM isn't reading it", "New results wait for approval in the hub."),
     ("vetting-on", {"instrument": "GC-2", "reason_code": "lem-stopped"},
      "GC-2: LEM isn't reading it", "New results wait for approval in the hub."),
+    ("vetting-on", {"instrument": "GC-2", "reason_code": "lem-missing"},
+     "GC-2: LEM isn't reading it", "New results wait for approval in the hub."),
     ("vetting-on", {"instrument": "GC-2", "reason_code": "lem-unreachable"},
      "GC-2: LEM can't be reached", "New results wait for approval in the hub."),
     ("vetting-on", {"instrument": "GC-2", "person": "Ryan C"},

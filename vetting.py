@@ -48,6 +48,7 @@ log = logging.getLogger("vetting")
 LEM_CHECK_BY = "LEM check"
 # The LEM check's reasons: the stored words, and the alert's reason code.
 AUTO_REASONS = {"lem-stopped": "LEM stopped reading this GC.",
+                "lem-missing": "LEM doesn't list this GC's machine.",
                 "lem-unreachable": "LEM can't be reached."}
 REASON_MAX = 200
 
@@ -113,7 +114,7 @@ def turn_on(iid: str, *, by: str, reason: Any, since: Any = None, db=None, now=N
     facts = {"instrument": name, "reason_code": code}
     if code is None:
         facts["person"] = _person(by)
-    cs_status.alert(iid, "vetting-on", facts, db=db, now=now)
+    _alert(iid, "vetting-on", facts, db, now)
     return True
 
 
@@ -143,16 +144,31 @@ def turn_off(iid: str, *, by: str, db=None, now=None, only_if_none_wait: bool = 
     facts = {"instrument": name}
     if by != LEM_CHECK_BY:
         facts.update(person=_person(by), runs=waiting)
-    cs_status.alert(iid, "vetting-off", facts, db=db, now=now)
+    _alert(iid, "vetting-off", facts, db, now)
     return True
+
+
+def _alert(iid: str, event: str, facts: dict, db, now) -> None:
+    """The vetting-on/-off alert, at most one per GC per ``ALERT_EVERY``
+    (every on/off is still an ``instrument_events`` row and a live event)."""
+    key = f"vetting:{iid}:"
+    try:
+        last = parse_iso(cs_store.outbox.newest_at(key_prefix=key, db=db))
+    except Exception:  # noqa: BLE001 - an alert is never worth failing the change
+        log.exception("vetting: the last alert for %s could not be read", iid)
+        last = None
+    if last is not None and now - last < ALERT_EVERY:
+        log.info("vetting: %s alert for %s not sent (one sent %s)", event, iid, iso(last))
+        return
+    cs_status.alert(iid, event, facts, dedupe_key=key + iso(now), db=db, now=now)
 
 
 # ── the LEM check (cs_ticker, every 60 s) ───────────────────────────────────
 
 CHECK_KEY = "vetting_check"           # settings_kv: the check's own memory (survives a restart)
 STALE = timedelta(minutes=30)         # last_poll older than this: LEM isn't reading the GC
-UNREACHABLE = timedelta(minutes=30)   # no usable answer from LEM for this long: on
-ROAD_SEEN = timedelta(hours=24)       # live: true seen this recently: live: false counts
+UNREACHABLE = timedelta(minutes=30)   # LEM gave no answer, or none for this GC, this long: on
+ALERT_EVERY = timedelta(minutes=30)   # at most one vetting-on/-off alert per GC this often
 
 
 def _load_check(db) -> dict:
@@ -162,7 +178,7 @@ def _load_check(db) -> dict:
     except ValueError:
         val = {}
     val = val if isinstance(val, dict) else {}
-    for k in ("gcs", "live_seen", "last_poll"):
+    for k in ("gcs", "last_poll"):
         if not isinstance(val.get(k), dict):
             val[k] = {}
     return val
@@ -211,15 +227,16 @@ def check_lem(*, db=None, now=None, fetch=None) -> dict:
     else a callable ``(base_url) -> payload`` (tests). Returns ``{"on": [iid],
     "off": [iid], "errors": [iid], "reachable": bool}``.
 
-    *Not reading*: the machine isn't in LEM's list, its ``last_poll`` is
-    missing or older than 30 min, or ``live`` is false while the hub has seen
-    it ``live: true`` within 24 h (LEM marks every machine ``live: false``
-    while its live road is dark, so ``live`` alone only counts where the road
-    is known to work). *Reading*: the opposite. LEM giving no usable answer
-    for 30 min turns every GC on. On: ``since`` = LEM's ``last_poll`` when
-    known, else when the hub first saw the problem. Off: only a vetting the
-    check itself turned on, only while reading, and only when nothing of the
-    GC waits. A person's off sticks until the check sees the GC read again."""
+    *Reading* = LEM lists the GC's machine with a ``last_poll`` at most 30 min
+    old; nothing else. LEM's ``live`` flag is not read: it is false on every
+    machine while LEM's live road is dark, and a flag that comes and goes
+    would turn vetting on and off with it (the review's probe). A stale or
+    missing ``last_poll`` turns vetting on at once (``since`` = that poll, else
+    when the hub first saw none). No usable answer from LEM, or a list
+    without the GC's machine, gets 30 minutes' grace (per GC, kept in the
+    store) before vetting turns on. Off: only a vetting the check itself
+    turned on, only while reading, and only when nothing of the GC waits. A
+    person's off sticks until the check sees the GC read again."""
     import lem_machines
     db = _db(db)
     now = utc_now(now)
@@ -240,51 +257,46 @@ def check_lem(*, db=None, now=None, fetch=None) -> dict:
         log.info("vetting: LEM not reached (%s)", type(exc).__name__)
     reachable = _usable(payload)
     out["reachable"] = reachable
-    if reachable:
-        state.pop("unreachable_since", None)
-    elif not state.get("unreachable_since"):
-        state["unreachable_since"] = iso(now)
-    down_since = parse_iso(state.get("unreachable_since"))
     for row in gcs:
         iid, uid = row["id"], row["lem_machine_uid"]
         gc = state["gcs"].setdefault(iid, {})
         try:
-            if reachable:
-                r = lem_machines.reading(payload, uid)
-                if r["live"] is True:
-                    state["live_seen"][uid] = iso(now)
-                if r["last_poll"] is not None:
-                    state["last_poll"][uid] = iso(r["last_poll"])
-                road = parse_iso(state["live_seen"].get(uid))
-                road_ok = road is not None and now - road <= ROAD_SEEN
-                fresh = r["last_poll"] is not None and now - r["last_poll"] <= STALE
-                is_reading = r["found"] and fresh and (r["live"] is True or not road_ok)
-                code, since = "lem-stopped", r["last_poll"]
+            r = (lem_machines.reading(payload, uid) if reachable
+                 else {"found": False, "live": None, "last_poll": None})
+            if r["last_poll"] is not None:
+                state["last_poll"][uid] = iso(r["last_poll"])
+            if r["found"]:
+                gc.pop("unknown_since", None)
+                if r["last_poll"] is not None and now - r["last_poll"] <= STALE:
+                    gc.pop("problem_since", None)
+                    _suppress(db, iid, False)            # seen reading: the check re-arms
+                    cur = cs_store.vetting.get(iid, db=db)
+                    if (cur["on"] and cur["by"] == LEM_CHECK_BY
+                            and turn_off(iid, by=LEM_CHECK_BY, db=db, now=now,
+                                         only_if_none_wait=True)):
+                        out["off"].append(iid)
+                    continue
+                code = "lem-stopped"
+                if not gc.get("problem_since"):
+                    gc["problem_since"] = iso(now)
+                since = r["last_poll"] or parse_iso(gc["problem_since"])
             else:
-                is_reading = None              # unknown: no answer
-                code = "lem-unreachable"
-                since = parse_iso(state["last_poll"].get(uid))
-            if is_reading:
-                gc.pop("problem_since", None)
-                _suppress(db, iid, False)
-                cur = cs_store.vetting.get(iid, db=db)
-                if (cur["on"] and cur["by"] == LEM_CHECK_BY
-                        and turn_off(iid, by=LEM_CHECK_BY, db=db, now=now,
-                                     only_if_none_wait=True)):
-                    out["off"].append(iid)
-                continue
-            if is_reading is None and (down_since is None or now - down_since < UNREACHABLE):
-                continue                       # not long enough without LEM
-            if not gc.get("problem_since"):
-                gc["problem_since"] = iso(now if is_reading is False else down_since)
+                if not gc.get("unknown_since"):
+                    gc["unknown_since"] = iso(now)
+                unknown = parse_iso(gc["unknown_since"]) or now
+                if now - unknown < UNREACHABLE:
+                    continue                             # the grace: not long enough yet
+                code = "lem-unreachable" if not reachable else "lem-missing"
+                since = parse_iso(state["last_poll"].get(uid)) or unknown
             if _suppressed(db, iid) or cs_store.vetting.get(iid, db=db)["on"]:
                 continue
-            since = since or parse_iso(gc["problem_since"]) or now
             if turn_on(iid, by=LEM_CHECK_BY, reason=code, since=since, db=db, now=now):
                 out["on"].append(iid)
         except Exception:  # noqa: BLE001 - one GC never stops the others
             log.exception("vetting: the LEM check failed for %s", iid)
             out["errors"].append(iid)
+    state.pop("unreachable_since", None)        # v9.0.0-dev's global clock: now per GC
+    state.pop("live_seen", None)
     try:
         if json.dumps(state, sort_keys=True) != before:   # only this thread writes it
             _save_check(db, state)

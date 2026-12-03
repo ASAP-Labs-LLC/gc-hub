@@ -1135,12 +1135,12 @@ alert opens it).
 
 - **On, by itself:** the hub asks LEM every minute. Vetting turns on for a GC
   when LEM's machine for it has not checked in (`last_poll`) for 30 minutes,
-  is missing from LEM's list, or LEM can't be reached for 30 minutes. LEM's
-  `live` flag counts only for a machine the hub has seen `live: true` in the
-  last 24 hours (LEM marks every machine `live: false` while its live road is
-  dark). Results that went out between LEM stopping and the hub noticing are
-  listed on the page ("went out before vetting turned on"); they can't be
-  pulled back.
+  or when for 30 minutes LEM can't be reached or doesn't list that machine.
+  LEM's `live` flag is not used (it is false on every machine while LEM's
+  live road is dark, and a flag that comes and goes would switch vetting on
+  and off). The GC's alert is sent at most once every 30 minutes. Results
+  that went out between LEM stopping and the hub noticing are listed on the
+  page ("went out before vetting turned on"); they can't be pulled back.
 - **Off, by itself:** only when LEM reads the GC again **and** nothing of
   that GC waits. Vetting a person turned on is never turned off by itself.
 - **By hand:** an admin turns it on (with a reason) or off for a GC on the
