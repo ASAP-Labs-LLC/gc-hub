@@ -82,7 +82,8 @@ API (master plan §4)::
     vetting.rehold(sample_id, *, db=conn) -> bool        # a new revision: the approval taken back
     vetting.busy(sample_ids) -> {ids with a queued/running job}
     vetting.waiting(iid) -> [samples] / waiting_counts() -> {iid: n}
-    vetting.qc_candidates(iid, names, *, upto, after=None) / qc_names(iid) / run_links(ids)
+    vetting.qc_candidates(iid, names, *, upto, after=None) / qc_names(iid)
+    vetting.run_links(ids) / flags_for(ids)               # one query each
     vetting.sent_since(iid, *, since_local, limit=200) -> (total, [samples])
     vetting.mark_vetted(ids, *, at, by, approval_id, db=conn) -> int
     vetting.add_approval(*, iid, at, by, comment, sample_ids, qc_sample_id, qc_outcome,
@@ -1132,15 +1133,29 @@ class vetting:  # noqa: N801
 
     @staticmethod
     def run_links(sample_ids: Sequence[int], *, db: store.Db = None) -> dict[int, dict]:
-        """``{sample_id: {kind, sequence_id}}`` of the run each sample is linked to."""
+        """``{sample_id: {kind, sequence_id}}`` of the run each sample is linked
+        to (the newest if two), in one query."""
+        ids = sorted({int(i) for i in sample_ids})
+        if not ids:
+            return {}
+        marks = ", ".join("?" for _ in ids)
         out: dict = {}
         with store.connection(db) as conn:
-            for sid in sample_ids:
-                r = conn.execute("SELECT kind, sequence_id FROM sequence_runs WHERE sample_id=? "
-                                 "ORDER BY id DESC LIMIT 1", (sid,)).fetchone()
-                if r is not None:
-                    out[sid] = {"kind": r[0], "sequence_id": r[1]}
+            for r in conn.execute(f"SELECT sample_id, kind, sequence_id FROM sequence_runs "
+                                  f"WHERE sample_id IN ({marks}) ORDER BY id", ids):
+                out[r[0]] = {"kind": r[1], "sequence_id": r[2]}    # the newest wins
         return out
+
+    @staticmethod
+    def flags_for(sample_ids: Sequence[int], *, db: store.Db = None) -> dict[int, Any]:
+        """``{sample_id: flags}`` (``sample_cache.flags``, decoded) in one query."""
+        ids = sorted({int(i) for i in sample_ids})
+        if not ids:
+            return {}
+        marks = ", ".join("?" for _ in ids)
+        with store.connection(db) as conn:
+            return {r[0]: _load(r[1]) for r in conn.execute(
+                f"SELECT sample_id, flags FROM sample_cache WHERE sample_id IN ({marks})", ids)}
 
     @staticmethod
     def sent_since(iid: str, *, since_local: str, limit: int = 200,

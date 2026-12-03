@@ -438,15 +438,9 @@ def _qc_view(iid: str, qc: dict, db, now) -> dict:
             "limits_fetched_at": fetched, "open_url": f"/samples/{qc['id']}"}
 
 
-def _flags(sample_id: int, db) -> list:
-    cache = store.sample_cache.get(sample_id, db=db) or {}
-    raw = cache.get("flags")
-    try:
-        val = json.loads(raw) if isinstance(raw, str) and raw else raw
-    except ValueError:
-        val = None
+def _flag_names(raw) -> list:
     out = []
-    for f in val if isinstance(val, list) else ():
+    for f in raw if isinstance(raw, list) else ():
         name = (f.get("name") or f.get("label")) if isinstance(f, dict) else f
         if isinstance(name, str) and name.strip():
             out.append(name.strip()[:60])
@@ -484,6 +478,12 @@ def _sequence(seq_id: Optional[int]) -> Optional[dict]:
 
 
 def batches(iid: str, *, db=None, now=None) -> list:
+    db = _db(db)
+    with store.connection(db) as conn:              # one connection for the whole read
+        return _batches(iid, conn, utc_now(now))
+
+
+def _batches(iid: str, db, now) -> list:
     """The GC's held, unapproved results in injection order, grouped by the QC
     that covers them: the nearest QC sample injected before them on this GC
     (a sample linked to a ``qc`` run, judged as a QC, or named like LEM's QC
@@ -494,14 +494,13 @@ def batches(iid: str, *, db=None, now=None) -> list:
     verdict is ``pass`` and it still vouches for them (``qc_problem``: it ran
     more than 24 h before one of them, or a calibration was saved after it:
     the batch then counts as having no QC)."""
-    db = _db(db)
-    now = utc_now(now)
     waiting = cs_store.vetting.waiting(iid, db=db)
     if not waiting:
         return []
     qcs = _qcs_for(iid, waiting, db)
     qc_ids = {q["id"] for q in qcs}
     links = cs_store.vetting.run_links([w["id"] for w in waiting], db=db)
+    flags = cs_store.vetting.flags_for([w["id"] for w in waiting], db=db)
     groups: dict = {}
     order: list = []
     for w in waiting:
@@ -531,7 +530,8 @@ def batches(iid: str, *, db=None, now=None) -> list:
                     else kind if kind in ("cal", "test") else "sample")
             items.append({"sample_id": s["id"], "lab_id": s["lab_id"],
                           "injection_dt": s["injection_dt"], "status": s["status"], "kind": kind,
-                          "flags": _flags(s["id"], db), "review_note": s.get("review_note"),
+                          "flags": _flag_names(flags.get(s["id"])),
+                          "review_note": s.get("review_note"),
                           "open_url": f"/samples/{s['id']}"})
         out.append({"key": f"qc:{k}" if k is not None else "no-qc", "qc": qc,
                     "qc_problem": problem,
@@ -558,22 +558,25 @@ def sent_before(iid: str, *, db=None, limit: int = 200) -> dict:
 def overview(*, db=None, now=None) -> dict:
     """``GET /api/vetting``: ``{instruments: [status + batches + sent_before],
     waiting}`` for every enabled GC and any GC with vetting on or results
-    waiting."""
+    waiting; one connection and a bounded number of queries (flags and run
+    links in one query each), however many results wait."""
     db = _db(db)
     now = utc_now(now)
-    on = cs_store.vetting.on_ids(db=db)
-    counts = cs_store.vetting.waiting_counts(db=db)
     out, total = [], 0
-    for row in store.instruments.list(db=db):
-        iid = row["id"]
-        if not (row.get("enabled") or iid in on or counts.get(iid)):
-            continue
-        st = status(iid, db=db)
-        st["batches"] = batches(iid, db=db, now=now)
-        st["sent_before"] = sent_before(iid, db=db)
-        st["lem_machine_uid"] = row.get("lem_machine_uid")
-        total += st["waiting"]
-        out.append(st)
+    with store.connection(db) as conn:
+        on = cs_store.vetting.on_ids(db=conn)
+        counts = cs_store.vetting.waiting_counts(db=conn)
+        for row in store.instruments.list(db=conn):
+            iid = row["id"]
+            if not (row.get("enabled") or iid in on or counts.get(iid)):
+                continue
+            st = dict(cs_store.vetting.get(iid, db=conn), instrument_id=iid,
+                      name=row.get("name") or iid, waiting=int(counts.get(iid, 0)))
+            st["batches"] = _batches(iid, conn, now) if st["waiting"] else []
+            st["sent_before"] = sent_before(iid, db=conn)
+            st["lem_machine_uid"] = row.get("lem_machine_uid")
+            total += st["waiting"]
+            out.append(st)
     return {"instruments": out, "waiting": total}
 
 

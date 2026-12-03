@@ -220,3 +220,31 @@ def test_a_calibration_saved_after_the_qc_counts_as_no_qc(cshub, no_lem):
     assert got.value.reason == "qc" and "calibration was saved after this QC" in got.value.message
     out = vetting.approve([a], by="Ryan C", comment="checked it", override_qc=True, db=cshub.db)
     assert out["qc_overridden"] is True
+
+
+# ── review ruling 6: the overview's cost does not grow with each held sample ──
+
+def test_three_hundred_held_samples_render_with_bounded_connections_and_queries(cshub, no_lem,
+                                                                                monkeypatch):
+    cshub.seed_limits()
+    _af26(cshub, "2026-12-03 06:00:00")
+    ids = [cshub.final_sample("gc2", f"26-{2000 + i}", f"2026-12-03 07:{i // 60:02d}:{i % 60:02d}")
+           for i in range(300)]
+    _hold(cshub, *ids)
+    store.sample_cache.put(ids[0], flags='[{"name": "Early High-Signal"}]', db=cshub.db)
+    opened, statements = [], []
+    real = store.open_db
+
+    def counting(*a, **k):
+        conn = real(*a, **k)
+        opened.append(1)
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    monkeypatch.setattr(store, "open_db", counting)
+    got = vetting.overview(db=cshub.db)
+    gc2 = next(g for g in got["instruments"] if g["instrument_id"] == "gc2")
+    assert sum(len(b["samples"]) for b in gc2["batches"]) == 300 and got["waiting"] == 300
+    assert gc2["batches"][0]["samples"][0]["flags"] == ["Early High-Signal"]
+    assert len(opened) == 1, len(opened)                      # one connection for the whole read
+    assert len(statements) <= 60, len(statements)             # not one (or more) per sample
