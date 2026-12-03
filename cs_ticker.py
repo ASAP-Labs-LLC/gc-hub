@@ -1,8 +1,10 @@
 """cs_ticker.py: the hub's one ChemStation housekeeping thread (v9; master §1).
 
 Every pass (15 s): ``sequences.tick`` (request expiry, the 2-minute start
-timeout, QC late, agent/ChemStation offline, trial expiry, finishing) and
-``cs_status.refresh_live``; every 60 s ``qc_check.rejudge_pending``; once per
+timeout, QC late, agent/ChemStation offline, trial expiry, finishing),
+``cs_status.refresh_live`` and ``vetting.refresh_live``; every 60 s
+``qc_check.rejudge_pending`` and the LEM-down check ``vetting.check_lem``
+(lane W, spec §23); once per
 local day the 180-day ``cs_timeline`` prune (by ``received_at``, UTC). Each
 step is its own try: one failing never stops the others. ``hub.start`` starts
 it beside ``Maintenance``; processing pause does not stop it (Contract note 15)."""
@@ -18,6 +20,7 @@ import cs_status
 import cs_store
 import qc_check
 import sequences
+import vetting
 
 log = logging.getLogger("cs_ticker")
 
@@ -50,6 +53,8 @@ class Ticker:
             self._last_rejudge = t
             out["rejudged"] = self._step("rejudge",
                                          lambda: qc_check.rejudge_pending(db=self.db, now=now))
+            out["vetting"] = self._step("vetting",
+                                        lambda: vetting.check_lem(db=self.db, now=now))
         day = now.astimezone().strftime("%Y-%m-%d")
         if self._pruned_day != day:
             cutoff = cs_status.iso(now - timedelta(days=TIMELINE_DAYS))
@@ -58,6 +63,7 @@ class Ticker:
             if out["pruned"] is not None:
                 self._pruned_day = day
         self._step("live", lambda: cs_status.refresh_live(db=self.db, now=now))
+        self._step("vetting-live", lambda: vetting.refresh_live(db=self.db))
         return out
 
     def start(self, interval: float = TICK_SECONDS) -> None:

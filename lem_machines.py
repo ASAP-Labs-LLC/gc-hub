@@ -45,6 +45,10 @@ LEM failed) or ``unavailable`` (``machines`` ``[]``, ``age_seconds``
 ``None``, ``error``). ``error`` is a short generic sentence, never a URL or
 exception text (those go to the log).
 
+``reading(payload, uid)`` (v9 lane W) reads one machine's ``live`` flag and
+``last_poll`` (the module's last check-in) for the LEM-down check
+(``vetting.check_lem``).
+
 ``lem_url`` (settings, admin-only; ``valid_setting_url``: not this machine,
 not link-local) and the ``LEM_URL`` environment variable (operator-set,
 ``valid_url``) name LEM; ``resolve_url`` picks one (env wins) and ignores an
@@ -63,6 +67,7 @@ import threading
 import time
 import unicodedata
 import urllib.request
+from datetime import datetime, timezone
 from typing import Callable, Mapping, Optional
 
 import version
@@ -260,6 +265,39 @@ def normalise(payload) -> list:
 def flags(payload) -> dict:
     """LEM's ``stale``/``labcore_online``, each a bool or ``None``."""
     return {k: payload.get(k) if isinstance(payload.get(k), bool) else None for k in FLAGS}
+
+
+STAMP_MAX = 40
+
+
+def _stamp(value) -> Optional[datetime]:
+    """LEM's ``last_poll``: an ISO time, naive (LEM's local clock, the lab's,
+    read as this machine's local time) or with an offset, as an aware UTC
+    datetime; anything else ``None``."""
+    if not isinstance(value, str) or not value.strip() or len(value) > STAMP_MAX:
+        return None
+    try:
+        dt = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.astimezone()
+    return dt.astimezone(timezone.utc)
+
+
+def reading(payload, uid: str) -> dict:
+    """Is LEM reading machine ``uid``? (v9 lane W, spec §23.) From a
+    ``/api/machines`` body: ``{found, live, last_poll}``. ``found``: the
+    machine is in LEM's list; ``live``: LEM's live-road flag (a bool, else
+    ``None``); ``last_poll``: the module's last check-in (``_stamp``)."""
+    out = {"found": False, "live": None, "last_poll": None}
+    machines = payload.get("machines") if isinstance(payload, dict) else None
+    for m in machines if isinstance(machines, list) else ():
+        if isinstance(m, dict) and m.get("machine_uid") == uid:
+            live = m.get("live")
+            return {"found": True, "live": live if isinstance(live, bool) else None,
+                    "last_poll": _stamp(m.get("last_poll"))}
+    return out
 
 
 def _request_once(url: str, method: str, data, headers, timeout: float, max_bytes: int,
