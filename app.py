@@ -800,6 +800,8 @@ def _gate_reason(s: dict) -> str:
         return f"not final (status {s['status']}" + (f": {s['error']})" if s["error"] else ")")
     if s["backfill"] and not s["released_at"]:
         return "backfill sample that has not been released"
+    if pipeline.waiting_for_approval(s):            # lane W (spec §23)
+        return "Waiting for approval: LEM wasn't reading this GC (Vetting page)"
     return "not exportable"
 
 
@@ -1984,6 +1986,8 @@ def _sample_entry(s: dict, cache: Optional[dict], recorded, fps: dict, run_no: i
         "best_fit": best,
         "backfill": s["backfill"],
         "released": s["released_at"] is not None,
+        # lane W (spec §23): held while LEM wasn't reading the GC, and approved yet
+        "vetting": {"held": bool(s.get("vetting_hold")), "approved": bool(s.get("vetted_at"))},
         "time_corrected": s["time_corrected"],
         "method_name": s["method_name"],
         "current_revision": s["current_revision"],

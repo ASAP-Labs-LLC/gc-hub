@@ -187,6 +187,11 @@ Decisions (where the spec left a choice):
   ``reprocess``, ``replace`` (``resolve_conflict_replace``), ``export-lims``
   (``export_to_lims``: the current values copied, not recomputed).
 * The export gate is ``store.samples.is_gated`` (one definition, ``GATE_SQL``).
+  Lane W (spec §23): a result held while LEM wasn't reading its GC
+  (``vetting_hold``, set by ``vetting.hold_on_final`` inside the final
+  write's transaction) waits for a person's approval (``vetting.approve``
+  writes its row); ``release_backfill`` of such a sample keeps the release
+  and writes no row.
 * A re-sent file that was once held as a conflict (resolved or not) answers
   ``conflict`` with that conflict's id and creates nothing.
 * **Conflict Replace** (``resolve_conflict_replace``) only queues a job; the
@@ -1772,6 +1777,8 @@ def export_to_lims(sample_id: int, *, by: Optional[str], db: store.Db = None, da
             if s is None:
                 raise NotExportable(f"sample {sample_id} does not exist")
             if not store.samples.is_gated(sample_id, db=conn):
+                if waiting_for_approval(s):
+                    raise NotExportable(f"sample {sample_id} ({s['lab_id']}) is {VETTING_WAIT}")
                 raise NotExportable(f"sample {sample_id} ({s['lab_id']}) is not exportable: "
                                     f"status {s['status']}, backfill {s['backfill']}, "
                                     f"released {s['released_at'] or 'no'}")
@@ -1789,13 +1796,24 @@ def export_to_lims(sample_id: int, *, by: Optional[str], db: store.Db = None, da
     return {"revision": rev, "seq": seq}
 
 
+VETTING_WAIT = "waiting for approval: LEM wasn't reading this GC (Vetting page)"
+
+
+def waiting_for_approval(sample: Optional[dict]) -> bool:
+    """Lane W (spec §23): held while LEM wasn't reading its GC and not yet
+    approved (the gate's vetting clause fails)."""
+    return bool(sample) and bool(sample.get("vetting_hold")) and not sample.get("vetted_at")
+
+
 def release_backfill(sample_id: int, *, by: Optional[str], db: store.Db = None, data_dir=None,
                      format_line: Optional[Callable[[str, str], str]] = None,
-                     notifier: Optional[Notifier] = None) -> int:
+                     notifier: Optional[Notifier] = None) -> Optional[int]:
     """Release a ``final`` backfill sample (D11): set ``released_at``/``by`` and
     write the export row for its current revision, in one transaction. Returns
     the row's ``seq``. ``NotExportable`` if it isn't final, isn't backfill, or
-    was already released."""
+    was already released. A sample that is also held for approval (lane W,
+    spec §23) keeps the release and writes no row (``None``): its approval
+    writes it."""
     db = _db(db, _data_dir(data_dir)) if db is None else db
     with store.connection(db) as conn:
         with store.write_txn(conn):
@@ -1809,12 +1827,15 @@ def release_backfill(sample_id: int, *, by: Optional[str], db: store.Db = None, 
             if s["released_at"] is not None:
                 raise NotExportable(f"sample {sample_id} was already released")
             store.samples.update(sample_id, released_at=store.now_iso(), released_by=by, db=conn)
-            if not store.samples.is_gated(sample_id, db=conn):
+            seq, lem_msg = None, None
+            if store.samples.is_gated(sample_id, db=conn):
+                cur = store.get_revision(sample_id, db=conn)
+                seq, lem_msg = _append_export_row(conn, s["instrument_id"], sample_id,
+                                                  cur["revision"], _line_for(s, cur, format_line))
+            elif not waiting_for_approval(s):
                 raise NotExportable(f"sample {sample_id} still fails the gate")
-            cur = store.get_revision(sample_id, db=conn)
-            seq, lem_msg = _append_export_row(conn, s["instrument_id"], sample_id,
-                                              cur["revision"], _line_for(s, cur, format_line))
-    log.info("pipeline: backfill sample %s released by %s", sample_id, by)
+    log.info("pipeline: backfill sample %s released by %s%s", sample_id, by,
+             " (waiting for approval)" if seq is None else "")
     live.publish("sample", {"sample_id": sample_id})
     if lem_msg:
         _notify(notifier, "warning", lem_msg)
