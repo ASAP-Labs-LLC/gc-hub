@@ -5,7 +5,12 @@ current run."""
 import os
 import time
 
+import pytest
+
 from cs_kit import agent_root, cycle, go, make_agent, run, run_commands
+
+# v9.0.1: these run the bridge, so the lock is lifted (conftest bridge_unlocked)
+pytestmark = pytest.mark.usefixtures("bridge_unlocked")
 
 ON = {"enabled": True, "dde_service": "HPCORE", "control_enabled": True}
 

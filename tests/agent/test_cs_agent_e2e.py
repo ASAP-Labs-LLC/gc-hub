@@ -4,7 +4,12 @@ the reports and events arrive in order; the CDF carries X-GC-Run; the
 heartbeat block follows the run."""
 import os
 
+import pytest
+
 from cs_kit import agent_root, cycle, go, make_agent, run_commands
+
+# v9.0.1: these run the bridge, so the lock is lifted (conftest bridge_unlocked)
+pytestmark = pytest.mark.usefixtures("bridge_unlocked")
 
 
 def test_one_vial_end_to_end(tmp_path, hub, clock, cs, phase0_done):

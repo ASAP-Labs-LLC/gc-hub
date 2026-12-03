@@ -1,0 +1,95 @@
+"""v9.0.1: the agent's bridge lock (``chemstation.rules.BRIDGE_LOCKED``).
+Reading ChemStation over DDE crashed it on GC-2 during phase 0 (2026-12-03).
+While locked the agent never creates a Bridge or a ControlPoller (even with
+agent.json chemstation.enabled on, or a hub that still sends enabled: True),
+never gives consent, keeps sending the v9.0.0 ``disabled_block`` (contract
+unchanged) and ``DdeTransport`` refuses before it loads user32.
+
+The agent conftest lifts the lock for the other tests (they cover the bridge
+for when it is unlocked); every test here puts it back."""
+import json
+
+import pytest
+
+from gc_agent import config, core
+from gc_agent.chemstation import dde, rules
+from gc_agent.chemstation.bridge import disabled_block
+from gc_agent.chemstation.transport import DdeError
+from gc_agent.core import Agent
+
+ON = {"enabled": True, "instrument": 1, "dde_service": "HPCORE", "control_enabled": True}
+
+
+@pytest.fixture()
+def locked(monkeypatch):
+    monkeypatch.setattr(rules, "BRIDGE_LOCKED", True)
+
+
+@pytest.fixture()
+def no_bridge(monkeypatch):
+    """Creating a Bridge or a ControlPoller fails the test."""
+    def refuse(*_a, **_k):
+        raise AssertionError("the bridge was created while locked")
+    monkeypatch.setattr(core, "Bridge", refuse)
+    monkeypatch.setattr(core, "ControlPoller", refuse)
+
+
+def _root(tmp_path, hub, cs):
+    root = tmp_path / "root"
+    (root / "watch").mkdir(parents=True)
+    config.save(root / "agent.json", {
+        "hub_url": hub.url, "token": hub.token, "watch_dir": str(root / "watch"),
+        "stable_seconds": 0, "poll_seconds": 1, "chemstation": dict(cs)})
+    return root
+
+
+def _agent(root, clock, cs):
+    return Agent(str(root), running_dir=str(root / "dev"), clock=clock,
+                 cs_transport_factory=lambda service: cs, cs_threads=False)
+
+
+def test_the_lock_ships_on_with_its_reason():
+    assert rules.BRIDGE_LOCKED is True
+    assert "crashed" in rules.BRIDGE_LOCKED_TEXT and "GC-2" in rules.BRIDGE_LOCKED_TEXT
+
+
+def test_agent_json_on_and_a_hub_saying_on_still_start_nothing(tmp_path, hub, clock, cs, locked,
+                                                               no_bridge):
+    root = _root(tmp_path, hub, ON)
+    hub.cs_config = {"enabled": True, "instrument": 1, "dde_service": "HPCORE"}   # an old hub
+    a = _agent(root, clock, cs)
+    for _ in range(3):
+        a.tick()
+        clock.advance(31)
+    assert a.bridge is None and a.control is None
+    # config.apply may still write what the hub sent; the lock wins over it
+    raw = json.loads((root / "agent.json").read_text(encoding="utf-8"))
+    assert raw["chemstation"]["enabled"] is True
+    assert hub.heartbeats and all(h["chemstation"] == disabled_block(True)
+                                  for h in hub.heartbeats)
+    assert hub.heartbeats[-1]["chemstation"]["bridge"] == "disabled"
+    snap = a.snapshot()
+    assert snap["chemstation_enabled"] is False and snap["chemstation"]["bridge"] == "disabled"
+    assert cs.executed == []
+
+
+def test_no_consent_while_locked(tmp_path, hub, clock, cs, locked):
+    a = _agent(_root(tmp_path, hub, ON), clock, cs)
+    assert a._consent() is False
+
+
+def test_unlocked_the_same_agent_starts_its_bridge(tmp_path, hub, clock, cs, monkeypatch):
+    monkeypatch.setattr(rules, "BRIDGE_LOCKED", False)
+    a = _agent(_root(tmp_path, hub, ON), clock, cs)
+    a.tick()
+    assert a.bridge is not None and a._consent() is True
+    a._stop_bridge()
+
+
+def test_dde_transport_refuses_before_loading_user32(locked, monkeypatch):
+    def never():
+        raise AssertionError("user32 was loaded while locked")
+    monkeypatch.setattr(dde, "_load_api", never)
+    with pytest.raises(DdeError) as exc:
+        dde.DdeTransport("HPCORE")
+    assert str(exc.value) == rules.BRIDGE_LOCKED_TEXT

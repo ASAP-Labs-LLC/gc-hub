@@ -43,6 +43,7 @@ from test_lem_machines import Stub  # noqa: E402
 from fakes.fake_chemstation import FakeChemStation, Timing  # noqa: E402
 from gc_agent import core  # noqa: E402
 from gc_agent.chemstation import ops  # noqa: E402
+from gc_agent.chemstation import rules as agent_rules  # noqa: E402
 
 UID = "3afa991a66e9"                       # LEM's "Agilent GC 2" (the real fixture)
 FIXTURE = TESTS / "fixtures" / "chemstation" / "lem_machines_2026-12-01.json"
@@ -148,6 +149,7 @@ def lem():
 def test_a_failed_qc_holds_the_samples_pauses_and_alerts(tmp_path, lem, monkeypatch):
     lem.body = _lem_body()
     monkeypatch.setattr(cs_rules, "BRIDGE_LOCKED", False)     # see the module docstring
+    monkeypatch.setattr(agent_rules, "BRIDGE_LOCKED", False)
     hub = prepared(tmp_path)                                  # tmp/data: gc1 calibrated, tokens
     _seed(hub, lem.body)
     monkeypatch.setattr(ops, "VIAL_VARIABLE", "TESTVIAL")     # lane A's phase-0 stand-ins

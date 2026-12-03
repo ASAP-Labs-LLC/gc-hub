@@ -12,6 +12,17 @@ DDE_SERVICE_RE = re.compile(r"[A-Za-z0-9 _.-]{1,64}")
 INSTRUMENT_NUMBER = range(1, 9)
 TRAY_MAX = 150
 
+# v9.0.1: reading ChemStation over DDE crashed it on GC-2 during phase 0
+# (2026-12-03, DEPLOY.md). While locked, core never creates the Bridge or the
+# ControlPoller (whatever agent.json or the hub says), consent is always off
+# and DdeTransport refuses before it loads user32. The hub has its own lock
+# (cs_rules.BRIDGE_LOCKED). Read it as rules.BRIDGE_LOCKED at call time. No
+# setting or flag lifts it: only a release, after a supervised phase 0.
+BRIDGE_LOCKED = True
+BRIDGE_LOCKED_TEXT = ("Locked: reading ChemStation over DDE crashed it on GC-2 during phase 0 "
+                      "(Dec 3). The bridge stays off until a safe way to read it is confirmed "
+                      "at the PC.")
+
 
 def _full(rx, v):
     return isinstance(v, str) and rx.fullmatch(v) is not None

@@ -10,6 +10,9 @@ from gc_agent import config
 from gc_agent.chemstation.outbox import RunStore
 from gc_agent.core import Agent
 
+# v9.0.1: these run the bridge, so the lock is lifted (conftest bridge_unlocked)
+pytestmark = pytest.mark.usefixtures("bridge_unlocked")
+
 
 def _root(tmp_path, hub, **cs):
     root = tmp_path / "root"

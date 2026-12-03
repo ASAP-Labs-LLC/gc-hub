@@ -59,3 +59,12 @@ def phase0_done(monkeypatch):
     from gc_agent.chemstation import ops
     monkeypatch.setattr(ops, "VIAL_VARIABLE", "TESTVIAL")
     monkeypatch.setattr(ops, "ABORT_COMMAND", "TESTABORT")
+
+
+@pytest.fixture
+def bridge_unlocked(monkeypatch):
+    """Lift v9.0.1's bridge lock (chemstation.rules.BRIDGE_LOCKED) for a test of
+    the bridge itself: those keep covering it for when a later release unlocks
+    it. The lock is tested in test_cs_lock.py."""
+    from gc_agent.chemstation import rules
+    monkeypatch.setattr(rules, "BRIDGE_LOCKED", False)

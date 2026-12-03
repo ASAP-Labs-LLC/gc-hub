@@ -9,6 +9,9 @@ from cs_kit import HOLD, Kit, go, run
 from fakehub import FakeHub
 from fakes.fake_chemstation import Timing
 
+# v9.0.1: these run the bridge, so the lock is lifted (conftest bridge_unlocked)
+pytestmark = pytest.mark.usefixtures("bridge_unlocked")
+
 L1 = run(418, vial=14, name="S1")
 L2 = run(419, vial=15, name="S2")
 QC = run(420, vial=2, name="AF26", kind="qc")

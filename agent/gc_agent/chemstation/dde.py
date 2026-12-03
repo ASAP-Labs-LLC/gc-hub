@@ -19,6 +19,7 @@ import logging
 import sys
 import threading
 
+from . import rules
 from .transport import DdeError, DdeNoServer, DdeTimeout, Transport, check_execute, check_request
 
 log = logging.getLogger("gc_agent.chemstation.dde")
@@ -115,6 +116,10 @@ def _load_api():
 
 class DdeTransport(Transport):
     def __init__(self, service, request_timeout_ms=REQUEST_TIMEOUT_MS):
+        # v9.0.1, the last line of defence: no DDE instance (DdeInitializeW) while
+        # the bridge is locked; refused before user32 is even loaded
+        if rules.BRIDGE_LOCKED:
+            raise DdeError(rules.BRIDGE_LOCKED_TEXT)
         if not isinstance(service, str) or not service:
             raise ValueError("bad DDE service %r" % (service,))
         self.service = service

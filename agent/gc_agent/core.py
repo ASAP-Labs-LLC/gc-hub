@@ -7,7 +7,9 @@ talks to the loop only through ``request()`` and ``snapshot()``.
 
 When agent.json chemstation.enabled is on, a bridge thread and a control
 thread run beside the loop (spec §4); the self-update waits while a run is
-held or in flight.
+held or in flight. v9.0.1: never while ``chemstation.rules.BRIDGE_LOCKED``
+(reading ChemStation over DDE crashed it on GC-2): no Bridge, no
+ControlPoller, no consent; the heartbeat sends ``disabled_block``.
 """
 from __future__ import annotations
 
@@ -27,6 +29,7 @@ from .ledger import Ledger
 from .mirror import Mirror, MirrorError, MirrorFetchError
 from .scanner import Scanner
 from .sender import Sender
+from .chemstation import rules as cs_rules
 from .chemstation.bridge import Bridge, disabled_block
 from .chemstation.control import ControlPoller
 from .chemstation.outbox import RunStore
@@ -114,6 +117,7 @@ class Agent:
         self._control_stop = None
         self._bridge_cfg = None
         self.cs_error = None
+        self._cs_lock_noted = False      # v9.0.1: "not started: locked" logged once
         self._hb_now = threading.Event()
         self.sender.run_for = RunStore(self.ledger, clock=clock).run_for_cdf
         self._load_config(initial=True)
@@ -369,7 +373,10 @@ class Agent:
         """May the bridge send ChemStation a command now: chemstation.enabled
         and chemstation.control_enabled (the tray's Allow remote control),
         both read fresh from agent.json. ops asks it again right before
-        every command. Anything unreadable is False."""
+        every command. Anything unreadable is False, and so is everything
+        while the bridge is locked (v9.0.1)."""
+        if cs_rules.BRIDGE_LOCKED:
+            return False
         try:
             cs = config.chemstation(config.read_raw(self.cfg_path))
         except (config.ConfigError, OSError):
@@ -400,6 +407,11 @@ class Agent:
     def _sync_bridge(self):
         cs = self._cs_cfg()
         want = bool(cs and cs["enabled"])
+        if want and cs_rules.BRIDGE_LOCKED:
+            if not self._cs_lock_noted:
+                log.warning("ChemStation bridge not started: %s", cs_rules.BRIDGE_LOCKED_TEXT)
+                self._cs_lock_noted = True
+            want = False
         if want and self.bridge is None:
             self._start_bridge(cs)
         elif not want and self.bridge is not None:
