@@ -247,3 +247,41 @@ def test_the_vetting_page(tmp_path):
             assert _errors(drv) == []
         finally:
             drv.quit()
+
+
+def test_an_admin_turns_vetting_on_from_the_instrument_page(tmp_path):
+    """Review fix 2: the switch on the GC's own pages (instrument, Run setup)."""
+    hub = build_hub(tmp_path)
+    with booted(tmp_path) as (port, _proc, data, _home):
+        pw = setup_admin(port, data)
+        drv = _driver()
+        browser_sign_in(drv, port)
+        try:
+            _size(drv, DESKTOP)
+            drv.get(f"http://127.0.0.1:{port}/instruments/gc1")
+            sel = "[data-testid=vetting-toggle]"
+            assert _wait(lambda: _js(drv, f"const b = document.querySelector('{sel}');"
+                                          "return !b.hidden && b.textContent;") == "Turn vetting on")
+            assert _js(drv, "return document.querySelector('[data-testid=vetting-pill]').hidden;") is True
+            _js(drv, f"document.querySelector('{sel}').click();")
+            assert _wait(lambda: _js(drv, "return document.getElementById('confirm-dialog').open;"))
+            assert _js(drv, "return document.getElementById('cf-ok').disabled;") is True    # a reason first
+            drv.find_element("id", "cf-input").send_keys("LEM module stopped at the bench")
+            _js(drv, "document.getElementById('cf-ok').click();")
+            assert _wait(lambda: _js(drv, "return document.getElementById('admin-dialog').open;"))
+            drv.find_element("id", "admin-password").send_keys(pw)
+            _js(drv, "document.getElementById('admin-ok').click();")
+            assert _wait(lambda: _js(drv, "const p = document.querySelector('[data-testid=vetting-pill]');"
+                                          "return !p.hidden && p.textContent;") == "Vetting on", 30)
+            assert _wait(lambda: _js(drv, f"return document.querySelector('{sel}').textContent;")
+                         == "Turn vetting off")
+            st = store.instruments.get("gc1", db=hub.db)
+            assert st["vetting_since"] and st["vetting_reason"] == "LEM module stopped at the bench"
+            # the Run setup page shows the same state and offers the off
+            drv.get(f"http://127.0.0.1:{port}/instruments/gc1/run-setup")
+            assert _wait(lambda: _js(drv, f"const b = document.querySelector('{sel}');"
+                                          "return !b.hidden && b.textContent;") == "Turn vetting off")
+            _shot(drv, "vetting-run-setup-switch.png")
+            assert _errors(drv) == []
+        finally:
+            drv.quit()

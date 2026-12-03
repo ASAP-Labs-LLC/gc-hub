@@ -207,19 +207,10 @@
         if (out.status === 409) load(true);
     }
 
-    // ── vetting on/off (admin: GCShell.adminPost, which sends through
-    //    GCAdminUnlock.sendAdmin, so a "busy" password check is retried) ──
+    // ── vetting on/off (admin; vetting_toggle.js: GCShell.adminPost through
+    //    GCAdminUnlock.sendAdmin) ───────────────────────────────────────
     async function toggle(g) {
-        const tg = V.toggleModel(g);
-        const ans = window.GCConfirm ? await window.GCConfirm.ask({
-            title: tg.title, text: tg.text, ok: tg.ok, danger: !tg.on,
-            input: tg.input, inputRequired: !!tg.input }) : null;
-        if (!ans) return;
-        const r = await SH.adminPost('/api/admin/instruments/' + encodeURIComponent(g.instrument_id) + '/vetting',
-                                     tg.on ? { on: true, reason: ans.input } : { on: false },
-                                     { reason: tg.title });
-        if (r && r.status === 200) SH.toast(tg.on ? 'Vetting is on for ' + (g.name || g.instrument_id) + '.'
-                                                  : 'Vetting is off for ' + (g.name || g.instrument_id) + '.');
+        await window.GCVettingToggle.ask(g);
         load(false);
     }
 
