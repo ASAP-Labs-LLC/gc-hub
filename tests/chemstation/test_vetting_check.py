@@ -306,3 +306,25 @@ def test_the_check_never_raises(cshub, monkeypatch):
     monkeypatch.setattr(cs_store.vetting, "turn_on", lambda *a, **k: 1 / 0)
     out = check(cshub, lem(last_poll=T0 - timedelta(hours=2)), T0)
     assert out["errors"] == ["gc2"]
+
+
+def test_a_listed_machine_with_no_last_poll_gets_the_grace(cshub):
+    """Re-review fix 2: no check-in at all is "unknown", not "stopped"."""
+    check(cshub, lem(last_poll=T0 - timedelta(minutes=3)), T0)            # known first
+    nopoll = lem()                                                         # listed, no last_poll
+    check(cshub, nopoll, T0 + timedelta(minutes=1))
+    check(cshub, nopoll, T0 + timedelta(minutes=30))
+    assert st(cshub)["on"] is False and _alerts(cshub) == []              # 29 min: grace
+    check(cshub, nopoll, T0 + timedelta(minutes=31))
+    s = st(cshub)
+    assert s["on"] and s["since"] == cs_status.iso(T0 - timedelta(minutes=3))   # the last known poll
+
+
+def test_a_last_poll_alternating_fresh_and_missing_never_flaps(cshub):
+    """The reviewer's probe: fresh / missing every minute turns nothing on."""
+    t, seen = T0, []
+    for i in range(40):
+        check(cshub, lem(last_poll=t - timedelta(seconds=30)) if i % 2 == 0 else lem(), t)
+        seen.append(st(cshub)["on"])
+        t += timedelta(minutes=1)
+    assert not any(seen) and _alerts(cshub) == []

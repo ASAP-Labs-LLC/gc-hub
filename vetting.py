@@ -49,6 +49,7 @@ LEM_CHECK_BY = "LEM check"
 # The LEM check's reasons: the stored words, and the alert's reason code.
 AUTO_REASONS = {"lem-stopped": "LEM stopped reading this GC.",
                 "lem-missing": "LEM doesn't list this GC's machine.",
+                "lem-no-poll": "LEM has no check-in from this GC's machine.",
                 "lem-unreachable": "LEM can't be reached."}
 REASON_MAX = 200
 
@@ -235,14 +236,15 @@ def check_lem(*, db=None, now=None, fetch=None) -> dict:
     turn its own vetting off); in between nothing changes. (``last_poll`` is
     the bench PC's local wall time, read as hub-local: same zone, but the
     hour repeated when daylight saving ends can read an hour off;
-    ``lem_machines._stamp``.) LEM's ``live`` flag is not read: it is false on every
-    machine while LEM's live road is dark, and a flag that comes and goes
-    would turn vetting on and off with it (the review's probe). A stale
-    ``last_poll`` turns vetting on at once (``since`` = that poll). No usable answer from LEM, or a list
-    without the GC's machine, gets 30 minutes' grace (per GC, kept in the
-    store) before vetting turns on. Off: only a vetting the check itself
-    turned on, only while reading, and only when nothing of the GC waits. A
-    person's off sticks until the check sees the GC read again."""
+    ``lem_machines._stamp``.) LEM's ``live`` flag is not read: it is false on
+    every machine while LEM's live road is dark, and a flag that comes and
+    goes would turn vetting on and off with it (the review's probe). A stale
+    ``last_poll`` turns vetting on at once (``since`` = that poll). No usable
+    answer from LEM, a list without the GC's machine, or the machine with no
+    ``last_poll`` gets 30 minutes' grace (per GC, kept in the store) before
+    vetting turns on. Off: only a vetting the check itself turned on, only
+    while reading, and only when nothing of the GC waits. A person's off
+    sticks until the check sees the GC read again."""
     import lem_machines
     db = _db(db)
     now = utc_now(now)
@@ -271,13 +273,13 @@ def check_lem(*, db=None, now=None, fetch=None) -> dict:
                  else {"found": False, "live": None, "last_poll": None})
             if r["last_poll"] is not None:
                 state["last_poll"][uid] = iso(r["last_poll"])
-            if r["found"]:
+            gc.pop("problem_since", None)                # v9.0.0-dev's key: no longer used
+            if r["found"] and r["last_poll"] is not None:
                 gc.pop("unknown_since", None)
-                age = now - r["last_poll"] if r["last_poll"] is not None else None
-                if age is not None and FRESH < age <= STALE:
+                age = now - r["last_poll"]
+                if FRESH < age <= STALE:
                     continue        # between: no change either way (hysteresis, no flapping)
-                if age is not None and age <= FRESH:
-                    gc.pop("problem_since", None)
+                if age <= FRESH:
                     if _suppressed(db, iid):
                         _suppress(db, iid, False)        # seen reading: the check re-arms
                     cur = cs_store.vetting.get(iid, db=db)
@@ -286,17 +288,17 @@ def check_lem(*, db=None, now=None, fetch=None) -> dict:
                                          only_if_none_wait=True)):
                         out["off"].append(iid)
                     continue
-                code = "lem-stopped"
-                if not gc.get("problem_since"):
-                    gc["problem_since"] = iso(now)
-                since = r["last_poll"] or parse_iso(gc["problem_since"])
+                code, since = "lem-stopped", r["last_poll"]
             else:
+                # unknown: no answer, the machine not listed, or listed with no
+                # check-in: 30 minutes' grace (a poll that comes and goes never flaps)
                 if not gc.get("unknown_since"):
                     gc["unknown_since"] = iso(now)
                 unknown = parse_iso(gc["unknown_since"]) or now
                 if now - unknown < UNREACHABLE:
                     continue                             # the grace: not long enough yet
-                code = "lem-unreachable" if not reachable else "lem-missing"
+                code = ("lem-unreachable" if not reachable else
+                        "lem-no-poll" if r["found"] else "lem-missing")
                 since = parse_iso(state["last_poll"].get(uid)) or unknown
             if _suppressed(db, iid) or cs_store.vetting.get(iid, db=db)["on"]:
                 continue
