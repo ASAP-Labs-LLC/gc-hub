@@ -10,7 +10,10 @@ const NOW = new Date(2026, 11, 1, 14, 28).getTime();
 module.exports = (t) => {
     // alerts_text.EVENTS (lane P) less "test"; D17's is "offline-runs"
     t.eq(A.EVENTS.map(e => e[0]), ['qc-failed', 'sequence-paused', 'qc-late', 'qc-no-limits', 'agent-offline', 'pc-used',
-        'agent-restarted', 'offline-runs', 'sequence-started', 'sequence-finished', 'qc-only-ended']);
+        'agent-restarted', 'offline-runs', 'sequence-started', 'sequence-finished', 'qc-only-ended',
+        'vetting-on', 'vetting-off']);   // lane W (spec §23)
+    t.eq(A.eventRows({ 'vetting-on': true }), [
+        { key: 'vetting-on', label: "LEM isn't reading a GC: results wait for approval", priority: 'high', on: true }]);
     // the hub's events, in this order; one the page doesn't know keeps its key as its label
     t.eq(A.eventRows({ 'sequence-started': false, mystery: true, 'qc-failed': true }), [
         { key: 'qc-failed', label: 'A QC failed', priority: 'urgent', on: true },

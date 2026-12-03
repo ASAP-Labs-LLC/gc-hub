@@ -34,7 +34,8 @@ T2 = "2026-11-01T10:02:00.000000+00:00"
 T3 = "2026-11-01T10:03:00.000000+00:00"
 T5 = "2026-11-01T10:05:00.000000+00:00"
 SNAPSHOT_TABLES = ("instruments", "agents", "cs_checklist", "cs_timeline", "cs_inventory",
-                   "cs_requests", "sequences", "sequence_runs", "qc_verdicts", "alert_outbox")
+                   "cs_requests", "sequences", "sequence_runs", "qc_verdicts", "alert_outbox",
+                   "vetting_approvals")
 # "namespace.function" -> case(db) that sets up and returns write(conn). Each task adds its own.
 JOIN_CASES: dict = {}
 
@@ -1215,3 +1216,66 @@ def test_sequence_and_run_updates_normalise_every_at_field(db):
         with pytest.raises(ValueError):
             cs_store.runs.update(ids[0], ended_at=bad, db=db)
     assert cs_store.runs.get(ids[0], db=db)["ended_at"] == T1
+
+
+# ── vetting (lane W, spec §23) ──────────────────────────────────────────────
+
+def _case_vetting_turn_on(db):
+    return lambda conn: cs_store.vetting.turn_on("gc2", since=T0, by="LEM check",
+                                                 reason="LEM stopped reading this GC.", db=conn)
+
+
+def _case_vetting_turn_off(db):
+    cs_store.vetting.turn_on("gc2", since=T0, by="Ryan C", reason="down", db=db)
+    return lambda conn: cs_store.vetting.turn_off("gc2", at=T1, db=conn)
+
+
+def _case_vetting_add_approval(db):
+    return lambda conn: cs_store.vetting.add_approval(
+        iid="gc2", at=T1, by="Ryan C", comment="checked", sample_ids=[1], qc_sample_id=None,
+        qc_outcome=None, qc_overridden=False, db=conn)
+
+
+JOIN_CASES.update({
+    "vetting.turn_on": _case_vetting_turn_on,
+    "vetting.turn_off": _case_vetting_turn_off,
+    "vetting.add_approval": _case_vetting_add_approval,
+})
+
+
+def test_vetting_on_and_off(db):
+    assert cs_store.vetting.get("gc2", db=db)["on"] is False
+    assert cs_store.vetting.turn_on("gc2", since="2026-11-01T10:00:00Z", by="Ryan C",
+                                    reason="down", db=db) is True
+    assert cs_store.vetting.get("gc2", db=db) == {"on": True, "since": T0, "by": "Ryan C",
+                                                  "reason": "down", "ended_at": None}
+    assert cs_store.vetting.turn_on("gc2", since=T1, by="x", reason="y", db=db) is False
+    assert cs_store.vetting.on_ids(db=db) == {"gc2"}
+    assert cs_store.vetting.turn_off("gc2", at=T2, db=db) is True
+    assert cs_store.vetting.get("gc2", db=db) == {"on": False, "since": None, "by": None,
+                                                  "reason": None, "ended_at": T2}
+    assert cs_store.vetting.turn_off("gc2", at=T3, db=db) is False
+    assert cs_store.vetting.get("gc9", db=db) is None
+    with pytest.raises(KeyError):
+        cs_store.vetting.turn_on("gc9", since=T0, by="x", reason="y", db=db)
+    with pytest.raises(ValueError):                                     # naive: refused
+        cs_store.vetting.turn_on("gc2", since="2026-11-01T10:00:00", by="x", reason="y", db=db)
+
+
+def test_mark_vetted_touches_only_held_unapproved_samples(db):
+    held, plain, done = _sample(db, "A"), _sample(db, "B"), _sample(db, "C")
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            cs_store.vetting.hold(held, db=conn)
+            cs_store.vetting.hold(done, db=conn)
+            assert cs_store.vetting.mark_vetted([done], at=T0, by="Ann", approval_id=1,
+                                                db=conn) == 1
+            assert cs_store.vetting.mark_vetted([held, plain, done], at=T1, by="Ryan C",
+                                                approval_id=2, db=conn) == 1
+    rows = {s: store.samples.get(s, db=db) for s in (held, plain, done)}
+    assert (rows[held]["vetted_by"], rows[held]["vetting_approval_id"]) == ("Ryan C", 2)
+    assert rows[plain]["vetted_at"] is None and rows[plain]["vetting_hold"] == 0
+    assert (rows[done]["vetted_by"], rows[done]["vetted_at"]) == ("Ann", T0)
+    with store.connection(db) as conn:
+        with pytest.raises(RuntimeError):
+            cs_store.vetting.mark_vetted([held], at=T1, by="x", approval_id=3, db=conn)

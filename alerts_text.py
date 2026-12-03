@@ -18,13 +18,17 @@ EVENTS = {  # event: priority (ntfy names)
     "qc-failed": "urgent", "sequence-paused": "urgent", "qc-late": "urgent", "qc-no-limits": "urgent",
     "agent-offline": "urgent", "pc-used": "high", "agent-restarted": "high",
     "sequence-started": "default", "sequence-finished": "default", "qc-only-ended": "default",
-    "offline-runs": "default", "test": "default"}
+    "offline-runs": "default",
+    # lane W (spec D19, §23): LEM-down vetting per GC
+    "vetting-on": "high", "vetting-off": "default",
+    "test": "default"}
 ALLOWED_FACTS = ("instrument", "cut", "value", "low", "high", "vial", "minutes", "state",
                  "runs", "finish", "person", "reason_code")
 CUT_LABELS = ("IBP", "5%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%",
               "95%", "FBP")
 REASON_CODES = ("stuck", "error", "no-injection", "refused", "failed", "unknown",
-                "external-run", "restarted", "agent-offline")
+                "external-run", "restarted", "agent-offline",
+                "lem-stopped", "lem-unreachable")       # lane W: why vetting turned on
 CS_STATES = ("STANDBY", "PRERUN", "INJECTING", "RUN", "POSTRUN", "NOTREADY", "ERROR", "BREAK",
              "READY", "BUSY")
 _NAME_RE = re.compile(r"[A-Za-z0-9 _.\-]{1,40}")
@@ -197,6 +201,22 @@ def compose(event: str, facts: Mapping) -> tuple[str, str, str]:
         title = (f"{who}: QC only ended by {person}" if f["person"] is not None
                  else f"{who}: QC only ended")
         body = "Customer samples can run again."
+    elif event == "vetting-on":
+        waits = "New results wait for approval in the hub."
+        if f["person"] is not None:
+            title = f"{who}: results wait for approval"
+            body = f"Vetting turned on by {person}. {waits}"
+        else:
+            title = (f"{who}: LEM can't be reached" if code == "lem-unreachable"
+                     else f"{who}: LEM isn't reading it")
+            body = waits
+    elif event == "vetting-off":
+        title = (f"{who}: vetting turned off by {person}" if f["person"] is not None
+                 else f"{who}: LEM is reading it again")
+        body = "New results go out as usual."
+        if runs:
+            body += (" 1 result still waits for approval." if runs == 1 else
+                     f" {'>999999' if runs >= BIG else runs} results still wait for approval.")
     else:  # "test"
         title = f"{gc}: test alert" if gc else "GC hub: test alert"
         body = "Alerts from the GC hub reach this phone."

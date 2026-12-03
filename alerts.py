@@ -41,6 +41,7 @@ HTTPS_TEXT = ("The ntfy server must be an https:// address (https://host or http
 TOPIC_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 TOKEN_RE = re.compile(r"[\x21-\x7e]{1,200}")
 EVENT_NAMES = tuple(e for e in alerts_text.EVENTS if e != "test")
+VETTING_EVENTS = ("vetting-on", "vetting-off")
 LEVELS = {"urgent": "warning", "high": "warning"}          # anything else: "info"
 TURNED_OFF = "this alert is turned off in Settings → Alerts"
 ALLOWED = frozenset({"server", "topic", "token", "events", "password"})
@@ -178,8 +179,10 @@ def save_settings(body: Any, *, by: str, db=None) -> dict:
     return settings(db=db)
 
 
-def _click(iid: Optional[str], db) -> str:
+def _click(iid: Optional[str], db, event: Optional[str] = None) -> str:
     base = admin_auth.effective_hub_url(db=db).rstrip("/")
+    if event in VETTING_EVENTS:          # lane W: the alert opens the Vetting page
+        return f"{base}/vetting"
     return f"{base}/instruments/{urllib.parse.quote(iid, safe='')}/run" if iid else base
 
 
@@ -201,7 +204,8 @@ def enqueue(iid: Optional[str], event: str, facts: dict, *, dedupe_key: Optional
     now = utc_now(now)
     title, body, priority = alerts_text.compose(event, facts or {})
     aid = cs_store.outbox.add(at=iso(now), iid=iid, event=event, title=title, body=body,
-                              priority=priority, click=_click(iid, db), dedupe_key=dedupe_key,
+                              priority=priority, click=_click(iid, db, event),
+                              dedupe_key=dedupe_key,
                               db=db)
     if aid is None:
         return None

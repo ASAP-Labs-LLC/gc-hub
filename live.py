@@ -38,7 +38,8 @@ log = logging.getLogger("live")
 
 RING_SIZE = 1000
 KINDS = ("sample", "agent", "instrument", "notification", "hub",
-         "sequence", "qc")                # v9: {"instrument_id"}, like instrument
+         "sequence", "qc",                # v9: {"instrument_id"}, like instrument
+         "vetting")                       # v9 lane W: {"instrument_id"}
 CURSOR_MAX = 128
 LOG_EVERY = 100          # log at most one publish failure in this many
 LIVE_SECONDS = 90        # an agent is live when seen this recently (3 heartbeats)
@@ -87,7 +88,7 @@ def _normalise(kind: Any, payload: Any) -> Optional[tuple]:
             samples += _ints([p.get("sample_id")])
         if isinstance(p.get("sample_ids"), (list, tuple, set)):
             samples += _ints(p.get("sample_ids"))
-    if kind in ("instrument", "agent", "sequence", "qc"):
+    if kind in ("instrument", "agent", "sequence", "qc", "vetting"):
         iid = p.get("instrument_id")
         if isinstance(iid, str) and iid:
             insts.append(iid[:64])
@@ -158,7 +159,7 @@ class Bus:
                 continue
             kinds.add(kind)
             samples.update(s)
-            insts.update(i if kind in ("instrument", "sequence", "qc") else ())
+            insts.update(i if kind in ("instrument", "sequence", "qc", "vetting") else ())
         out["samples"] = sorted(samples)
         out["instruments"] = sorted(insts)
         out["kinds"] = sorted(kinds)

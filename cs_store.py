@@ -75,6 +75,14 @@ API (master plan §4)::
     inventory.replace(iid, names, *, seen_at) / names(iid) -> set
     checklist.set(iid, item, *, done, by, at, note=None) / get(iid) -> {item: tick}
     outbox.add(...) -> int | None / due(*, now, limit=20) / sent / retry / failed
+    # lane W (LEM-down vetting, spec §23):
+    vetting.get(iid) -> {on, since, by, reason, ended_at} | None / on_ids() -> set
+    vetting.turn_on(iid, *, since, by, reason) -> bool / turn_off(iid, *, at) -> bool
+    vetting.hold(sample_id, *, db=conn)                  # inside the final write's write_txn
+    vetting.waiting(iid) -> [samples] / waiting_counts() -> {iid: n}
+    vetting.mark_vetted(ids, *, at, by, approval_id, db=conn) -> int
+    vetting.add_approval(*, iid, at, by, comment, sample_ids, qc_sample_id, qc_outcome,
+                         qc_overridden) -> int / approval(id) -> dict | None
 """
 from __future__ import annotations
 
@@ -980,3 +988,112 @@ class outbox:  # noqa: N801
         with store._writing(db) as conn:
             _update_one(conn, "alert_outbox", alert_id, "state='failed', tries=tries+1, error=?",
                         [error], "alert")
+
+
+# ── LEM-down vetting (lane W, spec D19, §23) ────────────────────────────────
+
+class vetting:  # noqa: N801
+    """The vetting columns of ``instruments`` (on since, by, why, last ended)
+    and ``samples`` (held, approved), and ``vetting_approvals`` (the audit:
+    one row per approval; ``sample_ids`` JSON). The rules are ``vetting.py``."""
+
+    @staticmethod
+    def get(iid: str, *, db: store.Db = None) -> Optional[dict]:
+        """``{on, since, by, reason, ended_at}``, or None for an unknown instrument."""
+        with store.connection(db) as conn:
+            r = conn.execute("SELECT vetting_since, vetting_by, vetting_reason, vetting_ended_at "
+                             "FROM instruments WHERE id=?", (iid,)).fetchone()
+        if r is None:
+            return None
+        return {"on": r[0] is not None, "since": r[0], "by": r[1], "reason": r[2],
+                "ended_at": r[3]}
+
+    @staticmethod
+    def on_ids(*, db: store.Db = None) -> set[str]:
+        """The instruments with vetting on."""
+        with store.connection(db) as conn:
+            return {r[0] for r in conn.execute(
+                "SELECT id FROM instruments WHERE vetting_since IS NOT NULL")}
+
+    @staticmethod
+    def turn_on(iid: str, *, since: Any, by: str, reason: str, db: store.Db = None) -> bool:
+        """On since ``since`` (UTC); ``False`` (nothing written) when already on."""
+        since = _utc(since)
+        with store._writing(db) as conn:
+            n = conn.execute("UPDATE instruments SET vetting_since=?, vetting_by=?, "
+                             "vetting_reason=?, updated_at=? WHERE id=? AND vetting_since IS NULL",
+                             (since, by, reason, store.now_iso(), iid)).rowcount
+            if n:
+                return True
+            _require_instrument(conn, iid)
+            return False
+
+    @staticmethod
+    def turn_off(iid: str, *, at: Any, db: store.Db = None) -> bool:
+        """Off (since/by/reason NULL, ``vetting_ended_at`` = ``at``); ``False`` when off."""
+        at = _utc(at)
+        with store._writing(db) as conn:
+            n = conn.execute("UPDATE instruments SET vetting_since=NULL, vetting_by=NULL, "
+                             "vetting_reason=NULL, vetting_ended_at=?, updated_at=? "
+                             "WHERE id=? AND vetting_since IS NOT NULL",
+                             (at, store.now_iso(), iid)).rowcount
+            if n:
+                return True
+            _require_instrument(conn, iid)
+            return False
+
+    @staticmethod
+    def hold(sample_id: int, *, db: sqlite3.Connection) -> None:
+        """Hold one sample for approval. Only inside the caller's ``write_txn``
+        (the transaction that makes it final: spec §23)."""
+        store._require_txn(db, "cs_store.vetting.hold")
+        if db.execute("UPDATE samples SET vetting_hold=1 WHERE id=?", (sample_id,)).rowcount != 1:
+            raise KeyError(f"sample {sample_id!r} is missing")
+
+    @staticmethod
+    def waiting(iid: str, *, db: store.Db = None) -> list[dict]:
+        """The instrument's held, unapproved samples, in injection order."""
+        with store.connection(db) as conn:
+            return store._rows(conn.execute(
+                "SELECT * FROM samples WHERE instrument_id=? AND vetting_hold=1 "
+                "AND vetted_at IS NULL ORDER BY injection_dt, id", (iid,)))
+
+    @staticmethod
+    def waiting_counts(*, db: store.Db = None) -> dict[str, int]:
+        """``{instrument_id: held unapproved samples}`` (only instruments with any)."""
+        with store.connection(db) as conn:
+            return {r[0]: r[1] for r in conn.execute(
+                "SELECT instrument_id, COUNT(*) FROM samples WHERE vetting_hold=1 "
+                "AND vetted_at IS NULL GROUP BY instrument_id")}
+
+    @staticmethod
+    def mark_vetted(sample_ids: Sequence[int], *, at: Any, by: str, approval_id: int,
+                    db: sqlite3.Connection) -> int:
+        """Approve held, unapproved samples (inside the caller's ``write_txn``);
+        how many changed. A sample already approved or not held is untouched."""
+        store._require_txn(db, "cs_store.vetting.mark_vetted")
+        at = _utc(at)
+        n = 0
+        for sid in sample_ids:
+            n += db.execute("UPDATE samples SET vetted_at=?, vetted_by=?, vetting_approval_id=? "
+                            "WHERE id=? AND vetting_hold=1 AND vetted_at IS NULL",
+                            (at, by, approval_id, sid)).rowcount
+        return n
+
+    @staticmethod
+    def add_approval(*, iid: str, at: Any, by: str, comment: str, sample_ids: Sequence[int],
+                     qc_sample_id: Optional[int], qc_outcome: Optional[str],
+                     qc_overridden: bool, db: store.Db = None) -> int:
+        with store._writing(db) as conn:
+            return conn.execute(
+                "INSERT INTO vetting_approvals(instrument_id, approved_at, approved_by, comment, "
+                "sample_ids, qc_sample_id, qc_outcome, qc_overridden) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (iid, _utc(at), by, comment, json.dumps([int(i) for i in sample_ids]),
+                 qc_sample_id, qc_outcome, 1 if qc_overridden else 0)).lastrowid
+
+    @staticmethod
+    def approval(approval_id: int, *, db: store.Db = None) -> Optional[dict]:
+        with store.connection(db) as conn:
+            r = store._row(conn.execute("SELECT * FROM vetting_approvals WHERE id=?",
+                                        (approval_id,)).fetchone())
+        return _decoded(r, ("sample_ids",))
