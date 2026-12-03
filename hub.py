@@ -3,7 +3,8 @@
 ``start(app_conf)`` owns everything that runs in the background, in this
 order, and ``HubRuntime.stop()`` undoes it:
 
-1. ``store.migrate`` → ``instruments.bootstrap_gc1`` → ``instruments.startup``,
+1. ``store.migrate`` → (v9.0.1) ``cs_status.enforce_bridge_lock`` →
+   ``instruments.bootstrap_gc1`` → ``instruments.startup``,
    which starts the one ``pipeline.Worker`` (sweeps ``cdf/.incoming``,
    requeues, starts its thread). The Worker's ``notifier`` is the
    notification store's ``add``, its corrections come **only** from the
@@ -472,6 +473,13 @@ def start(app_conf: Optional[dict] = None, *, data_dir=None, notifier: Any = _DE
         if _running is not None:
             raise RuntimeError("the hub is already running in this process")
         store.migrate(db)
+        try:
+            # v9.0.1: every GC's saved ChemStation bridge stored off while locked,
+            # so a rollback to v9.0.0 reads it off too (cs_status.enforce_bridge_lock)
+            import cs_status
+            cs_status.enforce_bridge_lock(db=db)
+        except Exception:  # noqa: BLE001 - the heartbeat answer still sends it off
+            log.exception("hub: storing the ChemStation bridge off (the lock) failed")
         if paused is None:
             paused = processing_paused(db) is not None
         # A purge the process died in is finished (or abandoned) before the

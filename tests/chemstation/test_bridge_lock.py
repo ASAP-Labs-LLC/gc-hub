@@ -157,3 +157,58 @@ def test_the_rules_keep_item_1_open_while_locked():
     one = run_setup_rules.items(dict(facts, bridge_locked=TEXT))[0]
     assert (one["done"], one["detail"], one["action"]) == (False, TEXT, "bridge")
     assert run_setup_rules.items(dict(facts, bridge_locked=TEXT))[1]["detail"] == "Waits for item 1."
+
+
+# ── the lock persists: stored rows are rewritten off, so a rolled-back v9.0.0
+#    hub (whose from_row is the unlocked one) reads every GC off ──────────────
+def _stored(db, iid):
+    text = store.instruments.get(iid, db=db)["cs_settings"]
+    return None if text is None else json.loads(text)
+
+
+def _as_v900_reads(db, iid, monkeypatch):
+    monkeypatch.setattr(cs_rules, "BRIDGE_LOCKED", False)
+    try:
+        return cs_settings.from_row(store.instruments.get(iid, db=db)["cs_settings"])
+    finally:
+        monkeypatch.setattr(cs_rules, "BRIDGE_LOCKED", True)
+
+
+def test_enforce_rewrites_every_on_row_once(locked_hub, monkeypatch, caplog):
+    db = locked_hub.db
+    _raw_row(db, "gc1", bridge_enabled=True, tray_size=60, cal_vial=60)
+    _raw_row(db, "gc2", dde_service="hpcore23360")
+    _raw_row(db, "gc3")                                     # saved off: left alone
+    with caplog.at_level("WARNING", logger="cs_status"):
+        assert cs_status.enforce_bridge_lock(db=db) == ["gc1", "gc2"]
+    assert len([r for r in caplog.records if "bridge lock" in r.getMessage()]) == 1
+    for iid in ("gc1", "gc2"):
+        raw = _stored(db, iid)
+        assert raw["bridge_enabled"] is False and raw["dde_service"] is None
+        v900 = _as_v900_reads(db, iid, monkeypatch)
+        assert v900["bridge_enabled"] is False and v900["dde_service"] is None
+        events = [e for e in store.instrument_events.list(iid, db=db)
+                  if e["kind"] == "cs_settings_saved"]
+        assert len(events) == 1 and events[0]["by"] == cs_status.BRIDGE_LOCK_BY
+    assert _stored(db, "gc1")["tray_size"] == 60                         # nothing else changes
+    assert cs_status.enforce_bridge_lock(db=db) == []                    # once
+    assert not [e for e in store.instrument_events.list("gc3", db=db)
+                if e["kind"] == "cs_settings_saved"]
+
+
+def test_a_gc_never_saved_stays_unsaved(locked_hub):
+    assert cs_status.enforce_bridge_lock(db=locked_hub.db) == []
+    assert _stored(locked_hub.db, "gc2") is None
+
+
+def test_unlocked_nothing_is_rewritten(cshub):
+    _raw_row(cshub.db, "gc2", bridge_enabled=True)
+    assert cs_status.enforce_bridge_lock(db=cshub.db) == []
+    assert _stored(cshub.db, "gc2")["bridge_enabled"] is True
+
+
+def test_the_heartbeat_rewrites_an_on_row_it_reads(locked_hub):
+    _raw_row(locked_hub.db, "gc2", bridge_enabled=True, dde_service="HPCORE")
+    cs_status.heartbeat_answer("gc2", db=locked_hub.db)
+    raw = _stored(locked_hub.db, "gc2")
+    assert raw["bridge_enabled"] is False and raw["dde_service"] is None

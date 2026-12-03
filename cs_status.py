@@ -23,6 +23,7 @@ contract §5, §6).
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import threading
 from datetime import datetime, timedelta, timezone
@@ -202,18 +203,70 @@ def status(iid: str, *, db=None, now=None) -> dict:
             "since": since, "time_in_state_s": in_state}
 
 
+BRIDGE_LOCK_BY = "hub (v9.0.1 bridge lock)"
+
+
+def _stored_on(text) -> bool:
+    """Would a hub without the lock (v9.0.0) read this stored ``cs_settings``
+    as bridge on, or with a DDE service?"""
+    try:
+        raw = json.loads(text) if isinstance(text, str) else None
+    except (ValueError, RecursionError):
+        return False
+    if not isinstance(raw, dict):
+        return False
+    service = raw.get("dde_service")
+    return raw.get("bridge_enabled") is True or (isinstance(service, str) and bool(service.strip()))
+
+
+def enforce_bridge_lock(*, db=None, iid: Optional[str] = None) -> list:
+    """v9.0.1: while ``cs_rules.BRIDGE_LOCKED``, store every GC's (or ``iid``'s)
+    saved ChemStation settings with ``bridge_enabled`` false and ``dde_service``
+    null, in one transaction, so a hub rolled back to v9.0.0 reads them off
+    too. Other keys are kept as stored; a GC never saved stays unsaved. Each
+    rewrite adds a ``cs_settings_saved`` event by ``BRIDGE_LOCK_BY``. Returns
+    the ids rewritten (logged once); ``[]`` when unlocked or nothing was on."""
+    if not cs_rules.BRIDGE_LOCKED:
+        return []
+    changed = []
+    sql = "SELECT id, cs_settings FROM instruments WHERE cs_settings IS NOT NULL"
+    args: tuple = ()
+    if iid is not None:
+        sql, args = sql + " AND id=?", (iid,)
+    with store.connection(_db(db)) as conn:
+        with store.write_txn(conn):
+            for row_id, text in conn.execute(sql + " ORDER BY id", args).fetchall():
+                if not _stored_on(text):
+                    continue
+                raw = json.loads(text)
+                raw.update(bridge_enabled=False, dde_service=None)
+                conn.execute("UPDATE instruments SET cs_settings=?, updated_at=? WHERE id=?",
+                             (json.dumps(raw, sort_keys=True), store.now_iso(), row_id))
+                store.instrument_events.add(conn, row_id, "cs_settings_saved", by=BRIDGE_LOCK_BY,
+                                            detail={"keys": ["bridge_enabled", "dde_service"],
+                                                    "bridge_lock": True})
+                changed.append(row_id)
+    if changed:
+        log.warning("bridge lock: the ChemStation bridge of %s stored off (bridge_enabled false, "
+                    "dde_service null): %s", ", ".join(changed), cs_rules.BRIDGE_LOCKED_TEXT)
+    return changed
+
+
 def heartbeat_answer(iid: str, *, db=None) -> dict:
     """``{"cs_config", "cs_sequence"}`` for the heartbeat's answer (contract §5):
     ``cs_config`` is None until the run setup settings were saved once (the raw
     column, Contract note 4); ``cs_sequence`` names the active sequence, never
     for a disabled instrument. While ``cs_rules.BRIDGE_LOCKED`` (v9.0.1)
-    ``enabled`` is always False and ``dde_service`` None, whatever the row says."""
+    ``enabled`` is always False and ``dde_service`` None, whatever the row says,
+    and a stored row that reads on is rewritten off (``enforce_bridge_lock``)."""
     db = _db(db)
     row = store.instruments.get(iid, db=db)
     if row is None:
         return {"cs_config": None, "cs_sequence": None}
     cfg = None
     if row.get("cs_settings"):
+        if cs_rules.BRIDGE_LOCKED and _stored_on(row["cs_settings"]):
+            enforce_bridge_lock(db=db, iid=iid)          # a row this read would send: store it off
         s = cs_settings.from_row(row["cs_settings"])
         locked = cs_rules.BRIDGE_LOCKED
         cfg = {"enabled": bool(s["bridge_enabled"]) and not locked,

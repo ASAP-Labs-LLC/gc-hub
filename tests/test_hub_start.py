@@ -285,3 +285,22 @@ def test_app_refuses_to_start_without_gc_data_dir(tmp_path):
     out = r.stdout + r.stderr
     assert "GC_DATA_DIR" in out and "DEPLOY.md" in out
     assert list(tmp_path.iterdir()) == []       # nothing written to HOME either
+
+
+def test_start_stores_every_gc_s_chemstation_bridge_off_while_locked(tmp_path):
+    """v9.0.1: a row saved on under v9.0.0 is rewritten off at start, so a hub
+    rolled back to v9.0.0 reads it off too."""
+    import cs_rules
+    assert cs_rules.BRIDGE_LOCKED is True
+    h = _hub_folder(tmp_path)
+    store.migrate(h.db)
+    store.instruments.upsert({"id": "gc2", "name": "GC-2"}, db=h.db)
+    with store.connection(h.db) as conn:
+        with store.write_txn(conn):
+            conn.execute("UPDATE instruments SET cs_settings=? WHERE id='gc2'",
+                         (json.dumps({"bridge_enabled": True, "dde_service": "HPCORE"}),))
+    rt = hub.start(h.conf, data_dir=h.data, notifier=lambda lvl, msg: None,
+                   conf_fn=lambda: h.conf, maintenance=False)
+    _stop_all(rt)
+    raw = json.loads(store.instruments.get("gc2", db=h.db)["cs_settings"])
+    assert raw == {"bridge_enabled": False, "dde_service": None}
