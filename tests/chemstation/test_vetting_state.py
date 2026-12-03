@@ -156,3 +156,25 @@ def test_the_workers_final_hook_refreshes_the_live_count(cshub):
     hub.note_vetting(sid, cshub.db)
     assert vetting.live_summary() == {"gc2": {"on": False, "waiting": 1}}
     hub.note_vetting(999999, cshub.db)                        # never raises
+
+
+def test_a_hand_off_and_its_stickiness_commit_together(cshub, monkeypatch):
+    """Review nit: turn_off and the key that keeps the LEM check from turning
+    it straight back on are one transaction: if the key can't be written,
+    vetting stays on (never off without the key)."""
+    import pytest as _pytest
+    vetting.turn_on("gc2", by="Ryan C", reason="LEM down", db=cshub.db)
+    real = store.settings_kv.set
+
+    def boom(key, value, *, db=None):
+        if key.startswith("vetting_off_by_hand:"):
+            raise RuntimeError("disk full")
+        return real(key, value, db=db)
+
+    monkeypatch.setattr(store.settings_kv, "set", boom)
+    with _pytest.raises(RuntimeError):
+        vetting.turn_off("gc2", by="Ryan C (10.0.0.5)", db=cshub.db)
+    assert vetting.status("gc2", db=cshub.db)["on"] is True
+    monkeypatch.setattr(store.settings_kv, "set", real)
+    assert vetting.turn_off("gc2", by="Ryan C (10.0.0.5)", db=cshub.db) is True
+    assert vetting._suppressed(cshub.db, "gc2") is True

@@ -105,8 +105,8 @@ def turn_on(iid: str, *, by: str, reason: Any, since: Any = None, db=None, now=N
             if on:
                 store.instrument_events.add(conn, iid, "vetting_on", by=by, detail={
                     "reason": words, "since": cs_store.vetting.get(iid, db=conn)["since"]})
-    if by != LEM_CHECK_BY:
-        _suppress(db, iid, False)                    # a person's on re-arms the LEM check
+            if by != LEM_CHECK_BY:
+                _suppress(conn, iid, False)          # a person's on re-arms the LEM check
     if not on:
         return False
     log.warning("vetting on for %s by %s: %s", iid, by, words)
@@ -135,8 +135,8 @@ def turn_off(iid: str, *, by: str, db=None, now=None, only_if_none_wait: bool = 
             if off:
                 store.instrument_events.add(conn, iid, "vetting_off", by=by,
                                             detail={"waiting": waiting})
-    if by != LEM_CHECK_BY:
-        _suppress(db, iid, True)
+            if by != LEM_CHECK_BY:
+                _suppress(conn, iid, True)           # same transaction: never off without it
     if not off:
         return False
     log.warning("vetting off for %s by %s (%d still waiting)", iid, by, waiting)
@@ -193,15 +193,14 @@ SUPPRESSED_KEY = "vetting_off_by_hand:{iid}"   # a person turned it off: the che
 
 def _suppress(db, iid: str, on: bool) -> None:
     """A person's off makes the check leave the GC alone until it sees LEM
-    reading it again; a person's on (or that reading) clears it. Never raises."""
-    try:
-        key = SUPPRESSED_KEY.format(iid=iid)
-        if on:
-            store.settings_kv.set(key, "1", db=db)
-        elif store.settings_kv.get(key, db=db) is not None:
-            store.settings_kv.delete(key, db=db)
-    except Exception:  # noqa: BLE001
-        log.exception("vetting: could not record the off by hand for %s", iid)
+    reading it again; a person's on (or that reading) clears it. ``db`` may
+    be the caller's connection inside ``write_txn`` (turn_on/turn_off write it
+    in their own transaction); raises on failure."""
+    key = SUPPRESSED_KEY.format(iid=iid)
+    if on:
+        store.settings_kv.set(key, "1", db=db)
+    elif store.settings_kv.get(key, db=db) is not None:
+        store.settings_kv.delete(key, db=db)
 
 
 def _suppressed(db, iid: str) -> bool:
@@ -269,7 +268,8 @@ def check_lem(*, db=None, now=None, fetch=None) -> dict:
                 gc.pop("unknown_since", None)
                 if r["last_poll"] is not None and now - r["last_poll"] <= STALE:
                     gc.pop("problem_since", None)
-                    _suppress(db, iid, False)            # seen reading: the check re-arms
+                    if _suppressed(db, iid):
+                        _suppress(db, iid, False)        # seen reading: the check re-arms
                     cur = cs_store.vetting.get(iid, db=db)
                     if (cur["on"] and cur["by"] == LEM_CHECK_BY
                             and turn_off(iid, by=LEM_CHECK_BY, db=db, now=now,
