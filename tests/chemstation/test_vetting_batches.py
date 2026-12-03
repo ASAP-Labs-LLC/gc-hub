@@ -248,3 +248,16 @@ def test_three_hundred_held_samples_render_with_bounded_connections_and_queries(
     assert gc2["batches"][0]["samples"][0]["flags"] == ["Early High-Signal"]
     assert len(opened) == 1, len(opened)                      # one connection for the whole read
     assert len(statements) <= 60, len(statements)             # not one (or more) per sample
+
+
+def test_sent_before_lists_the_newest_first_with_the_total(cshub):
+    """Review nit: the newest N (200 on the page) with the total."""
+    ids = [_sample(cshub, f"26-11{i}", f"2026-12-03 08:{i:02d}:00") for i in range(5)]
+    for sid in ids:
+        with store.connection(cshub.db) as conn:
+            with store.write_txn(conn):
+                store.export_rows.append_pending(conn, "gc2", sid, 1, "line")
+    since = datetime(2026, 12, 3, 7, 0).astimezone().astimezone(timezone.utc)
+    vetting.turn_on("gc2", by=vetting.LEM_CHECK_BY, reason="lem-stopped", since=since, db=cshub.db)
+    got = vetting.sent_before("gc2", db=cshub.db, limit=2)
+    assert got["total"] == 5 and [s["sample_id"] for s in got["samples"]] == [ids[4], ids[3]]

@@ -543,7 +543,8 @@ def _batches(iid: str, db, now) -> list:
 def sent_before(iid: str, *, db=None, limit: int = 200) -> dict:
     """``{total, samples}``: while vetting is on, the GC's results injected at
     or after ``since`` that went out before the hub noticed (not held, with an
-    export row). They can't be pulled back; the page lists them."""
+    export row), the newest ``limit`` first. They can't be pulled back; the
+    page lists them."""
     db = _db(db)
     st = cs_store.vetting.get(iid, db=db)
     if st is None or st["since"] is None:

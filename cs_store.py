@@ -1162,7 +1162,7 @@ class vetting:  # noqa: N801
                    db: store.Db = None) -> tuple[int, list[dict]]:
         """``(total, samples)``: the instrument's samples injected at or after
         ``since_local`` that are not held and have an export row (they went
-        out), oldest first, at most ``limit``."""
+        out), the newest ``limit`` of them, newest first."""
         sql = ("FROM samples s WHERE s.instrument_id=? AND s.injection_dt >= ? "
                "AND s.vetting_hold=0 AND EXISTS (SELECT 1 FROM export_rows e "
                "WHERE e.sample_id=s.id)")
@@ -1170,7 +1170,8 @@ class vetting:  # noqa: N801
             total = conn.execute(f"SELECT COUNT(*) {sql}", (iid, since_local)).fetchone()[0]
             rows = store._rows(conn.execute(
                 f"SELECT s.id, s.lab_id, s.injection_dt, s.status {sql} "
-                "ORDER BY s.injection_dt, s.id LIMIT ?", (iid, since_local, _limit(limit, 1000))))
+                "ORDER BY s.injection_dt DESC, s.id DESC LIMIT ?",
+                (iid, since_local, _limit(limit, 1000))))
         return total, rows
 
     @staticmethod

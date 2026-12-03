@@ -162,7 +162,7 @@
         if (!n) return '';
         const shown = (sb.samples || []).length;
         return plural(n, 'result', 'results') + ' went out after LEM stopped reading this GC, before vetting turned on'
-            + (shown < n ? ' (the first ' + shown + ' are listed)' : '') + '. '
+            + (shown < n ? ' (the newest ' + shown + ' are listed)' : '') + '. '
             + (n === 1 ? 'It' : 'They') + " can't be pulled back.";
     }
 

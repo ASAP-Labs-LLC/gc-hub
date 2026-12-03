@@ -130,7 +130,7 @@ module.exports = (t) => {
     t.eq(V.sentBeforeText({ total: 0, samples: [] }), '');
     t.eq(V.sentBeforeText({ total: 1, samples: [{}] }), "1 result went out after LEM stopped reading this GC, before vetting turned on. It can't be pulled back.");
     t.eq(V.sentBeforeText({ total: 250, samples: new Array(200).fill({}) }),
-         "250 results went out after LEM stopped reading this GC, before vetting turned on (the first 200 are listed). They can't be pulled back.");
+         "250 results went out after LEM stopped reading this GC, before vetting turned on (the newest 200 are listed). They can't be pulled back.");
 
     // ── the on/off control ──
     t.eq(V.toggleModel({ on: true, name: 'GC-2', waiting: 2 }), {
