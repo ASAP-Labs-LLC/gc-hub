@@ -29,7 +29,8 @@ pytest.importorskip("selenium.webdriver")
 import cs_rules  # noqa: E402
 import run_ui_demo  # noqa: E402
 import ui_setup_demo  # noqa: E402
-from bootapp import booted, browser_sign_in, get, setup_admin  # noqa: E402
+from bootapp import (booted, browser_sign_in, get, setup_admin, sign_in,  # noqa: E402
+                     unlocked_bridge_cmd)
 from test_ui_setup_pages_smoke import CONTRAST_JS, THEMES, _driver, _errors, _js, _wait  # noqa: E402
 from test_ui_shell_admin_smoke import BADGE_OVERLAP_JS, _frame_checks  # noqa: E402
 # at 390 px the mobile smoke's check: a closed <details> (Settings' server folders) is still laid
@@ -133,6 +134,24 @@ def hub(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("run-ui")
     demo = run_ui_demo.build(tmp)
     with booted(tmp) as (port, _proc, data, _home):
+        pw = setup_admin(port, data)
+        drv = _driver()
+        try:
+            browser_sign_in(drv, port)
+            yield drv, port, demo, pw
+        finally:
+            drv.quit()
+
+
+@pytest.fixture(scope="module")
+def hub_unlocked(tmp_path_factory):
+    """The same demo on a hub with v9.0.1's bridge lock lifted (test-only:
+    bootapp.unlocked_bridge_cmd), for what run setup offers once a later
+    release unlocks it."""
+    tmp = tmp_path_factory.mktemp("run-ui-unlocked")
+    demo = run_ui_demo.build(tmp)
+    with booted(tmp, cmd=unlocked_bridge_cmd()) as (port, _proc, data, _home):
+        sign_in(port, data)                       # booted(cmd=) leaves it to us
         pw = setup_admin(port, data)
         drv = _driver()
         try:
@@ -532,12 +551,11 @@ def test_run_setup_page_checklist_settings_ticks_trial_switch(hub):
     assert _page_errors(drv) == []
 
 
-@pytest.mark.skipif(cs_rules.BRIDGE_LOCKED, reason="v9.0.1 bridge lock: item 2 waits for item 1, "
-                                                   "which the lock keeps open, so nothing is offered")
-def test_run_setup_uses_chemstation_s_name(hub):
+def test_run_setup_uses_chemstation_s_name(hub_unlocked):
     """Item 2 on GC-3, whose ChemStation calls it "GC 3": the button saves that name
-    as cs_settings.cs_inst_name (what the hub sends as a go's instrument_name)."""
-    drv, port, demo, pw = hub
+    as cs_settings.cs_inst_name (what the hub sends as a go's instrument_name).
+    On the unlocked hub: while locked, item 2 waits for item 1 and offers nothing."""
+    drv, port, demo, pw = hub_unlocked
     _open(drv, port, "/instruments/gc3/run-setup")
     assert _wait(lambda: _js(drv, "return document.querySelectorAll('[data-testid=setup-item]').length;") == 10)
     assert _wait(lambda: _text(drv, "use-cs-name") == "Use 'GC 3'")
