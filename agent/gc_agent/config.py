@@ -170,6 +170,23 @@ def apply_cs_config(path, cs_config):
     return True
 
 
+def lock_chemstation(path):
+    """v9.0.1's bridge lock, kept in agent.json: chemstation.enabled false and
+    dde_service null in one atomic write (other keys kept), so an older agent
+    started on this file (a launcher revert) starts with the bridge off.
+    Returns True when the file changed."""
+    raw = read_raw(path)
+    cs = raw.get("chemstation")
+    cs = dict(cs) if isinstance(cs, dict) else {}
+    if cs.get("enabled", False) is False and cs.get("dde_service") is None:
+        return False
+    cs["enabled"] = False
+    cs["dde_service"] = None
+    raw["chemstation"] = cs
+    save(path, raw)
+    return True
+
+
 def set_chemstation_key(path, key, value):
     """Set one chemstation key (the tray's Allow remote control), keeping the rest."""
     if key not in CS_DEFAULTS:

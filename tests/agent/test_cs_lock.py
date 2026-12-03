@@ -62,9 +62,9 @@ def test_agent_json_on_and_a_hub_saying_on_still_start_nothing(tmp_path, hub, cl
         a.tick()
         clock.advance(31)
     assert a.bridge is None and a.control is None
-    # config.apply may still write what the hub sent; the lock wins over it
+    # config.apply may write what the hub sent, but the lock writes agent.json off again
     raw = json.loads((root / "agent.json").read_text(encoding="utf-8"))
-    assert raw["chemstation"]["enabled"] is True
+    assert raw["chemstation"]["enabled"] is False and raw["chemstation"]["dde_service"] is None
     assert hub.heartbeats and all(h["chemstation"] == disabled_block(True)
                                   for h in hub.heartbeats)
     assert hub.heartbeats[-1]["chemstation"]["bridge"] == "disabled"
@@ -112,3 +112,25 @@ def test_an_explicit_off_turns_any_agent_s_bridge_off(tmp_path, hub, clock, cs, 
     cs_cfg = json.loads((root / "agent.json").read_text(encoding="utf-8"))["chemstation"]
     assert cs_cfg["enabled"] is False and cs_cfg["dde_service"] is None
     assert hub.heartbeats[-1]["chemstation"]["bridge"] == "disabled"
+
+
+# ── the lock persists in agent.json: a launcher revert to v9.0.0 starts off ──
+def test_the_lock_writes_agent_json_off_and_a_reverted_agent_starts_off(tmp_path, hub, clock, cs,
+                                                                        monkeypatch, locked):
+    root = _root(tmp_path, hub, dict(ON, instrument=2, poll_seconds=3))
+    hub.cs_config = None                                     # a hub that says nothing
+    a = _agent(root, clock, cs)
+    a.tick()
+    raw = json.loads((root / "agent.json").read_text(encoding="utf-8"))["chemstation"]
+    assert raw == {"enabled": False, "instrument": 2, "dde_service": None,
+                   "control_enabled": True, "poll_seconds": 3}          # the rest kept
+    assert a.cfg["chemstation"]["enabled"] is False
+    mtime = (root / "agent.json").stat().st_mtime_ns
+    clock.advance(31)
+    a.tick()
+    assert (root / "agent.json").stat().st_mtime_ns == mtime           # written once
+    # v9.0.0's agent (no lock) started on the same agent.json: the bridge stays off
+    monkeypatch.setattr(rules, "BRIDGE_LOCKED", False)
+    old = _agent(root, clock, cs)
+    old.tick()
+    assert old.bridge is None and old.snapshot()["chemstation"]["bridge"] == "disabled"

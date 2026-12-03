@@ -9,7 +9,8 @@ When agent.json chemstation.enabled is on, a bridge thread and a control
 thread run beside the loop (spec §4); the self-update waits while a run is
 held or in flight. v9.0.1: never while ``chemstation.rules.BRIDGE_LOCKED``
 (reading ChemStation over DDE crashed it on GC-2): no Bridge, no
-ControlPoller, no consent; the heartbeat sends ``disabled_block``.
+ControlPoller, no consent; the heartbeat sends ``disabled_block``, and
+agent.json is written with chemstation.enabled false and no DDE service.
 """
 from __future__ import annotations
 
@@ -407,10 +408,11 @@ class Agent:
     def _sync_bridge(self):
         cs = self._cs_cfg()
         want = bool(cs and cs["enabled"])
-        if want and cs_rules.BRIDGE_LOCKED:
+        if cs_rules.BRIDGE_LOCKED and cs and (cs["enabled"] or cs["dde_service"] is not None):
             if not self._cs_lock_noted:
                 log.warning("ChemStation bridge not started: %s", cs_rules.BRIDGE_LOCKED_TEXT)
                 self._cs_lock_noted = True
+            self._lock_agent_json()
             want = False
         if want and self.bridge is None:
             self._start_bridge(cs)
@@ -419,6 +421,20 @@ class Agent:
         elif want and cs != self._bridge_cfg:
             self.bridge.configure(cs)
             self._bridge_cfg = cs
+
+    def _lock_agent_json(self):
+        """v9.0.1: write chemstation.enabled false and dde_service null to
+        agent.json, so a launcher revert to an agent without the lock starts
+        with the bridge off. The loop's own copy follows; no reload."""
+        try:
+            if config.lock_chemstation(self.cfg_path):
+                log.warning("agent.json: chemstation.enabled false, dde_service null (bridge lock)")
+            self._cfg_sig = self._sig()
+            if self.cfg is not None and isinstance(self.cfg.get("chemstation"), dict):
+                self.cfg["chemstation"] = dict(self.cfg["chemstation"], enabled=False,
+                                               dde_service=None)
+        except (config.ConfigError, OSError) as exc:
+            log.error("cannot write the bridge lock to agent.json: %s", exc)
 
     def _start_bridge(self, cs):
         self.bridge = Bridge(self.ledger, client_fn=lambda: self.client, cs_cfg=cs,
