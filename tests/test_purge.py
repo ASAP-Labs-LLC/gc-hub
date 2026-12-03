@@ -73,8 +73,12 @@ def test_every_table_referencing_samples_is_handled(tmp_path):
     assert found == purge.KNOWN_REFERENCES, (
         "a table referencing samples (or a table that does) is not handled by purge.py: "
         f"{sorted(found ^ purge.KNOWN_REFERENCES)}")
-    assert {t for t, _c, _p in found} == set(purge.OWNER_COLUMNS) | set(purge.UNLINK_COLUMNS)
+    assert {t for t, _c, _p in found} == (set(purge.OWNER_COLUMNS) | set(purge.UNLINK_COLUMNS)
+                                          | set(purge.RECORD_COLUMNS))
     assert not set(purge.OWNER_COLUMNS) & set(purge.UNLINK_COLUMNS)
+    assert not (set(purge.OWNER_COLUMNS) | set(purge.UNLINK_COLUMNS)) & set(purge.RECORD_COLUMNS)
+    # lane W: an approval of held results is the audit (never purged, never keeps a sample)
+    assert purge.RECORD_COLUMNS == {"vetting_approvals": "qc_sample_id"}
     # schema v5: a QC verdict goes with its sample; a sequence run stays, unlinked
     assert purge.OWNER_COLUMNS["qc_verdicts"] == "sample_id"
     assert purge.UNLINK_COLUMNS == {"sequence_runs": "sample_id"}
@@ -608,6 +612,29 @@ def test_purge_removes_qc_verdicts_and_unlinks_sequence_runs(h):
         assert conn.execute("SELECT COUNT(*) FROM qc_verdicts WHERE id=?",
                             (rows["g2_final"]["verdict"],)).fetchone()[0] == 1
     assert store.samples.get(rows["final"]["sample"], db=h.db) is None
+    _fk_and_integrity(h.db)
+
+
+def test_a_vetting_approval_is_the_audit_and_never_keeps_a_sample(h):
+    """Lane W (spec §23): ``vetting_approvals`` records the QC it approved by id
+    only (no foreign key). A purge keeps the approval row, untouched, and the
+    QC sample it names is purged like any other."""
+    rows = _v5_rows(h)
+    qc = rows["final"]["sample"]
+    with store.connection(h.db) as conn:
+        aid = conn.execute(
+            "INSERT INTO vetting_approvals(instrument_id, approved_at, approved_by, comment, "
+            "sample_ids, qc_sample_id, qc_outcome) VALUES ('gc1', ?, 'Ryan C', 'checked', ?, ?, "
+            "'pass')", (store.now_iso(), json.dumps([qc]), qc)).lastrowid
+    pv = h.preview()
+    assert pv["ok"], pv["problems"]
+    assert qc not in {k["id"] for k in pv.get("kept_samples", [])}
+    h.run()
+    assert store.samples.get(qc, db=h.db) is None
+    with store.connection(h.db) as conn:
+        row = conn.execute("SELECT qc_sample_id, sample_ids FROM vetting_approvals WHERE id=?",
+                           (aid,)).fetchone()
+    assert tuple(row) == (qc, json.dumps([qc]))
     _fk_and_integrity(h.db)
 
 

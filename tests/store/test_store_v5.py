@@ -45,11 +45,18 @@ NEW_TABLES = {
                     "updated_at"},
     "alert_outbox": {"id", "at", "instrument_id", "event", "title", "body", "priority", "click",
                      "dedupe_key", "state", "tries", "next_try_at", "sent_at", "error"},
+    # lane W (spec D19, §23): one row per approval of held results (the audit; never purged)
+    "vetting_approvals": {"id", "instrument_id", "approved_at", "approved_by", "comment",
+                          "sample_ids", "qc_sample_id", "qc_outcome", "qc_overridden"},
 }
 NEW_COLUMNS = {
     "agents": {"chemstation", "cs_seen"},
     "instruments": {"cs_settings", "cs_control_enabled", "cs_trial_until", "cs_trial_by",
-                    "qc_only_since", "qc_only_by", "qc_only_reason", "qc_only_ended_at"},
+                    "qc_only_since", "qc_only_by", "qc_only_reason", "qc_only_ended_at",
+                    # lane W: LEM-down vetting per GC (since NULL when off)
+                    "vetting_since", "vetting_by", "vetting_reason", "vetting_ended_at"},
+    # lane W: a held result and its approval
+    "samples": {"vetting_hold", "vetted_at", "vetted_by", "vetting_approval_id"},
 }
 NEW_INDEXES = {"cs_timeline_seq", "cs_timeline_at", "cs_requests_inst", "sequences_inst",
                "sequences_one_active", "sequences_one_draft", "sequence_runs_seq",
@@ -279,6 +286,20 @@ def test_new_rows_take_the_contract_defaults(db):
         assert tuple(conn.execute("SELECT state, tries FROM alert_outbox").fetchone()) == ("pending", 0)
         assert conn.execute("SELECT cs_control_enabled FROM instruments WHERE id='gc2'"
                             ).fetchone()[0] == 0
+        assert tuple(conn.execute("SELECT vetting_since, vetting_by, vetting_reason, "
+                                  "vetting_ended_at FROM instruments WHERE id='gc2'").fetchone()
+                     ) == (None, None, None, None)
+    sid = _sample(db)
+    with store.connection(db) as conn:
+        r = conn.execute("SELECT vetting_hold, vetted_at, vetted_by, vetting_approval_id "
+                         "FROM samples WHERE id=?", (sid,)).fetchone()
+        assert tuple(r) == (0, None, None, None)
+        aid = conn.execute("INSERT INTO vetting_approvals(instrument_id, approved_at, approved_by, "
+                           "comment, sample_ids) VALUES ('gc2', ?, 'Ryan C', 'checked', ?)",
+                           (NOW, json.dumps([sid]))).lastrowid
+        r = conn.execute("SELECT qc_sample_id, qc_outcome, qc_overridden FROM vetting_approvals "
+                         "WHERE id=?", (aid,)).fetchone()
+        assert tuple(r) == (None, None, 0)
 
 
 def test_one_verdict_per_sample_revision_on_an_existing_sample(db):
@@ -324,7 +345,8 @@ V4_EVENT_KINDS = ("created", "installer", "token_revoked", "calibration_cdf", "c
 V5_EVENT_KINDS = ("cs_settings_saved", "cs_control_changed", "cs_request", "cs_setup_ticked",
                   "cs_trial", "sequence_started", "sequence_paused", "sequence_resumed",
                   "sequence_cancelled", "sequence_finished", "sequence_edited", "run_resolved",
-                  "qc_verdict", "qc_failed", "qc_only_started", "qc_only_ended")
+                  "qc_verdict", "qc_failed", "qc_only_started", "qc_only_ended",
+                  "vetting_on", "vetting_off", "vetting_approved")
 
 
 def test_the_v5_event_kinds_follow_the_v4_ones_in_order():
@@ -413,6 +435,22 @@ def test_v8_3_0_store_starts_and_works_on_a_v5_database(tmp_path):
         assert conn.execute("SELECT chemstation FROM agents").fetchone()[0] == '{"bridge": "ok"}'
         assert conn.execute("SELECT data_file FROM sequence_runs").fetchone()[0] == "GC1_R000001"
     assert store.migrate(db) == 5
+
+
+def test_v8_3_0_ignores_the_vetting_hold(tmp_path):
+    """Lane W (spec §23 "Safety and rollback"): v8.3.0's gate has no vetting
+    clause, so after a rollback it would export a held result. DEPLOY.md says
+    to approve (or stay on v9) while anything is held; this pins why."""
+    db = tmp_path / "gc.db"
+    store.migrate(db)
+    store.instruments.upsert({"id": "gc2", "name": "GC-2"}, db=db)
+    sid = _sample(db)
+    store.samples.update(sid, status="final", vetting_hold=1, db=db)
+    assert store.samples.is_gated(sid, db=db) is False
+    got = _v8_3_0(tmp_path, """
+        print(json.dumps({"gated": store.samples.is_gated(int(ARGS["sid"]), db=ARGS["db"])}))
+    """, db=db, sid=sid)
+    assert got["gated"] is True
 
 
 def test_a_v4_database_written_by_v8_3_0_migrates_to_v5_like_a_fresh_one(tmp_path):
