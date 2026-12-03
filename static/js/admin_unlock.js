@@ -14,7 +14,19 @@
                              dialog ("Admin password to <what>"); null when
                              cancelled. Replaces window.prompt, which shows
                              the password in plain text.
-     refused(error)          forget the password when a call answered 403.
+     refused(error)          forget the password when a call answered 403
+                             (not a "busy" one: forgetsUnlock).
+     sendAdmin(send, {sleep?}) -> Promise<Response>
+                             send() is one admin request (a fetch); while the
+                             hub answers 403 {refusal: "busy", retry_after}
+                             (another password check from this address is
+                             still running: admin_auth.py), it is sent again
+                             after retry_after + 0.2 s, at most BUSY_RETRIES
+                             times; never after a wrong password or "locked".
+                             Resolves the last answer, its body unread. Every
+                             page's admin calls go through it (GCShell.adminPost,
+                             hub_admin.js's queue, Calibration's Save, Settings'
+                             DELETE).
    Pure parts are node-tested (tests/js/admin_unlock.test.js). */
 (function (root) {
     'use strict';
@@ -81,7 +93,44 @@
         };
     }
 
-    const pure = { TTL_MS, createUnlock, remainingText, gateFor };
+    // ── "busy": the hub checks one admin password at a time per address ──
+    // Not a verdict on the password (a page's own calls overlap, or a quick
+    // click after Unlock), so the request goes again by itself.
+    const BUSY_RETRIES = 3;
+    const BUSY_MARGIN_MS = 200;
+
+    /** ms to wait before sending again when (status, body) is the hub's
+        "busy" refusal, else null. */
+    function busyWaitMs(status, body) {
+        if (status !== 403 || !body || typeof body !== 'object' || body.refusal !== 'busy') return null;
+        const s = Number(body.retry_after);
+        return Math.round((Number.isFinite(s) && s > 0 ? s : 1) * 1000) + BUSY_MARGIN_MS;
+    }
+
+    /** The JSON body of a 403, read from a clone (the caller reads the answer). */
+    async function peekJson(r) {
+        try { return JSON.parse(await r.clone().text()); } catch (_e) { return null; }
+    }
+
+    async function sendAdmin(send, opts) {
+        const sleep = (opts && opts.sleep) || ((ms) => new Promise((done) => setTimeout(done, ms)));
+        let r = await send();
+        for (let retry = 0; retry < BUSY_RETRIES; retry++) {
+            const wait = r && r.status === 403 ? busyWaitMs(403, await peekJson(r)) : null;
+            if (wait === null) break;
+            await sleep(wait);
+            r = await send();
+        }
+        return r;
+    }
+
+    /** Should this refused call ({status, body}, e.g. an Error with them) lock
+        the page? Any 403 but "busy" (the password was not checked). */
+    function forgetsUnlock(err) {
+        return !!err && err.status === 403 && busyWaitMs(403, err.body) === null;
+    }
+
+    const pure = { TTL_MS, createUnlock, remainingText, gateFor, BUSY_RETRIES, sendAdmin, forgetsUnlock };
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = pure;
         return;
@@ -168,9 +217,10 @@
         return pw ? Promise.resolve(pw) : dialog(what);
     }
 
-    /** Forget the password when the hub refused it (an Error or response with status 403). */
+    /** Forget the password when the hub refused it (an Error or response with
+        status 403; its ``body``, when there is one, may say "busy": kept). */
     function refused(err) {
-        if (err && (err.status === 403)) page.forget();
+        if (forgetsUnlock(err)) page.forget();
     }
 
     /** A call carrying ``pw`` succeeded: if it is the one just typed in the
