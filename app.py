@@ -2367,12 +2367,19 @@ def api_calibration_save():
                 fields["calibration_sensitivity"] = float(body["sensitivity"])
             except (TypeError, ValueError):
                 pass
-        store.instruments.upsert(fields, db=db)
-
-        # Drop any cached calibration so the next build uses the new mapping.
-        with distill._CAL_LOCK:
-            distill._CAL_CACHE.clear()
-        queued = pipeline.on_calibration_saved(row["id"], db=db)
+        # One transaction: the assignments, the queued samples and (v9 lane W)
+        # the calibration_saved event the admin route writes too, so every
+        # calibration save is in the GC's history (the Vetting page's QC rule).
+        with store.connection(db) as conn:
+            with store.write_txn(conn):
+                store.instruments.upsert(fields, db=conn)
+                # Drop any cached calibration so the next build uses the new mapping.
+                with distill._CAL_LOCK:
+                    distill._CAL_CACHE.clear()
+                queued = pipeline.on_calibration_saved(row["id"], db=conn)
+                store.instrument_events.add(conn, row["id"], "calibration_saved", by=_who(), detail={
+                    "file": cal_path.name, "assigned": sum(1 for e in clean if "carbon" in e),
+                    "queued": queued})
         LOGGER.info("Calibration of %s saved by %s (%d peaks; queued: %s)",
                     row["id"], _who(), len(clean), queued)
 
