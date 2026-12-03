@@ -207,7 +207,8 @@
         if (out.status === 409) load(true);
     }
 
-    // ── vetting on/off (admin) ──────────────────────────────────────────
+    // ── vetting on/off (admin: GCShell.adminPost, which sends through
+    //    GCAdminUnlock.sendAdmin, so a "busy" password check is retried) ──
     async function toggle(g) {
         const tg = V.toggleModel(g);
         const ans = window.GCConfirm ? await window.GCConfirm.ask({

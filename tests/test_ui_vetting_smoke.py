@@ -30,7 +30,7 @@ pytest.importorskip("netCDF4")
 pytest.importorskip("selenium.webdriver")
 
 import store  # noqa: E402
-from bootapp import TEST_USER, booted, browser_sign_in  # noqa: E402
+from bootapp import TEST_USER, booted, browser_sign_in, setup_admin  # noqa: E402
 from hub_boot import build_hub  # noqa: E402
 from test_ui_setup_pages_smoke import CONTRAST_JS, THEMES, _driver, _errors, _js, _wait  # noqa: E402
 from test_ui_shell_admin_smoke import BADGE_OVERLAP_JS, _frame_checks, _shot  # noqa: E402
@@ -226,6 +226,24 @@ def test_the_vetting_page(tmp_path):
             drv.get(f"http://127.0.0.1:{port}/samples/{ids['c']}")
             assert _wait(lambda: _js(drv, "return document.getElementById('d-approval').textContent;")
                          .startswith("Waiting for approval"))
+
+            # ── an admin turns vetting off (the admin password, through
+            #    GCShell.adminPost / GCAdminUnlock.sendAdmin); what waits still waits
+            pw = setup_admin(port, _data)
+            _open(drv, port, "light", DESKTOP)
+            _js(drv, "document.querySelector('[data-testid=vet-toggle]').click();")
+            assert _wait(lambda: _js(drv, "return document.getElementById('confirm-dialog').open;"))
+            assert _js(drv, "return document.getElementById('cf-text').textContent;").endswith(
+                "turning vetting off approves nothing.")
+            _js(drv, "document.getElementById('cf-ok').click();")
+            assert _wait(lambda: _js(drv, "return document.getElementById('admin-dialog').open;"))
+            drv.find_element("id", "admin-password").send_keys(pw)
+            _js(drv, "document.getElementById('admin-ok').click();")
+            assert _wait(lambda: _js(drv, "return document.querySelector('[data-testid=vet-gc-pill]').textContent;")
+                         == "Off")
+            assert _js(drv, "return document.querySelector('[data-testid=vet-toggle]').textContent;") == "Turn vetting on"
+            assert len(_batches(drv)) == 1                              # approves nothing
+            assert store.samples.get(ids["c"], db=hub.db)["vetted_at"] is None
             assert _errors(drv) == []
         finally:
             drv.quit()
