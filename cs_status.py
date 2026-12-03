@@ -255,7 +255,8 @@ def enforce_bridge_lock(*, db=None, iid: Optional[str] = None) -> list:
 def heartbeat_answer(iid: str, *, db=None) -> dict:
     """``{"cs_config", "cs_sequence"}`` for the heartbeat's answer (contract §5):
     ``cs_config`` is None until the run setup settings were saved once (the raw
-    column, Contract note 4); ``cs_sequence`` names the active sequence, never
+    column, Contract note 4; v9.0.1: while locked, the defaults with ``enabled``
+    False instead); ``cs_sequence`` names the active sequence, never
     for a disabled instrument. While ``cs_rules.BRIDGE_LOCKED`` (v9.0.1)
     ``enabled`` is always False and ``dde_service`` None, whatever the row says,
     and a stored row that reads on is rewritten off (``enforce_bridge_lock``)."""
@@ -273,6 +274,12 @@ def heartbeat_answer(iid: str, *, db=None) -> dict:
                "instrument": s["cs_instrument"],
                "dde_service": None if locked else s["dde_service"],
                "stuck_minutes": s["stuck_minutes"]}
+    elif cs_rules.BRIDGE_LOCKED:
+        # never saved: an explicit off (the defaults), not None, so an agent
+        # that still has chemstation.enabled on (v9.0.0's) turns it off
+        d = cs_settings.DEFAULTS
+        cfg = {"enabled": False, "instrument": d["cs_instrument"], "dde_service": None,
+               "stuck_minutes": d["stuck_minutes"]}
     seq = cs_store.sequences.active_for(iid, db=db) if row.get("enabled", 1) else None
     return {"cs_config": cfg, "cs_sequence": {"id": seq["id"]} if seq else None}
 

@@ -212,3 +212,17 @@ def test_the_heartbeat_rewrites_an_on_row_it_reads(locked_hub):
     cs_status.heartbeat_answer("gc2", db=locked_hub.db)
     raw = _stored(locked_hub.db, "gc2")
     assert raw["bridge_enabled"] is False and raw["dde_service"] is None
+
+
+# ── every GC is told "off", including one never saved (a v9.0.0 agent turns off) ──
+OFF = {"enabled": False, "instrument": 1, "dde_service": None, "stuck_minutes": 10}
+
+
+@pytest.mark.parametrize("iid", ["gc1", "gc2", "gc3"])          # gc3 is disabled
+def test_a_gc_never_saved_is_told_off_not_nothing(locked_hub, iid):
+    assert store.instruments.get(iid, db=locked_hub.db)["cs_settings"] is None
+    assert cs_status.heartbeat_answer(iid, db=locked_hub.db)["cs_config"] == OFF
+
+
+def test_unlocked_a_gc_never_saved_still_gets_none(cshub):
+    assert cs_status.heartbeat_answer("gc2", db=cshub.db)["cs_config"] is None

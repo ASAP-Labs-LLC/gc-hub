@@ -93,3 +93,22 @@ def test_dde_transport_refuses_before_loading_user32(locked, monkeypatch):
     with pytest.raises(DdeError) as exc:
         dde.DdeTransport("HPCORE")
     assert str(exc.value) == rules.BRIDGE_LOCKED_TEXT
+
+
+# ── v9.0.1 hub's answer for a GC never saved: explicit off ────────────────
+OFF = {"enabled": False, "instrument": 1, "dde_service": None, "stuck_minutes": 10}
+
+
+@pytest.mark.parametrize("lock", [True, False])       # False: v9.0.0's agent (no lock)
+def test_an_explicit_off_turns_any_agent_s_bridge_off(tmp_path, hub, clock, cs, monkeypatch, lock):
+    monkeypatch.setattr(rules, "BRIDGE_LOCKED", lock)
+    root = _root(tmp_path, hub, dict(ON, instrument=2))
+    hub.cs_config = dict(OFF)
+    a = _agent(root, clock, cs)
+    for _ in range(2):
+        a.tick()
+        clock.advance(31)
+    assert a.bridge is None and a.control is None
+    cs_cfg = json.loads((root / "agent.json").read_text(encoding="utf-8"))["chemstation"]
+    assert cs_cfg["enabled"] is False and cs_cfg["dde_service"] is None
+    assert hub.heartbeats[-1]["chemstation"]["bridge"] == "disabled"

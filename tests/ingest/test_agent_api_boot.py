@@ -17,6 +17,7 @@ from ingest_helpers import auth, get_json, heartbeat, prepared  # noqa: E402
 pytest.importorskip("flask")
 pytest.importorskip("netCDF4")
 
+import cs_rules  # noqa: E402
 import distill  # noqa: E402
 import store  # noqa: E402
 from bootapp import booted, get, send  # noqa: E402
@@ -66,10 +67,13 @@ def test_heartbeat_results_package(tmp_path):
         # ── heartbeat ─────────────────────────────────────────────────────
         code, body = heartbeat(port, t1)
         assert code == 200, body
-        # v9 (contract §5): the answer adds cs_config and cs_sequence (None until set up)
+        # v9 (contract §5): the answer adds cs_config and cs_sequence (None until set up;
+        # v9.0.1: while the bridge is locked, cs_config is an explicit off instead)
         assert set(body) == {"command", "agent_package_sha256", "server_time",
                              "cs_config", "cs_sequence"}
-        assert body["cs_config"] is None and body["cs_sequence"] is None
+        off = {"enabled": False, "instrument": 1, "dde_service": None, "stuck_minutes": 10}
+        assert body["cs_config"] == (off if cs_rules.BRIDGE_LOCKED else None)
+        assert body["cs_sequence"] is None
         assert body["command"] is None
         assert body["agent_package_sha256"] == info["sha256"]
         assert SERVER_TIME.match(body["server_time"])
