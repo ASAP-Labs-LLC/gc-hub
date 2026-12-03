@@ -108,11 +108,40 @@ def test_reprocess_keeps_the_hold_after_vetting_is_off(hub):
     assert _rows(hub) == []
 
 
-def test_reprocess_keeps_the_approval_and_writes_one_row_for_the_new_revision(hub):
+def _approved(hub, sid) -> int:
+    import cs_store
+    with store.connection(hub.db) as conn:
+        with store.write_txn(conn):
+            aid = cs_store.vetting.add_approval(iid="gc1", at=store.now_iso(), by="Ryan C",
+                                                comment="checked", sample_ids=[sid], qc_sample_id=None,
+                                                qc_outcome=None, qc_overridden=True, db=conn)
+            cs_store.vetting.mark_vetted([sid], at=store.now_iso(), by="Ryan C", approval_id=aid,
+                                         db=conn)
+    return aid
+
+
+def test_a_new_revision_while_vetting_is_on_is_held_again(hub):
+    """Review ruling 3: its values changed, so a person looks again. The
+    approval record stays as history."""
+    import cs_store
     hub.gc1()
     _on(hub)
     sid = _final(hub)
-    store.samples.update(sid, vetted_at=store.now_iso(), vetted_by="Ryan C", db=hub.db)
+    aid = _approved(hub, sid)
+    _reprocess(hub, sid)
+    s = hub.sample(sid)
+    assert s["current_revision"] == 2 and s["vetting_hold"] == 1
+    assert (s["vetted_at"], s["vetted_by"], s["vetting_approval_id"]) == (None, None, None)
+    assert store.samples.is_gated(sid, db=hub.db) is False and _rows(hub) == []
+    assert cs_store.vetting.approval(aid, db=hub.db)["sample_ids"] == [sid]
+
+
+def test_with_vetting_off_an_approved_sample_s_new_revision_goes_out(hub):
+    hub.gc1()
+    _on(hub)
+    sid = _final(hub)
+    _approved(hub, sid)
+    vetting.turn_off("gc1", by="Ryan C", db=hub.db)
     _reprocess(hub, sid)
     s = hub.sample(sid)
     assert s["vetting_hold"] == 1 and s["vetted_by"] == "Ryan C"

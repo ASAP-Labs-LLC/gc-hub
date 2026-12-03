@@ -186,6 +186,28 @@ def test_samples_of_two_gcs_are_refused(cshub, no_lem):
         approve(cshub, [a, other], override_qc=True)
 
 
+def test_a_result_being_processed_again_is_refused(cshub, no_lem):
+    """Review ruling 3: only a final result with no job queued for it."""
+    q, a, b = _batch(cshub)
+    store.jobs.enqueue("process", {"sample_id": a, "reason": "reprocess"}, sample_id=a, db=cshub.db)
+    with pytest.raises(cs_status.Refused) as got:
+        approve(cshub, [q, a, b])
+    assert got.value.reason == "not-ready"
+    assert got.value.message == ("26-1180 is being processed again: approve it once its new "
+                                 "result is in.")
+    assert _rows(cshub) == [] and store.samples.get(q, db=cshub.db)["vetted_at"] is None
+
+
+def test_a_result_that_is_not_final_is_refused(cshub, no_lem):
+    q, a, b = _batch(cshub)
+    store.samples.set_status(b, "error", error="boom", db=cshub.db)
+    with pytest.raises(cs_status.Refused) as got:
+        approve(cshub, [q, a, b])
+    assert got.value.reason == "not-ready"
+    assert got.value.message == "26-1181 is not final (error): approve it once it has a result."
+    assert _rows(cshub) == []
+
+
 def test_backfill_and_held_needs_both_approval_first(cshub, no_lem):
     q, a, b = _batch(cshub)
     store.samples.update(a, backfill=1, db=cshub.db)

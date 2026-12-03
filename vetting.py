@@ -309,18 +309,22 @@ def check_lem(*, db=None, now=None, fetch=None) -> dict:
 
 def hold_on_final(conn, sample: dict) -> bool:
     """Inside the transaction that makes ``sample`` final (``conn`` in
-    ``write_txn``; ``pipeline.Worker._write_final`` calls it after the
-    revision and status, before the export decision): hold it when vetting is
-    on for its GC, or its injection time is at or after ``vetting_since``.
-    A sample already held keeps its hold and its approval (a reprocess or a
-    Replace never clears either). True when it was held just now."""
-    if sample is None or sample.get("vetting_hold"):
+    ``write_txn``; ``pipeline.Worker._write_final`` calls it after the new
+    revision and status, before the export decision; the history import too):
+    while vetting is on for its GC (``vetting_since`` is set only then, so a
+    result injected at or after it is covered), hold it. An approved sample
+    made final again (a reprocess, a conflict Replace) is held again: its
+    values changed, so a person looks again (the approval record stays as
+    history). With vetting off a held sample keeps its hold, and an approved
+    one its approval. True when it is held (again) just now."""
+    if sample is None:
         return False
     st = cs_store.vetting.get(sample["instrument_id"], db=conn)
-    if st is None or st["since"] is None:
+    on = st is not None and st["since"] is not None
+    if not on:
         return False
-    # vetting is on (since is set only while on): every result made final now waits,
-    # whatever its injection time (the "at or after since" rule is part of it)
+    if sample.get("vetting_hold"):
+        return cs_store.vetting.rehold(sample["id"], db=conn)
     cs_store.vetting.hold(sample["id"], db=conn)
     return True
 
@@ -582,7 +586,9 @@ def approve(sample_ids: Any, *, by: Optional[str], comment: Any, override_qc: An
     row for each that now passes the gate and has none for its current
     revision, and the ``vetting_approved`` event (``by`` = ``actor``). A
     sample no longer waiting (approved meanwhile, never held) refuses the
-    whole call (``Refused("not-waiting")``), so a repeat writes nothing.
+    whole call (``Refused("not-waiting")``), so a repeat writes nothing; so
+    does one that is not final or has a job queued or running for it
+    (``Refused("not-ready")``: approve its new result once it is in).
     Never changes a result or a verdict."""
     import pipeline
     if not isinstance(by, str) or not by.strip() or by.strip() == BREAK_GLASS:
@@ -603,6 +609,7 @@ def approve(sample_ids: Any, *, by: Optional[str], comment: Any, override_qc: An
     if len(iids) != 1:
         raise BadRequest("Approve the results of one GC at a time.")
     iid = iids.pop()
+    _ready(rows, db)
     if not all(pipeline.waiting_for_approval(r) for r in rows):
         n = sum(1 for r in rows if not pipeline.waiting_for_approval(r))
         raise _not_waiting(n)
@@ -626,6 +633,7 @@ def approve(sample_ids: Any, *, by: Optional[str], comment: Any, override_qc: An
                 iid=iid, at=now, by=by, comment=comment, sample_ids=ordered,
                 qc_sample_id=qc["sample_id"] if qc else None,
                 qc_outcome=qc["outcome"] if qc else None, qc_overridden=overridden, db=conn)
+            _ready([store.samples.get(i, db=conn) for i in ordered], conn)
             n = cs_store.vetting.mark_vetted(ordered, at=now, by=by, approval_id=aid, db=conn)
             if n != len(ordered):
                 raise _not_waiting(len(ordered) - n)
@@ -656,6 +664,20 @@ def approve(sample_ids: Any, *, by: Optional[str], comment: Any, override_qc: An
     return {"approval_id": aid, "instrument_id": iid, "approved": len(ordered),
             "exported": exported, "qc_outcome": qc["outcome"] if qc else None,
             "qc_overridden": overridden}
+
+
+def _ready(rows: list, db) -> None:
+    """Only a final result with no job queued or running for it can be
+    approved (review ruling 3): else ``Refused("not-ready")``, naming it."""
+    for r in rows:
+        if r is not None and r.get("status") != "final":
+            raise cs_status.Refused("not-ready", f"{r['lab_id']} is not final ({r['status']}): "
+                                                 "approve it once it has a result.")
+    busy = cs_store.vetting.busy([r["id"] for r in rows if r is not None], db=db)
+    for r in rows:
+        if r is not None and r["id"] in busy:
+            raise cs_status.Refused("not-ready", f"{r['lab_id']} is being processed again: "
+                                                 "approve it once its new result is in.")
 
 
 def _not_waiting(n: int) -> cs_status.Refused:

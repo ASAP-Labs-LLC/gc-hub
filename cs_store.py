@@ -79,6 +79,8 @@ API (master plan §4)::
     vetting.get(iid) -> {on, since, by, reason, ended_at} | None / on_ids() -> set
     vetting.turn_on(iid, *, since, by, reason) -> bool / turn_off(iid, *, at) -> bool
     vetting.hold(sample_id, *, db=conn)                  # inside the final write's write_txn
+    vetting.rehold(sample_id, *, db=conn) -> bool        # a new revision: the approval taken back
+    vetting.busy(sample_ids) -> {ids with a queued/running job}
     vetting.waiting(iid) -> [samples] / waiting_counts() -> {iid: n}
     vetting.qc_candidates(iid, names, *, upto, after=None) / qc_names(iid) / run_links(ids)
     vetting.sent_since(iid, *, since_local, limit=200) -> (total, [samples])
@@ -1051,6 +1053,28 @@ class vetting:  # noqa: N801
         store._require_txn(db, "cs_store.vetting.hold")
         if db.execute("UPDATE samples SET vetting_hold=1 WHERE id=?", (sample_id,)).rowcount != 1:
             raise KeyError(f"sample {sample_id!r} is missing")
+
+    @staticmethod
+    def rehold(sample_id: int, *, db: sqlite3.Connection) -> bool:
+        """Take an approved sample's approval back (``vetted_at``/``_by``/
+        ``vetting_approval_id`` NULL; the ``vetting_approvals`` row stays as
+        history), inside the caller's ``write_txn``. True when it had one."""
+        store._require_txn(db, "cs_store.vetting.rehold")
+        return db.execute("UPDATE samples SET vetted_at=NULL, vetted_by=NULL, "
+                          "vetting_approval_id=NULL WHERE id=? AND vetting_hold=1 "
+                          "AND vetted_at IS NOT NULL", (sample_id,)).rowcount == 1
+
+    @staticmethod
+    def busy(sample_ids: Sequence[int], *, db: store.Db = None) -> set[int]:
+        """The samples with a job queued or running (being processed again)."""
+        ids = [int(i) for i in sample_ids]
+        if not ids:
+            return set()
+        marks = ", ".join("?" for _ in ids)
+        with store.connection(db) as conn:
+            return {r[0] for r in conn.execute(
+                f"SELECT DISTINCT sample_id FROM jobs WHERE sample_id IN ({marks}) "
+                "AND state IN ('queued', 'running')", ids)}
 
     @staticmethod
     def waiting(iid: str, *, db: store.Db = None) -> list[dict]:
