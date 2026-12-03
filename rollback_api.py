@@ -4,7 +4,9 @@ asks it (``rollback_request``) and reports what it said.
 
     GET  /api/admin/hub/rollback   (session)
          → {current, target, reason, busy, blocked, sequences, pending,
-            outcome, last_rollback, pid}
+            outcome, last_rollback, pid}; ``busy`` also names results waiting
+            for approval (a target before v9, ``held_reason``) and a v9 target
+            without the ChemStation bridge lock (``bridge_lock_reason``)
     POST /api/admin/hub/rollback   {password, confirm, force?} (admin)
          → 202 {state: "requested", target}
          → 409 {error, reason}: "not-available" (with the reason in words),
@@ -79,6 +81,22 @@ def held_reason(n: int, target: Optional[str]) -> Optional[str]:
                 "result would go out unchecked)")
     return (f"{n} results wait for approval ({target} has no vetting: they and every new "
             "result would go out unchecked)")
+
+
+BRIDGE_LOCK_FIRST = (9, 0, 1)      # the first release with the ChemStation bridge lock
+
+
+def bridge_lock_reason(target: Optional[str]) -> Optional[str]:
+    """v9.0.1: the busy reason for rolling back to a v9 release without the
+    bridge lock (v9.0.0): there anyone could turn the ChemStation bridge on
+    from Run setup, and reading ChemStation over DDE crashed it on GC-2. A
+    busy reason, not a refusal: "Roll back anyway" stays possible in an
+    emergency. None for v8.x (no bridge at all), the lock's releases and "dev"."""
+    sem = rollback_request._semver(target) if target else None
+    if sem is None or not (9, 0, 0) <= sem < BRIDGE_LOCK_FIRST:
+        return None
+    return (f"{target} has no bridge lock: anyone could turn the ChemStation bridge on from "
+            "Run setup, and reading ChemStation crashed it on GC-2")
 
 
 def _default_blocked() -> list:
@@ -185,8 +203,10 @@ def view(*, now: Optional[float] = None) -> dict:
         outcome = dict(_state["outcome"]) if _state["outcome"] else None
     held = _call("held")
     held = held_reason(held if isinstance(held, int) and not isinstance(held, bool) else 0, target)
+    lock = bridge_lock_reason(target)
     return {"current": current, "target": target, "reason": reason,
-            "busy": _list("busy") + ([held] if held else []), "blocked": _list("blocked"),
+            "busy": _list("busy") + ([held] if held else []) + ([lock] if lock else []),
+            "blocked": _list("blocked"),
             "sequences": _call("sequences"), "pending": pending, "outcome": outcome,
             "last_rollback": _last_rollback(rel, now), "pid": os.getpid()}
 

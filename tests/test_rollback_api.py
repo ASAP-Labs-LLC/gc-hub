@@ -413,4 +413,27 @@ def test_a_rollback_to_a_version_with_vetting_is_not_held_up(env):
     version.APP_VERSION = "v9.0.1"
     _held(env["db"], 2)
     got = _get(env)
-    assert got["target"] == "v9.0.0" and got["busy"] == []
+    assert got["target"] == "v9.0.0" and got["busy"] == [LOCK]     # v9.0.1: no held reason
+
+
+# ── v9.0.1: v9.0.0 has no bridge lock, so rolling back to it needs "anyway" ──
+LOCK = ("v9.0.0 has no bridge lock: anyone could turn the ChemStation bridge on from Run "
+        "setup, and reading ChemStation crashed it on GC-2")
+
+
+def test_a_rollback_to_v9_0_0_needs_roll_back_anyway(env):
+    _releases(env["data"], current="v9.0.1", previous="v9.0.0")
+    version.APP_VERSION = "v9.0.1"
+    got = _get(env)
+    assert got["target"] == "v9.0.0" and got["busy"] == [LOCK]
+    code, body = _post(env, {"confirm": "v9.0.0"})
+    assert code == 409 and body["reason"] == "busy" and body["busy"] == [LOCK]
+    assert not (env["data"] / "rollback-requested").exists()
+    assert _post(env, {"confirm": "v9.0.0", "force": True})[0] == 202   # an emergency still can
+
+
+@pytest.mark.parametrize("target, reason", [
+    ("v9.0.0", LOCK), ("v8.4.0", None), ("v8.3.0", None),       # v8.x has no bridge at all
+    ("v9.0.1", None), ("v9.1.0", None), ("v10.0.0", None), ("dev", None), (None, None)])
+def test_the_bridge_lock_reason_names_only_a_v9_without_the_lock(target, reason):
+    assert rollback_api.bridge_lock_reason(target) == reason
