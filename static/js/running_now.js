@@ -213,16 +213,15 @@
         return liveText(live, on.length);
     }
 
-    /** v9 lane W: the sidebar's Vetting item from GCLive.vetting()
-        ({iid: {on, waiting}}): shown while any result waits for approval. */
+    /** v9 lane W: the sidebar's Vetting item (always shown) from
+        GCLive.vetting() ({iid: {on, waiting}}): its count while results wait. */
     function vettingNav(summary) {
         let n = 0;
         for (const v of Object.values(summary && typeof summary === 'object' ? summary : {})) {
-            const w = v && Number.isInteger(v.waiting) && v.waiting > 0 ? v.waiting : 0;
-            n += w;
+            n += v && Number.isInteger(v.waiting) && v.waiting > 0 ? v.waiting : 0;
         }
-        if (!n) return { show: false, meta: '', title: 'Vetting' };
-        return { show: true, meta: fmtNum(n) + ' waiting',
+        if (!n) return { meta: '', title: 'Vetting: nothing waits for approval' };
+        return { meta: fmtNum(n) + ' waiting',
                  title: 'Vetting: ' + fmtNum(n) + (n === 1 ? ' result waits' : ' results wait') + ' for approval' };
     }
 
@@ -433,16 +432,13 @@
         b.textContent = text || '';
     }
 
-    // v9 lane W: "Vetting · N waiting" in the sidebar while results wait for
-    // approval (always shown on the Vetting page itself)
+    // v9 lane W: the sidebar's Vetting item is always there; "N waiting"
+    // beside it while results wait for approval
     function renderVettingNav() {
         const a = $('nav-vetting');
         if (!root.GCLive || typeof root.GCLive.vetting !== 'function') return;
         const v = vettingNav(root.GCLive.vetting());
-        if (a) {
-            a.hidden = !v.show && document.body.dataset.nav !== 'vetting';
-            a.title = v.title;
-        }
+        if (a) a.title = v.title;
         const meta = $('nav-vetting-count');
         if (meta) meta.textContent = v.meta;
         const all = root.GCLive.vetting();

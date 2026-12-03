@@ -134,3 +134,15 @@ def test_approving_through_the_app_sends_the_result(hub_app):
     assert s["vetted_by"] == "Test Operator" and store.samples.is_gated(sid, db=hub.db)
     code, body = get(port, f"/api/samples/{sid}/vetting")
     assert code == 200 and body["approval"]["approved_by"] == "Test Operator"
+
+
+def test_the_sidebar_always_has_the_vetting_item(hub_app):
+    """Review fix 2: Vetting is reachable from every page, not only while
+    something waits (its count is filled from /api/live)."""
+    import re
+    from bootapp import get_text
+    port, _hub, _ = hub_app
+    for path in ("/", "/instruments", "/instruments/gc1/run-setup", "/vetting"):
+        html = get_text(port, path)
+        tag = re.search(r'<a [^>]*id="nav-vetting"[^>]*>', html).group(0)
+        assert " hidden" not in tag, (path, tag)

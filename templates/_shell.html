@@ -28,8 +28,8 @@
     <a class="nav-item{% if nav == 'instruments' %} active{% endif %}" href="/instruments" data-nav="instruments" title="Instruments"{% if nav == 'instruments' %} aria-current="page"{% endif %}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="6" rx="1.5"/><rect x="3.5" y="13.5" width="17" height="6" rx="1.5"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>
       <span class="sb-label">Instruments</span></a>
-    {#- v9 lane W (spec §23): shown while results wait for approval (running_now.js, from /api/live) -#}
-    <a class="nav-item{% if nav == 'vetting' %} active{% endif %}" href="/vetting" id="nav-vetting" data-nav="vetting" data-testid="nav-vetting" title="Vetting"{% if nav == 'vetting' %} aria-current="page"{% else %} hidden{% endif %}>
+    {#- v9 lane W (spec §23): always there; "N waiting" while results wait for approval (running_now.js, from /api/live) -#}
+    <a class="nav-item{% if nav == 'vetting' %} active{% endif %}" href="/vetting" id="nav-vetting" data-nav="vetting" data-testid="nav-vetting" title="Vetting"{% if nav == 'vetting' %} aria-current="page"{% endif %}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 4h6v3H9zM9 5.5H6v15h12v-15h-3"/><path d="M9 13.5l2 2 4-4"/></svg>
       <span class="sb-label">Vetting</span><span class="nav-meta" id="nav-vetting-count"></span></a>
     <a class="nav-item{% if nav == 'learn' %} active{% endif %}" href="/learn" data-nav="learn" data-testid="nav-learn" title="Learn"{% if nav == 'learn' %} aria-current="page"{% endif %}>
