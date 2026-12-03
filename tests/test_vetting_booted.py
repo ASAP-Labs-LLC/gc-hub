@@ -72,3 +72,57 @@ def test_the_sample_list_says_which_results_wait(hub_app):
     assert rows[hub.ids["final"]]["vetting"] == {"held": True, "approved": False}
     assert rows[hub.ids["rerun"]]["vetting"] == {"held": True, "approved": True}
     assert rows[hub.ids["blank"]]["vetting"] == {"held": False, "approved": False}
+
+
+# ── the routes in the real app (session gate, cross-site guard, live) ─────────
+
+def test_the_vetting_routes_need_a_session(hub_app):
+    port, hub, _ = hub_app
+    assert get(port, "/api/vetting", auth=False)[0] == 401
+    code, _body = post(port, "/api/vetting/approve",
+                       {"sample_ids": [hub.ids["final"]], "comment": "checked"}, auth=False)
+    assert code == 401
+
+
+def test_the_overview_and_the_page(hub_app):
+    port, hub, _ = hub_app
+    code, body = get(port, "/api/vetting")
+    assert code == 200, body
+    gc1 = next(g for g in body["instruments"] if g["instrument_id"] == "gc1")
+    assert gc1["waiting"] == 1 and body["me"]["can_approve"] is True
+    from bootapp import get_text
+    page = get_text(port, "/vetting")
+    assert 'data-testid="vetting-page"' in page
+
+
+def test_approval_is_refused_cross_site(hub_app):
+    port, hub, store = hub_app
+    from bootapp import send
+    import json as _json
+    code, body = send(port, "/api/vetting/approve",
+                      _json.dumps({"sample_ids": [hub.ids["final"]], "comment": "checked",
+                                   "override_qc": True}).encode(),
+                      headers={"Content-Type": "application/json",
+                               "Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"})
+    assert code == 403, body
+    assert store.samples.get(hub.ids["final"], db=hub.db)["vetted_at"] is None
+
+
+def test_live_carries_the_vetting_summary(hub_app):
+    port, _hub, _ = hub_app
+    from bootapp import wait_for
+    assert wait_for(lambda: get(port, "/api/live")[1].get("vetting", {}).get("gc1")
+                    == {"on": False, "waiting": 1}, timeout=30)
+
+
+def test_approving_through_the_app_sends_the_result(hub_app):
+    port, hub, store = hub_app
+    sid = hub.ids["final"]
+    code, body = post(port, "/api/vetting/approve",
+                      {"sample_ids": [sid], "comment": "Checked against the chart",
+                       "override_qc": True})
+    assert code == 200, body
+    s = store.samples.get(sid, db=hub.db)
+    assert s["vetted_by"] == "Test Operator" and store.samples.is_gated(sid, db=hub.db)
+    code, body = get(port, f"/api/samples/{sid}/vetting")
+    assert code == 200 and body["approval"]["approved_by"] == "Test Operator"

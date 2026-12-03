@@ -237,6 +237,8 @@ import chemstation_api; app.register_blueprint(chemstation_api.bp)  # noqa: E402
 import sequences_api; app.register_blueprint(sequences_api.bp)  # noqa: E402,E702 (v9: run pages, reads, admin)
 import cs_status  # noqa: E402  (v9: /api/live's chemstation summary)
 import rollback_api; app.register_blueprint(rollback_api.bp)  # noqa: E402,E702 (v9.0 lane V: Roll back, spec D18)
+import vetting_api; app.register_blueprint(vetting_api.bp)  # noqa: E402,E702 (v9.0 lane W: LEM-down vetting, spec D19)
+import vetting  # noqa: E402  (v9 lane W: /api/live's vetting summary)
 import web_auth  # noqa: E402  (sign-in: LabLink sessions, the session gate)
 app.register_blueprint(web_auth.bp)
 # Order matters (before_request runs in registration order): the https
@@ -2523,7 +2525,8 @@ def api_live():
     restart/deploy nor keeps its session alive."""
     resp = jsonify(live.poll(request.args.get("since"), agents=hub_control.live_agents,
                              hub=hub_control.live_hub, unread=live.notifications_unread,
-                             tasks=_live_tasks, chemstation=cs_status.live_summary))
+                             tasks=_live_tasks, chemstation=cs_status.live_summary,
+                             vetting=vetting.live_summary))
     resp.headers["Cache-Control"] = "no-store"
     return resp
 

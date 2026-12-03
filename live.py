@@ -214,6 +214,7 @@ def poll(cursor: Any, *, bus: Optional[Bus] = None,
          hub: Optional[Callable[[], dict]] = None,
          tasks: Optional[Callable[[], list]] = None,
          chemstation: Optional[Callable[[], dict]] = None,
+         vetting: Optional[Callable[[], dict]] = None,
          now: Optional[Callable[[], datetime]] = None) -> dict:
     """``GET /api/live``'s answer: ``{cursor, reset, samples, instruments,
     kinds, agents, notifications_unread, hub: {state, staged_update, ...},
@@ -240,6 +241,8 @@ def poll(cursor: Any, *, bus: Optional[Bus] = None,
         "tasks": list(_safe(tasks, [])),
         # v9: per instrument {state, since, sequence_id, gate_reason, eta, qc_only} (memory)
         "chemstation": _chemstation(chemstation),
+        # v9 lane W: per instrument {on, waiting} (LEM-down vetting; memory)
+        "vetting": _chemstation(vetting),
         # v4.0 lane E: the hub's own clock and date (day headings, "today")
         "server_now": stamp.isoformat(timespec="seconds"),
         "server_today": stamp.date().isoformat(),

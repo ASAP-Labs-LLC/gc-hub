@@ -1,0 +1,15 @@
+{% extends "_layout.html" %}
+{#- v9 lane W (spec D19, §23): the Vetting page. While LEM isn't reading a GC,
+    its new results wait here, in batches by the QC that covers them, until a
+    signed-in person approves them with a comment. static/js/vetting_page.js
+    draws it from /api/vetting, worded by vetting_logic.js. Text only; no
+    inline script. -#}
+{% block title %}Vetting{% endblock %}
+{% block topbar %}
+  <nav class="crumbs" aria-label="Breadcrumb"><b>Vetting</b></nav>
+  <span class="spacer"></span>
+{% endblock %}
+{% block content %}
+<main class="content vet" id="main" data-testid="vetting-page">
+</main>
+{% endblock %}
