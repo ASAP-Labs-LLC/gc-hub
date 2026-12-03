@@ -29,6 +29,8 @@
         ['sequence-started', 'A sequence started', 'default'],
         ['sequence-finished', 'A sequence finished', 'default'],
         ['qc-only-ended', 'QC only ended', 'default'],
+        ['vetting-on', "LEM isn't reading a GC: results wait for approval", 'high'],
+        ['vetting-off', 'Results go out again without approval', 'default'],
     ];
 
     function eventRows(events) {

@@ -61,6 +61,26 @@ def _default_busy() -> list:
     return hub_control.busy_reasons(export_pass=False)
 
 
+def _default_held() -> int:
+    """v9 lane W: how many results wait for approval (LEM-down vetting)."""
+    import cs_store
+    return sum(cs_store.vetting.waiting_counts(db=admin_auth.hub_db()).values())
+
+
+def held_reason(n: int, target: Optional[str]) -> Optional[str]:
+    """The busy reason for results waiting for approval when rolling back to
+    a version without vetting (before v9): it would send them, and every new
+    result, out unchecked. None when nothing waits or the target has vetting."""
+    sem = rollback_request._semver(target) if target else None
+    if not n or sem is None or sem[0] >= 9:
+        return None
+    if n == 1:
+        return (f"1 result waits for approval ({target} has no vetting: it and every new "
+                "result would go out unchecked)")
+    return (f"{n} results wait for approval ({target} has no vetting: they and every new "
+            "result would go out unchecked)")
+
+
 def _default_blocked() -> list:
     import hub_control
     return hub_control.blocking_reasons()
@@ -95,6 +115,7 @@ _DEFAULTS = {
     "restart": lambda reason: None,
     "busy": _default_busy,
     "blocked": _default_blocked,
+    "held": _default_held,
     "sequences": active_sequences,
     "start_thread": _start_thread,
     "sleep": time.sleep,
@@ -108,7 +129,8 @@ def configure(**hooks: Any) -> None:
     """``app.py`` wires: ``claim_restart`` (→ bool), ``release_restart``,
     ``on_taken`` (stop the hub's threads), ``restart(reason)`` (exit so the
     updater relaunches), ``busy``/``blocked`` (→ lists, hub_control's), and
-    tests also ``sequences``, ``start_thread(fn)``, ``sleep``."""
+    tests also ``sequences``, ``held`` (→ results waiting for approval: a busy
+    reason for a target before v9, lane W), ``start_thread(fn)``, ``sleep``."""
     unknown = set(hooks) - set(_DEFAULTS)
     if unknown:
         raise TypeError(f"unknown hooks: {sorted(unknown)}")
@@ -161,8 +183,10 @@ def view(*, now: Optional[float] = None) -> dict:
         pending = bool(_state["active"]) or (
             data is not None and rollback_request.rollback_pending(data))
         outcome = dict(_state["outcome"]) if _state["outcome"] else None
+    held = _call("held")
+    held = held_reason(held if isinstance(held, int) and not isinstance(held, bool) else 0, target)
     return {"current": current, "target": target, "reason": reason,
-            "busy": _list("busy"), "blocked": _list("blocked"),
+            "busy": _list("busy") + ([held] if held else []), "blocked": _list("blocked"),
             "sequences": _call("sequences"), "pending": pending, "outcome": outcome,
             "last_rollback": _last_rollback(rel, now), "pid": os.getpid()}
 

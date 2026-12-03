@@ -1,0 +1,72 @@
+/* v9 lane W (spec D19, §23): the Vetting page and its approval pop-up.
+   Checked tokens only (tests/test_ui_contrast.py); colour never alone: every
+   tone has a glyph and words. */
+.vet { display: grid; gap: var(--s5); align-content: start; }
+.vet-intro h1 { font-size: var(--fs-xl); margin: 0 0 var(--s2); }
+.vet-intro p { margin: 0 0 var(--s2); max-width: 72ch; color: var(--text-muted); line-height: 1.5; }
+.vet-intro .vet-total { color: var(--text); font-weight: 550; }
+.vet-msg.err { color: var(--st-error); }
+.vet-gcs { display: grid; gap: var(--s5); }
+
+.vet-gc { padding: var(--s4); display: grid; gap: var(--s4); min-width: 0; }
+.vet-gc-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); min-width: 0; }
+.vet-gc-head h2 { font-size: var(--fs-lg); margin: 0; }
+.vet-gc-head .spacer { flex: 1; }
+.vet-gc-line { color: var(--text-muted); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+
+.vet-sent { font-size: var(--fs-sm); color: var(--warn-text); }
+.vet-sent summary { cursor: pointer; }
+.vet-sent-list { margin: var(--s2) 0 0; padding-left: var(--s5); columns: 3 12rem; color: var(--text); }
+.vet-sent-list a { color: var(--text); }
+
+.vet-batch { border-top: 1px solid var(--border-light); padding-top: var(--s4); display: grid; gap: var(--s3); min-width: 0; }
+.vet-batch:first-of-type { border-top: 0; padding-top: 0; }
+.vb-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); min-width: 0; }
+.vb-head h3 { font-size: var(--fs-md); margin: 0; }
+.vb-head h3 a { color: var(--text); }
+.vb-head .spacer { flex: 1; }
+.vb-reason { margin: 0; font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.vb-reason.error { color: var(--st-error); }
+.vb-reason.held { color: var(--warn-text); }
+.vb-scroll { overflow-x: auto; min-width: 0; }
+.vb-cuts { max-width: 720px; }
+.vb-cuts th, .vb-cuts td { padding-top: 6px; padding-bottom: 6px; white-space: nowrap; }
+.vb-cuts caption { caption-side: bottom; text-align: left; padding-top: var(--s2); white-space: normal; }
+.vb-cuts th[scope="row"] { font-weight: 500; }
+.vb-cuts .num { font-variant-numeric: tabular-nums; }
+.vb-cuts tr.out th, .vb-cuts tr.out td { color: var(--st-error); }
+.vb-samples th[scope="row"] { font-weight: 500; white-space: nowrap; }
+.vb-samples td:nth-child(2) { white-space: nowrap; }
+.vb-samples th[scope="row"] a { color: var(--text); }
+.vb-samples td.act { text-align: right; width: 1%; }
+.vb-samples .tag, .vet .tag { display: inline-block; margin-left: var(--s2); padding: 0 8px; border-radius: var(--radius-pill);
+    background: var(--bg-sunken); color: var(--text-muted-sunken); font-size: 11px; font-weight: 550; line-height: 18px; }
+
+/* the approval pop-up */
+.vet-dialog { width: min(560px, calc(100vw - 2 * var(--s4))); }
+.vet-dialog .ap-qc { color: var(--text); font-weight: 550; }
+.vet-dialog .ap-samples { margin: 0; padding-left: var(--s5); max-height: 9.5rem; overflow: auto; color: var(--text); font-size: var(--fs-sm); }
+.vet-dialog .ap-warn { margin: 0; padding: var(--s3); border-radius: var(--radius-md); background: var(--bad-soft); color: var(--pill-error-fg); font-weight: 550; }
+.vet-dialog .ap-tick { align-items: flex-start; color: var(--text); font-weight: 550; }
+.vet-dialog .ap-tick input { margin-top: 3px; width: 18px; height: 18px; flex: none; accent-color: var(--ink); }
+.vet-dialog .ap-comment textarea { height: auto; min-height: 5rem; padding: var(--s2) var(--s3); resize: vertical; color: var(--text); width: 100%; }
+.vet-dialog .ap-count, .vet-dialog .ap-owner { margin: 0; }
+.vet-dialog .ap-owner.blocked { color: var(--pill-error-fg); font-weight: 550; }
+.vet-dialog .ap-error { margin: 0; color: var(--pill-error-fg); }
+
+@media (max-width: 759px) {
+    .vet-gc { padding: var(--s3); }
+    .vb-head .vb-approve { width: 100%; }
+    /* the QC cuts stack: name and In/Out on one line, result and limits under it */
+    .vb-cuts, .vb-cuts tbody, .vb-cuts caption { display: block; width: 100%; }
+    .vb-cuts thead { display: none; }
+    .vb-cuts tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px var(--s3);
+        padding: 8px 0; border-bottom: 1px solid var(--border-light); }
+    .vb-cuts th, .vb-cuts td { display: block; padding: 0; border: 0; white-space: normal; min-width: 0; }
+    .vb-cuts td[data-label]::before { content: attr(data-label) " "; color: var(--text-muted); }
+    .vb-cuts tr > :nth-child(1) { grid-column: 1; grid-row: 1; }
+    .vb-cuts tr > :nth-child(4) { grid-column: 2; grid-row: 1; text-align: right; }
+    .vb-cuts tr > :nth-child(2) { grid-column: 1; grid-row: 2; }
+    .vb-cuts tr > :nth-child(3) { grid-column: 2; grid-row: 2; text-align: right; }
+    .vb-cuts tr.out td[data-label]::before { color: inherit; }
+}

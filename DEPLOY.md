@@ -953,6 +953,13 @@ one won't start. Busy work is handled like Restart (a purge refuses it; anything
 asks "Roll back anyway"). A GC running a sequence is not a reason to refuse:
 the confirmation names it, and it stops after the run in progress.
 
+**Before rolling back to v8.4.0, check the Vetting page.** v8.4.0 has no
+vetting gate: after a rollback every new result goes out unchecked, and the
+held ones go out on a reprocess, a Write fresh or a QBench upload. Approve
+them first, or keep the hub on v9. While results wait, Roll back lists "N
+results wait for approval (v8.4.0 has no vetting: they and every new result
+would go out unchecked)" with the busy work, and asks "Roll back anyway".
+
 **Once, before installing v9.0.0: copy the new updater to ASAPSV1.** The
 updater is not deployed by a release tag (it lives outside
 `C:\ASAPApps\gc\releases\`).
@@ -1023,7 +1030,11 @@ stays greyed out.
 columns, nothing existing changed) after a copy to
 `data\backups\pre-migrate-4-<time>.db`. The agents update themselves within
 the hour. Rolling back to v8.4.0 (the Roll back button, or
-`updater.py rollback --app gc`) is safe for the database. A GC mid-sequence
+`updater.py rollback --app gc`) is safe for the database, **but not while
+results wait for approval**: v8.4.0 has no vetting gate, so every new result
+goes out unchecked and held ones go out on a reprocess, a Write fresh or a
+QBench upload ([LEM down: results wait for approval](#lem-down-results-wait-for-approval-vetting)).
+Approve them first, or stay on v9. A GC mid-sequence
 stops after its current run, because the old hub never says "go" (and its
 answer ends the GC's lease, below). After a rollback, v8.4.0's **Purge**
 refuses the v5 database (it finds tables it doesn't know that refer to
@@ -1114,6 +1125,64 @@ Settings > Alerts holds the ntfy server (default `https://ntfy.sh`), the topic
 (generated; treat it like a password, anyone with it can read the alerts),
 and an optional access token. Alert text never contains customer names or
 Lab IDs. The diagnostics bundle redacts the topic and token.
+
+### LEM down: results wait for approval (vetting)
+
+LEM reads each GC's results file and is where the lab sees whether the QC is
+in. **While LEM isn't reading a GC, the hub holds that GC's new results**:
+it keeps receiving and processing every CDF as normal, but a result made
+final then goes to neither the results file nor QBench until a person
+approves it on the **Vetting** page (`/vetting`: always in the sidebar,
+"Vetting · N waiting" while anything waits; each GC's pages show "Vetting
+on", and the alert opens it). This also holds results the v1 history import
+brings in while vetting is on.
+
+- **On, by itself:** the hub asks LEM every minute. Vetting turns on for a GC
+  when LEM's machine for it has not checked in (`last_poll`) for more than 30
+  minutes, or when for 30 minutes LEM can't be reached, doesn't list that
+  machine, or lists it with no check-in. LEM's `live` flag is not used (it is
+  false on every machine while LEM's live road is dark, and a flag that comes
+  and goes would switch vetting on and off). Results that went out between
+  LEM stopping and the hub noticing are listed on the page ("went out before
+  vetting turned on"); they can't be pulled back.
+- **Off, by itself:** only when the machine's check-in is at most 5 minutes
+  old **and** nothing of that GC waits; in between (5 to 30 minutes) nothing
+  changes, so a slow module can't switch vetting on and off. Vetting a person
+  turned on is never turned off by itself.
+- **By hand:** an admin turns it on (with a reason) or off for a GC on the
+  Vetting page, the GC's instrument page or its Run setup page (admin
+  password). Turning it off approves nothing: what waits still waits. A
+  hand-made off stays off until the hub sees LEM reading that GC again.
+- Every on/off is in the GC's Activity. Every change of state sends its alert
+  ("GC-2: LEM isn't reading it. New results wait for approval in the hub.");
+  only the same alert again for that GC within 30 minutes is not sent.
+
+**How to approve.** On the Vetting page each GC's waiting results are in
+batches: the results covered by one QC run (the nearest QC before them on
+that GC), whether the GC ran a hub sequence or a sequence started at
+ChemStation. Each batch shows that QC's result, its cuts against LEM's limits
+and the hub's verdict. Check them, then **Approve batch** (or **Approve** one
+result): write why they can go out (3 to 500 characters) and confirm. **No
+admin password:** the approval is kept in the name of the account you are
+signed in with, with the time and your comment, and each sample's page shows
+it. The admin break-glass sign-in can't approve; sign in with your own
+account. If the batch's QC failed or wasn't judged, or there is no valid QC
+before it (none, one that ran more than 24 hours before the results, or one
+from before the GC's calibration was last saved), the pop-up says so in red
+and you must tick "I've checked these results although the QC failed /
+wasn't judged". A result being processed again (or not final) can't be
+approved until its new result is in. Approved results go out at once (a
+backfill result also needs its release, as before). If an approved result
+gets a new revision while vetting is on (a reprocess, a conflict Replace),
+it waits for approval again: its values changed. Approval never changes a
+result or a QC verdict.
+
+**Rolling back while results wait: don't.** v8.4.0 has no vetting gate:
+after a rollback every new result goes out unchecked, and the held ones go
+out on a reprocess, a Write fresh or a QBench upload. **Approve (or keep the
+hub on v9) while anything is held.** The Vetting page's count must read "No
+results wait for approval." before you press Roll back; until it does, Roll
+back lists the waiting results as busy work.
 
 ### LabVision picker
 

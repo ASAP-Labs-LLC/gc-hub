@@ -543,6 +543,12 @@ def test_calibration_reads_and_writes_the_gc1_row(hub_app):
     row = store.instruments.get("gc1", db=hub.db)
     assert json.loads(row["calibration_assignments"]) == entries
     assert row["calibration_sensitivity"] == 40
+    # v9 lane W (re-review fix 3): every calibration save is an instrument event, as the
+    # admin route's is, so the Vetting page's "QC before a calibration save" rule sees it
+    ev = store.instrument_events.latest_by_kind("gc1", db=hub.db)["calibration_saved"]
+    assert ev["by"].startswith("Test Operator (")
+    assert ev["detail"] == {"file": hub.cal.name, "queued": 0,
+                            "assigned": sum(1 for e in entries if e.get("carbon") is not None)}
     bad = [{"rt": 1.0, "carbon": 9}, {"rt": 2.0, "carbon": 7}]
     assert post(port, "/api/calibration", {"assignments": bad, "password": pw})[0] == 400
     assert json.loads(store.instruments.get("gc1", db=hub.db)["calibration_assignments"]) == entries

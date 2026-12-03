@@ -6,7 +6,7 @@
 {% block title %}Samples{% endblock %}
 {% block head %}
 <link rel="stylesheet" href="{{ url_for('static', filename='css/gc_pages.css') }}?v=4">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/samples.css') }}?v=8">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/samples.css') }}?v=9">
 {% endblock %}
 {% block topbar %}
   <h1 class="tb-title">Samples</h1>
@@ -72,6 +72,7 @@
         </div>
         <div class="d-meta" id="d-meta" data-testid="detail-meta"></div>
         <p class="d-reason" id="d-reason" data-testid="detail-reason" hidden></p>
+        <p class="d-approval" id="d-approval" data-testid="detail-approval" hidden></p>
       </header>
 
       <div class="d-views">
@@ -195,9 +196,9 @@
 <script src="{{ url_for('static', filename='js/results_logic.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/samples_router.js') }}?v=2"></script>
 <script src="{{ url_for('static', filename='js/backfill_logic.js') }}?v=1"></script>
-<script src="{{ url_for('static', filename='js/samples_logic.js') }}?v=7"></script>
+<script src="{{ url_for('static', filename='js/samples_logic.js') }}?v=8"></script>
 <script src="{{ url_for('static', filename='js/distill_curve.js') }}?v=1"></script>
 {#- lane C: Plotly, ladder.js, comments.js, compare_logic.js, compare_view.js and compare.css -#}
 {% include "_compare_assets.html" %}
-<script src="{{ url_for('static', filename='js/samples_page.js') }}?v=12"></script>
+<script src="{{ url_for('static', filename='js/samples_page.js') }}?v=13"></script>
 {% endblock %}

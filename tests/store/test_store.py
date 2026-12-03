@@ -70,13 +70,17 @@ SPEC_COLUMNS = {
                     "method_map", "created_at", "updated_at",
                     # + v5 (v9.0, the ChemStation bridge)
                     "cs_settings", "cs_control_enabled", "cs_trial_until", "cs_trial_by",
-                    "qc_only_since", "qc_only_by", "qc_only_reason", "qc_only_ended_at"},
+                    "qc_only_since", "qc_only_by", "qc_only_reason", "qc_only_ended_at",
+                    # + v5, lane W (LEM-down vetting)
+                    "vetting_since", "vetting_by", "vetting_reason", "vetting_ended_at"},
     "samples": {"id", "instrument_id", "lab_id", "injection_dt", "injection_dt_source",
                 "method_name", "legacy_injection_dt", "time_corrected", "cdf_sha256",
                 "cdf_path", "legacy_unverified", "source_name", "is_blank", "status",
                 "backfill", "error", "current_revision", "released_at", "released_by",
                 "qbench_revision", "qbench_uploaded_at", "received_at", "time_unverifiable",
-                "review_note"},
+                "review_note",
+                # + v5, lane W (a held result and its approval)
+                "vetting_hold", "vetted_at", "vetted_by", "vetting_approval_id"},
     "sample_results": {"sample_id", "revision", "results", "d86_uncorrected",
                        "calibration_used", "blank_used", "corrections_used", "best_fit",
                        "fit_score", "flags", "reason", "by", "processed_at", "notes",
@@ -137,6 +141,8 @@ SPEC_COLUMNS = {
                     "updated_at"},
     "alert_outbox": {"id", "at", "instrument_id", "event", "title", "body", "priority", "click",
                      "dedupe_key", "state", "tries", "next_try_at", "sent_at", "error"},
+    "vetting_approvals": {"id", "instrument_id", "approved_at", "approved_by", "comment",
+                          "sample_ids", "qc_sample_id", "qc_outcome", "qc_overridden"},
 }
 
 
@@ -1027,14 +1033,30 @@ def test_is_gated(gc1):
     rel = _sample(gc1, lab_id="3", status="final", backfill=1)
     store.samples.update(rel, released_at=store.now_iso(), released_by="ryan", db=gc1)
     pend = _sample(gc1, lab_id="4", status="pending_corrections")
+    # lane W (spec §23): a result held while LEM wasn't reading the GC waits for approval
+    held = _sample(gc1, lab_id="5", status="final")
+    store.samples.update(held, vetting_hold=1, db=gc1)
+    vetted = _sample(gc1, lab_id="6", status="final")
+    store.samples.update(vetted, vetting_hold=1, vetted_at=store.now_iso(), vetted_by="Ryan C",
+                         db=gc1)
+    both = _sample(gc1, lab_id="7", status="final", backfill=1)     # backfill and held: needs both
+    store.samples.update(both, vetting_hold=1, vetted_at=store.now_iso(), vetted_by="Ryan C",
+                         db=gc1)
     assert store.samples.is_gated(live, db=gc1) is True
     assert store.samples.is_gated(back, db=gc1) is False
     assert store.samples.is_gated(rel, db=gc1) is True
     assert store.samples.is_gated(pend, db=gc1) is False
+    assert store.samples.is_gated(held, db=gc1) is False
+    assert store.samples.is_gated(vetted, db=gc1) is True
+    assert store.samples.is_gated(both, db=gc1) is False
+    store.samples.update(both, released_at=store.now_iso(), released_by="ryan", db=gc1)
+    assert store.samples.is_gated(both, db=gc1) is True
     assert store.samples.is_gated(99999, db=gc1) is False
     with store.connection(gc1) as conn:
         got = {r[0] for r in conn.execute(f"SELECT id FROM samples WHERE {store.GATE_SQL}")}
-    assert got == {live, rel}
+    assert got == {live, rel, vetted, both}
+    assert store.GATE_SQL == ("status='final' AND (backfill=0 OR released_at IS NOT NULL) "
+                              "AND (vetting_hold=0 OR vetted_at IS NOT NULL)")
 
 
 def test_find_by_legacy(gc1):

@@ -75,6 +75,19 @@ API (master plan §4)::
     inventory.replace(iid, names, *, seen_at) / names(iid) -> set
     checklist.set(iid, item, *, done, by, at, note=None) / get(iid) -> {item: tick}
     outbox.add(...) -> int | None / due(*, now, limit=20) / sent / retry / failed
+    # lane W (LEM-down vetting, spec §23):
+    vetting.get(iid) -> {on, since, by, reason, ended_at} | None / on_ids() -> set
+    vetting.turn_on(iid, *, since, by, reason) -> bool / turn_off(iid, *, at) -> bool
+    vetting.hold(sample_id, *, db=conn)                  # inside the final write's write_txn
+    vetting.rehold(sample_id, *, db=conn) -> bool        # a new revision: the approval taken back
+    vetting.busy(sample_ids) -> {ids with a queued/running job}
+    vetting.waiting(iid) -> [samples] / waiting_counts() -> {iid: n}
+    vetting.qc_candidates(iid, names, *, upto, after=None) / qc_names(iid)
+    vetting.run_links(ids) / flags_for(ids)               # one query each
+    vetting.sent_since(iid, *, since_local, limit=200) -> (total, [samples])
+    vetting.mark_vetted(ids, *, at, by, approval_id, db=conn) -> int
+    vetting.add_approval(*, iid, at, by, comment, sample_ids, qc_sample_id, qc_outcome,
+                         qc_overridden) -> int / approval(id) -> dict | None
 """
 from __future__ import annotations
 
@@ -955,6 +968,16 @@ class outbox:  # noqa: N801
         return r[0] if r else None
 
     @staticmethod
+    def newest(*, key_prefix: str, db: store.Db = None) -> Optional[dict]:
+        """Lane W: ``{event, at}`` of the newest alert whose ``dedupe_key``
+        starts with ``key_prefix`` (any state), or None."""
+        with store.connection(db) as conn:
+            r = conn.execute("SELECT event, at FROM alert_outbox WHERE dedupe_key IS NOT NULL "
+                             "AND substr(dedupe_key, 1, ?) = ? ORDER BY at DESC, id DESC LIMIT 1",
+                             (len(key_prefix), key_prefix)).fetchone()
+        return {"event": r[0], "at": r[1]} if r else None
+
+    @staticmethod
     def due(*, now: Any, limit: int = 20, db: store.Db = None) -> list[dict]:
         """``pending`` alerts whose ``next_try_at`` is at or before ``now``, soonest first."""
         with store.connection(db) as conn:
@@ -980,3 +1003,215 @@ class outbox:  # noqa: N801
         with store._writing(db) as conn:
             _update_one(conn, "alert_outbox", alert_id, "state='failed', tries=tries+1, error=?",
                         [error], "alert")
+
+
+# ── LEM-down vetting (lane W, spec D19, §23) ────────────────────────────────
+
+class vetting:  # noqa: N801
+    """The vetting columns of ``instruments`` (on since, by, why, last ended)
+    and ``samples`` (held, approved), and ``vetting_approvals`` (the audit:
+    one row per approval; ``sample_ids`` JSON). The rules are ``vetting.py``."""
+
+    @staticmethod
+    def get(iid: str, *, db: store.Db = None) -> Optional[dict]:
+        """``{on, since, by, reason, ended_at}``, or None for an unknown instrument."""
+        with store.connection(db) as conn:
+            r = conn.execute("SELECT vetting_since, vetting_by, vetting_reason, vetting_ended_at "
+                             "FROM instruments WHERE id=?", (iid,)).fetchone()
+        if r is None:
+            return None
+        return {"on": r[0] is not None, "since": r[0], "by": r[1], "reason": r[2],
+                "ended_at": r[3]}
+
+    @staticmethod
+    def on_ids(*, db: store.Db = None) -> set[str]:
+        """The instruments with vetting on."""
+        with store.connection(db) as conn:
+            return {r[0] for r in conn.execute(
+                "SELECT id FROM instruments WHERE vetting_since IS NOT NULL")}
+
+    @staticmethod
+    def turn_on(iid: str, *, since: Any, by: str, reason: str, db: store.Db = None) -> bool:
+        """On since ``since`` (UTC); ``False`` (nothing written) when already on."""
+        since = _utc(since)
+        with store._writing(db) as conn:
+            n = conn.execute("UPDATE instruments SET vetting_since=?, vetting_by=?, "
+                             "vetting_reason=?, updated_at=? WHERE id=? AND vetting_since IS NULL",
+                             (since, by, reason, store.now_iso(), iid)).rowcount
+            if n:
+                return True
+            _require_instrument(conn, iid)
+            return False
+
+    @staticmethod
+    def turn_off(iid: str, *, at: Any, db: store.Db = None) -> bool:
+        """Off (since/by/reason NULL, ``vetting_ended_at`` = ``at``); ``False`` when off."""
+        at = _utc(at)
+        with store._writing(db) as conn:
+            n = conn.execute("UPDATE instruments SET vetting_since=NULL, vetting_by=NULL, "
+                             "vetting_reason=NULL, vetting_ended_at=?, updated_at=? "
+                             "WHERE id=? AND vetting_since IS NOT NULL",
+                             (at, store.now_iso(), iid)).rowcount
+            if n:
+                return True
+            _require_instrument(conn, iid)
+            return False
+
+    @staticmethod
+    def hold(sample_id: int, *, db: sqlite3.Connection) -> None:
+        """Hold one sample for approval. Only inside the caller's ``write_txn``
+        (the transaction that makes it final: spec §23)."""
+        store._require_txn(db, "cs_store.vetting.hold")
+        if db.execute("UPDATE samples SET vetting_hold=1 WHERE id=?", (sample_id,)).rowcount != 1:
+            raise KeyError(f"sample {sample_id!r} is missing")
+
+    @staticmethod
+    def rehold(sample_id: int, *, db: sqlite3.Connection) -> bool:
+        """Take an approved sample's approval back (``vetted_at``/``_by``/
+        ``vetting_approval_id`` NULL; the ``vetting_approvals`` row stays as
+        history), inside the caller's ``write_txn``. True when it had one."""
+        store._require_txn(db, "cs_store.vetting.rehold")
+        return db.execute("UPDATE samples SET vetted_at=NULL, vetted_by=NULL, "
+                          "vetting_approval_id=NULL WHERE id=? AND vetting_hold=1 "
+                          "AND vetted_at IS NOT NULL", (sample_id,)).rowcount == 1
+
+    @staticmethod
+    def busy(sample_ids: Sequence[int], *, db: store.Db = None) -> set[int]:
+        """The samples with a job queued or running (being processed again)."""
+        ids = [int(i) for i in sample_ids]
+        if not ids:
+            return set()
+        marks = ", ".join("?" for _ in ids)
+        with store.connection(db) as conn:
+            return {r[0] for r in conn.execute(
+                f"SELECT DISTINCT sample_id FROM jobs WHERE sample_id IN ({marks}) "
+                "AND state IN ('queued', 'running')", ids)}
+
+    @staticmethod
+    def waiting(iid: str, *, db: store.Db = None) -> list[dict]:
+        """The instrument's held, unapproved samples, in injection order."""
+        with store.connection(db) as conn:
+            return store._rows(conn.execute(
+                "SELECT * FROM samples WHERE instrument_id=? AND vetting_hold=1 "
+                "AND vetted_at IS NULL ORDER BY injection_dt, id", (iid,)))
+
+    @staticmethod
+    def waiting_counts(*, db: store.Db = None) -> dict[str, int]:
+        """``{instrument_id: held unapproved samples}`` (only instruments with any)."""
+        with store.connection(db) as conn:
+            return {r[0]: r[1] for r in conn.execute(
+                "SELECT instrument_id, COUNT(*) FROM samples WHERE vetting_hold=1 "
+                "AND vetted_at IS NULL GROUP BY instrument_id")}
+
+    @staticmethod
+    def qc_candidates(iid: str, names: Iterable[str], *, upto: str, after: Optional[str] = None,
+                      newest: Optional[int] = None, db: store.Db = None) -> list[dict]:
+        """The instrument's samples that may be QC runs, injected at or before
+        ``upto`` (and after ``after``; naive local), oldest first (with
+        ``newest``, only that many of the newest): those with a verdict, those
+        linked to a ``qc`` run, and those whose Lab ID is one of ``names``
+        (ASCII case-insensitive); never a sample linked to a run of another
+        kind. Each row adds ``run_kind`` (``qc`` or None) and ``sequence_id``."""
+        names = sorted({n.strip() for n in names if isinstance(n, str) and n.strip()})
+        marks = ", ".join("?" for _ in names)
+        by_name = f" OR s.lab_id COLLATE NOCASE IN ({marks})" if names else ""
+        where, args = "s.instrument_id=? AND s.injection_dt <= ?", [iid, upto]
+        if after is not None:
+            where += " AND s.injection_dt > ?"
+            args.append(after)
+        with store.connection(db) as conn:
+            return store._rows(conn.execute(
+                "SELECT s.id, s.lab_id, s.injection_dt, s.status, s.current_revision, s.is_blank, "
+                "s.vetting_hold, s.vetted_at, "
+                "(SELECT r.kind FROM sequence_runs r WHERE r.sample_id=s.id "
+                " ORDER BY r.id DESC LIMIT 1) AS run_kind, "
+                "(SELECT r.sequence_id FROM sequence_runs r WHERE r.sample_id=s.id "
+                " ORDER BY r.id DESC LIMIT 1) AS sequence_id "
+                f"FROM samples s WHERE {where} AND COALESCE((SELECT r.kind FROM sequence_runs r "
+                "WHERE r.sample_id=s.id ORDER BY r.id DESC LIMIT 1), 'qc') = 'qc' AND ("
+                "EXISTS (SELECT 1 FROM qc_verdicts v WHERE v.sample_id=s.id) "
+                "OR EXISTS (SELECT 1 FROM sequence_runs r WHERE r.sample_id=s.id AND r.kind='qc')"
+                f"{by_name}) ORDER BY s.injection_dt DESC, s.id DESC LIMIT ?",
+                [*args, *names, newest if newest is not None else -1]))[::-1]
+
+    @staticmethod
+    def qc_names(iid: str, *, db: store.Db = None) -> set[str]:
+        """Every QC name the hub has judged on this instrument (casefolded)."""
+        with store.connection(db) as conn:
+            return {str(r[0]).strip().casefold() for r in conn.execute(
+                "SELECT DISTINCT qc_name FROM qc_verdicts WHERE instrument_id=?", (iid,))}
+
+    @staticmethod
+    def run_links(sample_ids: Sequence[int], *, db: store.Db = None) -> dict[int, dict]:
+        """``{sample_id: {kind, sequence_id}}`` of the run each sample is linked
+        to (the newest if two), in one query."""
+        ids = sorted({int(i) for i in sample_ids})
+        if not ids:
+            return {}
+        marks = ", ".join("?" for _ in ids)
+        out: dict = {}
+        with store.connection(db) as conn:
+            for r in conn.execute(f"SELECT sample_id, kind, sequence_id FROM sequence_runs "
+                                  f"WHERE sample_id IN ({marks}) ORDER BY id", ids):
+                out[r[0]] = {"kind": r[1], "sequence_id": r[2]}    # the newest wins
+        return out
+
+    @staticmethod
+    def flags_for(sample_ids: Sequence[int], *, db: store.Db = None) -> dict[int, Any]:
+        """``{sample_id: flags}`` (``sample_cache.flags``, decoded) in one query."""
+        ids = sorted({int(i) for i in sample_ids})
+        if not ids:
+            return {}
+        marks = ", ".join("?" for _ in ids)
+        with store.connection(db) as conn:
+            return {r[0]: _load(r[1]) for r in conn.execute(
+                f"SELECT sample_id, flags FROM sample_cache WHERE sample_id IN ({marks})", ids)}
+
+    @staticmethod
+    def sent_since(iid: str, *, since_local: str, limit: int = 200,
+                   db: store.Db = None) -> tuple[int, list[dict]]:
+        """``(total, samples)``: the instrument's samples injected at or after
+        ``since_local`` that are not held and have an export row (they went
+        out), the newest ``limit`` of them, newest first."""
+        sql = ("FROM samples s WHERE s.instrument_id=? AND s.injection_dt >= ? "
+               "AND s.vetting_hold=0 AND EXISTS (SELECT 1 FROM export_rows e "
+               "WHERE e.sample_id=s.id)")
+        with store.connection(db) as conn:
+            total = conn.execute(f"SELECT COUNT(*) {sql}", (iid, since_local)).fetchone()[0]
+            rows = store._rows(conn.execute(
+                f"SELECT s.id, s.lab_id, s.injection_dt, s.status {sql} "
+                "ORDER BY s.injection_dt DESC, s.id DESC LIMIT ?",
+                (iid, since_local, _limit(limit, 1000))))
+        return total, rows
+
+    @staticmethod
+    def mark_vetted(sample_ids: Sequence[int], *, at: Any, by: str, approval_id: int,
+                    db: sqlite3.Connection) -> int:
+        """Approve held, unapproved samples (inside the caller's ``write_txn``);
+        how many changed. A sample already approved or not held is untouched."""
+        store._require_txn(db, "cs_store.vetting.mark_vetted")
+        at = _utc(at)
+        n = 0
+        for sid in sample_ids:
+            n += db.execute("UPDATE samples SET vetted_at=?, vetted_by=?, vetting_approval_id=? "
+                            "WHERE id=? AND vetting_hold=1 AND vetted_at IS NULL",
+                            (at, by, approval_id, sid)).rowcount
+        return n
+
+    @staticmethod
+    def add_approval(*, iid: str, at: Any, by: str, comment: str, sample_ids: Sequence[int],
+                     qc_sample_id: Optional[int], qc_outcome: Optional[str],
+                     qc_overridden: bool, db: store.Db = None) -> int:
+        with store._writing(db) as conn:
+            return conn.execute(
+                "INSERT INTO vetting_approvals(instrument_id, approved_at, approved_by, comment, "
+                "sample_ids, qc_sample_id, qc_outcome, qc_overridden) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (iid, _utc(at), by, comment, json.dumps([int(i) for i in sample_ids]),
+                 qc_sample_id, qc_outcome, 1 if qc_overridden else 0)).lastrowid
+
+    @staticmethod
+    def approval(approval_id: int, *, db: store.Db = None) -> Optional[dict]:
+        with store.connection(db) as conn:
+            r = store._row(conn.execute("SELECT * FROM vetting_approvals WHERE id=?",
+                                        (approval_id,)).fetchone())
+        return _decoded(r, ("sample_ids",))

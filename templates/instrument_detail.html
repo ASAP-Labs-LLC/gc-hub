@@ -7,6 +7,9 @@
     <b id="crumb-name">{{ instrument_id }}</b>
   </nav>
   <span class="spacer"></span>
+  {#- v9 lane W: "Vetting on · N waiting" while LEM isn't reading this GC (running_now.js) -#}
+  <a class="pill held" href="/vetting" data-vetting-for="{{ instrument_id }}" data-testid="vetting-pill" hidden></a>
+  <button type="button" class="btn btn-sm" data-vetting-toggle="{{ instrument_id }}" data-testid="vetting-toggle" hidden>Vetting</button>
   <a class="btn btn-ghost btn-sm" id="open-guide" href="/setup?instrument={{ instrument_id|urlencode }}">Open the setup guide</a>
   <a class="btn btn-sm" id="open-run" data-testid="open-run" href="/instruments/{{ instrument_id|urlencode }}/run">Run</a>
   <a class="btn btn-ghost btn-sm" id="open-run-setup" data-testid="open-run-setup" href="/instruments/{{ instrument_id|urlencode }}/run-setup">Run setup</a>
@@ -65,6 +68,8 @@
     <div class="body" id="conflicts-body"></div>
   </section>
 </main>
+{#- v9 lane W: the vetting switch's question (vetting_toggle.js) -#}
+{% include "_confirm_dialog.html" %}
 {% endblock %}
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/instruments_logic.js') }}?v=5"></script>
@@ -73,4 +78,7 @@
 <script src="{{ url_for('static', filename='js/sequence_logic.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/run_setup_logic.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/instrument_detail.js') }}?v=7"></script>
+<script src="{{ url_for('static', filename='js/confirm_dialog.js') }}?v=1"></script>
+<script src="{{ url_for('static', filename='js/vetting_logic.js') }}?v=3"></script>
+<script src="{{ url_for('static', filename='js/vetting_toggle.js') }}?v=1"></script>
 {% endblock %}

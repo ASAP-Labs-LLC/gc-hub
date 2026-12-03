@@ -163,7 +163,8 @@ def test_poll_shape():
     assert set(out) == {"cursor", "reset", "samples", "instruments", "kinds", "agents",
                         "notifications_unread", "hub", "version", "tasks",
                         "server_now", "server_today",
-                        "chemstation"}                     # v9 (master §6): memory only
+                        "chemstation",                     # v9 (master §6): memory only
+                        "vetting"}                         # v9 lane W: {iid: {on, waiting}}
     import version
     assert out["version"] == version.APP_VERSION
     assert out["kinds"] == []
@@ -171,6 +172,16 @@ def test_poll_shape():
     assert out["agents"] == AGENTS
     assert out["notifications_unread"] == 3
     assert out["hub"] == {"state": "running", "staged_update": None}
+
+
+def test_poll_carries_the_vetting_summary():
+    b = _bus()
+    out = live.poll(None, bus=b, vetting=lambda: {"gc2": {"on": True, "waiting": 3}})
+    assert out["vetting"] == {"gc2": {"on": True, "waiting": 3}}
+    assert live.poll(None, bus=b, vetting=lambda: 1 / 0)["vetting"] == {}
+    b.publish("vetting", {"instrument_id": "gc2"})
+    got = b.since(f"{b.boot_id}:0")
+    assert got["kinds"] == ["vetting"] and got["instruments"] == ["gc2"]
 
 
 def test_poll_survives_broken_snapshots():

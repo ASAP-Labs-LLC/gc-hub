@@ -39,7 +39,8 @@ Connections and transactions::
     now_iso() -> str                      # UTC 'YYYY-MM-DDTHH:MM:SS.ffffff+00:00'
     local_dt(value) -> str                # naive local 'YYYY-MM-DD HH:MM:SS' (injection_dt form)
     is_backfill(live_since, injection_dt) -> bool
-    GATE_SQL                              # "status='final' AND (backfill=0 OR released_at IS NOT NULL)"
+    GATE_SQL                              # "status='final' AND (backfill=0 OR released_at IS NOT NULL)
+                                          #  AND (vetting_hold=0 OR vetted_at IS NOT NULL)"
 
 Samples and revisions::
 
@@ -264,7 +265,11 @@ Conventions and decisions (where the spec left a choice)
   one ``starting``/``running``/``paused`` per instrument: partial unique
   indexes; ``lease_expires_at``), ``sequence_runs`` (``data_file`` unique when
   set; ``leased_at``, ``offline``), ``qc_verdicts`` (one per ``(sample_id,
-  revision)``) and ``alert_outbox`` (``dedupe_key`` unique when set). Every read
+  revision)``) and ``alert_outbox`` (``dedupe_key`` unique when set). Lane W
+  (LEM-down vetting, spec D19) adds ``instruments.vetting_since``/``_by``/
+  ``_reason``/``_ended_at``, ``samples.vetting_hold``/``vetted_at``/
+  ``vetted_by``/``vetting_approval_id`` and the ``vetting_approvals`` audit
+  table (never purged), and the gate's vetting clause. Every read
   and write of them is ``cs_store.py``. v8.3.0 (schema v4 code) starts on a v5
   database and ignores them (``tests/store/v8_3_0``); its purge refuses a v5
   database (tables referencing samples it does not handle), the safe answer.
@@ -305,7 +310,10 @@ REPORT_KINDS: tuple[str, ...] = ("download", "zip", "qbench")
 REVISION_REASONS: tuple[str, ...] = (
     "processed", "reprocess", "import", "export-lims", "corrections-released", "replace",
 )
-GATE_SQL = "status='final' AND (backfill=0 OR released_at IS NOT NULL)"
+# The export/QBench gate, the one definition. Lane W (spec §23): a result held
+# while LEM wasn't reading its GC (vetting_hold) also needs a person's approval.
+GATE_SQL = ("status='final' AND (backfill=0 OR released_at IS NOT NULL) "
+            "AND (vetting_hold=0 OR vetted_at IS NOT NULL)")
 # instrument_events.kind (schema v4): the setup guide's "done by" and the
 # Instruments page's Activity feed. Written by the operation that did it.
 EVENT_KINDS: tuple[str, ...] = (
@@ -317,6 +325,8 @@ EVENT_KINDS: tuple[str, ...] = (
     "sequence_started", "sequence_paused", "sequence_resumed", "sequence_cancelled",
     "sequence_finished", "sequence_edited", "run_resolved", "qc_verdict", "qc_failed",
     "qc_only_started", "qc_only_ended",
+    # lane W (spec D19, §23): LEM-down vetting on/off and each approval
+    "vetting_on", "vetting_off", "vetting_approved",
 )
 
 Db = Union[None, str, os.PathLike, sqlite3.Connection]
@@ -726,6 +736,26 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
             error TEXT)""",
         "CREATE INDEX alert_outbox_due ON alert_outbox(state, next_try_at)",
         "CREATE UNIQUE INDEX alert_outbox_dedupe ON alert_outbox(dedupe_key) WHERE dedupe_key IS NOT NULL",
+        # lane W (spec D19, §23): LEM-down vetting. Per GC: on since (NULL when off), by
+        # whom and why, when it last ended. Per sample: held, and its approval.
+        "ALTER TABLE instruments ADD COLUMN vetting_since TEXT",
+        "ALTER TABLE instruments ADD COLUMN vetting_by TEXT",
+        "ALTER TABLE instruments ADD COLUMN vetting_reason TEXT",
+        "ALTER TABLE instruments ADD COLUMN vetting_ended_at TEXT",
+        "ALTER TABLE samples ADD COLUMN vetting_hold INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE samples ADD COLUMN vetted_at TEXT",
+        "ALTER TABLE samples ADD COLUMN vetted_by TEXT",
+        "ALTER TABLE samples ADD COLUMN vetting_approval_id INTEGER",
+        """CREATE TABLE vetting_approvals(
+            id INTEGER PRIMARY KEY,
+            instrument_id TEXT NOT NULL,
+            approved_at TEXT NOT NULL,
+            approved_by TEXT NOT NULL,
+            comment TEXT NOT NULL,
+            sample_ids TEXT NOT NULL,
+            qc_sample_id INTEGER,
+            qc_outcome TEXT,
+            qc_overridden INTEGER NOT NULL DEFAULT 0)""",
     ),
 )
 SCHEMA_VERSION = len(MIGRATIONS)
@@ -751,13 +781,16 @@ REQUIRED_COLUMNS: dict[str, frozenset[str]] = {
         "updated_at",
         # + v5
         "cs_settings", "cs_control_enabled", "cs_trial_until", "cs_trial_by", "qc_only_since",
-        "qc_only_by", "qc_only_reason", "qc_only_ended_at"}),
+        "qc_only_by", "qc_only_reason", "qc_only_ended_at",
+        "vetting_since", "vetting_by", "vetting_reason", "vetting_ended_at"}),
     "samples": frozenset({
         "id", "instrument_id", "lab_id", "injection_dt", "injection_dt_source",
         "method_name", "legacy_injection_dt", "time_corrected", "cdf_sha256", "cdf_path",
         "legacy_unverified", "source_name", "is_blank", "status", "backfill", "error",
         "current_revision", "released_at", "released_by", "qbench_revision",
-        "qbench_uploaded_at", "received_at", "time_unverifiable", "review_note"}),
+        "qbench_uploaded_at", "received_at", "time_unverifiable", "review_note",
+        # + v5 (lane W)
+        "vetting_hold", "vetted_at", "vetted_by", "vetting_approval_id"}),
     "sample_results": frozenset({
         "sample_id", "revision", "results", "d86_uncorrected", "calibration_used",
         "blank_used", "corrections_used", "best_fit", "fit_score", "flags", "reason",
@@ -833,6 +866,10 @@ REQUIRED_COLUMNS: dict[str, frozenset[str]] = {
     "alert_outbox": frozenset({
         "id", "at", "instrument_id", "event", "title", "body", "priority", "click", "dedupe_key",
         "state", "tries", "next_try_at", "sent_at", "error"}),
+    # v5, lane W (every read and write is cs_store.vetting)
+    "vetting_approvals": frozenset({
+        "id", "instrument_id", "approved_at", "approved_by", "comment", "sample_ids",
+        "qc_sample_id", "qc_outcome", "qc_overridden"}),
 }
 
 

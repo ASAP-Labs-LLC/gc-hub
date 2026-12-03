@@ -58,7 +58,9 @@ nothing):
    subtracted, or another instrument's conflict, is kept, with its file, and
    listed in ``kept_samples``); a row that only records a purged sample
    (``UNLINK_COLUMNS``: a sequence run, schema v5) keeps its place with that
-   column set to NULL; every row owned by a purged sample is deleted
+   column set to NULL; an audit row that records a sample id as history
+   (``RECORD_COLUMNS``: a vetting approval, lane W) is left exactly as it is;
+   every row owned by a purged sample is deleted
    (``OWNER_COLUMNS``, children first; conflicts only the instrument's own),
    then the samples; each unlink and delete must touch exactly what was counted, no row
    may still point at a purged id and ``PRAGMA foreign_key_check`` must be
@@ -159,6 +161,14 @@ UNLINK_COLUMNS: dict = {
     "sequence_runs": "sample_id",
 }
 
+# table -> a column that records a sample id as history only (no foreign key;
+# lane W). The row is an audit record: the purge neither deletes nor changes
+# it, and it never keeps a sample from being purged (the id it holds then
+# names a purged sample, as an old report would).
+RECORD_COLUMNS: dict = {
+    "vetting_approvals": "qc_sample_id",    # the QC an approval of held results named
+}
+
 # Every reference to samples (or to a table that references samples) in the
 # schema, as (table, column, parent). tests/test_purge.py fails when the live
 # schema has one that is not listed here, and run() refuses such a database.
@@ -175,6 +185,7 @@ KNOWN_REFERENCES = frozenset({
     ("report_log", "sample_id", "samples"),
     ("qc_verdicts", "sample_id", "samples"),        # schema v5: OWNER_COLUMNS
     ("sequence_runs", "sample_id", "samples"),      # schema v5: UNLINK_COLUMNS
+    ("vetting_approvals", "qc_sample_id", "samples"),   # schema v5 (lane W): RECORD_COLUMNS
 })
 
 # A column that looks like a sample reference even without a declared FK.
@@ -372,8 +383,8 @@ def _plan(conn: sqlite3.Connection, instrument_id: str, scope: str) -> dict:
     while True:          # a kept row pointing at a purged sample keeps that sample
         found = []
         for t, c, p in sorted(KNOWN_REFERENCES):
-            if p != "samples" or t in UNLINK_COLUMNS:
-                continue        # an unlinked row lets go of its sample; it never keeps one
+            if p != "samples" or t in UNLINK_COLUMNS or t in RECORD_COLUMNS:
+                continue        # an unlinked or recorded row never keeps a sample
             owner = OWNER_COLUMNS[t]
             for r in conn.execute(
                     f'SELECT "{c}" AS sid, "{owner}" AS owner, rowid AS rid FROM "{t}" '
@@ -732,7 +743,7 @@ def _delete(conn: sqlite3.Connection, plan: dict) -> None:
 
 def _verify(conn: sqlite3.Connection) -> None:
     for t, c, p in sorted(sample_references(conn)):
-        if p != "samples":
+        if p != "samples" or t in RECORD_COLUMNS:      # a recorded id is history: kept as is
             continue
         n = conn.execute(f'SELECT COUNT(*) FROM "{t}" WHERE "{c}" IN {_P}').fetchone()[0]
         if n:

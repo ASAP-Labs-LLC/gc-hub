@@ -887,7 +887,10 @@ def release(instrument_id: str, sample_ids: Any, *, by: Optional[str], db: store
         except pipeline.NotExportable as exc:
             out.append({"sample_id": sid, "ok": False, "error": str(exc)})
             continue
-        out.append({"sample_id": sid, "ok": True, "seq": seq})
+        row = {"sample_id": sid, "ok": True, "seq": seq}
+        if seq is None:              # lane W: released, but held until a person approves it
+            row["waiting_for_approval"] = True
+        out.append(row)
     log.warning("instrument %s: backfill release by %s: %d of %d released", instrument_id, by,
                 sum(1 for r in out if r["ok"]), len(out))
     _changed(instrument_id)

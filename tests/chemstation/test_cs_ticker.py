@@ -13,6 +13,7 @@ import cs_store
 import cs_ticker
 import qc_check
 import sequences
+import vetting
 
 
 def _record(monkeypatch, calls, fail=()):
@@ -27,6 +28,8 @@ def _record(monkeypatch, calls, fail=()):
     monkeypatch.setattr(qc_check, "rejudge_pending", step("rejudge"))
     monkeypatch.setattr(cs_store.timeline, "prune", step("prune"))
     monkeypatch.setattr(cs_status, "refresh_live", step("live"))
+    monkeypatch.setattr(vetting, "check_lem", step("vetting"))          # lane W
+    monkeypatch.setattr(vetting, "refresh_live", step("vetting-live"))
 
 
 def test_the_schedule(cshub, monkeypatch):
@@ -35,23 +38,23 @@ def test_the_schedule(cshub, monkeypatch):
     t = cs_ticker.Ticker(cshub.db, clock=lambda: clock[0])
     now = utcnow()
     t.run_once(now=now)
-    assert [c[0] for c in calls] == ["tick", "rejudge", "prune", "live"]
-    assert calls[2][1] == cs_status.iso(now - timedelta(days=180))
+    assert [c[0] for c in calls] == ["tick", "rejudge", "vetting", "prune", "live", "vetting-live"]
+    assert calls[3][1] == cs_status.iso(now - timedelta(days=180))
     calls.clear()
     clock[0] = 30.0
     t.run_once(now=now)
-    assert [c[0] for c in calls] == ["tick", "live"]
+    assert [c[0] for c in calls] == ["tick", "live", "vetting-live"]
     calls.clear()
     clock[0] = 61.0
     t.run_once(now=now + timedelta(days=1))
-    assert [c[0] for c in calls] == ["tick", "rejudge", "prune", "live"]
+    assert [c[0] for c in calls] == ["tick", "rejudge", "vetting", "prune", "live", "vetting-live"]
 
 
 def test_a_failing_step_does_not_stop_the_others(cshub, monkeypatch):
     calls = []
-    _record(monkeypatch, calls, fail=("tick", "rejudge"))
+    _record(monkeypatch, calls, fail=("tick", "rejudge", "vetting"))
     cs_ticker.Ticker(cshub.db).run_once(now=utcnow())
-    assert [c[0] for c in calls] == ["tick", "rejudge", "prune", "live"]
+    assert [c[0] for c in calls] == ["tick", "rejudge", "vetting", "prune", "live", "vetting-live"]
 
 
 def test_refresh_live_fills_the_summary(cshub):

@@ -237,6 +237,8 @@ import chemstation_api; app.register_blueprint(chemstation_api.bp)  # noqa: E402
 import sequences_api; app.register_blueprint(sequences_api.bp)  # noqa: E402,E702 (v9: run pages, reads, admin)
 import cs_status  # noqa: E402  (v9: /api/live's chemstation summary)
 import rollback_api; app.register_blueprint(rollback_api.bp)  # noqa: E402,E702 (v9.0 lane V: Roll back, spec D18)
+import vetting_api; app.register_blueprint(vetting_api.bp)  # noqa: E402,E702 (v9.0 lane W: LEM-down vetting, spec D19)
+import vetting  # noqa: E402  (v9 lane W: /api/live's vetting summary)
 import web_auth  # noqa: E402  (sign-in: LabLink sessions, the session gate)
 app.register_blueprint(web_auth.bp)
 # Order matters (before_request runs in registration order): the https
@@ -800,6 +802,8 @@ def _gate_reason(s: dict) -> str:
         return f"not final (status {s['status']}" + (f": {s['error']})" if s["error"] else ")")
     if s["backfill"] and not s["released_at"]:
         return "backfill sample that has not been released"
+    if pipeline.waiting_for_approval(s):            # lane W (spec §23)
+        return "Waiting for approval: LEM wasn't reading this GC (Vetting page)"
     return "not exportable"
 
 
@@ -1984,6 +1988,8 @@ def _sample_entry(s: dict, cache: Optional[dict], recorded, fps: dict, run_no: i
         "best_fit": best,
         "backfill": s["backfill"],
         "released": s["released_at"] is not None,
+        # lane W (spec §23): held while LEM wasn't reading the GC, and approved yet
+        "vetting": {"held": bool(s.get("vetting_hold")), "approved": bool(s.get("vetted_at"))},
         "time_corrected": s["time_corrected"],
         "method_name": s["method_name"],
         "current_revision": s["current_revision"],
@@ -2016,6 +2022,8 @@ def api_sample_metadata(sample_id: int):
         "review_note": s.get("review_note"),
         "backfill": s["backfill"],
         "released_at": s["released_at"],
+        # lane W (spec §23): held for approval, and approved yet (the approval: …/vetting)
+        "vetting": {"held": bool(s.get("vetting_hold")), "approved": bool(s.get("vetted_at"))},
         "current_revision": s["current_revision"],
         "qbench_revision": s["qbench_revision"],
         "qbench_uploaded_at": s["qbench_uploaded_at"],
@@ -2359,12 +2367,19 @@ def api_calibration_save():
                 fields["calibration_sensitivity"] = float(body["sensitivity"])
             except (TypeError, ValueError):
                 pass
-        store.instruments.upsert(fields, db=db)
-
-        # Drop any cached calibration so the next build uses the new mapping.
-        with distill._CAL_LOCK:
-            distill._CAL_CACHE.clear()
-        queued = pipeline.on_calibration_saved(row["id"], db=db)
+        # One transaction: the assignments, the queued samples and (v9 lane W)
+        # the calibration_saved event the admin route writes too, so every
+        # calibration save is in the GC's history (the Vetting page's QC rule).
+        with store.connection(db) as conn:
+            with store.write_txn(conn):
+                store.instruments.upsert(fields, db=conn)
+                # Drop any cached calibration so the next build uses the new mapping.
+                with distill._CAL_LOCK:
+                    distill._CAL_CACHE.clear()
+                queued = pipeline.on_calibration_saved(row["id"], db=conn)
+                store.instrument_events.add(conn, row["id"], "calibration_saved", by=_who(), detail={
+                    "file": cal_path.name, "assigned": sum(1 for e in clean if "carbon" in e),
+                    "queued": queued})
         LOGGER.info("Calibration of %s saved by %s (%d peaks; queued: %s)",
                     row["id"], _who(), len(clean), queued)
 
@@ -2519,7 +2534,8 @@ def api_live():
     restart/deploy nor keeps its session alive."""
     resp = jsonify(live.poll(request.args.get("since"), agents=hub_control.live_agents,
                              hub=hub_control.live_hub, unread=live.notifications_unread,
-                             tasks=_live_tasks, chemstation=cs_status.live_summary))
+                             tasks=_live_tasks, chemstation=cs_status.live_summary,
+                             vetting=vetting.live_summary))
     resp.headers["Cache-Control"] = "no-store"
     return resp
 

@@ -404,6 +404,18 @@ def judge_qc(sample_id: int, db) -> None:
         log.exception("hub: judging sample %s as a QC failed", sample_id)
 
 
+def note_vetting(sample_id: int, db) -> None:
+    """v9 lane W: a result just held for approval updates the live count at
+    once (the ticker refreshes it every 15 s anyway). Never raises."""
+    try:
+        import vetting
+        s = store.samples.get(sample_id, db=db)
+        if s is not None and s.get("vetting_hold") and not s.get("vetted_at"):
+            vetting.refresh_live(db=db)
+    except Exception:  # noqa: BLE001
+        log.exception("hub: the vetting count for sample %s was not refreshed", sample_id)
+
+
 def start_chemstation(db, notifier: Optional[Notifier]) -> tuple:
     """v9: the ChemStation ticker and the alert Sender, beside Maintenance.
     Not paused with processing (Contract note 15); a failure never stops the hub."""
@@ -473,6 +485,7 @@ def start(app_conf: Optional[dict] = None, *, data_dir=None, notifier: Any = _DE
         def final_hook(sample_id: int) -> None:
             exporter.wake()
             judge_qc(sample_id, db)
+            note_vetting(sample_id, db)
             if on_final is not None:
                 on_final(sample_id)
 

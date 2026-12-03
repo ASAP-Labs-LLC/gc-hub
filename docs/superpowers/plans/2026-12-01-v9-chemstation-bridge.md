@@ -815,4 +815,5 @@ Routes (session + `ingest_api._admin_body()`, the cross-site guard, like Restart
 - [ ] `2026-12-01-v9/lane-H-hub.md`
 - [ ] `2026-12-01-v9/lane-U-pages.md`
 - [ ] `2026-12-01-v9/lane-V-rollback.md`
+- [ ] `2026-12-01-v9/lane-W-vetting.md`
 - [ ] `2026-12-01-v9/lane-R-release.md`

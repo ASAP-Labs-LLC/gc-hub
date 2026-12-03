@@ -16,7 +16,7 @@ def test_events_and_priorities():
         "qc-no-limits": "urgent", "agent-offline": "urgent", "pc-used": "high",
         "agent-restarted": "high", "sequence-started": "default",
         "sequence-finished": "default", "qc-only-ended": "default", "offline-runs": "default",
-        "test": "default"}
+        "vetting-on": "high", "vetting-off": "default", "test": "default"}
 
 
 @pytest.mark.parametrize("event,facts,title,body", [
@@ -124,6 +124,29 @@ def test_events_and_priorities():
      "GC-2: QC only ended by Ryan", "Customer samples can run again."),
     ("qc-only-ended", {"instrument": "GC-2"},
      "GC-2: QC only ended", "Customer samples can run again."),
+    # lane W (spec §23): LEM-down vetting
+    ("vetting-on", {"instrument": "GC-2"},
+     "GC-2: LEM isn't reading it", "New results wait for approval in the hub."),
+    ("vetting-on", {"instrument": "GC-2", "reason_code": "lem-stopped"},
+     "GC-2: LEM isn't reading it", "New results wait for approval in the hub."),
+    ("vetting-on", {"instrument": "GC-2", "reason_code": "lem-missing"},
+     "GC-2: LEM isn't reading it", "New results wait for approval in the hub."),
+    ("vetting-on", {"instrument": "GC-2", "reason_code": "lem-unreachable"},
+     "GC-2: LEM can't be reached", "New results wait for approval in the hub."),
+    ("vetting-on", {"instrument": "GC-2", "person": "Ryan C"},
+     "GC-2: results wait for approval",
+     "Vetting turned on by Ryan C. New results wait for approval in the hub."),
+    ("vetting-on", {}, "The GC: LEM isn't reading it", "New results wait for approval in the hub."),
+    ("vetting-off", {"instrument": "GC-2"},
+     "GC-2: LEM is reading it again", "New results go out as usual."),
+    ("vetting-off", {"instrument": "GC-2", "person": "Ryan C", "runs": 0},
+     "GC-2: vetting turned off by Ryan C", "New results go out as usual."),
+    ("vetting-off", {"instrument": "GC-2", "person": "Ryan C", "runs": 1},
+     "GC-2: vetting turned off by Ryan C",
+     "New results go out as usual. 1 result still waits for approval."),
+    ("vetting-off", {"instrument": "GC-2", "person": "Ryan C", "runs": 3},
+     "GC-2: vetting turned off by Ryan C",
+     "New results go out as usual. 3 results still wait for approval."),
     ("test", {"instrument": "GC-2", "person": "Ryan"},
      "GC-2: test alert", "Alerts from the GC hub reach this phone. Sent by Ryan."),
     ("test", {}, "GC hub: test alert", "Alerts from the GC hub reach this phone."),
@@ -135,7 +158,7 @@ def test_compose(event, facts, title, body):
 def test_every_event_has_a_case_above():
     covered = {"qc-failed", "sequence-paused", "qc-late", "qc-no-limits", "agent-offline",
                "pc-used", "agent-restarted", "sequence-started", "sequence-finished",
-               "qc-only-ended", "offline-runs", "test"}
+               "qc-only-ended", "offline-runs", "vetting-on", "vetting-off", "test"}
     assert covered == set(alerts_text.EVENTS)
 
 

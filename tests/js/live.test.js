@@ -134,4 +134,15 @@ module.exports = (t) => {
     t.eq(L.applyResponse(sc1.state, RESP()).state.chemstation.gc2.state, 'STANDBY');      // absent: the last one stays
     t.eq(L.applyResponse(sc1.state, RESP({ chemstation: [1] })).state.chemstation.gc2.state, 'STANDBY');
     t.eq(L.initialState().chemstation, {});
+    // v9 lane W: /api/live's `vetting` summary ({iid: {on, waiting}}) for GCLive.vetting();
+    // a change of it is a change (the sidebar's "Vetting · N waiting")
+    const v0 = L.applyResponse(L.initialState(), RESP({ reset: true, vetting: { gc2: { on: true, waiting: 2 } } }));
+    t.eq(v0.state.vetting, { gc2: { on: true, waiting: 2 } });
+    t.eq(L.applyResponse(v0.state, RESP({ vetting: { gc2: { on: true, waiting: 2 } } })).update, null);
+    const v1 = L.applyResponse(v0.state, RESP({ vetting: { gc2: { on: true, waiting: 0 } } }));
+    t.eq(v1.update !== null, true);
+    t.eq(v1.state.vetting.gc2.waiting, 0);
+    t.eq(L.applyResponse(v1.state, RESP()).state.vetting.gc2.on, true);              // absent: kept
+    t.eq(L.applyResponse(v1.state, RESP({ vetting: [1] })).state.vetting.gc2.on, true);
+    t.eq(L.initialState().vetting, {});
 };

@@ -372,3 +372,45 @@ def test_active_sequences_lists_starting_running_and_paused(env):
 def test_active_sequences_is_none_when_the_store_cannot_be_read(tmp_path):
     (tmp_path / "gc.db").write_bytes(b"not a database" * 100)
     assert rollback_api.active_sequences(tmp_path / "gc.db") is None
+
+
+# ── v9 lane W (review ruling 7): results waiting for approval ───────────────
+
+def _held(db, n: int) -> None:
+    import store as _store
+    _store.instruments.upsert({"id": "gc2", "name": "GC-2"}, db=db)
+    for i in range(n):
+        sid = _store.samples.insert_received("gc2", f"26-{1180 + i}", f"2026-12-03 08:{i:02d}:00",
+                                             "cdf", cdf_sha256=f"held-{i}", cdf_path=None,
+                                             method_name="SIMDISB.M", status="final", db=db)
+        _store.samples.update(sid, vetting_hold=1, db=db)
+
+
+HELD = ("{n} results wait for approval (v8.4.0 has no vetting: they and every new result "
+        "would go out unchecked)")
+
+
+def test_results_waiting_for_approval_are_a_busy_reason(env):
+    _releases(env["data"])
+    assert _get(env)["busy"] == []
+    _held(env["db"], 3)
+    assert _get(env)["busy"] == [HELD.format(n=3)]
+    code, body = _post(env)
+    assert code == 409 and body["reason"] == "busy" and body["busy"] == [HELD.format(n=3)]
+    assert not (env["data"] / "rollback-requested").exists()
+    assert _post(env, {"force": True})[0] == 202                 # "Roll back anyway"
+
+
+def test_one_result_waiting_reads_in_the_singular(env):
+    _releases(env["data"])
+    _held(env["db"], 1)
+    assert _get(env)["busy"] == ["1 result waits for approval (v8.4.0 has no vetting: it and "
+                                 "every new result would go out unchecked)"]
+
+
+def test_a_rollback_to_a_version_with_vetting_is_not_held_up(env):
+    _releases(env["data"], current="v9.0.1", previous="v9.0.0")
+    version.APP_VERSION = "v9.0.1"
+    _held(env["db"], 2)
+    got = _get(env)
+    assert got["target"] == "v9.0.0" and got["busy"] == []

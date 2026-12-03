@@ -911,6 +911,16 @@ def _write_batch(batch, rec, ctx: _Ctx, *, db, progress, done, total) -> int:
     return done
 
 
+def _vetting_hold(conn, sample_id: int) -> None:
+    """v9 lane W (review ruling 4): while vetting is on for the GC, an
+    imported final result is held for approval, in this transaction
+    (``vetting.hold_on_final``, as the Worker's final write does)."""
+    import vetting
+    s = store.samples.get(sample_id, db=conn)
+    if s is not None and s["status"] == "final":
+        vetting.hold_on_final(conn, s)
+
+
 def _apply_one(conn, ctx: _Ctx, item: _Item, placed: list) -> tuple:
     if "stage_error" in item.extra:
         return "failed", {"error": item.extra["stage_error"]}
@@ -930,6 +940,8 @@ def _apply_one(conn, ctx: _Ctx, item: _Item, placed: list) -> tuple:
                     store.samples.set_status(existing["id"], item.status, db=conn)
             elif outcome == "conflict":
                 info["conflict_id"] = _hold_conflict(conn, ctx, item, info["sample_id"], placed)
+            if outcome in ("new", "attach", "delta"):
+                _vetting_hold(conn, info["sample_id"])
             return outcome, info
     except Exception as exc:  # noqa: BLE001 - recorded per sample, the batch goes on
         log.warning("import_history: %s @ %s failed: %s", item.lab_id, item.injection_dt, exc)
