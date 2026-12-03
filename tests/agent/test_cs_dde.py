@@ -1,5 +1,9 @@
 """dde.py imports anywhere (Windows-only ctypes is lazy); on Windows a
-DdeTransport with no server fails cleanly with DdeNoServer."""
+DdeTransport with no server fails cleanly with DdeNoServer.
+
+v9.0.1: the transport's own tests lift the bridge lock (the conftest's
+bridge_unlocked); while locked it refuses first, on every platform (below,
+and test_cs_lock.py)."""
 import os
 import sys
 import threading
@@ -18,13 +22,22 @@ def test_imports_anywhere_and_is_a_transport():
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the non-Windows behaviour")
-def test_off_windows_a_transport_is_a_dde_error():
-    with pytest.raises(DdeError):
+def test_off_windows_a_transport_is_a_dde_error(bridge_unlocked):
+    with pytest.raises(DdeError) as exc:
         dde.DdeTransport("HPCORE")
+    assert str(exc.value) == "DDE needs Windows"
+
+
+def test_while_locked_the_transport_refuses_first_on_every_platform(monkeypatch):
+    from gc_agent.chemstation import rules
+    monkeypatch.setattr(rules, "BRIDGE_LOCKED", True)
+    with pytest.raises(DdeError) as exc:
+        dde.DdeTransport("HPCORE")
+    assert str(exc.value) == rules.BRIDGE_LOCKED_TEXT
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="needs Windows DDEML")
-def test_no_server_is_a_clean_dde_no_server():
+def test_no_server_is_a_clean_dde_no_server(bridge_unlocked):
     t = dde.DdeTransport("GCHUB_NO_SUCH_SERVICE_%d" % os.getpid())
     try:
         with pytest.raises(DdeNoServer):
@@ -39,7 +52,7 @@ def test_no_server_is_a_clean_dde_no_server():
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="needs Windows DDEML")
-def test_another_thread_is_refused():
+def test_another_thread_is_refused(bridge_unlocked):
     t = dde.DdeTransport("GCHUB_NO_SUCH_SERVICE_%d" % os.getpid())
     errors = []
 
