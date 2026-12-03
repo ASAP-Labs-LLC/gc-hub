@@ -439,8 +439,10 @@ def test_v8_3_0_store_starts_and_works_on_a_v5_database(tmp_path):
 
 def test_v8_3_0_ignores_the_vetting_hold(tmp_path):
     """Lane W (spec §23 "Safety and rollback"): v8.3.0's gate has no vetting
-    clause, so after a rollback it would export a held result. DEPLOY.md says
-    to approve (or stay on v9) while anything is held; this pins why."""
+    clause, so after a rollback a held result passes it (it goes out on a
+    reprocess, a Write fresh or a QBench upload) and every new result goes out
+    unchecked. DEPLOY.md says to approve (or stay on v9) while anything is
+    held, and Roll back lists them as busy; this pins why."""
     db = tmp_path / "gc.db"
     store.migrate(db)
     store.instruments.upsert({"id": "gc2", "name": "GC-2"}, db=db)

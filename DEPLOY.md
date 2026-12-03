@@ -954,9 +954,11 @@ asks "Roll back anyway"). A GC running a sequence is not a reason to refuse:
 the confirmation names it, and it stops after the run in progress.
 
 **Before rolling back to v8.4.0, check the Vetting page.** v8.4.0 has no
-vetting gate: results waiting for approval there (LEM wasn't reading their
-GC) would go out unapproved on its next export. Approve them first, or keep
-the hub on v9.
+vetting gate: after a rollback every new result goes out unchecked, and the
+held ones go out on a reprocess, a Write fresh or a QBench upload. Approve
+them first, or keep the hub on v9. While results wait, Roll back lists "N
+results wait for approval (v8.4.0 has no vetting: they and every new result
+would go out unchecked)" with the busy work, and asks "Roll back anyway".
 
 **Once, before installing v9.0.0: copy the new updater to ASAPSV1.** The
 updater is not deployed by a release tag (it lives outside
@@ -1029,8 +1031,9 @@ columns, nothing existing changed) after a copy to
 `data\backups\pre-migrate-4-<time>.db`. The agents update themselves within
 the hour. Rolling back to v8.4.0 (the Roll back button, or
 `updater.py rollback --app gc`) is safe for the database, **but not while
-results wait for approval**: v8.4.0 has no vetting gate and would send them
-out unapproved ([LEM down: results wait for approval](#lem-down-results-wait-for-approval-vetting)).
+results wait for approval**: v8.4.0 has no vetting gate, so every new result
+goes out unchecked and held ones go out on a reprocess, a Write fresh or a
+QBench upload ([LEM down: results wait for approval](#lem-down-results-wait-for-approval-vetting)).
 Approve them first, or stay on v9. A GC mid-sequence
 stops after its current run, because the old hub never says "go" (and its
 answer ends the GC's lease, below). After a rollback, v8.4.0's **Purge**
@@ -1164,11 +1167,12 @@ although the QC failed / wasn't judged". Approved results go out at once
 (a backfill result also needs its release, as before). Approval never
 changes a result or a QC verdict.
 
-**Rolling back while results wait: don't.** v8.4.0 has no vetting gate: on
-its next export it would write every held result to the results file, and
-let them be uploaded to QBench, unapproved. **Approve (or keep the hub on
-v9) while anything is held.** The Vetting page's count must read "No results
-wait for approval." before you press Roll back.
+**Rolling back while results wait: don't.** v8.4.0 has no vetting gate:
+after a rollback every new result goes out unchecked, and the held ones go
+out on a reprocess, a Write fresh or a QBench upload. **Approve (or keep the
+hub on v9) while anything is held.** The Vetting page's count must read "No
+results wait for approval." before you press Roll back; until it does, Roll
+back lists the waiting results as busy work.
 
 ### LabVision picker
 
