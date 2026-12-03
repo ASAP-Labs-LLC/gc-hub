@@ -1132,9 +1132,10 @@ LEM reads each GC's results file and is where the lab sees whether the QC is
 in. **While LEM isn't reading a GC, the hub holds that GC's new results**:
 it keeps receiving and processing every CDF as normal, but a result made
 final then goes to neither the results file nor QBench until a person
-approves it on the **Vetting** page (`/vetting`; the sidebar shows "Vetting ·
-N waiting" while anything waits, each GC's pages show "Vetting on", and the
-alert opens it).
+approves it on the **Vetting** page (`/vetting`: always in the sidebar,
+"Vetting · N waiting" while anything waits; each GC's pages show "Vetting
+on", and the alert opens it). This also holds results the v1 history import
+brings in while vetting is on.
 
 - **On, by itself:** the hub asks LEM every minute. Vetting turns on for a GC
   when LEM's machine for it has not checked in (`last_poll`) for 30 minutes,
@@ -1147,7 +1148,8 @@ alert opens it).
 - **Off, by itself:** only when LEM reads the GC again **and** nothing of
   that GC waits. Vetting a person turned on is never turned off by itself.
 - **By hand:** an admin turns it on (with a reason) or off for a GC on the
-  Vetting page. Turning it off approves nothing: what waits still waits. A
+  Vetting page, the GC's instrument page or its Run setup page (admin
+  password). Turning it off approves nothing: what waits still waits. A
   hand-made off stays off until the hub sees LEM reading that GC again.
 - Every on/off is in the GC's Activity and sends an alert ("GC-2: LEM isn't
   reading it. New results wait for approval in the hub.").
@@ -1161,11 +1163,16 @@ result): write why they can go out (3 to 500 characters) and confirm. **No
 admin password:** the approval is kept in the name of the account you are
 signed in with, with the time and your comment, and each sample's page shows
 it. The admin break-glass sign-in can't approve; sign in with your own
-account. If the batch's QC failed or wasn't judged (or there is none before
-it), the pop-up says so in red and you must tick "I've checked these results
-although the QC failed / wasn't judged". Approved results go out at once
-(a backfill result also needs its release, as before). Approval never
-changes a result or a QC verdict.
+account. If the batch's QC failed or wasn't judged, or there is no valid QC
+before it (none, one that ran more than 24 hours before the results, or one
+from before the GC's calibration was last saved), the pop-up says so in red
+and you must tick "I've checked these results although the QC failed /
+wasn't judged". A result being processed again (or not final) can't be
+approved until its new result is in. Approved results go out at once (a
+backfill result also needs its release, as before). If an approved result
+gets a new revision while vetting is on (a reprocess, a conflict Replace),
+it waits for approval again: its values changed. Approval never changes a
+result or a QC verdict.
 
 **Rolling back while results wait: don't.** v8.4.0 has no vetting gate:
 after a rollback every new result goes out unchecked, and the held ones go
