@@ -168,6 +168,11 @@ def test_the_vetting_page(tmp_path):
                         assert _js(drv, "return document.documentElement.scrollWidth <= "
                                         "document.documentElement.clientWidth + 1;"), where
                         assert _js(drv, CONTRAST_JS) == [], where
+                        # review nit: the QC cuts stack on a phone (no sideways scroll inside)
+                        assert _js(drv, """return Array.from(document.querySelectorAll('[data-testid=vb-cuts]'))
+                            .map(t => t.parentElement).every(w => w.scrollWidth <= w.clientWidth + 1);"""), where
+                        assert _js(drv, "return getComputedStyle(document.querySelector("
+                                        "'[data-testid=vb-cuts] thead')).display;") == "none", where
                         _js(drv, "window.scrollTo(0, document.documentElement.scrollHeight);")
                         time.sleep(0.15)
                         assert _js(drv, BADGE_OVERLAP_JS) == [], where

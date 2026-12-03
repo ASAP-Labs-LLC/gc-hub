@@ -116,8 +116,9 @@
                 h('thead', {}, h('tr', {}, h('th', { scope: 'col', text: 'QC cut' }), h('th', { scope: 'col', text: 'Result' }),
                                  h('th', { scope: 'col', text: 'Limits (LEM)' }), h('th', { scope: 'col', text: 'In limits' }))),
                 h('tbody', {}, ...cuts.map(c => h('tr', { className: c.ok ? '' : 'out' },
-                    h('th', { scope: 'row', text: c.name }), h('td', { className: 'num', text: c.value }),
-                    h('td', { className: 'num', text: c.limits }),
+                    h('th', { scope: 'row', text: c.name }),
+                    h('td', { className: 'num', 'data-label': 'Result', text: c.value }),
+                    h('td', { className: 'num', 'data-label': 'Limits', text: c.limits }),
                     h('td', {}, SH.glyph(c.ok ? 'final' : 'error'), h('span', { text: ' ' + c.verdict }))))))));
         } else if (b.qc) {
             parts.push(h('p', { className: 'caption', text: V.limitsNote(b.qc, fmt) }));
