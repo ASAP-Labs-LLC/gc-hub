@@ -11,11 +11,21 @@ Scripted behaviours: ``fault`` for the next RunMethod ("error",
 started at the PC); ``quit()``/``launch()`` (ChemStation closed ->
 DdeNoServer); ``set_cp_busy(seconds)``; ``dde_fault`` ("error" | "timeout")
 for every call; ``force`` = (ACQSTATUS$, _MethodOn) to pin the status.
+
+Its folders (``meth_path``, ``data_path``, ``seq_path``) are always in a
+temp folder (``root``, else a new one), with a method folder for each of
+``methods``: ops checks the method folder on disk, and on a GC PC the real
+C:\\Chem32\\1\\METHODS exists (GC-2, 2026-12-03). A path outside the temp
+folder is refused (``FakeRejected``), so a real-looking path never leaks.
 Python 3.9, stdlib only (it runs in the agent CI)."""
 from __future__ import annotations
 
+import os
 import re
+import shutil
 import sys
+import tempfile
+import weakref
 from pathlib import Path
 
 _AGENT = Path(__file__).resolve().parents[2] / "agent"
@@ -49,22 +59,43 @@ class Timing:
         return self.prerun + self.injecting + self.run + self.postrun
 
 
+def _temp_only(path):
+    """``path`` if it is a folder path inside the temp folder, else FakeRejected."""
+    if path is None or path == "":
+        return path
+    tmp = os.path.realpath(tempfile.gettempdir())
+    p = str(path)
+    if (not os.path.isabs(p) or p.replace("/", "\\").lower().startswith("c:\\chem32")
+            or not os.path.realpath(p).startswith(tmp + os.sep)):
+        raise FakeRejected("the fake ChemStation's folders must be temp folders, not %r" % (p,))
+    return p
+
+
 class FakeChemStation(Transport):
-    def __init__(self, clock, *, inst_name="GC2", method="DIESEL.M",
-                 meth_path="C:\\Chem32\\1\\METHODS", data_path="C:\\Chem32\\1\\DATA",
+    def __init__(self, clock, *, inst_name="GC2", method="DIESEL.M", root=None,
+                 meth_path=None, data_path=None, seq_path=None,
                  timing=None, vial_variable="TESTVIAL", abort_command="TESTABORT"):
         self.clock = clock
         self.timing = timing or Timing()
         self.inst_name = inst_name
         self.method = method
-        self.meth_path = meth_path
-        self.data_path = data_path
+        self.methods = {"DIESEL.M", "GASOLINE.M"}
+        if root is None:
+            root = tempfile.mkdtemp(prefix="fake-chemstation-")
+            weakref.finalize(self, shutil.rmtree, root, True)
+        root = Path(_temp_only(os.path.abspath(str(root))))
+        for sub in ("METHODS", "DATA", "SEQUENCE"):
+            (root / sub).mkdir(parents=True, exist_ok=True)
+        for m in self.methods:
+            (root / "METHODS" / m).mkdir(exist_ok=True)
+        self.meth_path = meth_path if meth_path is not None else str(root / "METHODS")
+        self.data_path = data_path if data_path is not None else str(root / "DATA")
+        self.seq_path = seq_path if seq_path is not None else str(root / "SEQUENCE")
         self.data_file = ""
         self.sample = ""
         self.vial = None
         self.vial_variable = vial_variable
         self.abort_command = abort_command
-        self.methods = {"DIESEL.M", "GASOLINE.M"}
         self.load_seconds = 5.0
         self.sequence_on = 0
         self.running = True          # ChemStation is open
@@ -79,6 +110,31 @@ class FakeChemStation(Transport):
         self._run = None
         self._cool_until = None
         self._busy_until = None
+
+    # ── its folders: temp only ────────────────────────────────────────────
+    @property
+    def meth_path(self):
+        return self._meth_path
+
+    @meth_path.setter
+    def meth_path(self, value):
+        self._meth_path = _temp_only(value)
+
+    @property
+    def data_path(self):
+        return self._data_path
+
+    @data_path.setter
+    def data_path(self, value):
+        self._data_path = _temp_only(value)
+
+    @property
+    def seq_path(self):
+        return self._seq_path
+
+    @seq_path.setter
+    def seq_path(self, value):
+        self._seq_path = _temp_only(value)
 
     # ── scripting ─────────────────────────────────────────────────────────
     def quit(self):

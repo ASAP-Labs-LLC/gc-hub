@@ -20,8 +20,8 @@ class Canned(Transport):
 def test_read_status_from_the_fake(cs):
     st = poller.read_status(cs)
     assert st == {"cp_status": "READY", "acq_status": "STANDBY", "method_on": 0,
-                  "sequence_on": 0, "meth_path": "C:\\Chem32\\1\\METHODS",
-                  "method": "DIESEL.M", "data_path": "C:\\Chem32\\1\\DATA",
+                  "sequence_on": 0, "meth_path": cs.meth_path,
+                  "method": "DIESEL.M", "data_path": cs.data_path,
                   "data_file": None, "sample": None, "inst_name": "GC2"}
     assert cs.executed == []
     assert {item for _t, item in cs.requests} == {"Status"} | {i for _k, i in poller.STATUS_ITEMS}

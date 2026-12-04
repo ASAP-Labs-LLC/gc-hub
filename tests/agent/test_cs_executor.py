@@ -1,5 +1,7 @@
 """Control requests (spec §15, master §5): accepted first (and only a 200
 runs it), consent, phase 0, abort and its post-check."""
+import os
+
 import pytest
 
 from cs_kit import Kit, go
@@ -91,6 +93,7 @@ def test_load_method_refused_while_a_run_is_held(kit, ex, hub, cs, phase0_done):
 
 
 def test_load_method_failure(kit, ex, hub, cs):
+    os.mkdir(os.path.join(cs.meth_path, "NOPE.M"))      # on disk, but ChemStation can't load it
     assert ex.handle(req("load-method", {"method": "NOPE.M"})) == "failed"
     assert states(kit, hub) == [(RID, "accepted"), (RID, "failed")]
 

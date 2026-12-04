@@ -15,6 +15,31 @@ for p in (str(AGENT_DIR), str(HERE)):
         sys.path.insert(0, p)
 
 from fakehub import FakeHub  # noqa: E402
+import real_pc  # noqa: E402  (decides CHEMSTATION_PC before any test patches the ini paths)
+
+
+@pytest.fixture(autouse=True)
+def _never_the_real_chemstation(monkeypatch, tmp_path_factory):
+    """Every agent test (DEPLOY.md "Real-PC check of the agent"): the probe's
+    default win.ini and ChemStation.ini are in an empty temp folder, nothing
+    under C:\\Chem32 is ever opened, and on a PC with ChemStation no test
+    reaches user32's DDE unless GC_ALLOW_DDE_TESTS=1 (real_pc)."""
+    from gc_agent.chemstation import corelog, probe
+    windows = tmp_path_factory.getbasetemp() / "no-real-windows"
+    safe = {"WINDIR": str(windows), "LOCALAPPDATA": str(windows / "LocalAppData")}
+    real_win, real_cs = probe.win_ini_path, probe.chemstation_ini_path
+    monkeypatch.setattr(probe, "win_ini_path", lambda env=None: real_win(safe if env is None else env))
+    monkeypatch.setattr(probe, "chemstation_ini_path",
+                        lambda env=None: real_cs(safe if env is None else env))
+    real_open = corelog.open_shared
+
+    def open_copies_only(path):
+        if real_pc.is_chemstation_path(path):
+            raise AssertionError("%s: %s" % (path, real_pc.REAL_LOG_TEXT))
+        return real_open(path)
+    monkeypatch.setattr(corelog, "open_shared", open_copies_only)
+    if real_pc.SKIP_REAL_DDE:
+        real_pc.guard_dde(monkeypatch)
 
 
 @pytest.fixture
@@ -46,11 +71,11 @@ if str(TESTS) not in sys.path:
 
 
 @pytest.fixture
-def cs(clock):
+def cs(clock, tmp_path):
     """A fake ChemStation on the test's clock (vial variable and abort command
     are test stand-ins; ops refuses them until phase0_done)."""
     from fakes.fake_chemstation import FakeChemStation
-    return FakeChemStation(clock)
+    return FakeChemStation(clock, root=tmp_path / "chem32")
 
 
 @pytest.fixture

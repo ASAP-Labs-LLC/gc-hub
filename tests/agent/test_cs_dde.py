@@ -3,13 +3,16 @@ DdeTransport with no server fails cleanly with DdeNoServer.
 
 v9.0.1: the transport's own tests lift the bridge lock (the conftest's
 bridge_unlocked); while locked it refuses first, on every platform (below,
-and test_cs_lock.py)."""
+and test_cs_lock.py). The two that open a real DDE instance skip on a PC
+with ChemStation unless GC_ALLOW_DDE_TESTS=1 (real_pc: a DdeConnect
+broadcasts to every window, ChemStation's included)."""
 import os
 import sys
 import threading
 
 import pytest
 
+import real_pc
 from gc_agent.chemstation import dde
 from gc_agent.chemstation.transport import DdeError, DdeNoServer, Transport
 
@@ -37,6 +40,7 @@ def test_while_locked_the_transport_refuses_first_on_every_platform(monkeypatch)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="needs Windows DDEML")
+@pytest.mark.skipif(real_pc.SKIP_REAL_DDE, reason=real_pc.DDE_SKIP_REASON)
 def test_no_server_is_a_clean_dde_no_server(bridge_unlocked):
     t = dde.DdeTransport("GCHUB_NO_SUCH_SERVICE_%d" % os.getpid())
     try:
@@ -52,6 +56,7 @@ def test_no_server_is_a_clean_dde_no_server(bridge_unlocked):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="needs Windows DDEML")
+@pytest.mark.skipif(real_pc.SKIP_REAL_DDE, reason=real_pc.DDE_SKIP_REASON)
 def test_another_thread_is_refused(bridge_unlocked):
     t = dde.DdeTransport("GCHUB_NO_SUCH_SERVICE_%d" % os.getpid())
     errors = []

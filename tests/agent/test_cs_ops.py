@@ -1,4 +1,5 @@
 import logging
+import os
 
 import pytest
 
@@ -168,6 +169,7 @@ def test_load_method_timeout_and_dde_error(cs):
     with pytest.raises(ops.Failed) as ei:
         ops.load_method(cs, "GASOLINE.M", consent=True)
     assert "did not finish within 60 s" in ei.value.reason
+    os.mkdir(os.path.join(cs.meth_path, "NOPE.M"))      # on disk, but ChemStation can't load it
     with pytest.raises(ops.Failed):
         ops.load_method(cs, "NOPE.M", consent=True)
 
