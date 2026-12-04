@@ -458,3 +458,89 @@ class LogTail:
             log.warning("%s: %d byte(s) left unread after the rotation", baks[-1],
                         size - self.offset - len(data))
         return (lines_of(data[:stop + 4]) if stop >= 0 else []), len(data)
+
+
+# ── where the log is, and whether ChemStation runs ─────────────────────────
+
+FALLBACK_INSTPATH = "C:\\Chem32\\%d\\"
+CHEMMAIN = "chemmain.exe"
+
+
+def _pcs_keys(instrument, ini_path=None, env=None):
+    from . import probe
+    path = ini_path or probe.chemstation_ini_path(env)
+    return probe.pcs_sections(path).get(int(instrument), {})
+
+
+def log_path(instrument=1, ini_path=None, env=None):
+    """``<_INSTPATH$>TEMP\\HPCORELOG-ONLINE.TXT`` from ChemStation.ini's
+    ``[PCS,<n>]`` (UTF-16, UTF-8 or ANSI), else ``C:\\Chem32\\<n>\\TEMP\\``."""
+    import ntpath
+    base = (_pcs_keys(instrument, ini_path, env).get("_instpath$") or "").strip()
+    if not base:
+        base = FALLBACK_INSTPATH % int(instrument)
+    return ntpath.join(base, "TEMP", LOG_NAME)
+
+
+def inst_name(instrument=1, ini_path=None, env=None):
+    """ChemStation's own name for the GC (``InstName``), or None."""
+    name = (_pcs_keys(instrument, ini_path, env).get("instname") or "").strip()
+    return name or None
+
+
+def _windows_process_names():
+    """Every process's exe name (lower case) from a Toolhelp32 snapshot: the
+    snapshot handle only, never a handle to any process."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                    ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+                    ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                    ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", wintypes.LONG),
+                    ("dwFlags", wintypes.DWORD), ("szExeFile", wintypes.WCHAR * 260)]
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    snap_fn = k32.CreateToolhelp32Snapshot
+    snap_fn.argtypes = (wintypes.DWORD, wintypes.DWORD)
+    snap_fn.restype = wintypes.HANDLE
+    first, nxt, close = k32.Process32FirstW, k32.Process32NextW, k32.CloseHandle
+    first.argtypes = nxt.argtypes = (wintypes.HANDLE, ctypes.POINTER(Entry))
+    first.restype = nxt.restype = wintypes.BOOL
+    close.argtypes = (wintypes.HANDLE,)
+    snap = snap_fn(0x2, 0)                               # TH32CS_SNAPPROCESS
+    if snap is None or snap == wintypes.HANDLE(-1).value:
+        return None
+    try:
+        entry = Entry()
+        entry.dwSize = ctypes.sizeof(Entry)
+        names = set()
+        ok = first(snap, ctypes.byref(entry))
+        while ok:
+            names.add(entry.szExeFile.lower())
+            ok = nxt(snap, ctypes.byref(entry))
+        return names or None
+    finally:
+        close(snap)
+
+
+def process_names():
+    """The running processes' exe names (lower case), or None when the list
+    can't be read (and always None off Windows)."""
+    if _sys.platform != "win32":
+        return None
+    return _windows_process_names()
+
+
+def chemstation_running(names=None):
+    """True/False: ChemMain.exe is in the process list; None when the list
+    could not be read."""
+    try:
+        found = (names or process_names)()
+    except (OSError, ValueError, AttributeError) as exc:
+        log.warning("could not list processes: %s", exc)
+        return None
+    if found is None:
+        return None
+    return CHEMMAIN in found
