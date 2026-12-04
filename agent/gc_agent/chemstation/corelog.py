@@ -147,3 +147,117 @@ def facts(line):
         if t.startswith("HandleGMStop, bStopReq=1") or t.startswith("SeqEngWndProc: GM_ABORT"):
             return [("stop_requested", None)]
     return []
+
+
+# ── the state (spec §24) ────────────────────────────────────────────────────
+
+class LogState:
+    """The log's facts folded into the GC's state. ``feed(line)`` returns the
+    changes it made, oldest first, as dicts:
+
+    * ``{"kind": "state", "from", "to", "at"}``: ACQSTATUS changed;
+    * ``{"kind": "seq", "on", "at"}``: a sequence started or ended;
+    * ``{"kind": "method", "method", "at"}``: another method;
+    * ``{"kind": "start", "at", "had_session", "prev_closing", "prev_last"}``:
+      ChemStation started (``prev_closing``: the session before it shut down
+      normally; ``prev_last``: that session's last line);
+    * ``{"kind": "closed", "at"}``: a normal close finished (once a session).
+
+    A sequence is on from ``HandleGMStart: sequence valid`` (or a
+    ``_SEQUENCEON==1`` read while no sequence end was seen) until
+    ``HandleEndPostSequence`` or ``_SEQUENCEON==0``. After an end, a
+    ``_SEQUENCEON==1`` is ChemStation's stale read (GC-2 logs one right after
+    the end) and is ignored until the next sequence starts; a ChemStation
+    start ends any sequence the same way."""
+
+    def __init__(self):
+        self.acq_status = None
+        self.acq_since = None
+        self.sequence_on = None
+        self.seq_since = None
+        self._seq_latched = False
+        self.seq_ending_at = None
+        self.stop_requested = False
+        self.seq_end_stopped = False
+        self.vial = None
+        self.data_file = None
+        self.method = None
+        self.last_injection = None
+        self.inj_num = None
+        self.started_at = None
+        self.closing = False
+        self.closed = False
+        self.last_line_at = None
+
+    def _seq(self, on, at, out):
+        was = self.sequence_on == 1
+        self.sequence_on = 1 if on else 0
+        if on and not was:
+            self.seq_since = at
+            out.append({"kind": "seq", "on": True, "at": at})
+        elif not on:
+            self.seq_since = None
+            if was:
+                out.append({"kind": "seq", "on": False, "at": at})
+
+    def feed(self, line):
+        if line.at is None:
+            return []
+        at = line.at
+        prev_last, self.last_line_at = self.last_line_at, at
+        out = []
+        for kind, value in facts(line):
+            if kind == "acq":
+                if value != self.acq_status:
+                    out.append({"kind": "state", "from": self.acq_status, "to": value, "at": at})
+                    self.acq_status, self.acq_since = value, at
+            elif kind == "seq_on":
+                if value == 0:
+                    self._seq(False, at, out)
+                elif not self._seq_latched:
+                    self._seq(True, at, out)
+            elif kind == "seq_start":
+                self._seq_latched = False
+                self.stop_requested = self.seq_end_stopped = False
+                self.seq_ending_at = None
+                if self.sequence_on == 1:          # a new sequence: its own start time
+                    self.seq_since = at
+                self._seq(True, at, out)
+            elif kind == "seq_ending":
+                self.seq_ending_at = at
+            elif kind == "seq_end":
+                self.seq_end_stopped = bool(value) or self.stop_requested
+                self._seq_latched = True
+                self._seq(False, at, out)
+            elif kind == "stop_requested":
+                self.stop_requested = True
+            elif kind == "injection":
+                self.last_injection = at
+                if value is not None:
+                    self.inj_num = value
+            elif kind == "vial":
+                self.vial = value
+            elif kind == "data_file":
+                self.data_file = value
+            elif kind == "method":
+                if value != self.method:
+                    out.append({"kind": "method", "method": value, "at": at})
+                self.method = value
+            elif kind == "cs_start":
+                out.append({"kind": "start", "at": at, "had_session": prev_last is not None,
+                            "prev_closing": self.closing, "prev_last": prev_last})
+                self._seq(False, at, [])
+                self._seq_latched = True
+                self.acq_status = self.acq_since = None
+                self.vial = self.data_file = self.method = None
+                self.stop_requested = self.seq_end_stopped = False
+                self.seq_ending_at = None
+                self.started_at = at
+                self.closing = self.closed = False
+            elif kind == "cs_closing":
+                self.closing = True
+            elif kind == "cs_closed":
+                if not self.closed:
+                    out.append({"kind": "closed", "at": at})
+                self.closed = True
+        return out
