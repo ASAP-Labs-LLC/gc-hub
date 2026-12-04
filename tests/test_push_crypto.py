@@ -151,6 +151,7 @@ def test_the_private_key_is_a_secret_for_diagnostics():
 
 
 def test_the_libraries_are_pinned():
+    """py-vapid and cryptography pinned; http-ece is vendored (test_vendor_http_ece.py)."""
     text = (ROOT / "requirements.txt").read_text(encoding="utf-8")
-    for pin in ("http-ece==1.2.1", "py-vapid==1.9.6", "cryptography==50.0.1"):
+    for pin in ("py-vapid==1.9.6", "cryptography==50.0.1"):
         assert re.search(rf"^{re.escape(pin)}\b", text, re.MULTILINE), pin

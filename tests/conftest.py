@@ -72,7 +72,7 @@ _DEPLOY_ENV_VARS = ("PORT", "GC_PORT", "GC_DATA_DIR", "GC_CAL_CDF")
 # GC_REQUIRE_DEPS=1, which makes any missing runtime dependency end the session
 # before a single test runs.
 REQUIRED_DEPS = ("flask", "netCDF4", "numpy", "scipy", "pandas", "plotly", "jwt",
-                 "requests", "xhtml2pdf", "cryptography", "http_ece", "py_vapid")
+                 "requests", "xhtml2pdf", "cryptography", "py_vapid")
 
 
 def _missing_required_deps() -> list:

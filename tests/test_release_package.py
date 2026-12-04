@@ -168,7 +168,7 @@ V9_HUB_MODULES = (
     "run_setup_rules.py", "run_setup.py", "chemstation_api.py", "rollback_api.py",
     "rollback_request.py",
     # v9.3: alerts through Web Push
-    "push.py", "push_devices.py", "push_api.py")
+    "push.py", "push_devices.py", "push_api.py", "http_ece.py")
 
 
 @unittest.skipUnless(HAVE_TOOLS, "needs bash, rsync, zip")

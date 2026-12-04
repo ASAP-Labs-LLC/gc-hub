@@ -40,15 +40,10 @@ requests==2.34.2
 psutil==7.2.2
 pystray==0.19.5; sys_platform == "win32"
 
-# Web Push alerts (v9.3, spec §26): RFC 8291 encryption (http-ece) and RFC 8292
-# VAPID signing (py-vapid), Mozilla's web-push-libs, the two pywebpush is built
-# on (pywebpush itself would add only its requests/aiohttp call; push.py makes
-# the request). Both need only cryptography (pinned below). py-vapid ships a
-# pure-Python wheel; http-ece 1.2.1 ships an sdist only (pure Python, a
-# setup.py that reads its README as UTF-8), so pip builds its wheel at install
-# with setuptools fetched for the build: checked 2026-12-04 on CPython 3.14.7
-# (clean venv from this file) and 3.12; CI's Windows job installs it too.
-http-ece==1.2.1
+# Web Push alerts (v9.3, spec §26): RFC 8292 VAPID signing (py-vapid, Mozilla's
+# web-push-libs; a pure-Python wheel; needs only cryptography, pinned below).
+# The RFC 8291 encryption, http-ece 1.2.1, is vendored as http_ece.py (its PyPI
+# release is an sdist only, and a release install must never build anything).
 py-vapid==1.9.6
 
 # --- transitive (frozen from a Python 3.14 venv, 2026-09-26; checked 2026-09-28) ---

@@ -199,15 +199,14 @@ When bumping a pin:
   `cryptography`, ...). Without a wheel, pip tries to compile from source and
   fails on a server with no compiler. `pip download --no-deps --only-binary=:all:
   --platform win_amd64 --python-version 3.14 -r <file>` does this from a Mac.
-- `http-ece` (v9.3, Web Push encryption) is published as an **sdist only**
-  (pure Python, no wheel on PyPI): pip builds its wheel at install time with
-  a setuptools it fetches for the build (its `setup.py` reads its README as
-  UTF-8, so a Windows code page doesn't matter). Checked on 2026-12-04 with a
-  clean CPython 3.14.7 venv built from `requirements.txt`; CI's Windows job
-  installs it too. If a future setuptools ever breaks that build, pin
-  `http-ece` to a version that has a wheel or vendor its one module
-  (`http_ece/__init__.py`, MIT). `py-vapid` ships a pure-Python wheel. Both
-  depend only on `cryptography`, already pinned.
+- **Nothing is built at install.** `http-ece` (v9.3, Web Push encryption)
+  is published as an sdist only, so it is **vendored** as `http_ece.py` (its
+  one module, MIT, licence kept; `tests/test_vendor_http_ece.py` pins it to
+  upstream 1.2.1 byte for byte) and is not in `requirements.txt`. To update
+  it, replace the part below its marker line with the new release's
+  `http_ece/__init__.py` and change the version and sha256 in that test.
+  `py-vapid` (pinned) ships a pure-Python wheel; both need only
+  `cryptography`, already pinned.
 - `kaleido` is pure Python but drives a Chrome install at runtime. The QBench
   PDF upload (`selenium`, `chromedriver-autoinstaller`) also needs Google
   Chrome installed on ASAPSV1.

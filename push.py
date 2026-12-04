@@ -1,9 +1,10 @@
 """push.py: Web Push, the transport for alerts since v9.3 (spec §26 "Server").
 
-* **Encryption** (RFC 8291, ``aes128gcm``) is ``http_ece.encrypt`` and the
-  **VAPID** signature (RFC 8292, ES256) is ``py_vapid``: both pinned in
-  requirements.txt (Mozilla's web-push-libs; pywebpush is these two plus a
-  ``requests`` call, which the hub makes itself, below). ``encrypt`` is
+* **Encryption** (RFC 8291, ``aes128gcm``) is ``http_ece.encrypt`` (http-ece
+  1.2.1, vendored as ``http_ece.py``: its PyPI release is an sdist) and the
+  **VAPID** signature (RFC 8292, ES256) is ``py_vapid`` (pinned in
+  requirements.txt): Mozilla's web-push-libs; pywebpush is these two plus a
+  ``requests`` call, which the hub makes itself, below. ``encrypt`` is
   checked against RFC 8291's own example (tests/test_push_crypto.py).
 * **The key pair** is made once and kept in the store: the private key (32
   bytes, base64url) in ``settings_kv[VAPID_KEY]``; the public key is derived
