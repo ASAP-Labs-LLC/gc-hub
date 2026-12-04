@@ -120,6 +120,10 @@ TUNNEL_NO_ADMIN = ("The admin password sign-in works only on the lab network. "
 OPEN_PATHS = frozenset({
     "/healthz", LOGIN_PATH, "/api/login", "/api/login/card", "/api/login/admin",
     "/api/logout", "/favicon.ico",
+    # v9.3 (spec §26): the service worker and the web app manifest; the browser
+    # fetches them without the session (the manifest) or after it ends (worker
+    # update checks), and neither holds anything secret
+    "/sw.js", "/manifest.webmanifest",
     # the agents (bearer token, ingest_api)
     "/api/ingest", "/api/agent/heartbeat", "/api/agent/results", "/api/agent/package",
     "/api/agent/package.zip",

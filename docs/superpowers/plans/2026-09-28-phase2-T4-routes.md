@@ -260,6 +260,8 @@ routes also need the admin password in the body, as before. `—` = removed.
 | `/api/push/test` | POST | new | session | v9.3 → `push_devices.send_test`: one real push to one of your devices now (8 s at most) → `{ok: true, sent_at, device}` (recorded as `test_ok_at`: run setup item 6) or `{ok: false, error, gone?}` (404/410 removes the device); 404 another person's |
 | `/api/admin/push/devices` | POST | new | session | v9.3 (admin password) → `{devices}`: every device, with its owner |
 | `/api/admin/push/devices/<int:sub_id>/remove` | POST | new | session | v9.3 (admin password) → `{removed}` |
+| `/sw.js` | GET | new | open | v9.3 `push_api` (spec §26): the service worker (`static/js/sw.js`) at the root, `Service-Worker-Allowed: /`, `Cache-Control: no-cache`; push → a notification, a click → the hub page; no fetch handler, no caching. Open: worker update checks go on after a session ends |
+| `/manifest.webmanifest` | GET | new | open | v9.3: the web app manifest (`application/manifest+json`: name, `start_url`/`scope` `/`, `display: standalone`, icons under `/static/icons/`), for an iPhone's Add to Home Screen (Web Push works there only then). Open: browsers fetch it without cookies |
 <!-- route-fates:end -->
 
 ## Flags and best-fit (`sample_cache`)

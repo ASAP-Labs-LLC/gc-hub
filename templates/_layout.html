@@ -9,6 +9,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>{% block title %}GC Hub{% endblock %} · GC Hub</title>
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='favicon.svg') }}">
+  {#- v9.3 (spec §26): Web Push needs the hub installed on an iPhone (Add to Home Screen) -#}
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="{{ url_for('static', filename='icons/apple-touch-icon-180.png') }}">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="GC Hub">
   <script src="{{ url_for('static', filename='js/session.js') }}?v=2"></script>
   <script src="{{ url_for('static', filename='js/ui_logic.js') }}?v=8"></script>
   {#- v4.0 lane E2: the one admin unlock (a 15-minute closure); shell.js's gate is a view of it -#}

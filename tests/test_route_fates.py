@@ -31,7 +31,8 @@ AUTH = {"open", "local", "setup", "session"}
 # The open routes, exactly (amendment 19: no prefix globs; /api/agents is gated).
 OPEN_ROUTES = {"/healthz", "/login", "/api/login", "/api/login/card", "/api/login/admin",
                "/api/logout", "/api/ingest", "/api/agent/heartbeat", "/api/agent/results",
-               "/api/agent/package", "/api/agent/package.zip"}
+               "/api/agent/package", "/api/agent/package.zip",
+               "/sw.js", "/manifest.webmanifest"}          # v9.3: Web Push (spec §26)
 LOCAL_ROUTES = {"/api/hub/status", "/api/admin/hub/pause-processing",
                 "/api/admin/hub/resume-processing", "/api/admin/hub/stop", "/api/restart"}
 # v9: the agents' ChemStation routes are open by prefix (web_auth.AGENT_CS_PREFIX)

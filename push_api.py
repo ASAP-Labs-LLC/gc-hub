@@ -1,6 +1,7 @@
 """push_api.py: the Web Push routes (v9.3, spec §26).
 
-Every path here is ``session`` in ``web_auth.route_class``: a person turns
+Every ``/api/`` path here is ``session`` in ``web_auth.route_class`` (``/sw.js``
+and ``/manifest.webmanifest`` are open, below): a person turns
 alerts on for the device they are using and manages their own devices; the
 admin list and removal also need the admin password in the JSON body
 (``ingest_api._admin_body``). POSTs take JSON (64 KiB) and pass the hub's
@@ -10,10 +11,12 @@ reason}``; no session → 403. Nothing here returns an endpoint, a device's
 keys or the hub's private key."""
 from __future__ import annotations
 
+import json
 import logging
+from pathlib import Path
 from typing import Any
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, Response, jsonify, request
 
 import admin_auth
 import ingest_api
@@ -24,6 +27,17 @@ from cs_status import BadRequest, NotFound, Refused
 
 log = logging.getLogger("push_api")
 bp = Blueprint("push_api", __name__)
+
+
+SW_FILE = Path(__file__).resolve().parent / "static" / "js" / "sw.js"
+MANIFEST = {
+    "name": "GC Hub", "short_name": "GC Hub", "id": "/", "start_url": "/", "scope": "/",
+    "display": "standalone", "background_color": "#0d1117", "theme_color": "#0d1117",
+    "icons": [
+        {"src": "/static/icons/gc-hub-192.png", "sizes": "192x192", "type": "image/png"},
+        {"src": "/static/icons/gc-hub-512.png", "sizes": "512x512", "type": "image/png"},
+        {"src": "/static/favicon.svg", "sizes": "any", "type": "image/svg+xml"}],
+}
 
 
 def _db():
@@ -137,3 +151,24 @@ def api_admin_push_remove(sub_id):
     if err:
         return err
     return _ok(push_devices.remove(sub_id, by=web_auth.actor(), db=_db()))
+
+
+# ── open: the service worker and the web app manifest ───────────────────────
+
+@bp.route("/sw.js", methods=["GET"])
+def service_worker():
+    """The service worker at the root, so its scope can be the whole hub.
+    Revalidated on every check (``no-cache``) so a release's worker is
+    picked up at once; the worker itself caches nothing."""
+    resp = Response(SW_FILE.read_bytes(), mimetype="text/javascript")
+    resp.headers["Service-Worker-Allowed"] = "/"
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
+@bp.route("/manifest.webmanifest", methods=["GET"])
+def manifest():
+    """The web app manifest: an iPhone gets Web Push only for a Home Screen app."""
+    resp = Response(json.dumps(MANIFEST, indent=1), mimetype="application/manifest+json")
+    resp.headers["Cache-Control"] = "no-cache"
+    return resp
