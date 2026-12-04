@@ -620,13 +620,15 @@ def test_settings_alerts_section(tmp_path):
             drv.quit()
 
 
-def test_instrument_pages_link_run_and_run_setup(hub):
+def test_instrument_pages_link_run_and_setup(hub):
     drv, port, demo, _pw = hub
     _open(drv, port, "/instruments/gc2")
-    assert _wait(lambda: (_text(drv, "open-run-setup") or "").startswith("Run setup · "))
-    assert _text(drv, "open-run-setup").endswith(" of 10")
+    # v9.2 (spec §25): one Setup card (no "Run setup N of 10"); the Run button stays
+    assert _wait(lambda: _js(drv, "return document.querySelectorAll('[data-testid=setup-card] [data-testid=setup-part]').length;") == 3)
+    assert _js(drv, "return !!document.querySelector('[data-testid=open-run-setup]');") is False
     assert _js(drv, "return document.querySelector('[data-testid=open-run]').getAttribute('href');") == "/instruments/gc2/run"
-    assert _js(drv, "return document.querySelector('[data-testid=open-run-setup]').getAttribute('href');") == "/instruments/gc2/run-setup"
+    assert _js(drv, "return document.querySelector('[data-testid=setup-continue]').getAttribute('href');").startswith(
+        "/setup?instrument=gc2#")
     _open(drv, port, "/instruments")
     assert _wait(lambda: _js(drv, "return document.querySelectorAll('[data-testid=card-run]').length;") == 3)
     assert _js(drv, "return document.querySelector('[data-instrument=gc2] [data-testid=card-run] a').getAttribute('href');") == \

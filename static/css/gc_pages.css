@@ -39,20 +39,6 @@
 .page-head h1 { font-size: var(--fs-2xl); letter-spacing: -0.02em; overflow-wrap: anywhere; }
 .page-head .meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); color: var(--text-muted); font-size: var(--fs-sm); }
 .page-head .meta .sep { color: var(--text-muted); }
-.checklist { padding: var(--s5); margin-bottom: var(--s6); }
-.checklist .bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); margin-bottom: var(--s4); }
-.checklist .bar h2 { font-size: var(--fs-lg); }
-.checklist .bar .spacer { flex: 1; }
-.tiles { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: var(--s2); }
-@media (max-width: 1180px) { .tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
-.tile { display: grid; align-content: start; gap: 6px; padding: var(--s3); border-radius: var(--radius-md); background: var(--bg-sunken); text-decoration: none; min-height: 104px; border: 1.5px solid transparent; }
-.tile .num { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 650; border: 1.5px solid var(--text-muted-sunken); color: var(--text-muted-sunken); }
-.tile.done .num { background: var(--ink); border-color: var(--ink); color: var(--ink-fg); }
-.tile .t { font-size: var(--fs-sm); font-weight: 600; line-height: 1.3; }
-.tile .s { font-size: var(--fs-xs); color: var(--text-muted-sunken); }
-.tile.current { background: var(--bg-card); border-color: var(--ink); }
-.tile.current .s { color: var(--text); font-weight: 600; }
-.tile.blocked .s, .tile.waiting .s { color: var(--text-muted-sunken); }
 .ready-line { display: flex; align-items: center; gap: var(--s3); }
 
 .sec { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: var(--s6); padding: var(--s6) 0; border-top: 1px solid var(--border-light); scroll-margin-top: calc(var(--topbar-h) + 8px); }

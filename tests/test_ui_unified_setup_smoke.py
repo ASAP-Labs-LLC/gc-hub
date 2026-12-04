@@ -38,7 +38,9 @@ import run_ui_demo  # noqa: E402
 import store  # noqa: E402
 import ui_setup_demo  # noqa: E402
 from bootapp import booted, browser_sign_in, get, setup_admin  # noqa: E402
+from test_ui_mobile_smoke import BADGE_OVERLAP_JS as PHONE_BADGE_OVERLAP_JS  # noqa: E402
 from test_ui_run_smoke import PHONE, _frame, _open, _page_errors, _text, _unlock  # noqa: E402
+from test_ui_setup_pages_smoke import CONTRAST_JS  # noqa: E402
 from test_ui_setup_pages_smoke import THEMES, _driver, _js, _wait  # noqa: E402
 from ui_wait import click_when_ready  # noqa: E402
 
@@ -85,6 +87,22 @@ def hub(tmp_path_factory):
             yield drv, port, demo, pw
         finally:
             drv.quit()
+
+
+def _frame_gc_page(drv, theme, size, where):
+    """The GC page at 390 px keeps the mobile smoke's rules (its tables scroll in
+    their card); at desktop sizes the run smoke's frame checks."""
+    if size != PHONE:
+        _frame(drv, theme, size, where)
+        return
+    assert _js(drv, "return document.documentElement.dataset.theme;") == theme, where
+    assert _wait(lambda: _js(drv, "return document.documentElement.scrollWidth <= "
+                                  "document.documentElement.clientWidth + 1;")), where
+    _js(drv, "window.scrollTo(0, document.documentElement.scrollHeight);")
+    time.sleep(0.15)
+    assert _js(drv, PHONE_BADGE_OVERLAP_JS) == [], where
+    _js(drv, "window.scrollTo(0, 0);")
+    assert _js(drv, CONTRAST_JS) == [], where
 
 
 def _ready(drv):
@@ -231,4 +249,50 @@ def test_the_setup_page_in_both_themes_at_two_sizes(hub):
                 _js(drv, "document.getElementById(arguments[0]).scrollIntoView({block: 'start'});", part)
                 time.sleep(0.2)
                 _shot(drv, f"setup-{part}-{theme}-{size[0]}.png")
+    assert _page_errors(drv) == []
+
+
+def test_the_gc_page_has_one_setup_card(hub):
+    """Ryan: "theres literally a 'Setup Complete' thing on the page and a open the setup
+    guide and then 'run' and run setup 0 of 10". One Setup card: the three parts with
+    their lines and one button to the next thing; the Run button stays."""
+    drv, port, demo, _pw = hub
+    for theme in THEMES:
+        for size in SIZES:
+            where = ("gc page", theme, size)
+            _open(drv, port, "/instruments/gc1", theme, size)
+            assert _wait(lambda: _js(drv, "return document.querySelectorAll('[data-testid=setup-card] "
+                                          "[data-testid=setup-part]').length;") == 3), where
+            card = _js(drv, "return document.querySelector('[data-testid=setup-card]').innerText;")
+            assert "Setup" in card
+            for gone in ("Setup complete", "Setup checklist", "Run setup", "setup guide", "of 10"):
+                assert gone not in _js(drv, "return document.body.innerText;"), (gone, where)
+            assert _js(drv, "return !!document.getElementById('open-guide') || "
+                            "!!document.querySelector('[data-testid=open-run-setup]');") is False
+            assert _js(drv, "return document.querySelector('[data-testid=open-run]').getAttribute('href');") == \
+                "/instruments/gc1/run"
+            parts = _js(drv, "return Array.from(document.querySelectorAll('[data-testid=setup-card] [data-testid=setup-part]'))"
+                             ".map(li => [li.dataset.part, li.querySelector('[data-testid=setup-part-line]').textContent,"
+                             " li.querySelector('a').getAttribute('href')]);")
+            assert [p[0] for p in parts] == ["results", "live", "control"]
+            assert parts[0][1] == "Done" and parts[2][1] == "Not available yet"
+            assert re.match(r"^\d of 5 done: ", parts[1][1]), parts[1][1]
+            assert [p[2] for p in parts] == ["/setup?instrument=gc1#results", "/setup?instrument=gc1#live",
+                                             "/setup?instrument=gc1#control"]
+            go = "document.querySelector('[data-testid=setup-continue]')"
+            assert _js(drv, f"return {go}.textContent;") == "Continue setup"
+            assert _js(drv, f"return {go}.getAttribute('href');") == "/setup?instrument=gc1#live-log"
+            # the summary's overall line, with what is next
+            assert _text(drv, "setup-summary").startswith("Live status: ")
+            time.sleep(0.3)
+            _frame_gc_page(drv, theme, size, where)
+            _js(drv, "window.scrollTo(0, 0);")
+            _shot(drv, f"gc-page-{theme}-{size[0]}.png")
+    # the card's button takes you to that line, part 2 on screen
+    _open(drv, port, "/instruments/gc1")
+    assert _wait(lambda: _js(drv, "return document.querySelector('[data-testid=setup-continue]').getAttribute('href');")
+                 == "/setup?instrument=gc1#live-log")
+    _js(drv, "document.querySelector('[data-testid=setup-continue]').click();")
+    assert _wait(lambda: drv.current_url.endswith("/setup?instrument=gc1#live-log")), drv.current_url
+    assert _ready(drv)
     assert _page_errors(drv) == []

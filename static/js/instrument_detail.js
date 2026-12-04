@@ -1,9 +1,10 @@
-// /instruments/<id> (v4.0): the setup checklist, then Agent, Calibration,
+// /instruments/<id> (v4.0): the Setup card (v9.2, spec §25: the three parts of
+// the GC's one setup page, GCUi.setupSummary), then Agent, Calibration,
 // Correction factors, Results file, Methods, Backfill and Conflicts, over the
 // existing routes (GET /api/instruments
 // /<id>[/…], /api/conflicts, and the admin POSTs through GCShell.adminPost).
 // Live: the page reloads when this instrument changes; the agent's status
-// ticks every second; the checklist refreshes when the agent checks in.
+// ticks every second; the Setup card refreshes when the agent checks in.
 // Every string from the server or an agent is set with textContent (M5).
 (function () {
     'use strict';
@@ -16,15 +17,6 @@
     const enc = encodeURIComponent;
     const txt = (v) => (v === null || v === undefined || v === '' ? '—' : String(v));
     const IID = document.getElementById('main').dataset.instrument;
-    const RS = window.GCRunSetupLogic;
-
-    // v9 lane U: "Run setup · 6 of 10" (GET /api/instruments/<id>/run-setup)
-    async function loadRunSetup(background) {
-        if (!RS) return;
-        let r;
-        try { r = await S.getJSON('/api/instruments/' + enc(IID) + '/run-setup', background === true); } catch (_e) { return; }   // the link stays "Run setup"
-        if (r.status === 200 && r.body) $('open-run-setup').textContent = RS.navText(RS.fromChecklist(r.body, Date.now()));
-    }
 
     let D = null;                   // GET /api/instruments/<id>
     let SETUP = null;               // GET /api/instruments/<id>/setup
@@ -33,8 +25,6 @@
     let agent = null;               // the live agent row
     let finderOpen = false;
 
-    const SECTION_FOR = { create: '#main', corrections: '#corrections', installer: '#agent', checkin: '#agent',
-                          calibration: '#calibration', method: '#methods', go_live: '#export', first_result: '#export' };
 
     // ── load ────────────────────────────────────────────────────────────────
     // `background`: a reload caused by a live update (X-GC-Background: 1), not a click.
@@ -56,12 +46,11 @@
         agent = Object.assign({}, server, liveNewer ? { last_seen: agent.last_seen, live: agent.live,
             last_seen_age_s: agent.last_seen_age_s, read_at: agent.read_at } : {});
         render(bg);
-        loadRunSetup(bg);
     }
 
     async function loadSetup() {
         const st = await S.getJSON('/api/instruments/' + enc(IID) + '/setup', true);
-        if (st.status === 200) { SETUP = st.body; renderHead(); renderChecklist(); }
+        if (st.status === 200) { SETUP = st.body; renderHead(); renderSetupCard(); }
     }
 
     function stepOf(key) {
@@ -73,7 +62,7 @@
         return U.clockTime(s.done_at, Date.now()) + (s.done_by ? ' by ' + U.actorName(s.done_by) : '');
     }
 
-    // ── head + checklist ────────────────────────────────────────────────────
+    // ── head + Setup card ────────────────────────────────────────────────────
     function renderHead() {
         const inst = D.instrument;
         document.title = inst.name + ' · GC Hub';
@@ -90,26 +79,21 @@
             h('span', { className: 'mono', text: inst.id }));
     }
 
-    let checklistOpen = false;
-    function renderChecklist() {
-        if (!SETUP) return;
-        const sm = SETUP.summary;
-        const box = $('checklist');
-        box.dataset.ready = sm.ready ? 'true' : 'false';
-        $('checklist-title').textContent = sm.ready ? 'Setup complete' : 'Setup checklist';
-        $('checklist-count').textContent = sm.ready ? 'Ready · all 8 steps done' : U.setupLabel(sm);
-        const toggle = $('checklist-toggle');
-        toggle.hidden = !sm.ready;
-        toggle.textContent = checklistOpen ? 'Hide the steps' : 'Show the steps';
-        toggle.setAttribute('aria-expanded', checklistOpen ? 'true' : 'false');
-        const tiles = $('tiles');
-        tiles.hidden = sm.ready && !checklistOpen;
-        tiles.replaceChildren(...SETUP.steps.map(s => h('a', {
-            className: 'tile ' + s.status, href: s.status === 'done' ? SECTION_FOR[s.key] : '/setup?instrument=' + enc(IID) + '#step-' + s.key,
-            'data-testid': 'checklist-step', 'data-status': s.status, title: s.blocker || s.detail },
-        h('span', { className: 'num', 'aria-hidden': 'true' }, s.status === 'done' ? S.icon('check') : String(s.n)),
-        h('span', { className: 't', text: s.title }),
-        h('span', { className: 's', text: U.stepBadge(s.status) }))));
+    // v9.2 (spec §25): one Setup card. The three parts of the GC's setup page, each
+    // with its line, and one button: "Continue setup" (to the next line's anchor) or
+    // "Open setup" when nothing that can be done now is left. The run setup brief
+    // comes with the instrument (/api/instruments/<id> run_setup), so no other request.
+    function renderSetupCard() {
+        if (!SETUP || !D) return;
+        const inst = D.instrument;
+        const sm = U.setupSummary({ id: IID, name: inst.name, setup: SETUP, runSetup: inst.run_setup, agent });
+        $('setup-card').dataset.complete = sm.complete ? 'true' : 'false';
+        $('setup-summary').textContent = sm.complete ? 'Everything that can be set up now is done.' : sm.long;
+        const go = $('setup-continue');
+        go.textContent = sm.complete ? 'Open setup' : 'Continue setup';
+        go.setAttribute('href', sm.href);
+        go.className = 'btn btn-sm' + (sm.complete ? '' : ' btn-primary');
+        $('setup-parts').replaceChildren(...A.setupParts(sm, '/setup?instrument=' + enc(IID)));
     }
 
     // ── sections ────────────────────────────────────────────────────────────
@@ -659,7 +643,7 @@
 
     function render(background) {
         renderHead();
-        renderChecklist();
+        renderSetupCard();
         for (const key of Object.keys(SECTIONS)) {
             // v5.0: live updates redraw only the Backfill rows, never its
             // controls, so the filter and the selection stay as they are
@@ -705,7 +689,6 @@
     }
 
     $('edit-details').addEventListener('click', () => { if (D) A.editDetails(D.instrument, LIST.hub_methods || [], load); });
-    $('checklist-toggle').addEventListener('click', () => { checklistOpen = !checklistOpen; renderChecklist(); });
     S.onInstruments((body) => { LIST = body; if (D) renderSection('agent', true); });
     A.lemMachines().then(ans => { LEM = ans; if (D) renderHead(); });
     load().then(() => {

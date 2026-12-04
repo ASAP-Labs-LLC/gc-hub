@@ -10,9 +10,7 @@
   {#- v9 lane W: "Vetting on · N waiting" while LEM isn't reading this GC (running_now.js) -#}
   <a class="pill held" href="/vetting" data-vetting-for="{{ instrument_id }}" data-testid="vetting-pill" hidden></a>
   <button type="button" class="btn btn-sm" data-vetting-toggle="{{ instrument_id }}" data-testid="vetting-toggle" hidden>Vetting</button>
-  <a class="btn btn-ghost btn-sm" id="open-guide" href="/setup?instrument={{ instrument_id|urlencode }}">Open the setup guide</a>
   <a class="btn btn-sm" id="open-run" data-testid="open-run" href="/instruments/{{ instrument_id|urlencode }}/run">Run</a>
-  <a class="btn btn-ghost btn-sm" id="open-run-setup" data-testid="open-run-setup" href="/instruments/{{ instrument_id|urlencode }}/run-setup">Run setup</a>
   <button type="button" class="btn btn-sm" id="edit-details" data-testid="edit-details">Edit details</button>
 {% endblock %}
 {% block content %}
@@ -22,14 +20,15 @@
     <div class="meta" id="inst-meta" data-testid="instrument-meta"></div>
   </header>
 
-  <section class="card checklist" id="checklist" data-testid="setup-checklist" aria-labelledby="checklist-title">
+  {#- v9.2 (spec §25): one Setup card (instrument_detail.js, GCUi.setupSummary) -#}
+  <section class="card setup-card" id="setup-card" data-testid="setup-card" aria-labelledby="setup-card-title">
     <div class="bar">
-      <h2 id="checklist-title">Setup checklist</h2>
-      <span class="caption" id="checklist-count"></span>
+      <h2 id="setup-card-title">Setup</h2>
+      <span class="caption" id="setup-summary" data-testid="setup-summary"></span>
       <span class="spacer"></span>
-      <button type="button" class="btn btn-ghost btn-sm" id="checklist-toggle" hidden aria-expanded="false">Show the steps</button>
+      <a class="btn btn-sm" id="setup-continue" data-testid="setup-continue" href="/setup?instrument={{ instrument_id|urlencode }}">Open setup</a>
     </div>
-    <div class="tiles" id="tiles"></div>
+    <ol class="part-index" id="setup-parts" data-testid="setup-parts" aria-label="The three parts of setup"></ol>
   </section>
 
   <section class="sec" id="agent" data-testid="section-agent">
@@ -77,7 +76,7 @@
 <script src="{{ url_for('static', filename='js/backfill_logic.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/sequence_logic.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/run_setup_logic.js') }}?v=4"></script>
-<script src="{{ url_for('static', filename='js/instrument_detail.js') }}?v=7"></script>
+<script src="{{ url_for('static', filename='js/instrument_detail.js') }}?v=8"></script>
 <script src="{{ url_for('static', filename='js/confirm_dialog.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/vetting_logic.js') }}?v=3"></script>
 <script src="{{ url_for('static', filename='js/vetting_toggle.js') }}?v=1"></script>

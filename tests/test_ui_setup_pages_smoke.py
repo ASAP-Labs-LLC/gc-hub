@@ -184,12 +184,17 @@ def test_the_three_pages_in_both_themes_at_both_sizes(tmp_path):
 
                     # ── /instruments/gc2
                     _open(drv, port, "/instruments/gc2", theme, size)
-                    assert _wait(lambda: _tid(drv, "checklist-step") == 8)
-                    statuses = _js(drv, "return Array.from(document.querySelectorAll("
-                                        "'[data-testid=checklist-step]')).map(t => t.dataset.status);")
-                    assert statuses.count("current") == 1 and statuses[3] == "current", statuses
-                    assert _js(drv, "return document.getElementById('checklist-count').textContent;") == \
-                        "5 of 8 done · Next: Wait for the agent to check in"
+                    # v9.2 (spec §25): one Setup card, the three parts and one button
+                    assert _wait(lambda: _tid(drv, "setup-part") == 3)
+                    parts = _js(drv, "return Array.from(document.querySelectorAll('[data-testid=setup-part]'))"
+                                     ".map(p => [p.dataset.state, p.querySelector('[data-testid=setup-part-line]').textContent]);")
+                    assert parts == [["open", "Step 4 of 8: Wait for the agent to check in"],
+                                     ["unavailable", "After the agent checks in (part 1)"],
+                                     ["unavailable", "Not available yet"]], parts
+                    assert _js(drv, "return document.getElementById('setup-summary').textContent;") == \
+                        "Results: 3 left · Next: Wait for the agent to check in"
+                    assert _js(drv, "return document.getElementById('setup-continue').getAttribute('href');") == \
+                        "/setup?instrument=gc2#step-checkin"
                     for sec in ("agent", "calibration", "corrections", "export", "methods", "backfill",
                                 "conflicts"):
                         assert _tid(drv, "section-" + sec) == 1, sec
@@ -209,7 +214,7 @@ def test_the_three_pages_in_both_themes_at_both_sizes(tmp_path):
                     assert _js(drv, "return document.querySelector('[data-testid=step-checkin]').dataset.status;") == "current"
                     assert _js(drv, "return document.querySelector('[data-testid=guide-step]').textContent;") == \
                         "5 of 8 done · Next: Wait for the agent to check in"
-                    assert _js(drv, "return document.getElementById('checklist-count') === null;")
+                    assert _js(drv, "return document.getElementById('setup-card') === null;")
                     assert _js(drv, "return document.getElementById('picker').value;") == "gc2"
                     _common(drv, theme, size[0])
             assert _errors(drv) == []
