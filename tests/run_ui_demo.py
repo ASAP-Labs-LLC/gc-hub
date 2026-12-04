@@ -15,7 +15,7 @@ up) plus ChemStation facts and three run states, written through
   third injecting), customer samples waiting. ChemStation calls it "GC 3"
   (``_InstName$``), not "GC-3", so run setup item 2 offers "Use 'GC 3'".
 
-Nothing here sets an ntfy topic (lane U contract note 7). Not a test module;
+Nothing here turns alerts on for a device (lane U contract note 7). Not a test module;
 needs numpy, netCDF4, scipy (like hub_boot).
 """
 from __future__ import annotations

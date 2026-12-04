@@ -86,8 +86,30 @@
 
 @media (max-width: 1100px) { .set-nav { display: none; } }
 
-/* v9 lane U: Settings → Alerts: the subscribe link with its QR code (dark
-   modules on a light tile in both themes, so a phone can scan it), the events */
+/* v9.3: Settings → Alerts: this computer/phone (a state line, the switch,
+   Send a test), your devices, the phone's link with its QR code (dark modules
+   on a light tile in both themes, so a phone can scan it), the events, every
+   device (admin) */
+.al-here { display: grid; gap: var(--s2); padding: var(--s3); border: 1px solid var(--border-light); border-radius: var(--radius-md); }
+.al-here .row { align-items: center; }
+.al-action { margin: 0; }
+.al-switch-text { font-size: var(--fs-sm); font-weight: 600; color: var(--text); min-width: 2.5em; }
+.al-devs { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--s2); }
+.al-dev { display: flex; align-items: center; justify-content: space-between; gap: var(--s3); padding: var(--s2) var(--s3); border: 1px solid var(--border-light); border-radius: var(--radius-md); }
+.al-dev-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s1) var(--s3); min-width: 0; }
+.al-dev-name { color: var(--text); overflow-wrap: anywhere; }
+.al-dev-acts { display: flex; gap: var(--s2); flex: none; }
+.al-here-chip { display: inline-block; font-size: var(--fs-xs); font-weight: 600; line-height: 1.5; padding: 0 8px; margin-left: var(--s1); border: 1px solid var(--border); border-radius: var(--radius-pill); color: var(--text); white-space: nowrap; }
+#al-mine-msg:empty { display: none; }
+.al-here .row[hidden], .al-devs[hidden], .tablewrap[hidden] { display: none; }
+.al-err { color: var(--st-error); }
+.al-rename-row { gap: var(--s2); }
+.gc .al-rename { width: 220px; max-width: 100%; }
+.al-phone summary { cursor: pointer; font-weight: 600; color: var(--text); }
+.al-phone[open] summary { margin-bottom: var(--s2); }
+.al-steps { margin: 0; padding-left: 20px; color: var(--text); font-size: var(--fs-sm); }
+.al-steps li { margin-bottom: var(--s1); }
+.al-tbl td { vertical-align: top; }
 .al-sub { display: flex; gap: var(--s4); align-items: flex-start; padding: var(--s3); border: 1px solid var(--border-light); border-radius: var(--radius-md); }
 .al-sub .caption { margin: var(--s1) 0 0; }
 .al-qr { width: 132px; height: 132px; flex: none; padding: 6px; border-radius: var(--radius-sm); background: var(--bg); }
@@ -103,4 +125,6 @@
 @media (max-width: 759.98px) {
     #al-event-list { grid-template-columns: minmax(0, 1fr); }
     .al-sub { flex-direction: column; }
+    .al-dev { flex-direction: column; align-items: stretch; }
+    .al-here .row { flex-wrap: wrap; }
 }

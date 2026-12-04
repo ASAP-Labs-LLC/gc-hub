@@ -129,5 +129,9 @@ def test_ntfy_is_gone():
         assert not hasattr(alerts, name), name
     from pathlib import Path
     root = Path(__file__).resolve().parent.parent.parent
-    for rel in ("alerts.py", "sequences_api.py", "tests/conftest.py", "tests/bootapp.py"):
-        assert "NTFY_URL" not in (root / rel).read_text(encoding="utf-8"), rel
+    for rel in ("alerts.py", "sequences_api.py", "static/js/alerts_settings.js",
+                "templates/settings.html", "tests/conftest.py", "tests/bootapp.py"):
+        text = (root / rel).read_text(encoding="utf-8")
+        assert "NTFY_URL" not in text, rel
+        if rel.startswith(("static", "templates")):
+            assert "ntfy" not in text.lower(), rel

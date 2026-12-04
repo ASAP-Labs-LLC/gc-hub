@@ -6,7 +6,7 @@ idle card during a live run, typed confirms, the builder's save, CSV errors
 and the QC-first note, run setup's open <details>.
 
 The hub is tests/run_ui_demo.py's (GC-1 idle, GC-2 running, GC-3 QC only);
-nothing sets an ntfy topic in it (lane U contract note 7). Here GC-2's PC
+no device has alerts on in it (lane U contract note 7). Here GC-2's PC
 reports the abort command as supported (its status block), so the run page
 offers Abort from the hub's own data, on every load; the vial variable is
 still unconfirmed, so phase 0 still blocks remote control.

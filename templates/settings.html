@@ -5,7 +5,7 @@
 {% block title %}Settings{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/gc_pages.css') }}?v=5">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/controls.css') }}?v=1">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/settings.css') }}?v=3">{% endblock %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/settings.css') }}?v=4">{% endblock %}
 {% block topbar %}
   <h1>Settings</h1>
   <span class="spacer"></span>
@@ -114,33 +114,55 @@
       </div>
     </section>
 
-    <section class="sec" id="alerts" data-testid="section-alerts" data-audience="admin">
-      <div class="about"><h2>Alerts<span class="ico ico-lock lockmark" aria-hidden="true"></span></h2><p class="intro"></p>
-        <p class="caption needs">Saving and sending a test need the admin password.</p></div>
+    <section class="sec" id="alerts" data-testid="section-alerts" data-audience="you">
+      <div class="about"><h2>Alerts</h2><p class="intro"></p>
+        <p class="caption needs">Choosing which alerts are sent, and seeing every device, need the admin password.</p></div>
       <div class="body">
-        <p class="status-line"><span class="glyph never" id="al-glyph" aria-hidden="true"></span><span id="al-status" data-testid="alerts-status">Checking…</span></p>
-        <div class="grid3">
-          <label class="field wide"><span>ntfy server</span>
-            <input type="text" id="al-server" data-testid="alerts-server" spellcheck="false" maxlength="200" placeholder="https://ntfy.sh"></label>
-          <div class="field wide"><label for="al-topic">Topic</label>
-            <div class="row"><input type="text" id="al-topic" class="grow" data-testid="alerts-topic" spellcheck="false" maxlength="64" placeholder="No topic yet">
-              <button type="button" class="btn btn-sm" id="al-new-topic" data-testid="alerts-new-topic">New topic</button></div></div>
-          <label class="field wide"><span>Access token (optional)</span>
-            <input type="password" id="al-token" data-testid="alerts-token" autocomplete="new-password" spellcheck="false" maxlength="200" placeholder="None"></label>
+        <h3 class="sub">Alerts on this computer/phone</h3>
+        <div class="al-here" id="alerts-here" data-testid="alerts-here" data-state="checking">
+          <p class="status-line"><span class="glyph never" id="al-glyph" aria-hidden="true"></span><span id="al-status" data-testid="alerts-status" role="status">Checking…</span></p>
+          <p class="al-action" id="al-action" hidden><a class="btn btn-sm btn-primary" id="al-action-link" data-testid="alerts-open-https" href="/settings#alerts"></a></p>
+          <div class="row" id="al-controls">
+            <label class="switch"><input type="checkbox" role="switch" id="al-switch" data-testid="alerts-switch" aria-checked="false" disabled>
+              <span class="track" aria-hidden="true"></span><span class="visually-hidden">Alerts on this computer or phone</span></label>
+            <span class="al-switch-text" id="al-switch-text" aria-hidden="true">Off</span>
+            <span class="spacer"></span>
+            <span class="msg" id="alerts-msg" data-testid="alerts-msg" role="status"></span>
+            <button type="button" class="btn btn-sm" id="al-test" data-testid="alerts-test" disabled>Send a test to this device</button>
+          </div>
         </div>
-        <p class="caption" id="al-override" data-testid="alerts-override" hidden></p>
-        <label class="check" id="al-token-clear-wrap" hidden><input type="checkbox" id="al-token-clear"> Remove the saved token</label>
-        <div class="al-sub" id="al-sub" data-testid="alerts-subscribe" hidden>
-          <div class="al-qr" id="al-qr" aria-hidden="true"></div>
-          <div><b>Subscribe on each phone</b>
-            <p class="caption">Install the ntfy app, then scan this code or open <a class="link" id="al-link" data-testid="alerts-link" target="_blank" rel="noopener noreferrer"></a>.
-              Anyone with the topic sees these alerts; they never name a customer or a Lab ID.</p>
-            <p class="caption" id="al-qr-note" hidden>QR code unavailable: open the link on the phone instead.</p></div>
-        </div>
-        <fieldset class="al-events" data-testid="alerts-events"><legend>Send these</legend><div id="al-event-list"></div></fieldset>
-        <div class="row"><span class="spacer"></span><span class="msg" id="alerts-msg" data-testid="alerts-msg" role="status"></span>
-          <button type="button" class="btn btn-sm" id="al-test" data-testid="alerts-test">Send test</button>
+        <h3 class="sub">Your devices</h3>
+        <ul class="al-devs" id="al-mine" data-testid="alerts-my-devices"></ul>
+        <p class="empty-note" id="al-mine-empty" data-testid="alerts-my-devices-empty" hidden>No computer or phone of yours has alerts on.</p>
+        <p class="msg" id="al-mine-msg" data-testid="alerts-my-devices-msg" role="status"></p>
+        <details class="more al-phone" data-testid="alerts-phone">
+          <summary>Turn alerts on for your phone too</summary>
+          <div class="al-sub">
+            <div class="al-qr" id="al-qr" aria-hidden="true"></div>
+            <div>
+              <ol class="al-steps">
+                <li>On the phone, open <a class="link" id="al-phone-link" data-testid="alerts-phone-link" target="_blank" rel="noopener noreferrer"></a> (or scan this code) and sign in.</li>
+                <li>Android: turn on Alerts on this computer/phone, then Send a test.</li>
+                <li>iPhone: in Safari tap Share, then Add to Home Screen. Open GC Hub from the Home Screen, sign in, and turn alerts on there.</li>
+              </ol>
+              <p class="caption" id="al-qr-note" hidden>QR code unavailable: type the address on the phone instead.</p>
+            </div>
+          </div>
+        </details>
+        <h3 class="sub">Which alerts<span class="ico ico-lock lockmark" aria-hidden="true"></span></h3>
+        <p class="caption" id="al-summary" data-testid="alerts-summary">Checking…</p>
+        <fieldset class="al-events" data-testid="alerts-events"><legend class="visually-hidden">Send these alerts</legend><div id="al-event-list"></div></fieldset>
+        <div class="row"><span class="spacer"></span><span class="msg" id="alerts-save-msg" data-testid="alerts-save-msg" role="status"></span>
           <button type="button" class="btn btn-primary btn-sm" id="al-save" data-testid="save-alerts">Save alerts</button></div>
+        <h3 class="sub">Every device<span class="ico ico-lock lockmark" aria-hidden="true"></span></h3>
+        <div class="row"><button type="button" class="btn btn-sm" id="al-all" data-testid="alerts-all-devices">Show every device</button>
+          <span class="msg" id="al-all-msg" role="status"></span></div>
+        <div class="tablewrap" id="al-all-wrap" hidden>
+          <table class="tbl al-tbl" data-testid="alerts-all-table">
+            <thead><tr><th scope="col">Person</th><th scope="col">Device</th><th scope="col">Last alert</th><th scope="col">Last error</th><th scope="col"><span class="visually-hidden">Remove</span></th></tr></thead>
+            <tbody id="al-all-rows"></tbody>
+          </table>
+        </div>
       </div>
     </section>
 
@@ -160,9 +182,9 @@
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/flagrules.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/qbench_api.js') }}?v=1"></script>
-<script src="{{ url_for('static', filename='js/settings_logic.js') }}?v=4"></script>
+<script src="{{ url_for('static', filename='js/settings_logic.js') }}?v=5"></script>
 <script src="{{ url_for('static', filename='js/settings_page.js') }}?v=4"></script>
 {#- qrcode-generator 1.4.4 (MIT, Kazuhiko Arase), vendored: no CDN (tests/test_vendor_qrcode.py) -#}
 <script src="{{ url_for('static', filename='js/vendor/qrcode-generator-1.4.4.js') }}"></script>
-<script src="{{ url_for('static', filename='js/alerts_settings.js') }}?v=6"></script>
+<script src="{{ url_for('static', filename='js/alerts_settings.js') }}?v=7"></script>
 {% endblock %}

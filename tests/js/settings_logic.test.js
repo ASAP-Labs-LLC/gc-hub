@@ -9,7 +9,9 @@ module.exports = async (t) => {
     t.eq(S.SECTIONS.map((s) => s.id),
         ['browser', 'flags', 'bestfit', 'findings', 'compare', 'standards', 'qbench', 'lem', 'alerts', 'server']);
     t.eq(S.SECTIONS.filter((s) => s.audience === 'admin').map((s) => s.id),
-        ['bestfit', 'findings', 'compare', 'standards', 'lem', 'alerts']);
+        ['bestfit', 'findings', 'compare', 'standards', 'lem']);
+    // v9.3: anyone turns alerts on for their own device; the switches inside stay admin
+    t.eq(S.section('alerts').audience, 'you');
     // v9: the builder's "From LabVision" address sits beside LEM's (lane H's admin key)
     t.eq(S.fieldsFor('lem').map((f) => f.key), ['lem_url', 'labvision_url']);
     t.eq(S.validateField(S.field('labvision_url'), 'https://labvision.asaplabs.net'), null);

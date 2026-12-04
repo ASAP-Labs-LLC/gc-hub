@@ -4,7 +4,7 @@ Every page in both themes at 1366x768, 1440x900 and 390 px: no sideways
 scroll, nothing under the version badge, WCAG AA on every visible text.
 
 The hub is tests/run_ui_demo.py's (GC-1 idle, GC-2 running, GC-3 QC only);
-nothing sets an ntfy topic in it and no test presses Send test (lane U
+no device has alerts on in it and no test presses Send test (lane U
 contract note 7). Skipped when selenium or a Chrome/chromedriver can't be
 started. Screenshots go to GC_UI_SHOTS when it is set.
 """
@@ -570,57 +570,7 @@ def test_setup_uses_chemstation_s_name(hub_unlocked):
     assert _page_errors(drv) == []
 
 
-def test_settings_alerts_section(tmp_path):
-    """Its own hub (ui_setup_demo: no sequence, so nothing is ever enqueued while a
-    topic is set); Send test is never pressed (lane U contract note 7)."""
-    import re
-    ui_setup_demo.build(tmp_path)
-    with booted(tmp_path) as (port, _proc, data, _home):
-        pw = setup_admin(port, data)
-        drv = _driver()
-        browser_sign_in(drv, port)
-        try:
-            _open(drv, port, "/settings#alerts")
-            assert _wait(lambda: (_text(drv, "alerts-status") or "Checking…") != "Checking…")
-            assert _text(drv, "alerts-status") == "Not set up: make a topic, save, then send a test to your phone."
-            assert _js(drv, "return !!document.querySelector('#set-nav a[data-section=alerts]');")
-            assert _js(drv, "return document.querySelectorAll('#al-event-list input[type=checkbox]').length;") >= 10
-            assert _js(drv, "return document.getElementById('al-test').disabled;") is True
-            assert _js(drv, "return document.getElementById('al-sub').hidden;") is True
-            # the form edits the saved server; a test hub's NTFY_URL wins, and the page says so
-            assert _js(drv, "return document.getElementById('al-server').value;") == "https://ntfy.sh"
-            assert _text(drv, "alerts-override").startswith("Alerts go to http://127.0.0.1:9 for now: NTFY_URL is set")
-            # the builder's LabVision address sits in the LEM section (lane H's admin key);
-            # that section comes from /api/settings, its own load (not the alerts one)
-            assert _wait(lambda: (_js(drv, "const e = document.getElementById('set-labvision_url');"
-                                           "return e ? e.value : '';") or "").startswith("http"))
-            # New topic: the hub makes one (24 URL-safe characters), through the one unlock
-            click_when_ready(drv, "[data-testid=alerts-new-topic]")
-            _unlock(drv, pw)
-            assert _wait(lambda: re.fullmatch(r"[A-Za-z0-9_-]{24}", _js(drv, "return document.getElementById('al-topic').value;") or ""),
-                         timeout=30)
-            topic = _js(drv, "return document.getElementById('al-topic').value;")
-            assert get(port, "/api/alerts/settings")[1]["topic"] == topic
-            assert _text(drv, "alerts-link") == get(port, "/api/alerts/settings")[1]["subscribe_url"]
-            assert _text(drv, "alerts-link").endswith("/" + topic)
-            # the vendored qrcode-generator draws it, internet or not (lane U review)
-            assert _wait(lambda: _js(drv, "return !!document.querySelector('#al-qr svg path') && "
-                                          "document.getElementById('al-qr-note').hidden;"))
-            # one event off: only that changes
-            _js(drv, "document.querySelector('#al-event-list input[data-event=\"sequence-started\"]').click();")
-            click_when_ready(drv, "[data-testid=save-alerts]")
-            assert _wait(lambda: get(port, "/api/alerts/settings")[1]["events"]["sequence-started"] is False, timeout=30)
-            after = get(port, "/api/alerts/settings")[1]
-            assert after["topic"] == topic and after["has_token"] is False and after["events"]["qc-failed"] is True
-            assert _js(drv, "return document.getElementById('al-test').disabled;") is False
-            # a bad topic is refused before anything is sent
-            _js(drv, "document.getElementById('al-topic').value = 'bad topic!';")
-            click_when_ready(drv, "[data-testid=save-alerts]")
-            assert _wait(lambda: (_text(drv, "alerts-msg") or "").startswith("A topic is"))
-            assert get(port, "/api/alerts/settings")[1]["topic"] == topic
-            assert _page_errors(drv) == []
-        finally:
-            drv.quit()
+# v9.3: Settings → Alerts (Web Push) has its own test: test_ui_alerts_push.py.
 
 
 def test_instrument_pages_link_run_and_setup(hub):

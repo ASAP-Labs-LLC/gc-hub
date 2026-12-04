@@ -52,9 +52,9 @@
         { id: 'lem', title: 'LEM and LabVision', audience: 'admin',
           intro: 'Where the hub reads LEM\'s machine list (the Instruments pages) and LabVision\'s samples for a day ' +
                  '(the sequence builder\'s From LabVision). Read-only on their side.' },
-        { id: 'alerts', title: 'Alerts', audience: 'admin',
-          intro: 'Pushes to phones through ntfy when a QC fails, a sequence pauses or a GC PC stops answering. ' +
-                 'They never name a customer or a Lab ID.' },
+        { id: 'alerts', title: 'Alerts', audience: 'you',
+          intro: 'Alerts show as this browser\'s own notifications, even with no hub tab open: when a QC fails, a ' +
+                 'sequence pauses or a GC PC stops answering. They never name a customer or a Lab ID.' },
         { id: 'server', title: 'Server', audience: 'readonly',
           intro: 'Where the hub keeps things on ASAPSV1. Set on the server; shown here for reference.' },
     ];
