@@ -22,6 +22,7 @@
     const U = root.GCUi || (typeof require !== 'undefined' ? require('./ui_logic.js') : null);
 
     const HUB_URL = 'https://gc.asaplabs.net';
+    const NO_PERMISSION_TEXT = 'Alerts stay off: this browser did not get permission to show notifications.';
     const MAX_LABEL = 40;
     // alerts_text.EVENTS (lane P) in the order a person reads them, with plain words
     const EVENTS = [
@@ -203,7 +204,7 @@
         return { size: n + 2 * m, d: parts.join(' ') };
     }
 
-    const pure = { HUB_URL, MAX_LABEL, EVENTS, eventRows, saveBody, summaryText, httpsHub, phoneUrl, isIOS,
+    const pure = { HUB_URL, NO_PERMISSION_TEXT, MAX_LABEL, EVENTS, eventRows, saveBody, summaryText, httpsHub, phoneUrl, isIOS,
                    deviceState, deviceLine, sentence, showsSwitch, needsFresh, takeOverText, offConfirmText, keyBytes,
                    validLabel, qrPath };
     root.GCAlerts = pure;
@@ -383,7 +384,7 @@
         try {
             if (root.Notification.permission !== 'granted') {
                 const p = await root.Notification.requestPermission();
-                if (p !== 'granted') { msg('alerts-msg', p === 'denied' ? '' : 'Alerts stay off: Chrome did not get permission.'); return; }
+                if (p !== 'granted') { msg('alerts-msg', p === 'denied' ? '' : NO_PERMISSION_TEXT); return; }
             }
             const reg = await root.navigator.serviceWorker.register('/sw.js', { scope: '/' });
             await root.navigator.serviceWorker.ready;

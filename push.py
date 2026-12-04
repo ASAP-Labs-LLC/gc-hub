@@ -442,15 +442,20 @@ def deliver(sub: dict, message: dict, *, private_key: str, sub_claim: str, ttl: 
     """Encrypt ``message`` (JSON) for one subscription row and POST it to its
     endpoint, signed with the hub's VAPID key. Never raises."""
     import version
+    plain = json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    if len(plain) > MAX_PLAINTEXT:
+        return Outcome("failed", None, f"the alert is too long for one push message "
+                                       f"({MAX_PLAINTEXT} bytes at most)")
     try:
-        body = encrypt(json.dumps(message, ensure_ascii=False, separators=(",", ":"))
-                       .encode("utf-8"), sub["p256dh"], sub["auth"])
+        body = encrypt(plain, sub["p256dh"], sub["auth"])
     except ValueError:
         return Outcome("failed", None, "this device's keys are not valid")
+    try:
+        auth = vapid_authorization(private_key, sub["endpoint"], sub=sub_claim, now=now)
+    except Exception:  # noqa: BLE001 - never raises: a bad stored key is a failed send
+        return Outcome("failed", None, "the hub could not sign the message")
     headers = {"Content-Type": "application/octet-stream", "Content-Encoding": "aes128gcm",
-               "TTL": str(int(ttl)), "Urgency": urgency,
-               "Authorization": vapid_authorization(private_key, sub["endpoint"], sub=sub_claim,
-                                                    now=now),
+               "TTL": str(int(ttl)), "Urgency": urgency, "Authorization": auth,
                "User-Agent": f"gc-hub/{version.APP_VERSION}"}
     try:
         status, _retry = (transport or post)(sub["endpoint"], body, headers, timeout=timeout)

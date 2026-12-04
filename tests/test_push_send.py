@@ -327,3 +327,22 @@ def test_deliver_turns_every_failure_into_words():
                        sub_claim="https://gc.asaplabs.net", ttl=60, urgency="normal",
                        now=1_800_000_000, transport=lambda *a, **k: pytest.fail("sent"))
     assert out == push.Outcome("failed", None, "this device's keys are not valid")
+
+
+# ── review: deliver never raises, and says why a message didn't fit ──────────
+
+def test_deliver_says_a_message_is_too_long():
+    _ua, sub = _device()
+    out = push.deliver(sub, {"title": "t", "body": "x" * 5000}, private_key=push.new_private_key(),
+                       sub_claim="https://gc.asaplabs.net", ttl=60, urgency="normal",
+                       now=1_800_000_000, transport=lambda *a, **k: pytest.fail("sent"))
+    assert out == push.Outcome("failed", None, f"the alert is too long for one push message "
+                                                f"({push.MAX_PLAINTEXT} bytes at most)")
+
+
+def test_deliver_never_raises_even_when_signing_fails():
+    _ua, sub = _device()
+    out = push.deliver(sub, {"title": "t"}, private_key="not a key", sub_claim="https://gc.asaplabs.net",
+                       ttl=60, urgency="normal", now=1_800_000_000,
+                       transport=lambda *a, **k: pytest.fail("sent"))
+    assert out == push.Outcome("failed", None, "the hub could not sign the message")

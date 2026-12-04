@@ -18,6 +18,7 @@ and removes any (``list_all``/``remove``, behind the admin password in
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import math
 import re
@@ -303,12 +304,38 @@ def ready(*, db=None) -> bool:
                             "LIMIT 1").fetchone() is not None
 
 
+ELLIPSIS = "…"
+
+
+def payload_bytes(msg: dict) -> int:
+    """The message's size as ``push.deliver`` sends it (compact UTF-8 JSON)."""
+    return len(json.dumps(msg, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def hub_path(url: Any) -> str:
+    """A path on the hub ("/x"), never another site ("//host", "/\\host")."""
+    if isinstance(url, str) and url.startswith("/") and not url.startswith(("//", "/\\")):
+        return url
+    return "/"
+
+
 def message(title: str, body: str, *, tag: str, url: str, urgent: bool) -> dict:
     """The payload the service worker shows (spec §26): ``{title, body, tag,
-    url, urgent}``, trimmed to fit one push message."""
-    return {"title": title[:200], "body": body[:1500], "tag": tag[:120],
-            "url": url if url.startswith("/") and not url.startswith("//") else "/",
-            "urgent": bool(urgent)}
+    url, urgent}``. The title is at most 200 characters, the tag 120, the body
+    1,500, and the body is then cut by bytes (with "…") until the whole
+    message fits one push message (``push.MAX_PLAINTEXT``)."""
+    text = body if len(body) <= 1500 else body[:1500] + ELLIPSIS
+    msg = {"title": title[:200], "body": text, "tag": tag[:120], "url": hub_path(url),
+           "urgent": bool(urgent)}
+    over = payload_bytes(msg) - push.MAX_PLAINTEXT
+    while over > 0 and msg["body"]:
+        raw = msg["body"].rstrip(ELLIPSIS).encode("utf-8")
+        keep = max(0, len(raw) - over - len(ELLIPSIS.encode("utf-8")))
+        msg["body"] = raw[:keep].decode("utf-8", "ignore") + ELLIPSIS
+        over = payload_bytes(msg) - push.MAX_PLAINTEXT
+        if keep == 0:
+            break
+    return msg
 
 
 def signer(db) -> dict:

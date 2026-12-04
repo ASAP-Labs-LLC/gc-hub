@@ -128,6 +128,9 @@ module.exports = (t) => {
     t.eq(A.needsFresh({ subscribed: true, device: { on: true, mine: false } }), false);
     t.eq(A.needsFresh({ subscribed: false, device: null }), false);
 
+    // review: the words name no one browser
+    t.eq(A.NO_PERMISSION_TEXT, 'Alerts stay off: this browser did not get permission to show notifications.');
+
     // the push key, as PushManager.subscribe wants it
     t.eq(Array.from(A.keyBytes('BAEC_-8')), [4, 1, 2, 255, 239]);
     t.eq(A.validLabel('  Front desk  '), 'Front desk');

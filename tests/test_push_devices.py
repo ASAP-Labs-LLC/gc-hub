@@ -301,3 +301,33 @@ def test_send_test_once_per_device_per_15_s_and_10_a_person_per_hour(db, clock):
     assert pd.send_test({"id": other["id"]}, user="Sam P", db=db, now=NOW, deliver=ok)["ok"]
     clock.t += 3600 - 150
     assert pd.send_test({"id": d["id"]}, user="Ryan C", db=db, now=NOW, deliver=ok)["ok"]
+
+
+# ── review: the message fits one push message, by bytes ─────────────────────
+
+def _size(msg):
+    return len(json.dumps(msg, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def test_a_long_body_is_cut_by_bytes_to_fit_one_push_message():
+    short = pd.message("GC-2: QC failed", "Held before vial 13.", tag="gc:qc-failed:1",
+                       url="/instruments/gc2/run", urgent=True)
+    assert short["body"] == "Held before vial 13."
+    capped = pd.message("GC-2: QC failed", "é" * 3000 + "end", tag="gc:x", url="/", urgent=False)
+    assert capped["body"] == "é" * 1500 + "…"                  # at most 1,500 characters
+    long = pd.message("GC-2: QC failed", "𝄞" * 1400 + "end", tag="gc:x", url="/", urgent=False)
+    assert _size(long) <= push.MAX_PLAINTEXT and long["body"].endswith("…")   # 4 bytes each
+    assert long["body"].startswith("𝄞" * 100) and "end" not in long["body"]
+    assert _size(long) > push.MAX_PLAINTEXT - 8                 # cut no more than it must
+    assert len(pd.message("T" * 500, "", tag="t", url="/", urgent=False)["title"]) == 200
+    assert len(pd.message("t", "", tag="g" * 500, url="/", urgent=False)["tag"]) == 120
+
+
+@pytest.mark.parametrize("url,path", [
+    ("/instruments/gc2/run", "/instruments/gc2/run"), ("/vetting", "/vetting"),
+    ("/settings#alerts", "/settings#alerts"), ("/", "/"),
+    ("//evil.example/x", "/"), ("/\\evil.example", "/"), ("https://evil.example/", "/"),
+    ("javascript:alert(1)", "/"), ("", "/"), ("instruments/gc2/run", "/"), (None, "/")])
+def test_a_message_opens_only_a_hub_path(url, path):
+    """Review (v9.3): ``//host`` (and ``/\\host``) would open another site."""
+    assert pd.message("t", "b", tag="g", url=url, urgent=False)["url"] == path
