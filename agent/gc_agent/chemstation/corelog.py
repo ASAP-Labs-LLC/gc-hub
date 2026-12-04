@@ -22,8 +22,14 @@ Python 3.9; Windows-only parts are imported lazily."""
 from __future__ import annotations
 
 import collections
+import glob as _glob
+import logging as _logging
+import os as _os
 import re
+import sys as _sys
 from datetime import datetime
+
+log = _logging.getLogger("gc_agent.chemstation.corelog")
 
 Line = collections.namedtuple("Line", "instr at module text")
 
@@ -261,3 +267,194 @@ class LogState:
                     out.append({"kind": "closed", "at": at})
                 self.closed = True
         return out
+
+
+# ── the reader (spec §24 "Reading rules") ───────────────────────────────────
+
+LOG_NAME = "HPCORELOG-ONLINE.TXT"
+MAX_READ = 2 * 1024 * 1024            # at most 2 MB a poll
+TAIL_MAX = 8 * 1024 * 1024            # the start-up scan goes back at most this far
+HEAD_BYTES = 128                      # the first line's start: a rotated file differs here
+CRLF = b"\r\x00\n\x00"
+_GENERIC_READ = 0x80000000
+_SHARE_ALL = 0x1 | 0x2 | 0x4          # FILE_SHARE_READ | WRITE | DELETE
+_OPEN_EXISTING = 3
+_ATTR_NORMAL = 0x80
+
+
+def _open_windows(path):
+    """CreateFileW with read/write/delete sharing (ChemStation may rename the
+    file while it is open here), wrapped as a binary file object."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    create = k32.CreateFileW
+    create.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    create.restype = wintypes.HANDLE
+    handle = create(path, _GENERIC_READ, _SHARE_ALL, None, _OPEN_EXISTING, _ATTR_NORMAL, None)
+    if handle is None or handle == wintypes.HANDLE(-1).value:
+        err = ctypes.get_last_error()
+        if err in (2, 3):                         # file / path not found
+            raise FileNotFoundError(2, "No such file", path)
+        raise OSError(0, ctypes.FormatError(err), path, err)
+    try:
+        fd = msvcrt.open_osfhandle(handle, _os.O_RDONLY | getattr(_os, "O_BINARY", 0))
+    except OSError:
+        k32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        k32.CloseHandle(handle)
+        raise
+    return _os.fdopen(fd, "rb")
+
+
+def open_shared(path):
+    """The file opened read-only for one read; close it straight away."""
+    if _sys.platform == "win32":
+        return _open_windows(path)
+    return open(path, "rb")
+
+
+def _even_crlf(data, start=0, last=False):
+    """Index of the first (or last) CRLF at an even index, or -1."""
+    if last:
+        i = data.rfind(CRLF)
+        while i >= 0 and i % 2:
+            i = data.rfind(CRLF, 0, i + 3)
+        return i
+    i = data.find(CRLF, start)
+    while i >= 0 and i % 2:
+        i = data.find(CRLF, i + 1)
+    return i
+
+
+def _head(fh):
+    fh.seek(0)
+    data = fh.read(HEAD_BYTES)
+    i = _even_crlf(data)
+    return data[:i] if i >= 0 else data
+
+
+def _same_head(a, b):
+    """Two first-line starts belong to the same file (one may still be partial)."""
+    return a.startswith(b) or b.startswith(a)
+
+
+def _size(fh):
+    return _os.fstat(fh.fileno()).st_size
+
+
+def lines_of(data):
+    """Whole lines of UTF-16 LE bytes (BOM dropped) as ``[Line]``."""
+    out = []
+    for raw in decode(data).split("\r\n"):
+        out.extend(parse_physical(raw))
+    return out
+
+
+def _has_state_and_sequence(lines):
+    kinds = {f[0] for ln in lines for f in facts(ln)}
+    return "acq" in kinds and bool(kinds & {"seq_on", "seq_start", "seq_end", "cs_start"})
+
+
+class LogTail:
+    """Reads ChemStation's log as it grows. ``start()`` scans the tail once
+    (its lines are for the state, never for events) and raises
+    FileNotFoundError when the file isn't there; ``poll()`` then returns the
+    lines completed since. ``found`` is False after a read found no file."""
+
+    def __init__(self, path, max_read=MAX_READ, tail_max=TAIL_MAX):
+        self.path = str(path)
+        self.max_read = max(4, int(max_read) // 2 * 2)
+        self.tail_max = max(self.max_read, int(tail_max))
+        self.offset = None
+        self.head = None
+        self.found = None
+
+    def _open(self):
+        try:
+            fh = open_shared(self.path)
+        except FileNotFoundError:
+            self.found = False
+            raise
+        self.found = True
+        return fh
+
+    def start(self):
+        with self._open() as fh:
+            size = _size(fh)
+            head = _head(fh)
+            end = size - size % 2
+            back = min(self.max_read, end)
+            while True:
+                begin = end - back
+                fh.seek(begin)
+                data = fh.read(end - begin)
+                skip = 0
+                if begin > 0:
+                    i = _even_crlf(data)
+                    skip = i + 4 if i >= 0 else len(data)
+                stop = _even_crlf(data, last=True)
+                body = data[skip:stop + 4] if stop >= skip else b""
+                lines = lines_of(body)
+                if begin == 0 or back >= min(self.tail_max, end) or _has_state_and_sequence(lines):
+                    break
+                back = min(back + self.max_read, self.tail_max, end)
+        self.offset = begin + (stop + 4 if stop >= skip else skip)
+        self.head = head
+        return lines
+
+    def poll(self):
+        if self.offset is None:
+            raise RuntimeError("LogTail.start() first")
+        try:
+            fh = self._open()
+        except FileNotFoundError:
+            return []
+        out = []
+        with fh:
+            size = _size(fh)
+            head = _head(fh)
+            budget = self.max_read
+            if size < self.offset or not _same_head(head, self.head):
+                lines, used = self._finish_bak(budget)
+                out.extend(lines)
+                budget = max(0, budget - used)
+                log.info("ChemStation started a new log (%d line(s) finished from the old one)",
+                         len(lines))
+                self.offset, self.head = 0, head
+            elif len(head) > len(self.head):
+                self.head = head                      # the first line has been completed
+            if budget:
+                fh.seek(self.offset)
+                data = fh.read(min(budget, max(0, size - self.offset)))
+                stop = _even_crlf(data, last=True)
+                if stop >= 0:
+                    out.extend(lines_of(data[:stop + 4]))
+                    self.offset += stop + 4
+                elif len(data) >= self.max_read:
+                    log.warning("ChemStation's log has a line over %d bytes; skipped", len(data))
+                    self.offset += len(data)
+        return out
+
+    def _finish_bak(self, budget):
+        """The newest ``<log>.bak*`` from the old offset (when it is at least
+        that long and starts like the old file): ``(lines, bytes read)``."""
+        baks = sorted(_glob.glob(_glob.escape(self.path) + ".bak*"))
+        if not baks or not budget:
+            return [], 0
+        try:
+            with open_shared(baks[-1]) as fh:
+                size = _size(fh)
+                if size < self.offset or not _same_head(_head(fh), self.head):
+                    return [], 0
+                fh.seek(self.offset)
+                data = fh.read(min(budget, size - self.offset))
+        except OSError as exc:
+            log.warning("could not finish %s: %s", baks[-1], exc)
+            return [], 0
+        stop = _even_crlf(data, last=True)
+        if size - self.offset > len(data):
+            log.warning("%s: %d byte(s) left unread after the rotation", baks[-1],
+                        size - self.offset - len(data))
+        return (lines_of(data[:stop + 4]) if stop >= 0 else []), len(data)
