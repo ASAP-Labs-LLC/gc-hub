@@ -135,3 +135,14 @@ def test_the_same_state_again_is_no_change():
     st.feed(L("2026-12-01 08:00:00.000", "ACQ: AcqSetNewAcqCpStatus: PRERUN"))
     assert st.feed(L("2026-12-01 08:01:00.000", "ACQ: AcqSetNewAcqCpStatus: PRERUN")) == []
     assert st.acq_since == T("2026-12-01 08:00:00.000")
+
+
+def test_another_chemstation_window_closing_is_not_a_close():
+    """GC-2's log has DISP_MessageAll() left / end of PHOENIX Toplevel without a
+    WM_TOP_BYE while the online session runs on (another PHOENIX instance,
+    e.g. 2026-09-29 12:21): only a close that began with WM_TOP_BYE counts."""
+    st = corelog.LogState()
+    st.feed(L("2026-09-29 12:00:00.000", "ACQ: AcqSetNewAcqCpStatus: PRERUN"))
+    assert st.feed(L("2026-09-29 12:21:08.767", "TOP: DISP_MessageAll() left")) == []
+    assert st.feed(L("2026-09-29 12:21:08.767", "TOP: end of PHOENIX Toplevel")) == []
+    assert st.closed is False and st.acq_status == "PRERUN"

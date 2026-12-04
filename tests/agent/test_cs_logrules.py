@@ -285,3 +285,12 @@ def test_stuck_minutes_from_the_hub():
     for bad in (None, 0, 1, 121, "10", True, 2.5):
         r.set_stuck_minutes(bad)
         assert r.stuck_minutes == 30
+
+
+def test_a_closure_found_days_later_names_the_day():
+    r = logrules.Rules()
+    ev = r.feed([acq("2026-09-09 17:41:02.398", "PRERUN"),
+                 L("2026-09-11 08:51:43.624", "TOP: entering application's message loop - x")])
+    [e] = [x for x in ev if x["kind"] == "cs-closed"]
+    assert e["detail"] == ("ChemStation closed unexpectedly (its last log line was at "
+                           "2026-09-09 17:41:02)")

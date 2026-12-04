@@ -134,6 +134,7 @@ def test_facts_of_a_restart_after_a_crash():
     ("SEQ: SeqEngWndProc: GM_ABORT, calling SeqX_StopSequence", ("stop_requested", None)),
     ("TOP: entering application's message loop - DISP_MessageAll()", ("cs_start", None)),
     ("TOP: in WM_TOP_BYE", ("cs_closing", None)),
+    ("TOP: in WM_CLOSE, calling ClosePhx macro", ("cs_closing", None)),
     ("TOP: end of PHOENIX Toplevel", ("cs_closed", None)),
     ("TOP: DISP_MessageAll() left", ("cs_closed", None)),
 ])
@@ -145,6 +146,7 @@ def test_each_fact(text, fact):
 @pytest.mark.parametrize("text", [
     "SEQ: SeqEngWndProc: WMU_SEQ_ENDSEQUENCE2",
     "TOP: in WM_TOP_BYE2",
+    "TOP: in WM_CLOSE",                # a click on close that did not close (GC-2, 2026-10-05)
     "MTH: MTH_WindowProc: WM_MethodStored success: DA.M",
     "MTH: MTH_WindowProc: WM_MethodStored success: ACQ.M",
     "SEQ: HandleSeqDoNext iSelectRunVial=0, bStopReq=1",      # a normal end, not a person

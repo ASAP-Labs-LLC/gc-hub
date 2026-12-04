@@ -136,9 +136,11 @@ class Rules:
                 out.extend(self._closed(c["at"], normal=True))
             elif kind == "start":
                 if c["had_session"] and not self._closed_reported:
+                    last = c["prev_last"]
+                    fmt = "%H:%M:%S" if last.date() == c["at"].date() else "%Y-%m-%d %H:%M:%S"
                     detail = CLOSED_NORMAL if c["prev_closing"] else (
-                        "%s (its last log line was at %s)"
-                        % (CLOSED_UNEXPECTED, c["prev_last"].strftime("%H:%M:%S")))
+                        "%s (its last log line was at %s)" % (CLOSED_UNEXPECTED,
+                                                              last.strftime(fmt)))
                     out.append(event(c["at"], "cs-closed", detail=detail))
                 self._closed_reported = False
                 self.cs_running = True

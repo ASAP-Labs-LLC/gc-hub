@@ -105,8 +105,10 @@ def facts(line):
     (WMU_SEQ_ENDSEQUENCE), ``seq_end`` (HandleEndPostSequence; True when
     ``bStopped=1``), ``stop_requested`` (a person pressed Stop or Abort:
     HandleGMStop / GM_ABORT; a ``bStopReq=1`` alone is also a normal end),
-    ``cs_start`` (entering the message loop), ``cs_closing`` (WM_TOP_BYE)
-    and ``cs_closed`` (DISP_MessageAll() left / end of PHOENIX Toplevel)."""
+    ``cs_start`` (entering the message loop), ``cs_closing`` (WM_TOP_BYE, or
+    WM_CLOSE calling the ClosePhx macro; a bare WM_CLOSE is a click that may
+    not close) and ``cs_closed`` (DISP_MessageAll() left / end of PHOENIX
+    Toplevel)."""
     if line.at is None:
         return []
     t, mod = line.text, line.module
@@ -129,7 +131,7 @@ def facts(line):
             return [("vial", int(m.group(1)))]
         if t.startswith("entering application's message loop"):
             return [("cs_start", None)]
-        if t.strip() == "in WM_TOP_BYE":
+        if t.strip() in ("in WM_TOP_BYE", "in WM_CLOSE, calling ClosePhx macro"):
             return [("cs_closing", None)]
         if t.strip() in ("end of PHOENIX Toplevel", "DISP_MessageAll() left"):
             return [("cs_closed", None)]
@@ -167,7 +169,9 @@ class LogState:
     * ``{"kind": "start", "at", "had_session", "prev_closing", "prev_last"}``:
       ChemStation started (``prev_closing``: the session before it shut down
       normally; ``prev_last``: that session's last line);
-    * ``{"kind": "closed", "at"}``: a normal close finished (once a session).
+    * ``{"kind": "closed", "at"}``: a normal close finished (once a session;
+      only after a ``cs_closing`` line, as other PHOENIX windows closing log
+      the same last lines while the online session runs on).
 
     A sequence is on from ``HandleGMStart: sequence valid`` (or a
     ``_SEQUENCEON==1`` read while no sequence end was seen) until
@@ -263,9 +267,11 @@ class LogState:
             elif kind == "cs_closing":
                 self.closing = True
             elif kind == "cs_closed":
-                if not self.closed:
+                # only after WM_TOP_BYE / ClosePhx: other PHOENIX windows log
+                # these lines too while the online session runs on
+                if self.closing and not self.closed:
                     out.append({"kind": "closed", "at": at})
-                self.closed = True
+                    self.closed = True
         return out
 
 
@@ -544,3 +550,155 @@ def chemstation_running(names=None):
     if found is None:
         return None
     return CHEMMAIN in found
+
+
+# ── the read-only check (python -m gc_agent.chemstation.corelog) ───────────
+
+def iter_lines(path, chunk=MAX_READ):
+    """Every line of a log file, oldest first, read ``chunk`` bytes at a time."""
+    rest = b""
+    offset = 0
+    while True:
+        with open_shared(path) as fh:
+            fh.seek(offset)
+            data = fh.read(chunk)
+        if not data:
+            break
+        offset += len(data)
+        data = rest + data
+        stop = _even_crlf(data, last=True)
+        if stop < 0:
+            rest = data
+            continue
+        rest = data[stop + 4:]
+        for ln in lines_of(data[:stop + 4]):
+            yield ln
+    if rest:
+        for ln in lines_of(rest):
+            yield ln
+
+
+def _first_time(path):
+    for ln in iter_lines(path, chunk=4096):
+        if ln.at is not None:
+            return ln.at
+    return datetime.max
+
+
+def _when(text):
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            return datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+    raise ValueError("not a time: %r (use YYYY-MM-DD [HH:MM[:SS]])" % text)
+
+
+def _event_line(e):
+    t = e["at"].strftime("%Y-%m-%d %H:%M:%S")
+    if e["kind"] == "state":
+        what = "%s -> %s" % (e["from"] or "-", e["to"])
+    elif e["kind"] == "method-loaded":
+        what = e["method"]
+    else:
+        what = e["detail"] or ""
+    mark = "!!" if e["kind"] in ("stuck", "error", "cs-closed") else "  "
+    return "%s %s %-13s %s" % (mark, t, e["kind"], what)
+
+
+def replay(paths, start=None, end=None, stuck_minutes=10, out=None, events_only=False):
+    """Replay log files through the rules (oldest file first); print the
+    timeline (or only the problems) between ``start`` and ``end``; return the
+    problem events. Reads only."""
+    from . import logrules
+    out = out or _sys.stdout
+    rules = logrules.Rules(stuck_minutes=stuck_minutes)
+    problems, counts, n = [], collections.Counter(), 0
+    for path in sorted(paths, key=_first_time):
+        for ln in iter_lines(path):
+            if end is not None and ln.at is not None and ln.at > end:
+                break
+            n += 1
+            for e in rules.feed([ln]):
+                if start is not None and e["at"] < start:
+                    continue
+                counts[e["kind"]] += 1
+                if e["kind"] in ("stuck", "error", "cs-closed"):
+                    problems.append(e)
+                if not events_only or e["kind"] in ("stuck", "error", "cs-closed"):
+                    out.write(_event_line(e) + "\n")
+    if end is not None:
+        for e in rules.tick(end):
+            if start is None or e["at"] >= start:
+                problems.append(e)
+                counts[e["kind"]] += 1
+                out.write(_event_line(e) + "\n")
+    out.write("%d line(s); %s\n" % (n, ", ".join("%s %d" % kv for kv in sorted(counts.items()))
+                                     or "no events"))
+    out.write("%d problem event(s) (stuck, error, cs-closed)\n" % len(problems))
+    return problems
+
+
+def now_report(instrument=1, path=None, ini_path=None, out=None, stuck_minutes=10):
+    """The current state from the live log, as the heartbeat would send it."""
+    import json
+    from . import logrules
+    out = out or _sys.stdout
+    path = path or log_path(instrument, ini_path)
+    out.write("log: %s\n" % path)
+    rules = logrules.Rules(stuck_minutes=stuck_minutes)
+    found = True
+    try:
+        rules.warm(LogTail(path).start(), now=datetime.now())
+    except FileNotFoundError:
+        found = False
+    rules.process(chemstation_running(), datetime.now())
+    block = rules.block(log_found=found, inst_name=inst_name(instrument, ini_path),
+                        control_enabled=False, polled_at=datetime.now())
+    out.write(json.dumps(block, indent=2, sort_keys=True) + "\n")
+    st = rules.state
+    if found and st.acq_status:
+        ready = (" (Ready: no sequence)" if st.acq_status == "PRERUN" and st.sequence_on != 1
+                 else "")
+        out.write("ChemStation %s since %s%s; sequence %s\n" % (
+            st.acq_status, st.acq_since, ready,
+            {1: "on", 0: "off"}.get(st.sequence_on, "not known")))
+    return 0 if found else 2
+
+
+def main(argv=None, out=None):
+    import argparse
+    ap = argparse.ArgumentParser(
+        prog="python -m gc_agent.chemstation.corelog",
+        description="Read ChemStation's own log (read only: it never writes and never talks "
+                    "to ChemStation).")
+    mode = ap.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--replay", nargs="+", metavar="FILE",
+                      help="replay these log files (the current one and its .bak files)")
+    mode.add_argument("--now", action="store_true", help="the current state from the live log")
+    ap.add_argument("--from", dest="start", default=None, help="print from YYYY-MM-DD [HH:MM]")
+    ap.add_argument("--to", dest="end", default=None, help="stop at YYYY-MM-DD [HH:MM]")
+    ap.add_argument("--events", action="store_true", help="print only stuck/error/cs-closed")
+    ap.add_argument("--stuck-minutes", type=int, default=10, help="PRERUN limit (default 10)")
+    ap.add_argument("--instrument", type=int, default=1, help="ChemStation instrument (--now)")
+    ap.add_argument("--path", default=None, help="the log file (--now; default from the ini)")
+    ap.add_argument("--ini", default=None, help="ChemStation.ini (--now; default %%WINDIR%%)")
+    a = ap.parse_args(argv)
+    out = out or _sys.stdout
+    try:
+        start = _when(a.start) if a.start else None
+        end = _when(a.end) if a.end else None
+    except ValueError as exc:
+        ap.error(str(exc))
+    if a.now:
+        return now_report(a.instrument, a.path, a.ini, out, a.stuck_minutes)
+    missing = [p for p in a.replay if not _os.path.isfile(p)]
+    if missing:
+        out.write("not found: %s\n" % ", ".join(missing))
+        return 2
+    replay(a.replay, start, end, a.stuck_minutes, out, a.events)
+    return 0
+
+
+if __name__ == "__main__":
+    _sys.exit(main())
