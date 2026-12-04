@@ -623,3 +623,7 @@ Fixtures are cut from GC-2's logs with sample and data-file names replaced.
 - Setup part 2's "Alerts set up" is done when at least one device has alerts on and a test reached it. It says: "Turn alerts on for this computer or phone in Settings → Alerts, then Send test."
 
 **Release.** v9.3.0 (MINOR: no results or rules change). Release notes say plainly that ntfy is gone and how to turn alerts on.
+
+**Also in v9.3 (Ryan, 2026-12-04: "default methods isn't populating"; "turn on remote control isn't showing" in the GC PC's tray).**
+- **Method list without DDE:** the log bridge sends the method inventory (the same `poller.list_methods`, a read-only folder listing). It lists the `_METHPATH$` folder from `ChemStation.ini` `[PCS,<n>]`, falling back to `<_INSTPATH$>METHODS\`, at start and every 10 minutes. So the setup page's Default method and the run builder's method choices fill again. On GC-2 the hub had 0 methods on file.
+- **The tray's "Allow remote control":** while remote control is locked, the item is shown greyed out as "Remote control: locked (not available yet)", instead of hidden. Once unlocked it behaves as before.
