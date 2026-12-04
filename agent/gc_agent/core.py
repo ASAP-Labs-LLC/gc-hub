@@ -11,6 +11,8 @@ held or in flight. v9.0.1: never while ``chemstation.rules.BRIDGE_LOCKED``
 (reading ChemStation over DDE crashed it on GC-2): no Bridge, no
 ControlPoller, no consent; the heartbeat sends ``disabled_block``, and
 agent.json is written with chemstation.enabled false and no DDE service.
+v9.3: ``snapshot()["remote_control_locked"]`` tells the tray (its remote
+control item shows greyed out), and a tray allow-remote-control is ignored.
 
 v9.1 (spec §24): when agent.json chemstation.log_enabled is on (the hub's
 cs_config.log_enabled), a log bridge thread reads ChemStation's own log
@@ -237,6 +239,7 @@ class Agent:
                 "log": str(self.log_path), "paused": self.paused,
                 "chemstation_enabled": self.bridge is not None, "control_enabled": consent,
                 "log_enabled": self.logbridge is not None,
+                "remote_control_locked": bool(cs_rules.BRIDGE_LOCKED),     # v9.3: the tray
                 "chemstation": self._cs_block(consent)}
 
     # ── actions from the tray / commands from the hub ────────────────────
@@ -265,6 +268,9 @@ class Agent:
                     self.mirror_error = None
                 except (MirrorError, OSError) as exc:
                     self.mirror_error = str(exc)
+        elif action == "allow-remote-control" and cs_rules.BRIDGE_LOCKED:
+            log.warning("remote control stays off: it is locked (%s)", cs_rules.BRIDGE_LOCKED_TEXT)
+            return
         elif action in ("allow-remote-control", "deny-remote-control"):     # tray only
             on = action == "allow-remote-control"
             try:

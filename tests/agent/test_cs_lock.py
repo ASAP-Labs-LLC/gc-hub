@@ -11,7 +11,7 @@ import json
 
 import pytest
 
-from gc_agent import config, core
+from gc_agent import config, core, tray
 from gc_agent.chemstation import dde, rules
 from gc_agent.chemstation.bridge import disabled_block
 from gc_agent.chemstation.transport import DdeError
@@ -134,3 +134,44 @@ def test_the_lock_writes_agent_json_off_and_a_reverted_agent_starts_off(tmp_path
     old = _agent(root, clock, cs)
     old.tick()
     assert old.bridge is None and old.snapshot()["chemstation"]["bridge"] == "disabled"
+
+
+# ── v9.3 (spec §26): the tray shows remote control as locked ─────────────
+def _control_enabled(root):
+    return json.loads((root / "agent.json").read_text(encoding="utf-8"))["chemstation"][
+        "control_enabled"]
+
+
+def test_the_snapshot_says_remote_control_is_locked_read_at_call_time(tmp_path, hub, clock, cs,
+                                                                      locked, monkeypatch):
+    a = _agent(_root(tmp_path, hub, ON), clock, cs)
+    a.tick()
+    snap = a.snapshot()
+    assert snap["remote_control_locked"] is True
+    assert snap["control_enabled"] is True                         # agent.json still says so
+    assert tray.remote_control_label(snap) == "Remote control: locked (not available yet)"
+    assert tray.remote_control_visible(snap) is True and tray.remote_control_enabled(snap) is False
+    assert tray.remote_control_checked(snap) is False
+    monkeypatch.setattr(rules, "BRIDGE_LOCKED", False)
+    snap = a.snapshot()
+    assert snap["remote_control_locked"] is False
+    assert tray.remote_control_label(snap) == "Allow remote control"
+    assert tray.remote_control_visible(snap) is False              # the bridge isn't on (yet)
+
+
+def test_a_tray_allow_is_ignored_while_locked(tmp_path, hub, clock, cs, locked):
+    root = _root(tmp_path, hub, dict(ON, control_enabled=False))
+    a = _agent(root, clock, cs)
+    a.tick()
+    a.request("allow-remote-control")
+    a.tick()
+    assert _control_enabled(root) is False and a.snapshot()["control_enabled"] is False
+
+
+def test_turning_it_off_still_works_while_locked(tmp_path, hub, clock, cs, locked):
+    root = _root(tmp_path, hub, ON)
+    a = _agent(root, clock, cs)
+    a.tick()
+    a.request("deny-remote-control")
+    a.tick()
+    assert _control_enabled(root) is False

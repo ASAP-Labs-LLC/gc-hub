@@ -1,6 +1,9 @@
 import pytest
 
 from gc_agent import config, settings_ui, tray
+from gc_agent.chemstation import rules
+
+LOCKED_LABEL = "Remote control: locked (not available yet)"
 
 
 @pytest.mark.parametrize("state,colour", [
@@ -64,3 +67,53 @@ def test_apply_settings_new_token_and_validation():
         settings_ui.apply_settings(_cfg(), {"poll_seconds": "soon"})
     with pytest.raises(config.ConfigError):
         settings_ui.apply_settings(_cfg(), {"hub_url": "ftp://x"})
+
+
+# ── v9.3 (spec §26): "Allow remote control" while remote control is locked ──
+# Ryan, 2026-12-04: "turn on remote control isn't showing". While locked
+# (chemstation.rules.BRIDGE_LOCKED, the snapshot's remote_control_locked) the
+# item is always shown, greyed out, unchecked, and a click does nothing.
+
+@pytest.mark.parametrize("snap", [
+    {"remote_control_locked": True},
+    {"remote_control_locked": True, "chemstation_enabled": False, "control_enabled": False},
+    {"remote_control_locked": True, "chemstation_enabled": True, "control_enabled": True},
+    {"remote_control_locked": True, "log_enabled": True, "control_enabled": True},
+])
+def test_while_locked_the_item_is_shown_greyed_out(snap):
+    assert tray.remote_control_label(snap) == LOCKED_LABEL
+    assert tray.remote_control_visible(snap) is True
+    assert tray.remote_control_enabled(snap) is False
+    assert tray.remote_control_checked(snap) is False
+    assert tray.remote_control_action(snap) is None              # a click sends nothing
+
+
+def test_once_unlocked_it_is_the_old_item():
+    off = {"remote_control_locked": False, "chemstation_enabled": False, "control_enabled": True}
+    assert tray.remote_control_label(off) == "Allow remote control"
+    assert tray.remote_control_visible(off) is False              # only while the bridge is on
+    on = dict(off, chemstation_enabled=True)
+    assert tray.remote_control_visible(on) is True and tray.remote_control_enabled(on) is True
+    assert tray.remote_control_checked(on) is True
+    assert tray.remote_control_action(on) == "deny-remote-control"
+    on["control_enabled"] = False
+    assert tray.remote_control_checked(on) is False
+    assert tray.remote_control_action(on) == "allow-remote-control"
+
+
+def test_without_the_key_the_lock_is_read_at_call_time(monkeypatch):
+    snap = {"chemstation_enabled": True, "control_enabled": False}
+    assert rules.BRIDGE_LOCKED is True                            # as shipped
+    assert tray.remote_control_locked(snap) is True
+    assert tray.remote_control_label(snap) == LOCKED_LABEL
+    assert tray.remote_control_enabled(snap) is False and tray.remote_control_action(snap) is None
+    monkeypatch.setattr(rules, "BRIDGE_LOCKED", False)
+    assert tray.remote_control_locked(snap) is False
+    assert tray.remote_control_label(snap) == "Allow remote control"
+    assert tray.remote_control_enabled(snap) is True
+    assert tray.remote_control_action(snap) == "allow-remote-control"
+
+
+def test_the_key_wins_over_the_module(bridge_unlocked):
+    assert tray.remote_control_locked({"remote_control_locked": True}) is True
+    assert tray.remote_control_locked({"remote_control_locked": False}) is False

@@ -7,6 +7,14 @@ sent, mirror seq, the ChemStation bridge when on, last error), Open hub, Open
 log, Settings…, Pause/Resume, Allow remote control (only while the bridge is
 on; it writes agent.json chemstation.control_enabled through the agent's
 tray-only actions), Retry rejected, Restart, Quit.
+
+v9.3 (spec §26): while remote control is locked
+(``chemstation.rules.BRIDGE_LOCKED``, read at call time; the snapshot's
+``remote_control_locked``) the remote control item is always shown, greyed
+out and unchecked, as "Remote control: locked (not available yet)", and a
+click sends nothing (core ignores an allow while locked too). Once unlocked
+it is "Allow remote control" as above. The menu's callables ask the pure
+``remote_control_*`` functions.
 """
 from __future__ import annotations
 
@@ -17,6 +25,8 @@ import sys
 import threading
 import webbrowser
 from pathlib import Path
+
+from .chemstation import rules as cs_rules
 
 log = logging.getLogger("gc_agent.tray")
 
@@ -31,6 +41,8 @@ _STATE_COLOUR = {
     "auth-error": "red", "config-error": "red", "paused": "grey",
 }
 STATUS_LINES = 7
+REMOTE_CONTROL_LABEL = "Allow remote control"
+REMOTE_CONTROL_LOCKED_LABEL = "Remote control: locked (not available yet)"
 
 
 def tray_colour(state):
@@ -63,12 +75,36 @@ def cs_status_line(snap):
     return ", ".join(parts)
 
 
+def remote_control_locked(snap):
+    """Remote control is locked: the snapshot's ``remote_control_locked``,
+    else ``chemstation.rules.BRIDGE_LOCKED`` as it is now."""
+    v = snap.get("remote_control_locked")
+    return bool(cs_rules.BRIDGE_LOCKED if v is None else v)
+
+
+def remote_control_label(snap):
+    return REMOTE_CONTROL_LOCKED_LABEL if remote_control_locked(snap) else REMOTE_CONTROL_LABEL
+
+
+def remote_control_visible(snap):
+    """Always while locked (greyed out); else only while the bridge is on."""
+    return remote_control_locked(snap) or bool(snap.get("chemstation_enabled"))
+
+
+def remote_control_enabled(snap):
+    """Greyed out while locked."""
+    return not remote_control_locked(snap)
+
+
 def remote_control_checked(snap):
-    return bool(snap.get("control_enabled"))
+    return not remote_control_locked(snap) and bool(snap.get("control_enabled"))
 
 
 def remote_control_action(snap):
-    """The core action the Allow remote control item sends (tray only)."""
+    """The core action the Allow remote control item sends (tray only), or
+    None while locked (a click does nothing)."""
+    if remote_control_locked(snap):
+        return None
     return "deny-remote-control" if snap.get("control_enabled") else "allow-remote-control"
 
 
@@ -153,7 +189,9 @@ def run_with_tray(agent, agent_main, root):  # pragma: no cover - needs a deskto
         agent.request("resume" if agent.snapshot().get("paused") else "pause")
 
     def toggle_remote_control(_icon, _item):
-        agent.request(remote_control_action(agent.snapshot()))
+        action = remote_control_action(agent.snapshot())
+        if action:
+            agent.request(action)
 
     menu = Menu(
         *[status_item(i) for i in range(STATUS_LINES)],
@@ -162,9 +200,10 @@ def run_with_tray(agent, agent_main, root):  # pragma: no cover - needs a deskto
         Item("Open log", open_log),
         Item("Settings…", settings),
         Item(lambda _item: pause_label(agent.snapshot()), toggle_pause),
-        Item("Allow remote control", toggle_remote_control,
+        Item(lambda _item: remote_control_label(agent.snapshot()), toggle_remote_control,
+             enabled=lambda _item: remote_control_enabled(agent.snapshot()),
              checked=lambda _item: remote_control_checked(agent.snapshot()),
-             visible=lambda _item: bool(agent.snapshot().get("chemstation_enabled"))),
+             visible=lambda _item: remote_control_visible(agent.snapshot())),
         Item("Retry rejected", lambda _i, _t: agent.request("retry-rejected")),
         Item("Restart", lambda _i, _t: agent.request("restart")),
         Item("Quit", lambda _i, _t: agent.request("quit")),

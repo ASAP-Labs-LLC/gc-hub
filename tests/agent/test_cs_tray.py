@@ -29,7 +29,8 @@ def test_chemstation_line():
     assert len(lines) <= tray.STATUS_LINES == 7
 
 
-def test_remote_control_toggle():
+def test_remote_control_toggle(bridge_unlocked):
+    """Unlocked (v9.3: while locked the item is greyed out, test_agent_tray)."""
     assert tray.remote_control_checked(snap(control_enabled=True)) is True
     assert tray.remote_control_action(snap(control_enabled=True)) == "deny-remote-control"
     assert tray.remote_control_action(snap(control_enabled=False)) == "allow-remote-control"
