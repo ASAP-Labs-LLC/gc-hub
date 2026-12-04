@@ -61,7 +61,28 @@ def test_replay_a_missing_file_and_a_bad_time():
         raise AssertionError("a bad --from must be refused")
 
 
-def test_now_reports_the_live_state(tmp_path):
+def _now_files(tmp_path):
+    log = tmp_path / "HPCORELOG-ONLINE.TXT"
+    log.write_bytes((FIX / "one_run_sequence.txt").read_bytes())
+    ini = tmp_path / "ChemStation.ini"
+    ini.write_bytes("[PCS,1]\r\nInstName=D7096\r\n".encode("utf-16"))
+    return log, ini
+
+
+def test_now_says_so_when_chemstation_is_not_running(tmp_path, monkeypatch):
+    # --now reads the real process list: on a PC without ChemStation (GitHub's
+    # Windows runners) it must say so, never "ok". The list is faked here so
+    # the answer doesn't depend on the machine running the test.
+    monkeypatch.setattr(corelog, "chemstation_running", lambda names=None: False)
+    log, ini = _now_files(tmp_path)
+    code, text = run("--now", "--path", str(log), "--ini", str(ini))
+    assert code == 0
+    assert '"bridge": "no-chemstation"' in text and "ChemStation is not running" in text
+    assert '"bridge": "ok"' not in text
+
+
+def test_now_reports_the_live_state(tmp_path, monkeypatch):
+    monkeypatch.setattr(corelog, "chemstation_running", lambda names=None: True)
     log = tmp_path / "HPCORELOG-ONLINE.TXT"
     log.write_bytes((FIX / "one_run_sequence.txt").read_bytes())
     ini = tmp_path / "ChemStation.ini"
