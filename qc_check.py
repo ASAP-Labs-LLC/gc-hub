@@ -43,6 +43,11 @@ PAIRING_KEY = "cs_pairing:{iid}"
 MEMORY_SECONDS = 60.0
 RETRY_AFTER_FAILURE_SECONDS = 30.0
 HUB_ROW_SLACK = timedelta(seconds=60)
+# v9.2: LEM's last_qc_at is when LabStation read the line, minutes (or, while
+# vetting holds it, hours) after the injection: the QC row is found by value
+# among the QC sample's rows of the day before it (``_hub_row``)
+HUB_ROW_LOOKBACK = timedelta(hours=24)
+HUB_ROW_CANDIDATES = 50
 
 _lock = threading.Lock()
 _memory: dict = {}        # uid -> (monotonic, QcSpecs)
@@ -161,8 +166,19 @@ def _results_of(text: Any) -> Optional[dict]:
     return val if isinstance(val, dict) else None
 
 
-def _hub_row(iid: str, specs: qc_gate.QcSpecs, qc_cf: str, db) -> Optional[dict]:
-    """The hub's result row for LEM's ``last_qc_at`` injection (± 60 s), or None."""
+def _hub_row(iid: str, specs: qc_gate.QcSpecs, qc_cf: str, db,
+             columns: Optional[dict] = None) -> Optional[dict]:
+    """The hub's result row for the QC run LEM last read, found by value.
+
+    LEM's ``last_qc_at`` is when LabStation's module READ the line from the
+    results CSV, not the injection (production rows carry no instrument time;
+    GC-2, 2026-12-04: injected 11:55:22, read 12:19:53), so the row is chosen
+    among this GC's final rows of the QC sample (``lab_id`` = LEM's QC name,
+    any case) injected from ``HUB_ROW_LOOKBACK`` before ``last_qc_at`` to
+    ``HUB_ROW_SLACK`` after it: the newest whose paired ``columns`` hold LEM's
+    last value for every target (corrected or raw, ``qc_gate.pairing_check``'s
+    tolerance); none: the newest such row, so "differs" shows real numbers.
+    ``None`` when there is no such row."""
     stamps = [sp.last_qc_at for (n, _t), sp in specs.specs.items() if n == qc_cf and sp.last_qc_at]
     if not stamps:
         return None
@@ -173,15 +189,23 @@ def _hub_row(iid: str, specs: qc_gate.QcSpecs, qc_cf: str, db) -> Optional[dict]
     if when.tzinfo is not None:
         when = when.astimezone().replace(tzinfo=None)
     when = when.replace(microsecond=0)
-    lo, hi = store.local_dt(when - HUB_ROW_SLACK), store.local_dt(when + HUB_ROW_SLACK)
+    lo, hi = store.local_dt(when - HUB_ROW_LOOKBACK), store.local_dt(when + HUB_ROW_SLACK)
+    name = specs.names.get(qc_cf, qc_cf)
     with store.connection(db) as conn:
-        r = conn.execute(
+        found = conn.execute(
             "SELECT r.results FROM samples s JOIN sample_results r "
             "ON r.sample_id=s.id AND r.revision=s.current_revision "
             "WHERE s.instrument_id=? AND s.lab_id=? COLLATE NOCASE AND s.status='final' "
-            "AND s.injection_dt BETWEEN ? AND ? ORDER BY s.injection_dt DESC LIMIT 1",
-            (iid, specs.names.get(qc_cf, qc_cf), lo, hi)).fetchone()
-    return _results_of(r[0]) if r else None
+            "AND s.injection_dt BETWEEN ? AND ? ORDER BY s.injection_dt DESC, s.id DESC LIMIT ?",
+            (iid, name, lo, hi, HUB_ROW_CANDIDATES)).fetchall()
+    rows = [r for r in (_results_of(f[0]) for f in found) if r is not None]
+    if not rows:
+        return None
+    for row in rows:
+        check = qc_gate.pairing_check(specs, name, columns or {}, row)
+        if check and all(e.get("state") == "matches" for e in check):
+            return row
+    return rows[0]
 
 
 def _record_matches(iid: str, result: list, now: datetime, db) -> None:
@@ -211,7 +235,7 @@ def pairing(iid: str, *, db=None, now=None, fetch=None) -> list:
     inst = cs_store.cs_instrument.get(iid, db=db)
     columns = cs_settings.qc_columns_for(inst["settings"], specs.targets[qc_cf])
     result = qc_gate.pairing_check(specs, specs.names.get(qc_cf, qc_cf), columns,
-                                   _hub_row(iid, specs, qc_cf, db))
+                                   _hub_row(iid, specs, qc_cf, db, columns))
     _record_matches(iid, result, now, db)
     return result
 
