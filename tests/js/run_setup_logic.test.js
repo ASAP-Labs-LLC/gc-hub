@@ -306,6 +306,11 @@ module.exports = (t) => {
     SM.parts[0] = part('results', [], { complete: false, next: { title: 'Set the calibration', waiting: false } });
     t.eq(RS.meanwhileText(SM, 'status'), 'Meanwhile you can carry on with Results: Set the calibration.');
     t.eq(RS.meanwhileText(SM, 'nope'), '');
+    // a line's own blocker is not repeated as a "meanwhile" (its text already says so)
+    const SB = { parts: [part('live', [line('log', 1, 'do'), line('found', 2, 'waits', 'log'), line('status', 3, 'waits', 'found'),
+                                       line('qc', 4, 'waits'), line('alerts', 5, 'do')])] };
+    t.eq(RS.meanwhileText(SB, 'found'), 'Meanwhile you can do item 5.');
+    t.eq(RS.meanwhileText(SB, 'status'), 'Meanwhile you can do items 1 and 5.');
     t.eq(RS.meanwhileText(null, 'status'), '');
     t.eq(RS.plainItem('nope', { gc: 'GC-2', view: V() }), { title: 'nope', text: '' });
 

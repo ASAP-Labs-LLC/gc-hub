@@ -275,7 +275,8 @@
         if (!part) return '';
         const it = part.items.find(i => i.key === key);
         if (it.done || (it.state === 'do' && !it.blocked_by)) return '';
-        const can = part.items.filter(i => i.key !== key && !i.done && i.state === 'do' && !i.blocked_by).map(i => i.n);
+        const can = part.items.filter(i => i.key !== key && i.key !== it.blocked_by && !i.done && i.state === 'do' && !i.blocked_by)
+            .map(i => i.n);
         if (can.length) return 'Meanwhile you can do item' + (can.length === 1 ? ' ' : 's ') + listText(can) + '.';
         const other = parts.find(p => p !== part && p.available && !p.complete && p.next && !p.next.waiting);
         return other ? 'Meanwhile you can carry on with ' + other.title + ': ' + other.next.title + '.' : '';
