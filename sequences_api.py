@@ -11,7 +11,7 @@ import logging
 from datetime import date
 from typing import Any
 
-from flask import Blueprint, jsonify, render_template, request
+from flask import Blueprint, jsonify, redirect, render_template, request
 
 import admin_auth
 import alerts
@@ -117,7 +117,13 @@ def run_page(iid):
 
 @bp.route("/instruments/<iid>/run-setup", methods=["GET"])
 def run_setup_page(iid):
-    return _page("run_setup.html", iid, "run-setup")
+    """v9.2 (spec §25): one Setup per GC. The run setup checklist is part 2
+    (and 3) of the setup page; the old address lands on part 2."""
+    from urllib.parse import quote
+    if cs_store.cs_instrument.get(iid, db=_db()) is None:
+        return render_template("instrument_missing.html", app_version=version.APP_VERSION,
+                               nav="instruments", instrument_id=iid), 404
+    return redirect("/setup?instrument=" + quote(iid, safe="") + "#live", code=302)
 
 
 # ── reads (session) ─────────────────────────────────────────────────────────
