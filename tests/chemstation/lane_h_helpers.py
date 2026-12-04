@@ -161,7 +161,7 @@ class CsHub:
         return sid
 
 
-def device(n: int = 1, host: str = "fcm.googleapis.com") -> dict:
+def device(n: int = 1, host: str = "push.example.invalid") -> dict:
     """v9.3: a browser's push subscription (``PushSubscription.toJSON()``)
     with real P-256 keys, on a push service that is never reached in tests
     (the Sender's ``deliver`` is a fake wherever one is sent)."""
