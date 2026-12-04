@@ -1125,11 +1125,11 @@ closes it, and every 30 s it looks for `ChemMain.exe` in the process list
 (it never opens the process). Remote control stays off: run vial, abort and
 run setup item 9 stay locked as in v9.0.1.
 
-**Turning it on, per GC** (admin): Instruments > the GC > Run setup, item 1
-**Read ChemStation's log**, switch it on. The hub sends it to the GC PC at
+**Turning it on, per GC** (admin): Instruments > the GC > Setup, part 2
+(Live status and alerts), **Read ChemStation's log**, switch it on. The hub sends it to the GC PC at
 its next check-in (agent v9.1 or later; the agents update themselves within
-the hour), and item 1 is done once a fresh report says the agent reads the
-log. Item 1 says why when it isn't: waiting for the agent, an old agent,
+the hour), and the step is done once a fresh report says the agent reads the
+log. The step says why when it isn't: waiting for the agent, an old agent,
 "ChemStation's log isn't there" (wrong folder, or a ChemStation that doesn't
 write it: **GC-1 may not have this log**; then its line says so and nothing
 else changes) or "ChemStation is not running".
@@ -1206,36 +1206,61 @@ GC PC:
 Remove that line to uninstall. The hook names and file syntax are checked in
 phase 0 on GC-2 before anyone relies on the macro.
 
-### Run setup, per GC (Instruments > GC > Run setup)
+### Setup, per GC (Instruments > GC > Setup; v9.2)
 
-1. **Bridge on** (admin): sends the bridge settings to the GC's agent.
-   **Locked off in v9.0.1** (above). **Since v9.1 this item is "Read
-   ChemStation's log"** while the bridge is locked:
-   [Reading ChemStation's log (v9.1)](#reading-chemstations-log-v91).
-2. **ChemStation found**: automatic, once the agent reaches ChemStation and
-   ChemStation's instrument name matches the one the hub sends (the page
-   offers "Use '<name>'" when they differ; the PC refuses every vial until
-   they match).
-3. **Status reads right**: automatic, once the status reads and the
-   timeline holds a run start and end.
-4. **Tray and vials** (admin): tray size, Blank / QC / CAL vials, the CAL
-   name ChemStation will use, the default method.
-5. **QC check matches LEM**: automatic once the GC's LEM machine is chosen
-   on its page, LEM names the QC sample, and one AF26 has been read by both
-   LEM and the hub.
-6. **Alerts** (admin, Settings > Alerts): pick the ntfy topic, subscribe on
-   each phone (the ntfy app, or the QR code), and send a test.
-7. **A week of runs watched** (admin tick): compare the hub's timeline with
-   ChemStation's logbook.
-8. **Allowed at the PC**: at the GC PC, tray icon > **Allow remote control**.
-   Turning it off there stops control at once.
-9. **Each control tried once** (admin tick): with someone at the PC and a
-   blank vial, open the 60-minute trial and try load method, run vial,
-   pause before next, and abort. Blocked by phase 0 in v9.0.0 (above).
-10. **Remote control on** (admin): the switch unlocks when items 1–9 are done.
+Since v9.2 each GC has **one Setup page**, `/setup?instrument=<id>`, in three
+parts; the GC's page has one Setup card listing them, with **Continue setup**
+(to the next step) or **Open setup**. The run setup checklist of v9.0-v9.1 is
+parts 2 and 3; its old address, `/instruments/<id>/run-setup`, opens part 2.
+Counts only include what can be done now. The rules behind each step are
+unchanged (the run setup item numbers below are the ones the run page's gate
+names).
 
-Any of items 1, 2, 3, 5 or 8 failing later takes control away at once; the
-run page says which.
+**1. Results** (`#results`): the eight setup steps (create, correction
+factors, installer, check-in, calibration, method, results file and go live,
+first result), as before.
+
+**2. Live status and alerts** (`#live`; opens once the agent has checked in):
+
+- **Read ChemStation's log** (run setup item 1; admin): the switch. Item 1
+  was **Bridge on**, **Locked off in v9.0.1** (above); while the DDE bridge is
+  locked it is the log reader:
+  [Reading ChemStation's log (v9.1)](#reading-chemstations-log-v91).
+- **ChemStation's log found** (item 2, shown without the name match):
+  automatic, a few seconds after the GC PC finds the log.
+- **Status shows right** (item 3): automatic, a few minutes after the next run
+  on the GC finishes (any run; the QC sample is a good choice). The step says
+  what ChemStation says right now.
+- **QC check paired with LEM** (item 5): first pick the GC's LEM machine (Edit
+  details), then, if the hub asks, pair each of LEM's QC tests with its result
+  column here (Save columns); it ticks once a QC that LEM and the hub both have
+  matches.
+- **Alerts set up** (item 6; admin, Settings > Alerts): choose a topic,
+  subscribe to it in the ntfy app on each phone (or the QR code), then press
+  **Send test**.
+
+**3. Run from the hub** (`#control`): while remote control is locked it says
+**Not available yet** with the reason, stays folded and is never counted. Its
+steps can still be filled in:
+
+- **Tray and vials** (item 4; admin): tray size, Blank / QC / CAL vials, the
+  CAL name ChemStation will use, the default method.
+- **ChemStation's name for the GC matches the hub's** (part of item 2): the
+  page offers "Use '<name>'" when they differ; the PC refuses every vial until
+  they match. Only starting vials needs it, so part 2 doesn't wait for it, but
+  remote control still does.
+- **A week of runs watched** (item 7; admin tick): compare the hub's timeline
+  with ChemStation's logbook.
+- **Allowed at the PC** (item 8): at the GC PC, tray icon > **Allow remote
+  control**. Turning it off there stops control at once.
+- **Each control tried once** (item 9; admin tick): with someone at the PC and
+  a blank vial, open the 60-minute trial and try load method, run vial, pause
+  before next, and abort. Blocked by phase 0 (above).
+- **Remote control on** (item 10; admin): the switch unlocks when items 1–9
+  are done.
+
+Any of items 1, 2 (the name match included), 3, 5 or 8 failing later takes
+control away at once; the run page names the step and links to it.
 
 ### The QC check
 
@@ -1277,7 +1302,7 @@ brings in while vetting is on.
   changes, so a slow module can't switch vetting on and off. Vetting a person
   turned on is never turned off by itself.
 - **By hand:** an admin turns it on (with a reason) or off for a GC on the
-  Vetting page, the GC's instrument page or its Run setup page (admin
+  Vetting page, the GC's instrument page or its Setup page (admin
   password). Turning it off approves nothing: what waits still waits. A
   hand-made off stays off until the hub sees LEM reading that GC again.
 - Every on/off is in the GC's Activity. Every change of state sends its alert
