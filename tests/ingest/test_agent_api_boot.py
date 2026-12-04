@@ -71,7 +71,8 @@ def test_heartbeat_results_package(tmp_path):
         # v9.0.1: while the bridge is locked, cs_config is an explicit off instead)
         assert set(body) == {"command", "agent_package_sha256", "server_time",
                              "cs_config", "cs_sequence"}
-        off = {"enabled": False, "instrument": 1, "dde_service": None, "stuck_minutes": 10}
+        off = {"enabled": False, "instrument": 1, "dde_service": None, "stuck_minutes": 10,
+               "log_enabled": False}                            # v9.1
         assert body["cs_config"] == (off if cs_rules.BRIDGE_LOCKED else None)
         assert body["cs_sequence"] is None
         assert body["command"] is None
