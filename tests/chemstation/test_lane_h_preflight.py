@@ -67,7 +67,7 @@ def test_contract_names_exist(module):
 
 def test_event_kinds_and_schema_version():
     import store
-    assert store.SCHEMA_VERSION == 5
+    assert store.SCHEMA_VERSION >= 5           # 6 since v9.3 (Web Push devices)
     assert set(V5_EVENT_KINDS) <= set(store.EVENT_KINDS)
 
 

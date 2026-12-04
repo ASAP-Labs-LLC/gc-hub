@@ -273,6 +273,13 @@ Conventions and decisions (where the spec left a choice)
   and write of them is ``cs_store.py``. v8.3.0 (schema v4 code) starts on a v5
   database and ignores them (``tests/store/v8_3_0``); its purge refuses a v5
   database (tables referencing samples it does not handle), the safe answer.
+* **Schema v6** (v9.3, alerts through Web Push, spec §26) adds
+  ``push_subscriptions`` (one row per device with alerts on: its push
+  ``endpoint`` (unique), the browser's ``p256dh``/``auth`` keys, the signed-in
+  ``user_name``, a ``label``, and the last delivery and error) and
+  ``alert_outbox.devices`` (JSON: each device's outcome for that alert).
+  v9.2.0 (schema v5 code) starts on a v6 database and ignores both; its ntfy
+  settings row ``alerts_ntfy`` is left as it was (``tests/store/v9_2_0``).
 * **Rollback safety.** ``migrate`` on a database whose ``user_version`` is
   higher than ``len(MIGRATIONS)`` logs a warning and carries on. It raises
   ``SchemaError`` only if a table or column this code needs is missing.
@@ -757,6 +764,28 @@ MIGRATIONS: tuple[tuple[str, ...], ...] = (
             qc_outcome TEXT,
             qc_overridden INTEGER NOT NULL DEFAULT 0)""",
     ),
+    (  # v6 (v9.3, spec §26): alerts through Web Push. One row per device with alerts
+       # on (``push_devices``), and each device's outcome for an alert (JSON).
+        """CREATE TABLE push_subscriptions(
+            id INTEGER PRIMARY KEY,
+            endpoint TEXT NOT NULL,
+            p256dh TEXT NOT NULL,
+            auth TEXT NOT NULL,
+            user_name TEXT NOT NULL,
+            label TEXT NOT NULL,
+            user_agent TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            last_try_at TEXT,
+            last_ok_at TEXT,
+            last_error TEXT,
+            last_error_at TEXT,
+            fails INTEGER NOT NULL DEFAULT 0,
+            test_ok_at TEXT)""",
+        "CREATE UNIQUE INDEX push_subscriptions_endpoint ON push_subscriptions(endpoint)",
+        "CREATE INDEX push_subscriptions_user ON push_subscriptions(user_name)",
+        "ALTER TABLE alert_outbox ADD COLUMN devices TEXT",
+    ),
 )
 SCHEMA_VERSION = len(MIGRATIONS)
 # Indexes ``migrate`` ensures on every start, outside the numbered steps (no
@@ -865,11 +894,18 @@ REQUIRED_COLUMNS: dict[str, frozenset[str]] = {
         "outcome", "reason", "cuts", "limits", "first", "updated_at"}),
     "alert_outbox": frozenset({
         "id", "at", "instrument_id", "event", "title", "body", "priority", "click", "dedupe_key",
-        "state", "tries", "next_try_at", "sent_at", "error"}),
+        "state", "tries", "next_try_at", "sent_at", "error",
+        # + v6
+        "devices"}),
     # v5, lane W (every read and write is cs_store.vetting)
     "vetting_approvals": frozenset({
         "id", "instrument_id", "approved_at", "approved_by", "comment", "sample_ids",
         "qc_sample_id", "qc_outcome", "qc_overridden"}),
+    # v6 (v9.3, Web Push devices; every read and write is push_devices.py)
+    "push_subscriptions": frozenset({
+        "id", "endpoint", "p256dh", "auth", "user_name", "label", "user_agent", "created_at",
+        "updated_at", "last_try_at", "last_ok_at", "last_error", "last_error_at", "fails",
+        "test_ok_at"}),
 }
 
 

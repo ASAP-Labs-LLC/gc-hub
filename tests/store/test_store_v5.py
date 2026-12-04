@@ -130,8 +130,8 @@ def _sample(db, lab_id="AF26", dt="2026-12-01 09:00:00") -> int:
 
 # ── the step ────────────────────────────────────────────────────────────────
 
-def test_schema_version_is_5():
-    assert store.SCHEMA_VERSION == 5 == len(store.MIGRATIONS)
+def test_schema_version_is_at_least_5():
+    assert store.SCHEMA_VERSION == len(store.MIGRATIONS) >= 5      # v6 since v9.3
 
 
 def test_the_v5_step_is_additive():
@@ -155,7 +155,13 @@ def test_the_v5_step_adds_exactly_the_contract(tmp_path):
     with store.connection(db) as conn:
         tables, indexes = _names(conn, "table"), _names(conn, "index")
         cols = {t: _cols(conn, t) for t in tables}
-    assert store.migrate(db) == 5
+    conn = store.open_db(db)                    # the v5 step alone (v6 is test_store_v6's)
+    try:
+        with store.write_txn(conn):
+            for stmt in store.MIGRATIONS[4]:
+                conn.execute(stmt)
+    finally:
+        conn.close()
     with store.connection(db) as conn:
         assert _names(conn, "table") - tables == set(NEW_TABLES)
         assert _names(conn, "index") - indexes == NEW_INDEXES
@@ -179,7 +185,7 @@ def test_v4_to_v5_keeps_data_and_backs_up(tmp_path):
                      "'created', ?)", (NOW,))
         before = {t: [tuple(r) for r in conn.execute(f'SELECT * FROM "{t}" ORDER BY rowid')]
                   for t in ("instruments", "samples", "agents", "instrument_events")}
-    assert store.migrate(db) == 5
+    assert store.migrate(db) == store.SCHEMA_VERSION
     with store.connection(db) as conn:
         for t, rows in before.items():
             after = [tuple(r)[:len(rows[0])] for r in conn.execute(
@@ -198,7 +204,7 @@ def test_a_migrated_v4_database_has_the_same_schema_as_a_fresh_one(tmp_path):
     fresh = tmp_path / "fresh" / "gc.db"
     store.migrate(fresh)
     old = _v4_db(tmp_path / "old" / "gc.db")
-    assert store.migrate(old) == 5
+    assert store.migrate(old) == store.SCHEMA_VERSION
     with store.connection(fresh) as a, store.connection(old) as b:
         assert _schema(a) == _schema(b)
         for kind, name in _schema(a):
@@ -208,7 +214,7 @@ def test_a_migrated_v4_database_has_the_same_schema_as_a_fresh_one(tmp_path):
 
 def test_required_columns_name_every_new_table_and_column():
     for t, cols in NEW_TABLES.items():
-        assert store.REQUIRED_COLUMNS[t] == frozenset(cols), t
+        assert frozenset(cols) <= store.REQUIRED_COLUMNS[t], t      # v6 adds alert_outbox.devices
     for t, cols in NEW_COLUMNS.items():
         assert cols <= store.REQUIRED_COLUMNS[t], t
 
@@ -216,7 +222,7 @@ def test_required_columns_name_every_new_table_and_column():
 def test_a_v5_database_missing_a_new_table_is_refused(tmp_path):
     db = _v4_db(tmp_path / "gc.db")
     with sqlite3.connect(db) as raw:
-        raw.execute("PRAGMA user_version = 5")        # claims v5 but has none of it
+        raw.execute(f"PRAGMA user_version = {store.SCHEMA_VERSION}")   # claims it, has none of v5
     with pytest.raises(store.SchemaError, match="qc_verdicts"):
         store.migrate(db)
 
@@ -425,7 +431,7 @@ def test_v8_3_0_store_starts_and_works_on_a_v5_database(tmp_path):
             "kinds": [e["kind"] for e in store.instrument_events.list(instrument_id="gc1",
                                                                        db=db)]}))
     """, db=db)
-    assert got["schema"] == 4 and got["version"] == 5
+    assert got["schema"] == 4 and got["version"] == store.SCHEMA_VERSION
     assert got["found"] == [got["sample"]] and got["name"] == "GC-1"
     assert got["kinds"] == ["created", "sequence_started"]     # v9's kind is read back
     with store.connection(db) as conn:                           # and v8.3.0 left v5 alone
@@ -434,7 +440,7 @@ def test_v8_3_0_store_starts_and_works_on_a_v5_database(tmp_path):
         assert tuple(row) == (1, '{"tray_size": 100}', "2026-12-01 08:00:00")
         assert conn.execute("SELECT chemstation FROM agents").fetchone()[0] == '{"bridge": "ok"}'
         assert conn.execute("SELECT data_file FROM sequence_runs").fetchone()[0] == "GC1_R000001"
-    assert store.migrate(db) == 5
+    assert store.migrate(db) == store.SCHEMA_VERSION
 
 
 def test_v8_3_0_ignores_the_vetting_hold(tmp_path):
@@ -474,7 +480,7 @@ def test_a_v4_database_written_by_v8_3_0_migrates_to_v5_like_a_fresh_one(tmp_pat
     with store.connection(db) as conn:
         before = {t: [tuple(r) for r in conn.execute(f'SELECT * FROM "{t}" ORDER BY rowid')]
                   for t in tables}
-    assert store.migrate(db) == 5
+    assert store.migrate(db) == store.SCHEMA_VERSION
     fresh = tmp_path / "fresh" / "gc.db"
     store.migrate(fresh)
     with store.connection(db) as conn, store.connection(fresh) as new:

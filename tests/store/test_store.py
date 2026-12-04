@@ -140,9 +140,14 @@ SPEC_COLUMNS = {
                     "injection_dt", "at", "outcome", "reason", "cuts", "limits", "first",
                     "updated_at"},
     "alert_outbox": {"id", "at", "instrument_id", "event", "title", "body", "priority", "click",
-                     "dedupe_key", "state", "tries", "next_try_at", "sent_at", "error"},
+                     "dedupe_key", "state", "tries", "next_try_at", "sent_at", "error",
+                     "devices"},                                     # + v6 (v9.3)
     "vetting_approvals": {"id", "instrument_id", "approved_at", "approved_by", "comment",
                           "sample_ids", "qc_sample_id", "qc_outcome", "qc_overridden"},
+    # v6 (v9.3, spec §26): Web Push devices
+    "push_subscriptions": {"id", "endpoint", "p256dh", "auth", "user_name", "label",
+                           "user_agent", "created_at", "updated_at", "last_try_at",
+                           "last_ok_at", "last_error", "last_error_at", "fails", "test_ok_at"},
 }
 
 
