@@ -491,11 +491,16 @@ def add_events(iid: str, events: Any, *, db=None, now=None) -> int:
             stored_top = cs_store.timeline.max_seq(iid, db=conn)
     if fresh:
         live.publish("instrument", {"instrument_id": iid})
-    if seq_id is None and fresh:
+    from_log = bool(fresh) and _reads_the_log(iid, db)
+    if from_log:
+        # review item 3: the log's problems always alert through the log path;
+        # a hub sequence (can't run while control is locked) never silences them
         _log_alerts(iid, fresh, db=db, now=now)
     if seq_id is not None:
         if paused:
             live.publish("sequence", {"instrument_id": iid})
+        if from_log:
+            return max(last, stored_top - base, 0)
         # one alert per pause (lane H review): the key names the pause, so more
         # problems while the sequence stays paused add none
         p = problems[0]
@@ -506,19 +511,27 @@ def add_events(iid: str, events: Any, *, db=None, now=None) -> int:
     return max(last, stored_top - base, 0)
 
 
+def _reads_the_log(iid: str, db) -> bool:
+    """The GC's agent reads ChemStation's log (its block's ``service``)."""
+    try:
+        block, _seen = cs_store.agent_cs.get(iid, db=db)
+    except Exception:  # noqa: BLE001
+        log.exception("cs_status: the block of %s could not be read", iid)
+        return False
+    return isinstance(block, dict) and block.get("service") == "log"
+
+
 def _log_alerts(iid: str, rows: list, *, db, now) -> None:
     """v9.1 (spec §24): a GC whose agent reads ChemStation's log (its block's
     ``service`` is ``"log"``) runs ChemStation's own sequences, so with no hub
     sequence active its ``stuck``/``error``/``cs-closed`` events alert by
     themselves, one alert per stored event (the key names its seq). A run a
-    person stopped at the PC is kept in the timeline with no alert."""
+    person stopped at the PC is kept in the timeline with no alert. The
+    caller checks the block (``_reads_the_log``)."""
     rows = [r for r in rows if r["kind"] in LOG_ALERT_KINDS]
     if not rows:
         return
     try:
-        block, _seen = cs_store.agent_cs.get(iid, db=db)
-        if not isinstance(block, dict) or block.get("service") != "log":
-            return
         inst = cs_store.cs_instrument.get(iid, db=db)
         name = (inst or {}).get("name") or iid
     except Exception:  # noqa: BLE001 - an alert is never worth failing the events

@@ -77,7 +77,10 @@ def test_a_dde_bridge_s_events_keep_the_v9_0_rule(cshub, seen):
     assert seen == []
 
 
-def test_a_hub_sequence_still_pauses_and_alerts_once(cshub, seen):
+def test_a_leftover_hub_sequence_never_silences_the_log(cshub, seen):
+    """Review item 3: control is locked, so a hub sequence can't run; one left
+    running (v9.0.0) is paused as before, but the log's problem alerts through
+    the log path, never as "sequence paused"."""
     _log_gc(cshub)
     cshub.ready()
     seq_id, (r1, _r2) = make_sequence(cshub.db, [{"name": "26-1183", "kind": "sample", "vial": 3},
@@ -85,6 +88,17 @@ def test_a_hub_sequence_still_pauses_and_alerts_once(cshub, seen):
     cs_store.runs.update(r1, state="running", attempt=1, data_file="GC2_R000001",
                          started_at=store.now_iso(), db=cshub.db)
     _log_gc(cshub)
+    cs_status.add_events("gc2", [STUCK], db=cshub.db)
+    assert [s[1] for s in seen] == ["gc-stuck"]
+    assert cs_store.sequences.get(seq_id, db=cshub.db)["state"] == "paused"
+
+
+def test_a_dde_block_with_a_hub_sequence_keeps_the_v9_0_alert(cshub, seen):
+    cshub.ready()
+    seq_id, (r1, _r2) = make_sequence(cshub.db, [{"name": "26-1183", "kind": "sample", "vial": 3},
+                                                 {"name": "26-1184", "kind": "sample", "vial": 4}])
+    cs_store.runs.update(r1, state="running", attempt=1, data_file="GC2_R000001",
+                         started_at=store.now_iso(), db=cshub.db)
     cs_status.add_events("gc2", [STUCK], db=cshub.db)
     assert [s[1] for s in seen] == ["sequence-paused"]
 
