@@ -15,6 +15,7 @@ from lane_h_helpers import OK_BLOCK, cshub, utcnow  # noqa: F401
 from test_run_setup_rules import READY, TARGETS
 
 import cs_rules
+import store
 import run_setup
 import run_setup_rules as rsr
 
@@ -144,7 +145,10 @@ def test_brief_is_items_done_and_the_view(cshub, monkeypatch):     # noqa: F811
     assert [i["item"] for i in b["items"]] == list(rsr.ITEMS)
     assert all(set(i) == {"item", "done"} for i in b["items"])
     assert b["bridge_locked"] == LOCKED and b["view"]["log"] == "off"
-    assert b["view"] == run_setup.checklist("gc2", db=cshub.db, now=utcnow())["view"]
+    # the same facts (the checklist may ask LEM first: on a test hub it can't be reached)
+    cl = run_setup.checklist("gc2", db=cshub.db, now=utcnow())
+    run_setup.BRIEFS.clear()
+    assert run_setup.brief("gc2", db=cshub.db, now=utcnow())["view"] == cl["view"]
 
 
 def test_brief_never_fetches_lem(cshub, monkeypatch):     # noqa: F811
@@ -273,3 +277,36 @@ def test_no_user_facing_text_uses_old_item_numbers():
                     and id(node) not in docstrings and bad.search(node.value)):
                 found.append((name, node.lineno, node.value[:60]))
     assert found == []
+
+
+# ── v9.2 review: no dead ends on "QC check paired with LEM" ──
+
+def test_view_says_when_lem_does_not_read_the_gc_or_cannot_be_reached():
+    assert view()["hub_only"] is False and view()["lem_unreachable"] is False
+    assert view(hub_only=True)["hub_only"] is True
+    assert view(lem_unreachable=True)["lem_unreachable"] is True
+
+
+def test_the_checklist_knows_a_hub_only_gc(cshub):     # noqa: F811
+    cshub.seed_limits()
+    assert run_setup.checklist("gc2", db=cshub.db, now=utcnow())["view"]["hub_only"] is False
+    store.instrument_events.add(cshub.db, "gc2", "export_hub_only", by="Ryan")
+    assert run_setup.checklist("gc2", db=cshub.db, now=utcnow())["view"]["hub_only"] is True
+    # a results file LEM reads wins over an older hub-only choice
+    store.instruments.upsert({"id": "gc2", "export_path": "/share/gc2_results.csv"}, db=cshub.db)
+    assert run_setup.checklist("gc2", db=cshub.db, now=utcnow())["view"]["hub_only"] is False
+
+
+def test_the_checklist_knows_lem_cannot_be_reached(cshub, monkeypatch):     # noqa: F811
+    import qc_check
+
+    def down(url):
+        raise TimeoutError("LEM down")
+    monkeypatch.setattr(qc_check, "_default_fetch", down)
+    qc_check.reset_cache()
+    v = run_setup.checklist("gc2", db=cshub.db, now=utcnow())["view"]
+    assert v["lem_set"] is True and v["lem_unreachable"] is True
+    # LEM answered once (its last good answer is kept): not "can't be reached"
+    cshub.seed_limits()
+    qc_check.reset_cache()
+    assert run_setup.checklist("gc2", db=cshub.db, now=utcnow())["view"]["lem_unreachable"] is False

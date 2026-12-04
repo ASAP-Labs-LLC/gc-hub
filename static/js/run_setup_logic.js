@@ -274,6 +274,7 @@
         if (!part) return '';
         const it = part.items.find(i => i.key === key);
         if (it.done || (it.state === 'do' && !it.blocked_by)) return '';
+        if (it.state === 'na') return '';
         const can = part.items.filter(i => i.key !== key && i.key !== it.blocked_by && !i.done && i.state === 'do' && !i.blocked_by)
             .map(i => i.n);
         if (can.length) return 'Meanwhile you can do item' + (can.length === 1 ? ' ' : 's ') + listText(can) + '.';
@@ -336,6 +337,10 @@
         case 'qc': {
             const machine = v.lem_title ? ' (' + v.lem_title + ')' : '';
             if (done) return { title, text: "Done: the hub judges every QC against LEM's limits" + machine + '.' };
+            if (v.hub_only === true) return { title, text: "Not needed: LEM doesn't read " + gc + "'s results (they stay on the hub)." };
+            if (v.lem_set === true && v.lem_unreachable === true) {
+                return { title, text: "LEM can't be reached right now; this ticks once it answers." };
+            }
             if (v.lem_set !== true) {
                 return { title, text: 'First pick ' + gc + "'s LEM machine in Edit details. Then, if the hub asks, pair each of LEM's QC tests with its result here.",
                          link: { text: 'Edit details', edit: true } };

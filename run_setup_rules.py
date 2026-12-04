@@ -431,6 +431,8 @@ def view(f: Mapping, item_list: list | None = None) -> dict:
         "differs": [_short(str(p.get("test", ""))) for p in pairing if p.get("state") == "differs"],
         "pairs": [{"test": _short(str(p.get("test", ""))), "column": _pair_column(p)} for p in pairing],
         "lem_title": _text(g("lem_title")),
+        "hub_only": g("hub_only") is True,
+        "lem_unreachable": g("lem_unreachable") is True,
         "alerts_ready": g("alerts_ready") is True,
         "settings_complete": g("settings_complete") is True,
         "consent": g("consent") if isinstance(g("consent"), bool) else None,

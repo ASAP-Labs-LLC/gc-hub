@@ -152,7 +152,8 @@
     }
 
     /** v9.2 review (Ryan: "the steps are not very clear"): a line a person can act on
-        now ('do'), one that ticks itself ('waits': nothing to click), or 'done'.
+        now ('do'), one that ticks itself ('waits': nothing to click), one not needed on
+        this GC ('na': never counted), or 'done'.
         From the run setup answer's view; `locked`: remote control is locked (item 1
         is then the "Read ChemStation's log" switch). */
     function setupItemState(key, view, done, locked) {
@@ -162,6 +163,8 @@
         case 'log': return locked !== false && v.log === 'waiting' ? 'waits' : 'do';
         case 'found': case 'status': return 'waits';
         case 'qc':
+            if (v.hub_only === true) return 'na';                   // LEM never reads this GC's results
+            if (v.lem_set === true && v.lem_unreachable === true) return 'waits';
             if (v.lem_set !== true || v.qc_named !== true) return 'do';
             return Array.isArray(v.differs) && v.differs.length ? 'do' : 'waits';
         case 'name': return v.cs_name ? 'do' : 'waits';
@@ -187,13 +190,14 @@
     }
 
     function partOf(key, items) {
-        const done = items.filter(i => i.done).length;
-        const open = items.filter(i => !i.done);
+        const counted = items.filter(i => i.state !== 'na');          // a line not needed isn't counted
+        const done = counted.filter(i => i.done).length;
+        const open = counted.filter(i => !i.done);
         const next = open.find(i => i.state === 'do' && !i.blocked_by) || open[0] || null;
         const waiting = !!next && next.state !== 'do';
         return { key, title: PART_TITLES[key], anchor: '#' + key, available: true, items,
-                 done, total: items.length, complete: !next, waiting,
-                 line: next ? done + ' of ' + items.length + ' done: ' + (waiting ? 'waiting for ' : '') + next.title : 'Done',
+                 done, total: counted.length, complete: !next, waiting,
+                 line: next ? done + ' of ' + counted.length + ' done: ' + (waiting ? 'waiting for ' : '') + next.title : 'Done',
                  next: next ? { anchor: next.anchor, title: next.title, waiting } : null };
     }
 

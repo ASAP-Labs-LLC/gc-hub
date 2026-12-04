@@ -159,6 +159,11 @@ def _facts(iid: str, *, db, now, fetch) -> dict:
         "settings_complete": bool(raw.get("cs_settings")) and bool(settings.get("cal_name"))
         and bool(settings.get("default_method")),
         "lem_uid": inst.get("lem_machine_uid"),
+        # v9.2: item 5's dead ends, said plainly: LEM doesn't read this GC's results (the
+        # hub-only results file), or LEM can't be reached and nothing of it is kept
+        "hub_only": not (raw.get("export_path") or "").strip()
+        and "export_hub_only" in store.instrument_events.latest_by_kind(iid, db=db),
+        "lem_unreachable": specs is None and qc_check.lem_unreachable(inst.get("lem_machine_uid")),
         "lem_title": _lem_title(inst.get("lem_machine_uid")),      # v9.2: the page names it
         "qc_name": specs.names.get(qc_cf) if qc_cf else None,
         "targets": tests,

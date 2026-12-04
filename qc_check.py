@@ -52,6 +52,7 @@ HUB_ROW_CANDIDATES = 50
 _lock = threading.Lock()
 _memory: dict = {}        # uid -> (monotonic, QcSpecs)
 _failed: dict = {}        # uid -> monotonic of the last failed fetch
+_unreachable: set = set()  # v9.2: uids whose last fetch got no answer from LEM at all
 _clock = time.monotonic
 
 
@@ -60,6 +61,14 @@ def reset_cache() -> None:
     with _lock:
         _memory.clear()
         _failed.clear()
+        _unreachable.clear()
+
+
+def lem_unreachable(uid: Optional[str]) -> bool:
+    """v9.2: the last fetch of this machine's limits got no answer from LEM (an
+    error, a timeout), as opposed to LEM answering without it."""
+    with _lock:
+        return bool(uid) and uid in _unreachable
 
 
 def _db(db):
@@ -117,9 +126,14 @@ def limits(iid: str, *, db=None, now=None, fetch=None) -> Optional[qc_gate.QcSpe
         specs, payload = None, None
         try:
             payload = (fetch or _default_fetch)(lem_machines.resolve_url(_conf()))
+            with _lock:
+                _unreachable.discard(uid)
             specs = qc_gate.parse_qc_specs(payload, uid, now)
         except Exception as exc:  # noqa: BLE001 - LEM down: the last good answer
             log.warning("qc_check: LEM limits for %s not fetched (%s)", uid, type(exc).__name__)
+            if payload is None:
+                with _lock:
+                    _unreachable.add(uid)
         if specs is not None:
             store.settings_kv.set(LIMITS_KEY.format(uid=uid), json.dumps(
                 {"machine": _machine_entry(payload, uid), "fetched_at": iso(now)}), db=db)

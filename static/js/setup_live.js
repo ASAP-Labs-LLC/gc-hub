@@ -24,7 +24,7 @@
     const enc = encodeURIComponent;
     const INT_FIELDS = [['tray_size', 'Tray size'], ['blank_vial', 'Blank vial'], ['qc_vial', 'QC vial'], ['cal_vial', 'CAL vial']];
     const MORE_FIELDS = [['stuck_minutes', 'Stuck after (min)'], ['verdict_minutes', 'QC result late after (min)']];
-    const STATE_CLASS = { done: 'done', current: 'current', todo: 'todo', waits: 'waits', blocked: 'waits', later: 'later' };
+    const STATE_CLASS = { done: 'done', current: 'current', todo: 'todo', waits: 'waits', blocked: 'waits', later: 'later', na: 'later' };
 
     function mount(opts) {
         const IID = opts.iid;
@@ -127,9 +127,11 @@
         }
 
         /** done, current (the part's next line a person can do), todo, waits (it ticks
-            itself), blocked (waits on another line), later (part not available). */
+            itself), blocked (waits on another line), na (not needed on this GC), later
+            (part not available). */
         function lineState(it, part) {
             if (it.done) return 'done';
+            if (it.state === 'na') return 'na';                    // not needed on this GC: not counted
             if (!part.available) return 'later';
             if (part.next && part.next.anchor === it.anchor && !part.next.waiting) return 'current';
             if (it.state === 'waits') return 'waits';
@@ -141,6 +143,7 @@
             switch (state) {
             case 'current': return 'Now';
             case 'todo': return 'To do';
+            case 'na': return 'Not needed';
             case 'waits': return by ? 'Nothing to do · after item ' + by.n : 'Nothing to do · waiting';
             case 'blocked': return by ? 'After item ' + by.n : 'Waiting';
             default: return '';

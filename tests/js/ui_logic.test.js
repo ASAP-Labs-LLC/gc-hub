@@ -170,6 +170,15 @@ module.exports = (t) => {
     t.eq(U.setupItemState('alerts', {}, true, true), 'done');
     t.eq(U.setupItemState('allowed', { consent: true }, false, true), 'waits');      // on at the PC, waits on the log
     t.eq(U.setupItemState('allowed', { consent: false }, false, true), 'do');
+    // item 5's dead ends: LEM never reads this GC's results (not needed, not counted), or
+    // LEM can't be reached (it waits)
+    t.eq(U.setupItemState('qc', { hub_only: true, lem_set: false }, false, true), 'na');
+    t.eq(U.setupItemState('qc', { lem_set: true, lem_unreachable: true }, false, true), 'waits');
+    sm = U.setupSummary({ id: 'gc2', name: 'GC-2', setup: steps(8), runSetup: RS([1, 6], { found: true, reads: true, hub_only: true }) });
+    t.eq(sm.parts[1].items.map(i => i.state), ['done', 'done', 'done', 'na', 'done']);
+    t.eq([sm.parts[1].done, sm.parts[1].total, sm.parts[1].line, sm.complete], [4, 4, 'Done', true]);
+    sm = U.setupSummary({ id: 'gc2', name: 'GC-2', setup: steps(8), runSetup: RS([1], { found: true, hub_only: true }) });
+    t.eq(sm.parts[1].line, '2 of 4 done: Alerts set up');
 
     // item 2's display follows found, item 3's reads; never the rules' done (which needs the names)
     sm = U.setupSummary({ id: 'gc2', name: 'GC-2', setup: steps(8), runSetup: RS([1, 2, 3, 5, 6], { found: false, reads: false }) });

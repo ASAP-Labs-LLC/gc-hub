@@ -252,6 +252,9 @@ module.exports = (t) => {
          '(2 of 5 tests matched so far).');
     t.eq(p('qc', { matched: 5, lem_title: 'Agilent GC 2' }, { done: true }).text,
          "Done: the hub judges every QC against LEM's limits (Agilent GC 2).");
+    // no dead ends: a GC LEM never reads, and LEM out of reach
+    t.eq(p('qc', { hub_only: true, lem_set: false }).text, "Not needed: LEM doesn't read GC-2's results (they stay on the hub).");
+    t.eq(p('qc', { lem_unreachable: true }).text, "LEM can't be reached right now; this ticks once it answers.");
     // Alerts set up (item 6)
     t.eq(p('alerts', {}), { title: 'Alerts set up',
                             text: 'In Settings → Alerts: choose a topic, subscribe to it in the ntfy app on your phone, then press Send test.',
