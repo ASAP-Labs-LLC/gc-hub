@@ -11,6 +11,11 @@ held or in flight. v9.0.1: never while ``chemstation.rules.BRIDGE_LOCKED``
 (reading ChemStation over DDE crashed it on GC-2): no Bridge, no
 ControlPoller, no consent; the heartbeat sends ``disabled_block``, and
 agent.json is written with chemstation.enabled false and no DDE service.
+
+v9.1 (spec §24): when agent.json chemstation.log_enabled is on (the hub's
+cs_config.log_enabled), a log bridge thread reads ChemStation's own log
+(``chemstation.logbridge``; nothing is ever sent to ChemStation) and the
+heartbeat carries its block. It needs no DDE, so the lock leaves it be.
 """
 from __future__ import annotations
 
@@ -33,6 +38,7 @@ from .sender import Sender
 from .chemstation import rules as cs_rules
 from .chemstation.bridge import Bridge, disabled_block
 from .chemstation.control import ControlPoller
+from .chemstation.logbridge import LogBridge
 from .chemstation.outbox import RunStore
 
 log = logging.getLogger("gc_agent.core")
@@ -71,7 +77,7 @@ def read_version(directory):
 
 class Agent:
     def __init__(self, root, running_dir, clock=time.time, hostname=None,
-                 cs_transport_factory=None, cs_threads=True):
+                 cs_transport_factory=None, cs_threads=True, cs_log_factory=None):
         self.root = Path(root)
         self.running_dir = Path(running_dir)
         self.clock = clock
@@ -113,7 +119,9 @@ class Agent:
         # the ChemStation bridge (spec §4): on when agent.json chemstation.enabled
         self.cs_transport_factory = cs_transport_factory
         self.cs_threads = cs_threads
+        self.cs_log_factory = cs_log_factory
         self.bridge = None
+        self.logbridge = None            # v9.1: reads ChemStation's own log
         self.control = None
         self._control_stop = None
         self._bridge_cfg = None
@@ -228,6 +236,7 @@ class Agent:
                 "hub_url": self.cfg["hub_url"] if self.cfg else "",
                 "log": str(self.log_path), "paused": self.paused,
                 "chemstation_enabled": self.bridge is not None, "control_enabled": consent,
+                "log_enabled": self.logbridge is not None,
                 "chemstation": self._cs_block(consent)}
 
     # ── actions from the tray / commands from the hub ────────────────────
@@ -407,6 +416,7 @@ class Agent:
 
     def _sync_bridge(self):
         cs = self._cs_cfg()
+        self._sync_logbridge(cs)
         want = bool(cs and cs["enabled"])
         if cs_rules.BRIDGE_LOCKED and cs and (cs["enabled"] or cs["dde_service"] is not None):
             if not self._cs_lock_noted:
@@ -464,9 +474,36 @@ class Agent:
         self._bridge_cfg = None
         log.info("ChemStation bridge off")
 
+    def _make_logbridge(self, cs):
+        if self.cs_log_factory is not None:
+            return self.cs_log_factory(self, cs)
+        return LogBridge(self.ledger, client_fn=lambda: self.client, cs_cfg=cs, clock=self.clock,
+                         consent_fn=self._control_enabled)
+
+    def _sync_logbridge(self, cs):
+        want = bool(cs and cs.get("log_enabled"))
+        if want and self.logbridge is None:
+            self.logbridge = self._make_logbridge(cs)
+            if self.cs_threads:
+                self.logbridge.start()
+            log.info("reading ChemStation's log (instrument %d)", cs["instrument"])
+        elif not want and self.logbridge is not None:
+            self._stop_logbridge()
+        elif want:
+            self.logbridge.configure(cs)
+
+    def _stop_logbridge(self):
+        lb, self.logbridge = self.logbridge, None
+        if lb is None:
+            return
+        lb.stop()                    # safe without a thread (step-driven tests)
+        log.info("stopped reading ChemStation's log")
+
     def _cs_block(self, consent=None):
         if self.bridge is not None:
             return self.bridge.snapshot()
+        if self.logbridge is not None:
+            return self.logbridge.snapshot()
         return disabled_block(self._control_enabled() if consent is None else consent)
 
     def request_heartbeat(self):
@@ -494,6 +531,8 @@ class Agent:
         if self.bridge is not None:
             self.bridge.set_sequence(sid)
             self.bridge.set_stuck_minutes(stuck)
+        if self.logbridge is not None:
+            self.logbridge.set_stuck_minutes(stuck)
 
     def _try_update(self, now):
         """The hourly or sha-mismatch self-update, never while a ChemStation
@@ -559,10 +598,12 @@ class Agent:
             if code is not None:
                 log.info("agent exiting with code %d", code)
                 self._stop_bridge()
+                self._stop_logbridge()
                 return code
             wait = 1.0
             if self.cfg:
                 wait = min(1.0, effective_poll(self.cfg))
             stop_event.wait(wait)
         self._stop_bridge()
+        self._stop_logbridge()
         return self.exit_code if self.exit_code is not None else EXIT_QUIT

@@ -38,7 +38,18 @@ def tray_colour(state):
 
 
 def cs_status_line(snap):
-    """One line about the ChemStation bridge, or None while it is off."""
+    """One line about the ChemStation bridge (v9.1: or reading its log), or
+    None while both are off."""
+    if snap.get("log_enabled") and not snap.get("chemstation_enabled"):
+        b = snap.get("chemstation") or {}
+        parts = ["ChemStation log: %s" % (b.get("bridge") or "-")]
+        if b.get("acq_status"):
+            ready = (" (ready)" if b["acq_status"] == "PRERUN" and b.get("sequence_on") != 1
+                     else "")
+            parts.append(str(b["acq_status"]) + ready)
+        elif b.get("detail"):
+            parts.append(str(b["detail"]))
+        return ", ".join(parts)
     if not snap.get("chemstation_enabled"):
         return None
     b = snap.get("chemstation") or {}
