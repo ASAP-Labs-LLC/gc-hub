@@ -137,6 +137,7 @@ def _facts(iid: str, *, db, now, fetch) -> dict:
     return {
         "bridge_locked": cs_rules.BRIDGE_LOCKED_TEXT if locked else None,
         "bridge_enabled": bool(settings.get("bridge_enabled")) and not locked,
+        "log_bridge": bool(settings.get("log_bridge")),         # v9.1: item 1 while locked
         "block": block,
         "block_age_s": (now - seen_dt).total_seconds() if seen_dt else None,
         "inst_name": cs_status.cs_name(inst),           # what a go sends (Contract note 10)
@@ -180,8 +181,8 @@ def control_ok(iid: str, *, db=None, now=None) -> tuple:
     """``(ok, first failing item)`` for the gate's row 2; never fetches."""
     f = _facts(iid, db=_db(db), now=utc_now(now), fetch=False)
     ok, item = run_setup_rules.control_gate(run_setup_rules.items(f), f["control_enabled"])
-    if phase0_open(f["block"]) and (ok or item is None):
-        return False, PHASE0_ITEM            # phase 0 open: nothing runs by remote control
+    if (phase0_open(f["block"]) or cs_rules.BRIDGE_LOCKED) and (ok or item is None):
+        return False, PHASE0_ITEM            # phase 0 open or locked: nothing runs by remote control
     return ok, item
 
 

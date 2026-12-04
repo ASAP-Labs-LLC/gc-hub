@@ -18,6 +18,7 @@ pytest.importorskip("flask")
 pytest.importorskip("netCDF4")
 
 import cs_rules  # noqa: E402
+import run_setup_rules  # noqa: E402
 import run_ui_demo  # noqa: E402
 from bootapp import booted, get, post  # noqa: E402
 from hub_boot import SIMDIS  # noqa: E402
@@ -103,7 +104,9 @@ def test_the_hub_answers_the_fields_the_pages_read(tmp_path):
             # gives the lock's reason and item 2 waits for it, so there is nothing to offer
             assert rs["bridge_locked"] == cs_rules.BRIDGE_LOCKED_TEXT
             assert rs["settings"]["bridge_enabled"] is False and rs["settings"]["dde_service"] is None
-            assert (rs["items"][0]["done"], rs["items"][0]["detail"]) == (False, cs_rules.BRIDGE_LOCKED_TEXT)
+            # v9.1: item 1 is "Read ChemStation's log" while locked; the reason is on item 9
+            assert (rs["items"][0]["done"], rs["items"][0]["detail"]) == (False, run_setup_rules.LOG_OFF_TEXT)
+            assert rs["items"][8]["detail"].startswith(cs_rules.BRIDGE_LOCKED_TEXT)
             assert (rs3["items"][1]["action"], rs3["items"][1]["blocked_by"]) == (None, 1)
         else:
             assert rs["bridge_locked"] is None

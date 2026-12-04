@@ -742,9 +742,35 @@
         locked: the run setup answer's bridge_locked (v9.0.1: the lock's reason, shown
         instead of "turn it on", which can't be done while it holds), or null; the GC's
         own answer (cs.bridgeLocked) says it too, so no fallback blames agent.json. */
+    /** v9.1 (spec §24): the state read from ChemStation's own log; PRERUN with no
+        sequence on is Ready (idle), never a stuck GC. */
+    function logStateText(cs, nowMs) {
+        const b = cs.block;
+        if (cs.live === false) return { text: 'No word from the GC PC for ' + durationWords(cs.ageS || 0) + '.', tone: 'error' };
+        if (b.bridge !== 'ok') {
+            const why = (typeof b.detail === 'string' && b.detail) || BRIDGE_WORDS[b.bridge] || 'ChemStation was not found';
+            return { text: why.replace(/\.$/, '') + '.', tone: 'error' };
+        }
+        const seq = b.sequence_on === 1;
+        const st = b.acq_status || 'status unknown';
+        const parts = ['ChemStation ' + (st === 'PRERUN' && !seq ? 'Ready' : st)];
+        if (seq) parts.push('sequence running');
+        if (b.method) parts.push('method ' + b.method);
+        if (cs.timeInStateS !== null) {
+            const extra = typeof cs.readAt === 'number' ? Math.max(0, (nowMs - cs.readAt) / 1000) : 0;
+            parts.push('for ' + durationWords(cs.timeInStateS + extra));
+        }
+        return { text: parts.join(' · '), tone: st === 'ERROR' ? 'error' : 'final' };
+    }
+
     function gcStateText(cs, nowMs, settings, locked) {
         const lock = (typeof locked === 'string' && locked) ? locked : (cs && cs.bridgeLocked) || null;
-        if (lock) return { text: lock, tone: '' };
+        if (cs && cs.block && cs.block.service === 'log') return logStateText(cs, nowMs);
+        if (lock) {
+            // v9.0.1's lock: the DDE bridge can't be turned on, so the line is about the log
+            if (settings && settings.log_bridge === true) return { text: "Waiting for the GC PC to read ChemStation's log.", tone: 'held' };
+            return { text: "Not reading ChemStation's log for this GC: turn it on in Run setup.", tone: '' };
+        }
         if (settings && settings.bridge_enabled !== true) {
             return { text: 'The ChemStation bridge is off for this GC: turn it on in Run setup.', tone: '' };
         }
@@ -790,7 +816,7 @@
         statePill, runningPill, qcPill, heldText, onHold, leaseText, cycleFromEta,
         pauseReasonText, gateSentence, runMarks, runStatus, runActions, canMove, refusalText, shortCut, cutRows,
         fromQcView, focusTest, bannerView, endView, stagesView, calRowsView, batchRowsView, beforeView,
-        fromChemstation, durationWords, gcStateText, cardText,
+        fromChemstation, durationWords, gcStateText, logStateText, cardText,
     };
     root.GCRunView = api;
     if (typeof module !== 'undefined' && module.exports) module.exports = api;

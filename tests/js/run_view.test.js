@@ -430,19 +430,39 @@ module.exports = (t) => {
     t.eq(RV.gcStateText(null, NOW, ON), { text: "No word yet from this GC's PC about ChemStation.", tone: 'held' });
     t.eq(RV.gcStateText(cs, NOW, { bridge_enabled: false }),
         { text: 'The ChemStation bridge is off for this GC: turn it on in Run setup.', tone: '' });
-    // v9.0.1: while the bridge is locked the line gives the lock's reason (it can't be turned on)
+    // v9.0.1: while the bridge is locked the line never asks for the bridge or blames
+    // agent.json; v9.1: it is about reading ChemStation's log instead (spec §24)
     const LOCK = 'Locked: reading ChemStation over DDE crashed it on GC-2 during phase 0 (Dec 3). ' +
                  'The bridge stays off until a safe way to read it is confirmed at the PC.';
-    t.eq(RV.gcStateText(cs, NOW, { bridge_enabled: false }, LOCK), { text: LOCK, tone: '' });
-    t.eq(RV.gcStateText(cs, NOW, { bridge_enabled: true }, LOCK), { text: LOCK, tone: '' });
-    t.eq(RV.gcStateText(null, NOW, null, LOCK), { text: LOCK, tone: '' });
+    const LOG_OFF = { text: "Not reading ChemStation's log for this GC: turn it on in Run setup.", tone: '' };
+    t.eq(RV.gcStateText(cs, NOW, { bridge_enabled: false }, LOCK), LOG_OFF);
+    t.eq(RV.gcStateText(cs, NOW, { bridge_enabled: true }, LOCK), LOG_OFF);
+    t.eq(RV.gcStateText(null, NOW, null, LOCK), LOG_OFF);
+    t.eq(RV.gcStateText(null, NOW, { log_bridge: true }, LOCK),
+        { text: "Waiting for the GC PC to read ChemStation's log.", tone: 'held' });
+    // v9.1: the log's state; PRERUN with no sequence is Ready
+    const logBody = Object.assign({}, csBody, { state: 'PRERUN', block: { bridge: 'ok', service: 'log', acq_status: 'PRERUN',
+                                   sequence_on: 0, method: 'SIMDISTB.M', sample: null } });
+    const logCs = RV.fromChemstation(logBody, NOW);
+    t.eq(RV.gcStateText(logCs, NOW + 20000, { log_bridge: true }, LOCK),
+        { text: 'ChemStation Ready · method SIMDISTB.M · for 12 min', tone: 'final' });
+    const inSeq = RV.fromChemstation(Object.assign({}, logBody, { block: Object.assign({}, logBody.block, { sequence_on: 1 }) }), NOW);
+    t.eq(RV.gcStateText(inSeq, NOW, null, LOCK).text, 'ChemStation PRERUN · sequence running · method SIMDISTB.M · for 11 min');
+    const notReady = RV.fromChemstation(Object.assign({}, logBody, { block: Object.assign({}, logBody.block, { acq_status: 'NOTREADY' }) }), NOW);
+    t.eq(RV.gcStateText(notReady, NOW, null, LOCK).text, 'ChemStation NOTREADY · method SIMDISTB.M · for 11 min');
+    const gone = RV.fromChemstation(Object.assign({}, logBody, { block: { bridge: 'no-chemstation', service: 'log', detail: 'ChemStation is not running' } }), NOW);
+    t.eq(RV.gcStateText(gone, NOW, null, LOCK), { text: 'ChemStation is not running.', tone: 'error' });
+    const noLog = RV.fromChemstation(Object.assign({}, logBody, { block: { bridge: 'no-chemstation', service: 'log', detail: "ChemStation's log isn't there" } }), NOW);
+    t.eq(RV.gcStateText(noLog, NOW, null, LOCK), { text: "ChemStation's log isn't there.", tone: 'error' });
+    t.eq(RV.gcStateText(RV.fromChemstation(Object.assign({}, logBody, { live: false, age_s: 190 }), NOW), NOW, null, LOCK),
+        { text: 'No word from the GC PC for 3 min.', tone: 'error' });
     t.eq(RV.gcStateText(cs, NOW + 20000, ON, null).text, 'ChemStation STANDBY · method SIMDISB.M · for 12 min');
     // the GC's own answer carries the lock too: with no run setup answer (or settings) the
     // "disabled" fallback gives the lock's reason, not agent.json
     const offBody = Object.assign({}, csBody, { block: { bridge: 'disabled' } });
     const lockedCs = RV.fromChemstation(Object.assign({}, offBody, { bridge_locked: LOCK }), NOW);
     t.eq(lockedCs.bridgeLocked, LOCK);
-    t.eq(RV.gcStateText(lockedCs, NOW, null, null), { text: LOCK, tone: '' });
+    t.eq(RV.gcStateText(lockedCs, NOW, null, null), LOG_OFF);
     t.eq(RV.gcStateText(RV.fromChemstation(Object.assign({}, offBody, { bridge_locked: null }), NOW), NOW, null, null),
         { text: 'The bridge is off on the GC PC (its agent.json).', tone: 'error' });
     t.eq(RV.fromChemstation(Object.assign({}, csBody, { bridge_locked: 7 }), NOW).bridgeLocked, null);

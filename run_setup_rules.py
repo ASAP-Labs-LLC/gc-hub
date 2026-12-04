@@ -5,7 +5,9 @@ is what the gate's ``control_ok``/``control_item`` come from.
 Each item is ``{"item", "title", "done", "detail", "who", "blocked_by",
 "action"}``. ``blocked_by`` is the item that has to be done first (``None``
 when done, or when nothing blocks it). ``action`` is what the page offers:
-``"bridge"`` (the bridge switch), ``"settings"`` (tray and vials),
+``"bridge"`` (the bridge switch), ``"log-bridge"`` (v9.1: the "Read
+ChemStation's log" switch, item 1 while the DDE bridge is locked),
+``"settings"`` (tray and vials),
 ``"use-cs-name"`` (save the name ChemStation reported as ``cs_settings``
 ``cs_inst_name``), ``"lem-machine"`` (the instrument page's LEM machine),
 ``"qc-columns"``
@@ -46,6 +48,12 @@ WHO = {
     9: "Admin tick, name logged",
     10: "Admin; the switch unlocks when items 1–9 are done",
 }
+# v9.1 (spec §24): while the DDE bridge is locked (as shipped), item 1 is the
+# switch that has the GC PC read ChemStation's own log; the lock's reason moves
+# to item 9 (remote control stays off).
+LOG_TITLE = "Read ChemStation's log"
+LOG_OFF_TEXT = ("Turn this on to have the GC PC read ChemStation's own log: the hub sees "
+                "ChemStation's state, and nothing is ever sent to ChemStation.")
 BRIDGE_WORDS = {
     "no-chemstation": "ChemStation is not running on the GC PC.",
     "dde-error": "ChemStation does not answer over DDE.",
@@ -96,9 +104,34 @@ def _try_text(op: str, record) -> str:
     return f"{op}: {state}" + (f" {when}" if when else "")
 
 
-def _item(n: int, done: bool, detail: str, blocked_by: int | None, action: str | None) -> dict:
-    return {"item": n, "title": TITLES[n], "done": bool(done), "detail": detail,
+def _item(n: int, done: bool, detail: str, blocked_by: int | None, action: str | None,
+          title: str | None = None) -> dict:
+    return {"item": n, "title": title or TITLES[n], "done": bool(done), "detail": detail,
             "who": WHO[n], "blocked_by": None if done else blocked_by, "action": action}
+
+
+def _log_item(g, block, fresh, age, sane) -> dict:
+    """Item 1 while the DDE bridge is locked: "Read ChemStation's log"."""
+    reading = fresh and block.get("service") == "log" and block.get("bridge") == "ok"
+    one = g("log_bridge") is True and reading
+    if g("log_bridge") is not True:
+        detail = LOG_OFF_TEXT
+    elif block is None:
+        detail = "Waiting for the GC PC's agent to report ChemStation's log."
+    elif not fresh:
+        minutes = int(age // 60) if sane else None
+        detail = (f"The GC PC's last ChemStation report is {minutes} min old." if minutes is not None
+                  else "The GC PC's last ChemStation report has no time.")
+    elif block.get("service") != "log":
+        detail = ("The GC PC isn't reading the log yet; it starts when its agent (v9.1 or later) "
+                  "next checks in.")
+    elif block.get("bridge") != "ok":
+        why = _text(block.get("detail")) or BRIDGE_WORDS.get(block.get("bridge"),
+                                                              "ChemStation was not found.")
+        detail = f"The GC PC can't read ChemStation's log: {why.rstrip('.')}."
+    else:
+        detail = "The GC PC reads ChemStation's log."
+    return _item(1, one, detail, None, "log-bridge", title=LOG_TITLE)
 
 
 def items(f: Mapping) -> list[dict]:
@@ -127,12 +160,14 @@ def items(f: Mapping) -> list[dict]:
     fresh = block is not None and sane and age <= BLOCK_MAX_AGE_S
     out: list[dict] = []
 
-    # 1 Bridge on (v9.0.1: never while the bridge lock holds; its reason is the detail)
+    # 1 Bridge on; v9.1: while the bridge lock holds, "Read ChemStation's log"
     locked = _text(g("bridge_locked"))
-    one = (locked is None and g("bridge_enabled") is True and fresh
-           and block.get("bridge") != "disabled")
     if locked is not None:
-        detail = locked
+        out.append(_log_item(g, block, fresh, age, sane))
+    one = out[0]["done"] if out else (g("bridge_enabled") is True and fresh
+                                      and block.get("bridge") != "disabled")
+    if locked is not None:
+        detail = None
     elif g("bridge_enabled") is not True:
         detail = "Turn the bridge on here; the hub sends it to the GC PC."
     elif block is None:
@@ -145,7 +180,8 @@ def items(f: Mapping) -> list[dict]:
         detail = "The GC PC still reports its bridge off; it turns on when the agent next checks in."
     else:
         detail = "The GC PC reports ChemStation's status."
-    out.append(_item(1, one, detail, None, "bridge"))
+    if locked is None:
+        out.append(_item(1, one, detail, None, "bridge"))
 
     # 2 ChemStation found
     bridge = block.get("bridge") if block else None
@@ -161,7 +197,8 @@ def items(f: Mapping) -> list[dict]:
         detail = BRIDGE_WORDS.get(bridge, "ChemStation was not found.")
     else:
         service = _text(block.get("service"))
-        detail = f"Found ChemStation ({service})." if service else "Found ChemStation."
+        detail = ("Reading ChemStation's log." if service == "log"
+                  else f"Found ChemStation ({service})." if service else "Found ChemStation.")
         if cs_name is None:
             detail += " It did not report an instrument name."
         elif names_match:
@@ -261,8 +298,8 @@ def items(f: Mapping) -> list[dict]:
         missing.append("the vial variable")
     if block is None or block.get("abort_supported") is not True:
         missing.append("the abort command")
-    parts = []
-    if missing and tick9 is None:
+    parts = [locked] if locked is not None else []      # v9.1: the lock's reason lives here
+    if missing and tick9 is None and locked is None:
         parts.append(f"Blocked by phase 0: {' and '.join(missing)} "
                      f"{'is' if len(missing) == 1 else 'are'} not confirmed on this ChemStation yet.")
     trial = g("trial") if isinstance(g("trial"), Mapping) else None
@@ -275,7 +312,7 @@ def items(f: Mapping) -> list[dict]:
         parts.append(_ticked_by(tick9).strip())
     if tick9:
         action = "tick"
-    elif all(done_1_8) and not missing:
+    elif all(done_1_8) and not missing and locked is None:
         action = "trial"
     else:
         action = None

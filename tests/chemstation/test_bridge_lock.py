@@ -138,7 +138,9 @@ def test_a_gc_ready_before_the_upgrade_is_held_by_the_lock(cshub, monkeypatch):
     assert run_setup.control_ok("gc2", db=cshub.db, now=utcnow()) == (False, 1)
     cl = run_setup.checklist("gc2", db=cshub.db, now=utcnow())
     one = cl["items"][0]
-    assert (one["item"], one["done"], one["detail"]) == (1, False, TEXT)
+    # v9.1: item 1 is "Read ChemStation's log" while locked; the reason is on item 9
+    assert (one["item"], one["done"], one["detail"]) == (1, False, run_setup_rules.LOG_OFF_TEXT)
+    assert cl["items"][8]["detail"].startswith(TEXT) and cl["items"][8]["done"] is False
     assert cl["bridge_locked"] == TEXT
     assert cl["settings"]["bridge_enabled"] is False and cl["settings"]["dde_service"] is None
 
@@ -156,8 +158,12 @@ def test_the_rules_keep_item_1_open_while_locked():
     facts = {"bridge_enabled": True, "block": OK_BLOCK, "block_age_s": 5}
     assert run_setup_rules.items(facts)[0]["done"] is True
     one = run_setup_rules.items(dict(facts, bridge_locked=TEXT))[0]
-    assert (one["done"], one["detail"], one["action"]) == (False, TEXT, "bridge")
+    # v9.1: the DDE bridge on and reporting never does item 1 while locked; item 1 is
+    # the log switch there, and the lock's reason is on item 9
+    assert (one["done"], one["detail"], one["action"]) == (False, run_setup_rules.LOG_OFF_TEXT,
+                                                           "log-bridge")
     assert run_setup_rules.items(dict(facts, bridge_locked=TEXT))[1]["detail"] == "Waits for item 1."
+    assert run_setup_rules.items(dict(facts, bridge_locked=TEXT))[8]["detail"].startswith(TEXT)
 
 
 # ── the lock persists: stored rows are rewritten off, so a rolled-back v9.0.0

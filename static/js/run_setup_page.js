@@ -3,7 +3,8 @@
    Reads GET /api/instruments/<iid>/{run-setup, qc, chemstation,
    chemstation/methods}; the hub derives every item (run_setup_rules.items)
    and lane J's GCRunSetupLogic words it. What a person changes here:
-   item 1 (the bridge), 2 ("Use '<ChemStation's name>'" when the names
+   item 1 (the bridge; v9.1, while it is locked: the "Read ChemStation's log"
+   switch), 2 ("Use '<ChemStation's name>'" when the names
    differ), 4 (tray and vials, ChemStation's name for the GC), 5 (which result column each LEM
    test is read from), 7 and 9 (ticks), 9's 60-minute supervised trial (typed
    GC name, "someone is at the PC") and 10 (the remote-control switch, locked
@@ -143,8 +144,19 @@
                                             "Saved: the hub now sends '" + v.name + "' to the GC PC.") }))];
         },
         1: (it) => {
-            // v9.0.1: while the bridge is locked the switch is off and disabled; the item's
-            // detail (the hub's) gives the reason
+            // v9.1 (spec §24): while the DDE bridge is locked, item 1 is the "Read
+            // ChemStation's log" switch (the lock's reason is on item 9)
+            if (st.cl && st.cl.bridgeLocked) {
+                const lv = RS.logSwitchView(settings());
+                return [h('p', { className: 'rs-d', 'data-testid': 'log-explain', text: RS.LOG_EXPLAIN }),
+                        switchEl('log-switch', lv.on, lv.label, false, (ev) => {
+                            const want = ev.target.checked;
+                            ev.target.checked = !want;
+                            post(ADMIN + '/chemstation/settings', { settings: { log_bridge: want } }, it.item,
+                                 want ? "Reading ChemStation's log: sent to the GC PC at its next check-in."
+                                      : "Stopped reading ChemStation's log.");
+                        })];
+            }
             const v = RS.bridgeSwitchView(st.cl, settings());
             return [switchEl('bridge-switch', v.on, v.label, v.disabled, v.disabled ? null : (ev) => {
                 const want = ev.target.checked;

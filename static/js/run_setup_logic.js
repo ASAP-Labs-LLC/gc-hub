@@ -90,6 +90,14 @@
         return { on, disabled: false, label: on ? 'Bridge on' : 'Bridge off' };
     }
 
+    /** v9.1 (spec §24): item 1 while the DDE bridge is locked, the "Read ChemStation's
+        log" switch: it shows the saved log_bridge. */
+    const LOG_EXPLAIN = "The GC PC reads ChemStation's own log file. Nothing is ever sent to ChemStation, and remote control stays off.";
+    function logSwitchView(settings) {
+        const on = !!settings && settings.log_bridge === true;
+        return { on, disabled: false, label: on ? "Reading ChemStation's log" : "Not reading ChemStation's log" };
+    }
+
     function _find(items, n) { return (items || []).find(i => i.item === n) || null; }
     function _missing(items, needs) { return needs.filter(n => !(_find(items, n) || {}).done); }
 
@@ -240,7 +248,8 @@
 
     const api = {
         TITLES, CONTROL_ITEMS, TRIAL_NEEDS, SWITCH_NEEDS, TRY_OPS, CS_NAME_LABEL, PHASE0_WHY, phase0Ok, tickView,
-        itemTitle, listText, lowerFirst, typedMatches, fromChecklist, bridgeSwitchView, summaryText, navText, itemStates,
+        itemTitle, listText, lowerFirst, typedMatches, fromChecklist, bridgeSwitchView, logSwitchView, LOG_EXPLAIN,
+        summaryText, navText, itemStates,
         whoText, trialCountdown, trialView, controlView, tryRows, pairingRows, csNameView,
     };
     root.GCRunSetupLogic = api;

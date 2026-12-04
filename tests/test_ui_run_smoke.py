@@ -171,8 +171,10 @@ def test_run_page_idle_running_and_qc_only(hub):
     assert _js(drv, "return document.getElementById('run-idle').hidden;") is False
     assert _js(drv, "return document.getElementById('run-grid').hidden;") is True
     assert _text(drv, "state-pill") == "No sequence running"
-    if cs_rules.BRIDGE_LOCKED:      # v9.0.1: GC-1's row was saved on (v9.0.0); the line gives the lock's reason
-        assert _wait(lambda: _text(drv, "gc-state") == cs_rules.BRIDGE_LOCKED_TEXT)
+    if cs_rules.BRIDGE_LOCKED:      # v9.0.1: GC-1's row was saved on (v9.0.0), stored off;
+        # v9.1: the line is about reading ChemStation's log (not asked for here)
+        assert _wait(lambda: _text(drv, "gc-state")
+                     == "Not reading ChemStation's log for this GC: turn it on in Run setup.")
     else:
         assert "ChemStation STANDBY · method SIMDISB.M" in _text(drv, "gc-state")
     assert _text(drv, "new-sequence") == "New sequence"
@@ -487,15 +489,22 @@ def test_run_setup_page_checklist_settings_ticks_trial_switch(hub):
     assert re.match(r"^\d+ of 10$", _text(drv, "setup-count"))
     assert _text(drv, "control-pill") == "Remote control locked"
     if cs_rules.BRIDGE_LOCKED:
-        # v9.0.1: GC-2's row was saved on (v9.0.0); item 1's switch is off and can't be
-        # changed, the item gives the lock's reason, and there is nothing to tick
-        sw = "document.querySelector('[data-testid=bridge-switch]')"
-        assert _js(drv, f"return {sw}.disabled;") is True
+        # v9.0.1: GC-2's row was saved on (v9.0.0) and is stored off; no bridge switch.
+        # v9.1 (spec §24): item 1 is the "Read ChemStation's log" switch, off until
+        # turned on; the lock's reason is on item 9, and there is nothing to tick
+        import run_setup_rules
+        assert _js(drv, "return !!document.querySelector('[data-testid=bridge-switch]');") is False
+        sw = "document.querySelector('[data-testid=log-switch]')"
+        assert _js(drv, f"return {sw}.disabled;") is False
         assert _js(drv, f"return {sw}.checked;") is False
-        assert _text(drv, "bridge-text") == "Bridge off · locked"
-        assert _item(drv, 1, "return li.querySelector('.rs-d').textContent;") == cs_rules.BRIDGE_LOCKED_TEXT
+        assert _text(drv, "log-text") == "Not reading ChemStation's log"
+        assert _text(drv, "log-explain").startswith("The GC PC reads ChemStation's own log file.")
+        assert _item(drv, 1, "return li.querySelector('h3').textContent;") == "1 · Read ChemStation's log"
+        assert _item(drv, 1, "return li.querySelector('.rs-d').textContent;") == run_setup_rules.LOG_OFF_TEXT
         assert _item(drv, 1, "return li.dataset.state;") != "done"
         assert _item(drv, 1, "return li.querySelectorAll('button').length;") == 0
+        assert _item(drv, 9, "return li.querySelector('.rs-d').textContent;").startswith(
+            cs_rules.BRIDGE_LOCKED_TEXT)
     titles = _js(drv, "return Array.from(document.querySelectorAll('[data-testid=setup-item] h3')).map(h => h.textContent);")
     assert [t.split(" · ")[0] for t in titles] == [str(n) for n in range(1, 11)]
     assert titles[6] == "7 · A week of runs watched"              # the hub's own title (run_setup_rules)

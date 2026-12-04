@@ -90,6 +90,11 @@ module.exports = (t) => {
     t.eq(RS.bridgeSwitchView(withS, { bridge_enabled: true }), { on: true, disabled: false, label: 'Bridge on' });
     t.eq(RS.bridgeSwitchView(withS, { bridge_enabled: false }), { on: false, disabled: false, label: 'Bridge off' });
     t.eq(RS.bridgeSwitchView(null, null), { on: false, disabled: false, label: 'Bridge off' });
+    // v9.1: while locked, item 1 is the "Read ChemStation's log" switch (spec §24)
+    t.eq(RS.logSwitchView({ log_bridge: true }), { on: true, disabled: false, label: "Reading ChemStation's log" });
+    t.eq(RS.logSwitchView({ log_bridge: false }), { on: false, disabled: false, label: "Not reading ChemStation's log" });
+    t.eq(RS.logSwitchView(null), { on: false, disabled: false, label: "Not reading ChemStation's log" });
+    t.eq(RS.LOG_EXPLAIN, "The GC PC reads ChemStation's own log file. Nothing is ever sent to ChemStation, and remote control stays off.");
     // a title the server left out comes from TITLES; junk items are dropped; order by number
     const odd = RS.fromChecklist({ items: [{ item: 2, done: 'yes' }, null, { item: 1, title: 'Bridge on', done: true }] }, NOW);
     t.eq(odd.items.map(i => [i.item, i.title, i.done]), [[1, 'Bridge on', true], [2, 'ChemStation found', false]]);
