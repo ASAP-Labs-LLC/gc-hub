@@ -470,11 +470,15 @@ class LogTail:
             size = _size(fh)
             head = _head(fh)
             end = size - size % 2
-            back = min(self.max_read, end)
+            begin = end
+            data = b""
             while True:
-                begin = end - back
-                fh.seek(begin)
-                data = fh.read(end - begin)
+                # extend backwards by one piece, reading only what isn't read yet
+                new_begin = max(0, begin - self.max_read, end - self.tail_max)
+                new_begin -= new_begin % 2
+                fh.seek(new_begin)
+                data = fh.read(begin - new_begin) + data
+                begin = new_begin
                 skip = 0
                 if begin > 0:
                     i = _even_crlf(data)
@@ -482,9 +486,8 @@ class LogTail:
                 stop = _even_crlf(data, last=True)
                 body = data[skip:stop + 4] if stop >= skip else b""
                 lines = lines_of(body)
-                if begin == 0 or back >= min(self.tail_max, end) or _has_state_and_sequence(lines):
+                if begin == 0 or end - begin >= self.tail_max or _has_state_and_sequence(lines):
                     break
-                back = min(back + self.max_read, self.tail_max, end)
         self.offset = begin + (stop + 4 if stop >= skip else skip)
         self.head = head
         return lines
