@@ -21,7 +21,8 @@ def _file(tmp_path, **kw):
 
 def test_defaults():
     assert config.CS_DEFAULTS == {"enabled": False, "instrument": 1, "dde_service": None,
-                                  "control_enabled": False, "poll_seconds": 5}
+                                  "control_enabled": False, "poll_seconds": 5,
+                                  "log_enabled": False}            # v9.1
 
 
 def test_validate_fills_and_merges_the_block(tmp_path):
@@ -52,11 +53,13 @@ def test_a_block_that_is_not_an_object(tmp_path):
 
 
 def test_apply_cs_config_writes_three_keys_only(tmp_path):
+    """... and v9.1's log_enabled (false when the hub doesn't send it)."""
     p = _file(tmp_path, chemstation={"control_enabled": True, "poll_seconds": 3}, paused=True)
     assert config.apply_cs_config(p, dict(HUB, control_enabled=False, stuck_minutes=12)) is True
     raw = json.loads(p.read_text(encoding="utf-8"))
     assert raw["chemstation"] == {"enabled": True, "instrument": 2, "dde_service": "HPCORE2",
-                                  "control_enabled": True, "poll_seconds": 3}
+                                  "control_enabled": True, "poll_seconds": 3,
+                                  "log_enabled": False}
     assert raw["paused"] is True and raw["token"] == "t"
     assert config.apply_cs_config(p, HUB) is False
 

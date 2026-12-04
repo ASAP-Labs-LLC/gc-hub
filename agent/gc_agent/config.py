@@ -23,9 +23,12 @@ DEFAULTS = {
 
 # spec §4 Config: all off by default. The hub may set enabled/instrument/
 # dde_service (cs_config); only the person at the PC sets control_enabled.
+# v9.1 (spec §24): log_enabled (read ChemStation's own log) is the hub's
+# cs_config.log_enabled; a hub that doesn't send it (v9.0.x) means off.
 CS_DEFAULTS = {"enabled": False, "instrument": 1, "dde_service": None,
-               "control_enabled": False, "poll_seconds": 5}
+               "control_enabled": False, "poll_seconds": 5, "log_enabled": False}
 CS_FROM_HUB = ("enabled", "instrument", "dde_service")
+CS_LOG_KEY = "log_enabled"
 
 
 class ConfigError(Exception):
@@ -125,7 +128,7 @@ def chemstation(cfg):
     cs = dict(CS_DEFAULTS)
     cs.update(raw)
     bad = []
-    for key in ("enabled", "control_enabled"):
+    for key in ("enabled", "control_enabled", "log_enabled"):
         if not isinstance(cs[key], bool):
             bad.append("chemstation.%s (must be true or false)" % key)
     if not rules.valid_instrument_number(cs["instrument"]):
@@ -144,23 +147,26 @@ def _same(a, b):
 
 
 def apply_cs_config(path, cs_config):
-    """Write the hub's cs_config into agent.json: only enabled, instrument and
-    dde_service (never control_enabled or poll_seconds; other keys ignored).
-    Raises ConfigError (file untouched) unless all three are present and
-    valid. Returns True when the file changed."""
+    """Write the hub's cs_config into agent.json: enabled, instrument,
+    dde_service and (v9.1) log_enabled, missing = false (never
+    control_enabled or poll_seconds; other keys ignored). Raises ConfigError
+    (file untouched) unless the first three are present and all are valid.
+    Returns True when the file changed."""
     if not isinstance(cs_config, dict):
         raise ConfigError("cs_config must be an object")
     missing = [k for k in CS_FROM_HUB if k not in cs_config]
     if missing:
         raise ConfigError("cs_config lacks %s" % ", ".join(missing))
     new = {k: cs_config[k] for k in CS_FROM_HUB}
+    new[CS_LOG_KEY] = cs_config.get(CS_LOG_KEY, False)
     if (not isinstance(new["enabled"], bool) or not rules.valid_instrument_number(new["instrument"])
-            or not rules.valid_dde_service(new["dde_service"])):
+            or not rules.valid_dde_service(new["dde_service"])
+            or not isinstance(new[CS_LOG_KEY], bool)):
         raise ConfigError("cs_config has a bad value: %r" % (new,))
     raw = read_raw(path)
     cur = raw.get("chemstation")
     cur = dict(cur) if isinstance(cur, dict) else {}
-    if all(k in cur and _same(cur[k], new[k]) for k in CS_FROM_HUB) and set(CS_DEFAULTS) <= set(cur):
+    if all(k in cur and _same(cur[k], new[k]) for k in new) and set(CS_DEFAULTS) <= set(cur):
         return False
     merged = dict(CS_DEFAULTS)
     merged.update(cur)
