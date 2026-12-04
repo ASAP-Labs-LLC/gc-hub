@@ -28,7 +28,9 @@ def test_replay_prints_the_timeline_and_the_events():
     assert ("!! 2026-10-05 15:02:12 stuck         PRERUN for over 10 min during a sequence "
             "(vial 96)") in text
     assert "!! 2026-10-05 15:49:39 cs-closed     ChemStation closed unexpectedly" in text
-    assert text.rstrip().endswith("2 problem event(s) (stuck, error, cs-closed)")
+    assert ("!! 2026-10-05 14:51:39 error         A run was stopped by an instrument error "
+            "(vial 96); the sequence stopped") in text
+    assert text.rstrip().endswith("3 problem event(s) (stuck, error, cs-closed)")
 
 
 def test_replay_events_only_and_a_window():

@@ -60,6 +60,8 @@ def test_a_normal_sequence_raises_nothing_but_states():
 def test_a_hung_sequence_is_stuck_then_closed_unexpectedly():
     r, ev = replay("hung_sequence.txt")
     assert problems(ev) == [
+        ("error", T("2026-10-05 14:51:39.990"), None,           # no state line yet
+         "A run was stopped by an instrument error (vial 96); the sequence stopped"),
         ("stuck", T("2026-10-05 15:02:12.851"), "PRERUN",
          "PRERUN for over 10 min during a sequence (vial 96)"),
         ("cs-closed", T("2026-10-05 15:49:39.756"), None,
@@ -72,9 +74,11 @@ def test_prerun_uses_stuck_minutes():
     assert [e["at"] for e in ev if e["kind"] == "stuck"] == [T("2026-10-05 15:22:12.851")]
 
 
-def test_a_brief_error_and_a_stale_sequence_flag_raise_nothing():
+def test_a_brief_error_state_and_a_stale_sequence_flag_raise_nothing_more():
+    """The 33 ms ERROR state is no error by itself, and the stale _SEQUENCEON==1
+    after the end is no stuck; the run it aborted is the one event."""
     r, ev = replay("error_end.txt")
-    assert problems(ev) == []
+    assert [(e[0], e[1]) for e in problems(ev)] == [("error", T("2026-10-28 16:16:02.542"))]
     assert r.state.sequence_on == 0
 
 

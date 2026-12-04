@@ -11,7 +11,12 @@ What the rules find (2026-06-09 .. 2026-12-03 11:00):
   10-26's troubleshooting (PRERUN twice).
 * 7 unexpected closes (no normal shutdown lines before the next start),
   including 12-03 10:41 (the phase 0 probe's crash), and 18 normal closes.
-* No ERROR lasted over a minute.
+* 25 aborted runs (``error``): 19 stopped by an instrument error
+  (``ACQ_RUNREPLY_SEVEREERROR``), every one ending its sequence, among them
+  2026-09-25 01:28 (the GC then sat idle 111 h) and 10-05 14:51 (the hung
+  sequence); and 6 a person stopped at the PC (the hub sends no alert for
+  those). Aborts less than a minute apart count once (08-12 11:17-11:19:
+  three tries in a row). No ERROR state lasted over a minute.
 
 Spec §24 names "2026-09-25 NOTREADY" and "2026-11-05 PRERUN" as the known
 stuck periods. Both were idle, so its own rule ("with no sequence on ...
@@ -50,6 +55,15 @@ STUCK = [("2026-06-29 14:24:06", "NOTREADY"), ("2026-09-21 18:55:43", "NOTREADY"
          ("2026-10-05 15:02:12", "PRERUN"), ("2026-10-26 13:35:13", "NOTREADY"),
          ("2026-10-26 14:05:52", "NOTREADY"), ("2026-10-26 14:18:46", "PRERUN"),
          ("2026-10-26 14:33:23", "PRERUN")]
+ABORTS = [("2026-06-29 14:10:06", "i"), ("2026-08-10 17:19:17", "i"), ("2026-08-12 11:17:59", "i"),
+          ("2026-09-11 10:15:09", "p"), ("2026-09-16 13:21:43", "i"), ("2026-09-16 16:20:43", "i"),
+          ("2026-09-21 19:01:39", "i"), ("2026-09-22 09:17:19", "i"), ("2026-09-23 10:21:44", "p"),
+          ("2026-09-25 01:28:08", "i"), ("2026-10-05 14:51:39", "i"), ("2026-10-07 16:40:25", "i"),
+          ("2026-10-08 12:27:40", "i"), ("2026-10-08 14:50:26", "p"), ("2026-10-09 13:52:17", "p"),
+          ("2026-10-09 15:47:15", "i"), ("2026-10-14 17:47:10", "i"), ("2026-10-26 13:24:14", "i"),
+          ("2026-10-26 13:55:06", "i"), ("2026-10-26 16:54:45", "i"), ("2026-10-28 02:15:21", "i"),
+          ("2026-10-28 13:38:15", "p"), ("2026-10-28 14:21:19", "p"), ("2026-10-28 14:42:34", "i"),
+          ("2026-10-28 16:16:02", "i")]
 UNEXPECTED = ["2026-06-10 09:58:37", "2026-06-29 14:43:25", "2026-10-05 15:49:39",
               "2026-10-26 10:43:38", "2026-10-26 13:49:51", "2026-10-26 16:46:32",
               "2026-12-03 10:41:47"]
@@ -73,8 +87,16 @@ def test_none_while_idle_spec_s_two_named_periods_were_idle(problems):
     assert "2026-09-25" not in days and "2026-11-05" not in days
 
 
-def test_closes_and_no_errors(problems):
+def test_closes(problems):
     closed = [e for e in problems if e["kind"] == "cs-closed"]
     assert [at(e) for e in closed if "unexpectedly" in e["detail"]] == UNEXPECTED
     assert len([e for e in closed if e["detail"] == "ChemStation was closed"]) == 18
-    assert [e for e in problems if e["kind"] == "error"] == []
+
+
+def test_aborted_runs(problems):
+    got = [(at(e), "i" if e["detail"].startswith("A run was stopped by an instrument error")
+            else "p" if e["detail"].startswith("A run was stopped at the PC") else e["detail"])
+           for e in problems if e["kind"] == "error"]
+    assert got == ABORTS and len(got) == 25
+    assert all(e["detail"].endswith("; the sequence stopped") for e in problems
+               if e["kind"] == "error")

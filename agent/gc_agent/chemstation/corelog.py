@@ -37,6 +37,7 @@ PREFIX_RE = re.compile(r"Instr (\d{1,3})\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:\.\d
 MODULE_RE = re.compile(r"([A-Z]{2,4}): (.*)\Z", re.S)
 _TIME_FORMATS = ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S")
 BOM = "\ufeff"
+ABORT_WINDOW_S = 60          # the lines of one aborted run come within a minute
 
 
 def decode(data):
@@ -93,6 +94,8 @@ DATA_RE = re.compile(r"StartStateMachine, load Data .* file (?:.*\\)?([^\\]+\.D)
 METHOD_RE = re.compile(r"WM_Method(?:Stored|Loaded) success: (.+\.M)\s*\Z")
 INNER_METHODS = ("RUN.M", "DA.M", "ACQ.M")          # the copies inside a run's .D folder
 SEQ_END_RE = re.compile(r"HandleEndPostSequence, bStopped=(\d)")
+RUN_ERROR_RE = re.compile(r"HandleSeqRunDone RC_ERROR, bStopReq=(\d)")
+SEVERE = "ACQ_RUNREPLY_SEVEREERROR"
 
 
 def facts(line):
@@ -108,10 +111,15 @@ def facts(line):
     ``cs_start`` (entering the message loop), ``cs_closing`` (WM_TOP_BYE, or
     WM_CLOSE calling the ClosePhx macro; a bare WM_CLOSE is a click that may
     not close) and ``cs_closed`` (DISP_MessageAll() left / end of PHOENIX
-    Toplevel)."""
+    Toplevel); ``severe_error`` (a run aborted by an instrument error:
+    ``ACQ_RUNREPLY_SEVEREERROR``, as ``RunResult = …`` or a ``…, bAbortMethod``
+    line) and ``run_error`` (``HandleSeqRunDone RC_ERROR``; True when
+    ``bStopReq=1``: the sequence stops)."""
     if line.at is None:
         return []
     t, mod = line.text, line.module
+    if SEVERE in t and (mod == "ACQ" or mod is None):
+        return [("severe_error", None)]
     if mod == "ACQ":
         m = ACQ_RE.search(t)
         if m:
@@ -154,6 +162,9 @@ def facts(line):
             return [("seq_end", m.group(1) == "1")]
         if t.startswith("HandleGMStop, bStopReq=1") or t.startswith("SeqEngWndProc: GM_ABORT"):
             return [("stop_requested", None)]
+        m = RUN_ERROR_RE.match(t)
+        if m:
+            return [("run_error", m.group(1) == "1")]
     return []
 
 
@@ -169,6 +180,11 @@ class LogState:
     * ``{"kind": "start", "at", "had_session", "prev_closing", "prev_last"}``:
       ChemStation started (``prev_closing``: the session before it shut down
       normally; ``prev_last``: that session's last line);
+    * ``{"kind": "abort", "at", "vial", "cause", "seq_stopped"}``: a run was
+      aborted, by an instrument error (``cause`` "instrument") or by a person
+      at the PC ("person": Stop, then RC_ERROR). Its lines (a minute at most)
+      are one abort: raised at the RC_ERROR, or by ``flush_abort`` a minute
+      after the first severe line when no RC_ERROR came (no sequence);
     * ``{"kind": "closed", "at"}``: a normal close finished (once a session;
       only after a ``cs_closing`` line, as other PHOENIX windows closing log
       the same last lines while the online session runs on).
@@ -198,6 +214,21 @@ class LogState:
         self.closing = False
         self.closed = False
         self.last_line_at = None
+        self.pending_abort = None        # {"at", "vial"}: severe lines, no RC_ERROR yet
+        self._last_abort_at = None       # the RC_ERROR of the last abort (repeats are one)
+
+    def _abort(self, at, vial, cause, seq_stopped):
+        return {"kind": "abort", "at": at, "vial": vial, "cause": cause,
+                "seq_stopped": seq_stopped}
+
+    def flush_abort(self, now):
+        """The pending abort as a change once a minute passed with no
+        RC_ERROR (a run with no sequence), else []."""
+        p = self.pending_abort
+        if p is None or (now - p["at"]).total_seconds() <= ABORT_WINDOW_S:
+            return []
+        self.pending_abort = None
+        return [self._abort(p["at"], p["vial"], "instrument", False)]
 
     def _seq(self, on, at, out):
         was = self.sequence_on == 1
@@ -241,6 +272,23 @@ class LogState:
                 self._seq(False, at, out)
             elif kind == "stop_requested":
                 self.stop_requested = True
+            elif kind == "severe_error":
+                out.extend(self.flush_abort(at))
+                last = self._last_abort_at
+                just_raised = last is not None and (at - last).total_seconds() <= ABORT_WINDOW_S
+                if self.pending_abort is None and not just_raised:
+                    self.pending_abort = {"at": at, "vial": self.vial}
+            elif kind == "run_error":
+                out.extend(self.flush_abort(at))
+                p, self.pending_abort = self.pending_abort, None
+                last = self._last_abort_at
+                if p is not None:
+                    out.append(self._abort(p["at"], p["vial"], "instrument", value))
+                elif last is None or (at - last).total_seconds() > ABORT_WINDOW_S:
+                    out.append(self._abort(at, self.vial,
+                                           "person" if self.stop_requested else "instrument",
+                                           value))
+                self._last_abort_at = at
             elif kind == "injection":
                 self.last_injection = at
                 if value is not None:
@@ -254,6 +302,9 @@ class LogState:
                     out.append({"kind": "method", "method": value, "at": at})
                 self.method = value
             elif kind == "cs_start":
+                if self.pending_abort is not None:           # raised before the session ends
+                    p, self.pending_abort = self.pending_abort, None
+                    out.append(self._abort(p["at"], p["vial"], "instrument", False))
                 out.append({"kind": "start", "at": at, "had_session": prev_last is not None,
                             "prev_closing": self.closing, "prev_last": prev_last})
                 self._seq(False, at, [])

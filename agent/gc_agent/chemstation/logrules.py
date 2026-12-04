@@ -10,7 +10,11 @@ RUN over 25 min, POSTRUN over 10, NOTREADY over 15, PRERUN over
 later of entering the state and the sequence starting. With no sequence on,
 PRERUN is Ready and NOTREADY is idle and not ready: never stuck. ERROR for
 over 1 minute is an ``error`` (the brief ERROR blips around state changes are
-not). One event per occurrence. This replaces the DDE poller's
+not). A run aborted by an instrument error (``ACQ_RUNREPLY_SEVEREERROR``,
+``HandleSeqRunDone RC_ERROR``) is an ``error`` ("A run was stopped by an
+instrument error (vial 37); the sequence stopped"), and so is a run a person
+stopped at the PC, worded so ("A run was stopped at the PC"; the hub sends
+no alert for that one). One event per occurrence. This replaces the DDE poller's
 ``not_ready()`` rule, which would raise a false "stuck" after every sequence.
 
 ChemStation closing raises ``cs-closed`` once per session: from the log's
@@ -43,6 +47,8 @@ CLOSED_NORMAL = "ChemStation was closed"
 CLOSED_UNEXPECTED = "ChemStation closed unexpectedly"
 NO_LOG = "ChemStation's log isn't there"
 NOT_RUNNING = "ChemStation is not running"
+ABORT_INSTRUMENT = "A run was stopped by an instrument error"
+ABORT_PERSON = "A run was stopped at the PC"
 
 
 def _iso(dt):
@@ -98,14 +104,16 @@ class Rules:
 
     def tick(self, now):
         """The stuck or error event whose deadline passed by ``now`` (once),
-        unless ChemStation is known to be closed."""
+        unless ChemStation is known to be closed; and an abort with no
+        RC_ERROR a minute on."""
+        out = self._changes(self.state.flush_abort(now))
         if self.cs_running is False:
-            return []
+            return out
         occ = self._occurrence()
         if occ is None or occ[0] in self._done or now <= occ[1]:
-            return []
+            return out
         self._done.add(occ[0])
-        return [occ[2]]
+        return out + [occ[2]]
 
     # ── lines ────────────────────────────────────────────────────────────
     def feed(self, lines):
@@ -132,6 +140,14 @@ class Rules:
                                  data_file=st.data_file))
             elif kind == "method":
                 out.append(event(c["at"], "method-loaded", method=c["method"]))
+            elif kind == "abort":
+                detail = ABORT_INSTRUMENT if c["cause"] == "instrument" else ABORT_PERSON
+                if c["vial"] is not None:
+                    detail += " (vial %d)" % c["vial"]
+                if c["seq_stopped"]:
+                    detail += "; the sequence stopped"
+                out.append(event(c["at"], "error", to=st.acq_status, method=st.method,
+                                 data_file=st.data_file, detail=detail))
             elif kind == "closed":
                 out.extend(self._closed(c["at"], normal=True))
             elif kind == "start":
@@ -158,6 +174,7 @@ class Rules:
         closed) as raised."""
         for ln in lines:
             self.state.feed(ln)
+        self.state.pending_abort = None          # an abort before the start raises nothing
         occ = self._occurrence()
         if occ is not None and now > occ[1]:
             self._done.add(occ[0])
