@@ -43,8 +43,11 @@ def test_the_run_page(client):
 
 
 def test_the_run_setup_page(client):
+    """v9.2 (spec §25): run setup is part 2 of the GC's one setup page."""
     r = client.get("/instruments/gc2/run-setup")
-    assert r.status_code == 200 and r.get_data(as_text=True) == "SETUP gc2|GC-2|run-setup"
+    assert r.status_code == 302 and r.headers["Location"] == "/setup?instrument=gc2#live"
+    r = client.get("/instruments/nope/run-setup")
+    assert r.status_code == 404 and r.get_data(as_text=True) == "MISSING nope"
 
 
 def test_an_unknown_instrument_page_is_404(client):
