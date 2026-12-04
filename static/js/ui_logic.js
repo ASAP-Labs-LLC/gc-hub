@@ -112,18 +112,147 @@
     const STEP_BADGE = { done: 'Done', current: 'Now', waiting: 'Waiting', blocked: 'Blocked' };
     function stepBadge(status) { return STEP_BADGE[status] || ''; }
 
-    // The sidebar's "Setup guide" item names the GC ("GC-2 · 5/8"): every
-    // enabled, unfinished instrument, the one being viewed (`preferId`) first,
-    // then the furthest along (then by id); null when every instrument is ready.
+    // ── v9.2 (spec §25): one Setup per GC ─────────────────────────────────
+    // The setup page (/setup?instrument=<id>) has three parts: 1 Results (the
+    // eight setup_state steps), 2 Live status and alerts (run setup items 1, 2,
+    // 3, 5, 6), 3 Run from the hub (4, the name match, 7–10; "Not available yet"
+    // and never counted while remote control is locked). setupSummary is the one
+    // summary every surface uses: the GC page's Setup card, the sidebar, the
+    // Instruments cards and the run page's link.
+    const STEP_KEYS = ['create', 'corrections', 'installer', 'checkin', 'calibration', 'method', 'go_live', 'first_result'];
+    const LIVE_ITEMS = [
+        { item: 1, key: 'log', title: "Read ChemStation's log" },
+        { item: 2, key: 'found', title: "ChemStation's log found" },
+        { item: 3, key: 'status', title: 'Status shows right' },
+        { item: 5, key: 'qc', title: 'QC check paired with LEM' },
+        { item: 6, key: 'alerts', title: 'Alerts set up' },
+    ];
+    const CONTROL_ITEMS = [
+        { item: 4, key: 'tray', title: 'Tray and vials' },
+        { item: 'name', key: 'name', title: "ChemStation's name for this GC matches the hub's" },
+        { item: 7, key: 'week', title: 'A week of runs watched' },
+        { item: 8, key: 'allowed', title: 'Allowed at the PC' },
+        { item: 9, key: 'tried', title: 'Each control tried once' },
+        { item: 10, key: 'on', title: 'Remote control on' },
+    ];
+    const PART_TITLES = { results: 'Results', live: 'Live status and alerts', control: 'Run from the hub' };
+    const PART_SHORT = { results: 'Results', live: 'Live status', control: 'Run from the hub' };
+    // part 3's one-line reason while it is locked (plain words: no DDE, no "bridge")
+    const CONTROL_LOCKED = 'Starting runs from the hub stays off until it is proven safe: asking ChemStation ' +
+        'for its status directly made it crash on GC-2 in testing.';
+
+    function nameTitle(gc) { return "ChemStation's name for " + (gc || 'this GC') + " matches the hub's"; }
+
+    /** One part-2/3 line's title (the name match names the GC). */
+    function setupItemTitle(key, gc) {
+        if (key === 'name') return nameTitle(gc);
+        const all = LIVE_ITEMS.concat(CONTROL_ITEMS);
+        const one = all.find(i => i.key === key);
+        return one ? one.title : String(key);
+    }
+
+    function partOf(key, items, gc) {
+        const done = items.filter(i => i.done).length;
+        const next = items.find(i => !i.done) || null;
+        return { key, title: PART_TITLES[key], anchor: '#' + key, available: true, items,
+                 done, total: items.length, complete: !next,
+                 line: next ? done + ' of ' + items.length + ' done: ' + next.title : 'Done',
+                 next: next ? { anchor: next.anchor, title: next.title } : null };
+    }
+
+    /** opts = {id, name, setup, runSetup, agent}: setup is GET /api/instruments/<id>/setup
+        ({steps, summary}) or a list row's setup summary; runSetup is GET …/run-setup or a list
+        row's run_setup brief ({items: [{item, done}], view, bridge_locked}); agent a list row's
+        agent (part 2 opens once it has checked in, when no steps say so). ->
+        {parts: [results, live, control], next: {part, anchor, title} | null, done, total, left,
+         complete, line, long, href}; only available parts are counted. */
+    function setupSummary(opts) {
+        const o = opts || {};
+        const gc = o.name || o.id || 'this GC';
+        const setup = o.setup && typeof o.setup === 'object' ? o.setup : null;
+        const sm = setup ? (setup.summary || setup) : null;
+        const steps = setup && Array.isArray(setup.steps) ? setup.steps : null;
+
+        // 1 Results
+        let p1;
+        if (!sm || typeof sm.total !== 'number') {
+            p1 = { key: 'results', title: PART_TITLES.results, anchor: '#results', available: false, items: [],
+                   done: 0, total: 0, complete: false, line: 'Checking…', next: null };
+        } else {
+            const cur = steps ? (steps.find(s => s.status === 'current') || steps.find(s => s.status !== 'done')) : null;
+            const key = cur ? cur.key : STEP_KEYS[(sm.step || 0) - 1];
+            const title = cur ? cur.title : sm.next_title;
+            p1 = { key: 'results', title: PART_TITLES.results, anchor: '#results', available: true, items: [],
+                   done: sm.done || 0, total: sm.total, complete: !!sm.ready,
+                   line: sm.ready ? 'Done' : 'Step ' + (cur ? cur.n : sm.step) + ' of ' + sm.total + (title ? ': ' + title : ''),
+                   next: sm.ready ? null : { anchor: key ? '#step-' + key : '#results', title: title || 'Results' } };
+        }
+
+        // 2 Live status and alerts; 3 Run from the hub
+        const rs = o.runSetup && typeof o.runSetup === 'object' && Array.isArray(o.runSetup.items) ? o.runSetup : null;
+        const checkin = steps ? steps.find(s => s.key === 'checkin') : null;
+        const agentIn = checkin ? checkin.status === 'done' : !!(o.agent && o.agent.last_seen);
+        const view = rs && rs.view && typeof rs.view === 'object' ? rs.view : {};
+        const doneOf = (n) => !!(rs && rs.items.find(i => i.item === n && i.done === true));
+        const shown = (spec, prefix) => {
+            let done;
+            if (spec.key === 'found') done = view.found === true;
+            else if (spec.key === 'status') done = view.reads === true;
+            else if (spec.key === 'name') done = view.names_match === true;
+            else done = doneOf(spec.item);
+            const title = spec.key === 'name' ? nameTitle(gc) : spec.title;
+            return { item: spec.item, key: spec.key, title, done, anchor: '#' + prefix + '-' + spec.key };
+        };
+        const liveItems = LIVE_ITEMS.map(s => shown(s, 'live'));
+        const controlItems = CONTROL_ITEMS.map(s => shown(s, 'control'));
+        let p2;
+        if (!agentIn) {
+            p2 = { key: 'live', title: PART_TITLES.live, anchor: '#live', available: false, items: liveItems,
+                   done: 0, total: 0, complete: false, line: 'After the agent checks in (part 1)', next: null };
+        } else if (!rs) {
+            p2 = { key: 'live', title: PART_TITLES.live, anchor: '#live', available: false, items: liveItems,
+                   done: 0, total: 0, complete: false, line: 'Checking…', next: null };
+        } else {
+            p2 = partOf('live', liveItems, gc);
+        }
+        const locked = !rs || !!rs.bridge_locked;
+        let p3;
+        if (locked || !agentIn) {
+            p3 = { key: 'control', title: PART_TITLES.control, anchor: '#control', available: false, items: controlItems,
+                   done: 0, total: 0, complete: false, line: 'Not available yet', next: null,
+                   reason: locked ? CONTROL_LOCKED : 'After the agent checks in (part 1)' };
+        } else {
+            p3 = Object.assign(partOf('control', controlItems, gc), { reason: '' });
+        }
+
+        const parts = [p1, p2, p3];
+        const open = parts.filter(p => p.available && !p.complete);
+        const first = open[0] || null;
+        const done = parts.reduce((a, p) => a + (p.available ? p.done : 0), 0);
+        const total = parts.reduce((a, p) => a + (p.available ? p.total : 0), 0);
+        const left = total - done;
+        const next = first && first.next ? { part: first.key, anchor: first.next.anchor, title: first.next.title } : null;
+        const line = first ? PART_SHORT[first.key] + ': ' + (first.total - first.done) + ' left' : 'Done';
+        const base = '/setup?instrument=' + encodeURIComponent(o.id || '');
+        return { parts, next, done, total, left, complete: !first, line,
+                 long: next ? line + ' · Next: ' + next.title : line,
+                 href: base + (next ? next.anchor : '') };
+    }
+
+    // The sidebar's Setup item names the GC and what's left ("GC-2 · Live status: 3
+    // left"): every enabled instrument with something available left, the one being
+    // viewed (`preferId`) first, then the fewest left (then by id); null when none.
     function setupNav(instruments, preferId) {
-        const open = (instruments || []).filter(i => i && i.enabled && i.setup && !i.setup.ready && i.setup.step)
-            .sort((a, b) => ((b.id === preferId) - (a.id === preferId)) ||
-                ((b.setup.done || 0) - (a.setup.done || 0)) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+        const open = (instruments || []).filter(i => i && i.enabled)
+            .map(i => ({ i, sm: setupSummary({ id: i.id, name: i.name || i.id, setup: i.setup, runSetup: i.run_setup, agent: i.agent }) }))
+            .filter(x => x.i.setup && !x.sm.complete)
+            .sort((a, b) => ((b.i.id === preferId) - (a.i.id === preferId)) || (a.sm.left - b.sm.left) ||
+                (a.i.id < b.i.id ? -1 : a.i.id > b.i.id ? 1 : 0));
         if (!open.length) return null;
-        const one = (i) => (i.name || i.id) + ' · ' + (i.setup.done || 0) + '/' + i.setup.total;
-        const sm = open[0].setup;
-        return { instrument_id: open[0].id, step: sm.step, text: open.map(one).join(', '),
-                 title: 'Setup: ' + open.map(i => (i.name || i.id) + ' · ' + setupLabel(i.setup)).join('; ') };
+        const name = (x) => x.i.name || x.i.id;
+        return { instrument_id: open[0].i.id, href: open[0].sm.href, summary: open[0].sm,
+                 text: name(open[0]) + ' · ' + open[0].sm.line,
+                 title: 'Setup: ' + open.map(x => name(x) + ' · ' + x.sm.long).join('; ') };
     }
 
     // ── the Activity feed ──────────────────────────────────────────────────
@@ -314,7 +443,7 @@
     const api = {
         LIVE_SECONDS, ACTIVITY_KINDS, relTime, clockTime, actorName, initials, agentStatus, agentAge,
         sampleStatus,
-        setupLabel, stepBadge, setupNav, activityText, activityIcon, mergeActivity, makeAdminGate,
+        setupLabel, stepBadge, setupNav, setupSummary, setupItemTitle, LIVE_ITEMS, CONTROL_ITEMS, CONTROL_LOCKED, activityText, activityIcon, mergeActivity, makeAdminGate,
         recentAdd, recentClean, resolveTheme, themeChoice, THEME_CHOICES, diffSummaries, agentsFromStatus, lemTitle,
         goLiveTime, liveSinceState, RESERVED_IDS, instrumentHref, activitySample,
     };

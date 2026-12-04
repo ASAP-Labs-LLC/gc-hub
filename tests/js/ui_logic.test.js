@@ -77,27 +77,125 @@ module.exports = (t) => {
     t.eq(U.stepBadge('current'), 'Now');
     t.eq(U.stepBadge('waiting'), 'Waiting');
     t.eq(U.stepBadge('blocked'), 'Blocked');
+    // ── v9.2 (spec §25): one Setup per GC. setupSummary builds every surface's words from
+    //    /api/instruments/<id>/setup (or a list row's setup summary) and the run setup
+    //    answer (or a list row's run_setup brief): three parts, the next thing to do and
+    //    one overall line; only what can be done now is counted.
+    const LOCK = 'Locked: reading ChemStation over DDE crashed it.';
+    const rsItems = (done) => [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => ({ item: n, done: done.includes(n) }));
+    const VIEW = { found: false, reads: false, names_match: false };
+    const RS = (done, view, locked) => ({ items: rsItems(done || []), view: Object.assign({}, VIEW, view || {}),
+                                          bridge_locked: locked === undefined ? LOCK : locked });
+    const KEYS = ['create', 'corrections', 'installer', 'checkin', 'calibration', 'method', 'go_live', 'first_result'];
+    const TITLES = ['Create the instrument', 'Enter correction factors', 'Download the installer', 'Wait for the agent to check in',
+                    'Set the calibration', 'Confirm the method', 'Go live', 'The first result'];
+    const steps = (ndone) => ({ steps: KEYS.map((key, i) => ({ key, n: i + 1, title: TITLES[i],
+                                                               status: i < ndone ? 'done' : (i === ndone ? 'current' : 'waiting') })),
+                                summary: { total: 8, done: ndone, step: ndone < 8 ? ndone + 1 : null, ready: ndone === 8,
+                                           next_title: ndone < 8 ? TITLES[ndone] : null } });
+
+    // part 1 unfinished, the agent not in yet: part 2 waits (not counted), part 3 locked (never counted)
+    let sm = U.setupSummary({ id: 'gc2', name: 'GC-2', setup: steps(3), runSetup: RS([]) });
+    t.eq(sm.parts.map(p => [p.key, p.available, p.line]), [
+        ['results', true, 'Step 4 of 8: Wait for the agent to check in'],
+        ['live', false, 'After the agent checks in (part 1)'],
+        ['control', false, 'Not available yet']]);
+    t.eq(sm.parts.map(p => p.anchor), ['#results', '#live', '#control']);
+    t.eq(sm.parts.map(p => p.title), ['Results', 'Live status and alerts', 'Run from the hub']);
+    t.eq([sm.done, sm.total, sm.left], [3, 8, 5]);
+    t.eq(sm.next, { part: 'results', anchor: '#step-checkin', title: 'Wait for the agent to check in' });
+    t.eq(sm.line, 'Results: 5 left');
+    t.eq(sm.long, 'Results: 5 left · Next: Wait for the agent to check in');
+    t.eq(sm.href, '/setup?instrument=gc2#step-checkin');
+    t.eq(sm.complete, false);
+    t.eq(sm.parts[2].reason.length > 0, true);
+    // the reason is plain: never the words the spec bans
+    t.eq(/ACQSTATUS|bridge|block|DDE|cs_inst_name/i.test(sm.parts[2].reason), false);
+
+    // part 1 done, the agent in: part 2 counts its five items; item 2 is "found" (names aside)
+    sm = U.setupSummary({ id: 'gc2', name: 'GC-2', setup: steps(8), runSetup: RS([1, 6], { found: true }) });
+    t.eq(sm.parts[0].line, 'Done');
+    t.eq(sm.parts[0].complete, true);
+    t.eq(sm.parts[1].line, '3 of 5 done: Status shows right');
+    t.eq(sm.parts[1].items.map(i => [i.key, i.done]),
+         [['log', true], ['found', true], ['status', false], ['qc', false], ['alerts', true]]);
+    t.eq(sm.parts[1].items.map(i => i.anchor), ['#live-log', '#live-found', '#live-status', '#live-qc', '#live-alerts']);
+    t.eq(sm.parts[1].items.map(i => i.title), ["Read ChemStation's log", "ChemStation's log found", 'Status shows right',
+                                               'QC check paired with LEM', 'Alerts set up']);
+    t.eq([sm.done, sm.total, sm.left], [11, 13, 2]);
+    t.eq(sm.next, { part: 'live', anchor: '#live-status', title: 'Status shows right' });
+    t.eq(sm.line, 'Live status: 2 left');
+    t.eq(sm.href, '/setup?instrument=gc2#live-status');
+    // part 3's items are listed (for the page) but never counted or the next step while locked
+    t.eq(sm.parts[2].items.map(i => i.key), ['tray', 'name', 'week', 'allowed', 'tried', 'on']);
+    t.eq(sm.parts[2].items[1].title, "ChemStation's name for GC-2 matches the hub's");
+    t.eq(sm.parts[2].items.map(i => i.anchor)[0], '#control-tray');
+    t.eq([sm.parts[2].done, sm.parts[2].total], [0, 0]);
+
+    // item 2's display follows found, item 3's reads; never the rules' done (which needs the names)
+    sm = U.setupSummary({ id: 'gc2', name: 'GC-2', setup: steps(8), runSetup: RS([1, 2, 3, 5, 6], { found: false, reads: false }) });
+    t.eq(sm.parts[1].items.map(i => i.done), [true, false, false, true, true]);
+    sm = U.setupSummary({ id: 'gc2', name: 'GC-2', setup: steps(8), runSetup: RS([1, 5, 6], { found: true, reads: true }) });
+    t.eq(sm.parts[1].line, 'Done');
+    t.eq(sm.parts[1].complete, true);
+
+    // everything available done: "Open setup", nothing next, no anchor
+    t.eq(sm.next, null);
+    t.eq(sm.complete, true);
+    t.eq(sm.line, 'Done');
+    t.eq(sm.long, 'Done');
+    t.eq(sm.href, '/setup?instrument=gc2');
+    t.eq([sm.done, sm.total, sm.left], [13, 13, 0]);
+
+    // a list row: the setup summary alone (no steps) and the agent's last_seen say part 2 is open
+    sm = U.setupSummary({ id: 'gc2', name: 'GC-2', setup: steps(8).summary, agent: { last_seen: '2026-12-04T10:00:00+00:00' },
+                          runSetup: RS([], {}) });
+    t.eq(sm.parts[1].available, true);
+    t.eq(sm.line, 'Live status: 5 left');
+    sm = U.setupSummary({ id: 'gc2', name: 'GC-2', setup: steps(3).summary, agent: null, runSetup: RS([]) });
+    t.eq(sm.parts[1].available, false);
+    t.eq(sm.next.anchor, '#step-checkin');            // the step's key from its number
+    // the run setup answer not known (yet): part 2 says so and is not counted
+    sm = U.setupSummary({ id: 'gc2', name: 'GC-2', setup: steps(8), runSetup: null });
+    t.eq([sm.parts[1].available, sm.parts[1].line], [false, 'Checking…']);
+    t.eq(sm.complete, true);
+
+    // remote control unlocked (a later release): part 3 counts its six lines, the name match included
+    sm = U.setupSummary({ id: 'gc2', name: 'GC-2', setup: steps(8), runSetup: RS([1, 4, 5, 6], { found: true, reads: true }, null) });
+    t.eq(sm.parts[2].available, true);
+    t.eq(sm.parts[2].line, '1 of 6 done: ChemStation\'s name for GC-2 matches the hub\'s');
+    t.eq(sm.next.anchor, '#control-name');
+    t.eq(sm.line, 'Run from the hub: 5 left');
+    sm = U.setupSummary({ id: 'gc2', name: 'GC-2', setup: steps(8), runSetup: RS([1, 4, 5, 6], { found: true, reads: true, names_match: true }, null) });
+    t.eq(sm.next.anchor, '#control-week');
+    t.eq(U.setupSummary(null).parts.length, 3);
+
+    // the sidebar's item names the GC and what's left; the one viewed first, then the fewest left
+    const row = (id, name, enabled, nsteps, done, view, agent) => ({ id, name, enabled, setup: steps(nsteps).summary,
+        agent: agent === false ? null : { last_seen: '2026-12-04T10:00:00+00:00' }, run_setup: RS(done, view) });
     const insts = [
-        { id: 'gc1', name: 'GC-1', enabled: 1, setup: { ready: true, step: null } },
-        { id: 'gc3', name: 'GC-3', enabled: 0, setup: { ready: false, step: 2, done: 1, total: 8 } },
-        { id: 'gc2', name: 'GC-2', enabled: 1, setup: { ready: false, step: 4, done: 5, total: 8 } },
+        row('gc1', 'GC-1', 1, 8, [1, 5, 6], { found: true, reads: true }),     // all available done
+        row('gc3', 'GC-3', 0, 2, [], {}, false),                               // disabled
+        row('gc2', 'GC-2', 1, 8, [1, 6], { found: true }),
     ];
-    // the sidebar names the GC (v4.0 lane E2 review)
-    t.eq(U.setupNav(insts), { instrument_id: 'gc2', step: 4, text: 'GC-2 · 5/8', title: 'Setup: GC-2 · 5 of 8 done' });
+    let nav = U.setupNav(insts);
+    t.eq([nav.instrument_id, nav.text, nav.href], ['gc2', 'GC-2 · Live status: 2 left', '/setup?instrument=gc2#live-status']);
+    t.eq(nav.title, 'Setup: GC-2 · Live status: 2 left · Next: Status shows right');
     t.eq(U.setupNav([insts[0]]), null);
-    // several unfinished: the one being viewed first, then the furthest along; all listed
     const many = [
-        { id: 'gc1', name: 'GC-1', enabled: 1, setup: { ready: false, step: 3, done: 2, total: 8 } },
-        { id: 'gc2', name: 'GC-2', enabled: 1, setup: { ready: false, step: 4, done: 5, total: 8 } },
-        { id: 'gc4', name: 'GC-4', enabled: 1, setup: { ready: false, step: 2, done: 1, total: 8 } },
+        row('gc1', 'GC-1', 1, 2, [], {}, false),
+        row('gc2', 'GC-2', 1, 8, [1, 6], { found: true }),
+        row('gc4', 'GC-4', 1, 1, [], {}, false),
     ];
-    t.eq(U.setupNav(many).instrument_id, 'gc2');
-    t.eq(U.setupNav(many).text, 'GC-2 · 5/8, GC-1 · 2/8, GC-4 · 1/8');
-    t.eq(U.setupNav(many, 'gc1').instrument_id, 'gc1');
-    t.eq(U.setupNav(many, 'gc1').text, 'GC-1 · 2/8, GC-2 · 5/8, GC-4 · 1/8');
+    nav = U.setupNav(many);
+    t.eq(nav.instrument_id, 'gc2');
+    t.eq(nav.text, 'GC-2 · Live status: 2 left');
+    t.eq(nav.title, 'Setup: GC-2 · Live status: 2 left · Next: Status shows right; ' +
+         'GC-1 · Results: 6 left · Next: Download the installer; GC-4 · Results: 7 left · Next: Enter correction factors');
+    t.eq(U.setupNav(many, 'gc4').text, 'GC-4 · Results: 7 left');
     t.eq(U.setupNav(many, 'nope').instrument_id, 'gc2');
-    t.eq(U.setupNav([{ id: 'gc9', enabled: 1, setup: { ready: false, step: 1, done: 0, total: 8 } }]).text, 'gc9 · 0/8');
-    t.eq(U.setupNav([{ id: 'x', enabled: 1, setup: null }]), null);
+    t.eq(U.setupNav([{ id: 'gc9', enabled: 1, setup: steps(0).summary, agent: null, run_setup: null }]).text, 'gc9 · Results: 8 left');
+    t.eq(U.setupNav([{ id: 'x', enabled: 1, setup: null, run_setup: null }]), null);
 
     // ── the Activity feed: text segments (rendered with textContent) ...
     const seg = (e) => U.activityText(e).map(s => (s.strong ? '*' + s.text + '*' : s.text)).join('');
