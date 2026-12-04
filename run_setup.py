@@ -178,6 +178,59 @@ def checklist(iid: str, *, db=None, now=None) -> dict:
     return _checklist(iid, db=_db(db), now=utc_now(now), fetch=None)
 
 
+def _brief(iid: str, *, db, now) -> dict:
+    f = _facts(iid, db=db, now=now, fetch=False)
+    items = run_setup_rules.items(f)
+    return {"items": [{"item": i["item"], "done": i["done"]} for i in items],
+            "bridge_locked": f["bridge_locked"], "view": run_setup_rules.view(f, items)}
+
+
+class BriefCache:
+    """v9.2 (spec §25): ``brief`` per instrument, reused for ``ttl`` seconds
+    (every page's ``/api/instruments`` asks for every instrument). Recomputed
+    at once when the instrument's newest event (a setting saved, a tick, the
+    trial) or its last ChemStation report changes; a new timeline run or an
+    alerts change shows within ``ttl``. Never fetches LEM."""
+
+    def __init__(self, ttl: float = 5.0, clock=None):
+        import threading
+        import time
+        self.ttl = ttl
+        self._clock = clock or time.monotonic
+        self._lock = threading.Lock()
+        self._items: dict = {}
+
+    def clear(self) -> None:
+        with self._lock:
+            self._items.clear()
+
+    def get(self, iid: str, *, db=None, now=None) -> dict:
+        db = _db(db)
+        with store.connection(db) as conn:
+            last_event = conn.execute("SELECT MAX(id) FROM instrument_events WHERE instrument_id=?",
+                                      (iid,)).fetchone()[0]
+        _block, seen = cs_store.agent_cs.get(iid, db=db)
+        key, mark, clock = (str(db), iid), (last_event, seen), self._clock()
+        with self._lock:
+            hit = self._items.get(key)
+            if hit and hit[0] == mark and clock - hit[1] <= self.ttl:
+                return hit[2]
+        out = _brief(iid, db=db, now=utc_now(now))
+        with self._lock:
+            self._items[key] = (mark, clock, out)
+        return out
+
+
+BRIEFS = BriefCache()
+
+
+def brief(iid: str, *, db=None, now=None) -> dict:
+    """v9.2: what an ``/api/instruments`` row carries as ``run_setup``: each
+    item's ``done``, ``bridge_locked`` and the page's ``view`` (cached, never
+    fetches LEM)."""
+    return BRIEFS.get(iid, db=db, now=now)
+
+
 def control_ok(iid: str, *, db=None, now=None) -> tuple:
     """``(ok, first failing item)`` for the gate's row 2; never fetches."""
     f = _facts(iid, db=_db(db), now=utc_now(now), fetch=False)

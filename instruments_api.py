@@ -216,6 +216,13 @@ def _summary(row: dict, conf: dict, db, counts: dict, agents: dict) -> dict:
     except Exception:  # noqa: BLE001 - one bad row must not blank the page
         log.exception("setup state for %s", iid)
         out["setup"] = None
+    # v9.2 (spec §25): the run setup brief, so every page can say what's left
+    try:
+        import run_setup
+        out["run_setup"] = run_setup.brief(iid, db=db)
+    except Exception:  # noqa: BLE001 - one bad row must not blank the page
+        log.exception("run setup brief for %s", iid)
+        out["run_setup"] = None
     return out
 
 

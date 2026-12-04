@@ -132,3 +132,52 @@ def test_the_checklist_carries_the_view(cshub, monkeypatch):     # noqa: F811
     assert cl["view"]["cs_name"] == "Instrument 2"
     assert cl["items"][1]["done"] is False                # item 2: the names differ
     assert run_setup.control_ok("gc2", db=cshub.db, now=utcnow())[0] is False
+
+
+# ── the brief every /api/instruments row carries (the sidebar, the cards) ──
+
+def test_brief_is_items_done_and_the_view(cshub, monkeypatch):     # noqa: F811
+    monkeypatch.setattr(cs_rules, "BRIDGE_LOCKED", True)
+    run_setup.BRIEFS.clear()
+    b = run_setup.brief("gc2", db=cshub.db, now=utcnow())
+    assert [i["item"] for i in b["items"]] == list(rsr.ITEMS)
+    assert all(set(i) == {"item", "done"} for i in b["items"])
+    assert b["bridge_locked"] == LOCKED and b["view"]["log"] == "off"
+    assert b["view"] == run_setup.checklist("gc2", db=cshub.db, now=utcnow())["view"]
+
+
+def test_brief_never_fetches_lem(cshub, monkeypatch):     # noqa: F811
+    import qc_check
+    cshub.ready()
+    qc_check.reset_cache()
+    run_setup.BRIEFS.clear()
+    calls = []
+    monkeypatch.setattr(qc_check, "_default_fetch", lambda url: calls.append(url) or {})
+    assert run_setup.brief("gc2", db=cshub.db, now=utcnow())["view"]["lem_set"] is True
+    assert calls == []
+
+
+def test_brief_is_reused_until_an_event_or_a_heartbeat(cshub, monkeypatch):     # noqa: F811
+    monkeypatch.setattr(cs_rules, "BRIDGE_LOCKED", True)
+    clock = [100.0]
+    cache = run_setup.BriefCache(ttl=5.0, clock=lambda: clock[0])
+    calls = []
+    real = run_setup._brief
+
+    def counted(iid, *, db, now):
+        calls.append(iid)
+        return real(iid, db=db, now=now)
+    monkeypatch.setattr(run_setup, "_brief", counted)
+    first = cache.get("gc2", db=cshub.db, now=utcnow())
+    assert cache.get("gc2", db=cshub.db, now=utcnow()) == first and len(calls) == 1
+    # an admin change (an instrument event) shows at once
+    run_setup.save_settings("gc2", {"settings": {"log_bridge": True}}, by="Ryan", db=cshub.db)
+    assert cache.get("gc2", db=cshub.db, now=utcnow())["view"]["log"] == "waiting"
+    assert len(calls) == 2
+    # so does a heartbeat with a ChemStation block
+    cshub.heartbeat("gc2", block=LOG_BLOCK)
+    assert cache.get("gc2", db=cshub.db, now=utcnow())["view"]["log"] == "reading"
+    # anything else within ttl seconds
+    clock[0] += 6
+    cache.get("gc2", db=cshub.db, now=utcnow())
+    assert len(calls) == 4
