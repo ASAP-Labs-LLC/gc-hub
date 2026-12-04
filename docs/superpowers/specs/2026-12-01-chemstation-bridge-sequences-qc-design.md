@@ -481,3 +481,68 @@ From the GC-2 PC's phase 0 report and the coordinator's reading of its HPCORELOG
 
 **Safety and rollback.** Approval never changes a result or a QC verdict. Rolling back to v8.4.0 while results are held: v8.4.0 has no vetting gate, so it would send them out on its next export; DEPLOY.md says to approve or keep the hub on v9 while anything is held.
 
+
+## 24. v9.1: read ChemStation's own log instead of DDE (2026-12-03)
+
+**Why.** Phase 0 on GC-2 showed that asking ChemStation anything over DDE can crash it (§9 findings; DDE stays locked as in v9.0.1). ChemStation already writes every state change, in real time, to its own log. Reading that file gives the hub the same status with **no risk to ChemStation**: nothing is ever sent to it. Ryan approved this on 2026-12-03 ("verify and run TDD on GC-2 PC").
+
+**The file.** `<_INSTPATH$>TEMP\HPCORELOG-ONLINE.TXT`, where `_INSTPATH$` comes from `C:\Windows\ChemStation.ini` `[PCS,<n>]` (`C:\Chem32\1\` on GC-2); the fallback is `C:\Chem32\<n>\TEMP\`. It is UTF-16 LE with a BOM and CRLF line ends. Each line is `Instr <n>[YYYY-MM-DD HH:MM:SS.mmm]: <MODULE>: <text>` in the PC's local time; some continuation lines have no prefix. At about 100 MB ChemStation renames it to `HPCORELOG-ONLINE.TXT.bakYYYYMMDD-HHMM` and starts a new one. A ChemStation that is open but idle writes nothing, so silence is not a fault.
+
+**Reading rules (safety).**
+- Read only. Open the file for each read with `FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE` (CreateFileW) and close it straight away. Never hold it open: ChemStation renames it at rotation.
+- Never send anything to ChemStation. No DDE, no messages to its windows, no macros. DDE stays locked for everything, control included.
+- At most 2 MB read per poll; a poll every 2 s.
+- At start, read only the tail (the last 2 MB, extended back to at most 8 MB until a state line and a `_SEQUENCEON` line are found) to learn the current state. Lines from before the start raise no events.
+- Rotation: the file is now smaller than the saved offset, or its first line changed. Finish the newest `.bak` from the old offset (when it is at least that long), then read the new file from the start.
+- Offsets stay even (UTF-16); a line is used only once its CRLF has arrived.
+
+**What it reads.**
+
+| Log text | Meaning |
+|---|---|
+| `ACQ: AcqSetNewAcqCpStatus: <STATE>` | `acq_status` (RUN, POSTRUN, PRERUN, NOTREADY, INITIALIZING, ERROR, POWEROFF, RAWDATA, …) |
+| `Get _SEQUENCEON==1.000000` / `==0.000000` | `sequence_on` |
+| `AcqSendIniInjMsg … InjNum=<n>`, `ACQ_STA_INJECTOR` | an injection |
+| `szVial for LBK entry = Vial <n>` | the vial of the run starting |
+| `MTH: StartStateMachine, load Data … file <path>\<name>.D\RUN.M\` | `data_file` (the run's `.D` folder) |
+| `WM_MethodStored success: <name>.M` | `method` |
+| `SEQ: … WMU_SEQ_ENDSEQUENCE`, `HandleEndPostSequence`; `bStopReq=1` | sequence ended; stopped by a person |
+| `TOP: entering application's message loop` | ChemStation started |
+
+**ChemStation running.** Every 30 s the agent checks the Windows process list for `ChemMain.exe` (no handle to the process, nothing sent to it). If it disappears, the agent raises `cs-closed`. The detail says "closed unexpectedly" when the log has no normal shutdown lines just before. On 2026-12-03 GC-2's ChemStation stayed down from the 11:00 crash on, and nothing told anyone.
+
+**States and stuck rules.** These are measured on GC-2 from 2026-06-09 to 2026-12-03: 988 runs, from its `.bak` logs.
+
+| State, during a sequence | Normal (median / p99 / max seen) | Stuck when longer than |
+|---|---|---|
+| RUN | 11.6 / 14.5 / 14.5 min | 25 min |
+| POSTRUN | 2.0 / 2.0 / 2.0 min | 10 min |
+| NOTREADY (the oven cooling) | 5.2 / 6.0 min; once 111 h (2026-09-25) | 15 min |
+| PRERUN (waiting to inject) | 0.1 / 855 min; days (2026-11-05) | `stuck_minutes` (default 10) |
+
+- With no sequence on, PRERUN means **Ready** (idle) and NOTREADY means idle and not ready. Neither is ever "stuck".
+- ERROR lasting over 1 minute is an `error` event. The brief `ERROR_NOERROR` blips seen around every state change are not.
+- One alert per occurrence.
+- This replaces the DDE poller's `not_ready()` rule, which would have raised a false "stuck" after every sequence.
+
+**Heartbeat block.**
+- Same `BLOCK_KEYS` and event kinds as §5, so the hub's run page, alerts, ETA, rack and QC linking work unchanged.
+- `bridge: "ok"` while reading; `service: "log"`; `cp_status: null`.
+- `method_on` is 1 in RUN/POSTRUN/INJECTING, or in PRERUN/NOTREADY with a sequence on; otherwise 0.
+- `inst_name` comes from ChemStation.ini's `InstName`.
+- A missing file reports `bridge: "no-chemstation"` with detail "ChemStation's log isn't there".
+
+**Settings and rollback.**
+- A new per-GC setting, `log_bridge` (bool, default off), reaches the agent as `cs_config.log_enabled` (agent.json `chemstation.log_enabled`).
+- `bridge_enabled`, `enabled` and `dde_service` stay locked off. So a rollback to v9.0.x can never start DDE: v9.0.x hubs ignore `log_bridge` in a stored row, and v9.0.x agents ignore `log_enabled`. Tests pin both.
+- Run setup item 1 becomes the "Read ChemStation's log" switch. It is done when the setting is on and a fresh heartbeat says `bridge: "ok"`.
+- Remote control (run vial, abort, item 9) stays locked: phase 0 for control is not done.
+
+**Verification on GC-2** (through HomeLink, read-only):
+1. The agent's test suite on real Windows, in a venv in the HomeLink folder.
+2. The reader over GC-2's real logs: the current file and both `.bak`s. Replaying six months must raise exactly the known stuck periods (2026-09-25 NOTREADY, 2026-11-05 PRERUN) and nothing while idle.
+3. A rename of a log file while the reader polls it succeeds on Windows.
+
+Fixtures are cut from GC-2's logs with sample and data-file names replaced.
+
+**Release.** v9.1.0 (MINOR). GC-1 may not write this log: its block then says so, and nothing else changes.
