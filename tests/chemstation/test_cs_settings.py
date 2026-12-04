@@ -20,6 +20,7 @@ def unlocked(monkeypatch):
 def test_defaults_are_the_contract():
     assert cs_settings.DEFAULTS == {
         "bridge_enabled": False, "cs_instrument": 1, "dde_service": None, "cs_inst_name": None,
+        "log_bridge": False,                                    # v9.1
         "tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100,
         "cal_name": None, "default_method": None,
         "stuck_minutes": 10, "verdict_minutes": 20, "qc_columns": {}}

@@ -43,7 +43,7 @@ BRIDGE_STATES = ("ok", "disabled", "no-chemstation", "dde-error", "cp-busy-stuck
 BAD_BLOCK = {"bridge": "dde-error", "detail": "bad block"}
 TEXT_MAX = 200
 _STR_KEYS = ("service", "cp_status", "acq_status", "acq_status_since", "method", "data_file",
-             "sample", "inst_name", "polled_at")
+             "sample", "inst_name", "polled_at", "detail")     # detail: v9.1's log bridge
 _INT_KEYS = ("method_on", "sequence_on")
 _BOOL_KEYS = ("control_enabled", "abort_supported", "vial_supported")
 _RUN_STATES = ("starting", "running")
@@ -258,7 +258,8 @@ def heartbeat_answer(iid: str, *, db=None) -> dict:
     """``{"cs_config", "cs_sequence"}`` for the heartbeat's answer (contract §5):
     ``cs_config`` is None until the run setup settings were saved once (the raw
     column, Contract note 4; v9.0.1: while locked, the defaults with ``enabled``
-    False instead); ``cs_sequence`` names the active sequence, never
+    False instead), and carries v9.1's ``log_enabled`` (the GC's
+    ``log_bridge``: read ChemStation's own log); ``cs_sequence`` names the active sequence, never
     for a disabled instrument. While ``cs_rules.BRIDGE_LOCKED`` (v9.0.1)
     ``enabled`` is always False and ``dde_service`` None, whatever the row says,
     and a stored row that reads on is rewritten off (``enforce_bridge_lock``)."""
@@ -275,13 +276,14 @@ def heartbeat_answer(iid: str, *, db=None) -> dict:
         cfg = {"enabled": bool(s["bridge_enabled"]) and not locked,
                "instrument": s["cs_instrument"],
                "dde_service": None if locked else s["dde_service"],
-               "stuck_minutes": s["stuck_minutes"]}
+               "stuck_minutes": s["stuck_minutes"],
+               "log_enabled": bool(s["log_bridge"])}
     elif cs_rules.BRIDGE_LOCKED:
         # never saved: an explicit off (the defaults), not None, so an agent
         # that still has chemstation.enabled on (v9.0.0's) turns it off
         d = cs_settings.DEFAULTS
         cfg = {"enabled": False, "instrument": d["cs_instrument"], "dde_service": None,
-               "stuck_minutes": d["stuck_minutes"]}
+               "stuck_minutes": d["stuck_minutes"], "log_enabled": False}
     seq = cs_store.sequences.active_for(iid, db=db) if row.get("enabled", 1) else None
     return {"cs_config": cfg, "cs_sequence": {"id": seq["id"]} if seq else None}
 

@@ -1,5 +1,11 @@
 """Per-GC ChemStation settings, ``instruments.cs_settings`` (spec §6, master plan §3.2).
 
+``log_bridge`` (v9.1, spec §24) reads ChemStation's own log on the GC PC
+(sent to the agent as ``cs_config.log_enabled``); nothing is ever sent to
+ChemStation, so the v9.0.1 bridge lock leaves it be. v9.0.x drops the key
+from a stored row (``from_row`` keeps only keys it knows), so a rollback
+never reads it.
+
 ``cs_inst_name`` is ChemStation's own name for this GC (``_InstName$``);
 ``None`` means the instrument's display name. The hub sends ``cs_inst_name``
 or the display name as a ``go``'s ``instrument_name``, and the agent refuses a
@@ -23,7 +29,7 @@ from collections.abc import Iterable, Mapping
 import cs_rules
 
 DEFAULTS = {"bridge_enabled": False, "cs_instrument": 1, "dde_service": None,
-            "cs_inst_name": None,
+            "log_bridge": False, "cs_inst_name": None,
             "tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100,
             "cal_name": None, "default_method": None,
             "stuck_minutes": 10, "verdict_minutes": 20, "qc_columns": {}}
@@ -86,6 +92,8 @@ def clean(raw: Mapping | None, *, base: Mapping | None = None) -> dict:
 
     if not isinstance(out["bridge_enabled"], bool):
         raise CsSettingsError("bridge_enabled", "Bridge on must be true or false.")
+    if not isinstance(out["log_bridge"], bool):
+        raise CsSettingsError("log_bridge", "Read ChemStation's log must be true or false.")
     if cs_rules.BRIDGE_LOCKED and out["bridge_enabled"]:
         raise CsSettingsError("bridge_enabled", cs_rules.BRIDGE_LOCKED_TEXT)
     if not cs_rules.valid_instrument_number(out["cs_instrument"]):

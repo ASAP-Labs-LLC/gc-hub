@@ -78,7 +78,7 @@ def test_heartbeat_answer(cshub):
     seq_id, _ = make_sequence(cshub.db, [{"name": "Blank", "kind": "blank"}])
     assert cs_status.heartbeat_answer("gc2", db=cshub.db) == {
         "cs_config": {"enabled": True, "instrument": 2, "dde_service": "GC 2 Online",
-                      "stuck_minutes": 15},
+                      "stuck_minutes": 15, "log_enabled": False},
         "cs_sequence": {"id": seq_id}}
 
 
@@ -145,7 +145,7 @@ def test_heartbeat_stores_the_block_and_answers(client, cshub):
     r = _hb(client, cshub.tokens["gc2"], chemstation=OK_BLOCK)
     assert r.status_code == 200
     assert r.get_json()["cs_config"] == {"enabled": True, "instrument": 1, "dde_service": None,
-                                         "stuck_minutes": 10}
+                                         "stuck_minutes": 10, "log_enabled": False}
     assert r.get_json()["cs_sequence"] == {"id": seq_id}
     assert cs_store.agent_cs.get("gc2", db=cshub.db)[0]["acq_status"] == "STANDBY"
 
