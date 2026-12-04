@@ -582,6 +582,42 @@ def _windows_process_names():
         close(snap)
 
 
+WER_DIRS = ("ReportArchive", "ReportQueue")
+WER_PREFIX = "appcrash_chemmain.exe_"
+
+
+def wer_roots(env=None):
+    """Windows Error Reporting's two report folders under %ProgramData%."""
+    import ntpath
+    env = _os.environ if env is None else env
+    base = env.get("ProgramData") or env.get("ALLUSERSPROFILE") or "C:\\ProgramData"
+    return [ntpath.join(base, "Microsoft", "Windows", "WER", d) for d in WER_DIRS]
+
+
+def chemstation_crashed(since, roots=None):
+    """True when Windows recorded a ChemMain.exe crash (an
+    ``AppCrash_ChemMain.exe_*`` folder in WER's ReportArchive or
+    ReportQueue) modified at or after ``since`` (clock seconds); False when
+    none; None when neither folder can be listed. Only the folders are
+    listed: nothing in them is opened."""
+    listed = False
+    for root in (roots if roots is not None else wer_roots()):
+        try:
+            with _os.scandir(root) as it:
+                listed = True
+                for e in it:
+                    if not e.name.lower().startswith(WER_PREFIX):
+                        continue
+                    try:
+                        if e.is_dir() and e.stat().st_mtime >= since:
+                            return True
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return False if listed else None
+
+
 def process_names():
     """The running processes' exe names (lower case), or None when the list
     can't be read (and always None off Windows)."""

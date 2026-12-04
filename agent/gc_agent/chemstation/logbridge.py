@@ -3,7 +3,9 @@ ChemStation's log and never sends ChemStation anything.
 
 Every ``POLL_S`` (2 s) it reads what ChemStation added to its log
 (``corelog.LogTail``: open, read at most 2 MB, close), every
-``PROCESS_EVERY_S`` (30 s) it lists processes for ChemMain.exe, and
+``PROCESS_EVERY_S`` (30 s) it lists processes for ChemMain.exe (when it is
+gone, WER's report folders are listed for an ``AppCrash_ChemMain.exe_*``
+newer than its last sighting: "ChemStation crashed"), and
 ``logrules.Rules`` turns both into the events (queued in the outbox and sent
 to the hub's ``/events``, like the DDE bridge's) and the heartbeat block
 (``snapshot``). The first read is the start-up tail: it sets the state and
@@ -28,6 +30,7 @@ log = logging.getLogger("gc_agent.chemstation.logbridge")
 
 POLL_S = 2.0
 PROCESS_EVERY_S = 30.0
+CRASH_SLACK_S = 60.0         # a WER report this much older than the last sighting still counts
 
 
 def _epoch(dt):
@@ -37,12 +40,13 @@ def _epoch(dt):
 
 class LogBridge:
     def __init__(self, ledger, client_fn, cs_cfg, clock=time.time, path=None, ini_path=None,
-                 running_fn=None, consent_fn=None):
+                 running_fn=None, consent_fn=None, wer_roots=None):
         self.client_fn = client_fn
         self.clock = clock
         self.ini_path = ini_path
         self.running_fn = running_fn or corelog.chemstation_running
         self.consent_fn = consent_fn or (lambda: False)
+        self.wer_roots = wer_roots          # None: %ProgramData%'s WER folders
         self.outbox = Outbox(ledger, clock=clock)
         self._lock = threading.Lock()
         self._pending_stuck = None
@@ -63,6 +67,7 @@ class LogBridge:
         self.found = None
         self.polled_at = None
         self._next_process = 0.0
+        self._seen_running_at = None
         self._block = self.rules.block(log_found=False, inst_name=None,
                                        control_enabled=False, polled_at=None)
 
@@ -130,7 +135,15 @@ class LogBridge:
             self.found = self.tail.found
         if now >= self._next_process:
             self._next_process = now + PROCESS_EVERY_S
-            events.extend(self.rules.process(self.running_fn(), local))
+            running = self.running_fn()
+            crashed = None
+            if running is False and self._seen_running_at is not None:
+                crashed = corelog.chemstation_crashed(self._seen_running_at - CRASH_SLACK_S,
+                                                      roots=self.wer_roots)
+                self._seen_running_at = None
+            elif running:
+                self._seen_running_at = now
+            events.extend(self.rules.process(running, local, crashed=crashed))
         events.extend(self.rules.tick(local))
         if events:
             for e in events:

@@ -17,11 +17,12 @@ stopped at the PC, worded so ("A run was stopped at the PC"; the hub sends
 no alert for that one). One event per occurrence. This replaces the DDE poller's
 ``not_ready()`` rule, which would raise a false "stuck" after every sequence.
 
-ChemStation closing raises ``cs-closed`` once per session: from the log's
-normal close ("ChemStation was closed"), from the process list (ChemMain.exe
-gone: "closed unexpectedly" unless the log's normal shutdown lines came just
-before), or, when neither saw it, from the next start line ("closed
-unexpectedly", with the last line before it). A replay has no process list,
+ChemStation closing raises ``cs-closed`` once per session: from the process
+list (ChemMain.exe gone: "ChemStation crashed" when Windows recorded a crash
+report, else "was closed" after the log's normal shutdown lines, else
+"closed unexpectedly"), from the log's normal close when there is no
+process list (a replay), or, when neither saw it, from the next start line
+("closed unexpectedly", with the last line before it). A replay has no process list,
 so a crash mid-sequence shows as a closure, never as stuck: deadlines are
 checked at each line's time, and a start line ends the old session first.
 
@@ -45,6 +46,7 @@ LOG_BLOCK_KEYS = BLOCK_KEYS + ("detail",)
 MAX_TEXT = 200
 CLOSED_NORMAL = "ChemStation was closed"
 CLOSED_UNEXPECTED = "ChemStation closed unexpectedly"
+CRASHED = "ChemStation crashed"
 NO_LOG = "ChemStation's log isn't there"
 NOT_RUNNING = "ChemStation is not running"
 ABORT_INSTRUMENT = "A run was stopped by an instrument error"
@@ -149,7 +151,10 @@ class Rules:
                 out.append(event(c["at"], "error", to=st.acq_status, method=st.method,
                                  data_file=st.data_file, detail=detail))
             elif kind == "closed":
-                out.extend(self._closed(c["at"], normal=True))
+                # with a process list the process check says it (it can see a crash
+                # Windows recorded; GC-2 crashed during closes); a replay has none
+                if self.cs_running is None:
+                    out.extend(self._closed(c["at"], normal=True))
             elif kind == "start":
                 if c["had_session"] and not self._closed_reported:
                     last = c["prev_last"]
@@ -162,11 +167,12 @@ class Rules:
                 self.cs_running = True
         return out
 
-    def _closed(self, at, normal):
+    def _closed(self, at, normal, crashed=False):
         if self._closed_reported:
             return []
         self._closed_reported = True
-        return [event(at, "cs-closed", detail=CLOSED_NORMAL if normal else CLOSED_UNEXPECTED)]
+        detail = CRASHED if crashed else CLOSED_NORMAL if normal else CLOSED_UNEXPECTED
+        return [event(at, "cs-closed", detail=detail)]
 
     def warm(self, lines, now):
         """The start-up tail: learn the state, raise nothing, and count a
@@ -181,16 +187,18 @@ class Rules:
         self._closed_reported = self.state.closed
 
     # ── the process list ─────────────────────────────────────────────────
-    def process(self, running, now):
+    def process(self, running, now, crashed=None):
         """The process list's answer (True/False, None when it could not be
         read). ChemMain.exe gone after it was seen running raises
-        ``cs-closed`` (once a session)."""
+        ``cs-closed`` (once a session): "ChemStation crashed" when Windows
+        recorded a crash (``crashed``), else "was closed" after the log's
+        normal shutdown lines, else "closed unexpectedly"."""
         if running is None:
             return []
         was, self.cs_running = self.cs_running, running
         if running or was is not True:
             return []
-        return self._closed(now, normal=self.state.closing)
+        return self._closed(now, normal=self.state.closing, crashed=bool(crashed))
 
     # ── the heartbeat block (master §5 + detail) ─────────────────────────
     def block(self, log_found, inst_name, control_enabled, polled_at):

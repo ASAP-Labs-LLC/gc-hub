@@ -197,12 +197,15 @@ def test_chemstation_closed_by_a_person():
 
 
 def test_the_log_close_then_the_process_list_is_one_event():
+    """With a process list, the process check raises it (it can see a crash)."""
     r = logrules.Rules()
     r.process(True, T("2026-12-01 08:00:00.000"))
     ev = r.feed([L("2026-12-01 08:01:00.000", "TOP: in WM_TOP_BYE"),
                  L("2026-12-01 08:01:30.000", "TOP: end of PHOENIX Toplevel")])
-    assert [e["kind"] for e in ev] == ["cs-closed"]
-    assert r.process(False, T("2026-12-01 08:02:00.000")) == []
+    assert ev == []
+    assert [e["detail"] for e in r.process(False, T("2026-12-01 08:02:00.000"))] == [
+        "ChemStation was closed"]
+    assert r.process(False, T("2026-12-01 08:02:30.000")) == []
 
 
 def test_not_running_at_start_is_no_event_and_no_stuck():

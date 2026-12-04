@@ -38,6 +38,9 @@ def _never_the_real_chemstation(monkeypatch, tmp_path_factory):
             raise AssertionError("%s: %s" % (path, real_pc.REAL_LOG_TEXT))
         return real_open(path)
     monkeypatch.setattr(corelog, "open_shared", open_copies_only)
+    real_wer = corelog.wer_roots
+    monkeypatch.setattr(corelog, "wer_roots", lambda env=None: real_wer(
+        {"ProgramData": str(windows / "ProgramData")} if env is None else env))
     if real_pc.SKIP_REAL_DDE:
         real_pc.guard_dde(monkeypatch)
 
