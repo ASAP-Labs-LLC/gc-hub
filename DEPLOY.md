@@ -1139,9 +1139,14 @@ else changes) or "ChemStation is not running".
   ChemStation sits in PRERUN with no sequence, the method and how long.
 - Alerts (Settings > Alerts, a switch each): **stuck** during ChemStation's
   own sequence (RUN over 25 min, POSTRUN over 10, NOTREADY over 15, PRERUN
-  over the GC's "Stuck after" minutes; never while idle), ChemStation in
-  ERROR for over a minute, ChemStation **closed unexpectedly** (urgent) and
-  ChemStation closed (default).
+  over the GC's "Stuck after" minutes; never while idle); **a run stopped by
+  an instrument error** (with its vial, and whether the sequence stopped;
+  a run someone stopped at the PC is in the timeline, with no alert);
+  ChemStation in ERROR for over a minute; **ChemStation crashed** (when
+  ChemMain.exe is gone the agent lists, and only lists, Windows' crash
+  report folders, WER's `ReportArchive` and `ReportQueue` under
+  `%ProgramData%`, for a new `AppCrash_ChemMain.exe_*` report), **closed
+  unexpectedly** (all urgent) and ChemStation closed (default).
 
 **Checking it at the GC PC (read-only):** in a Command Prompt in the agent's
 running version folder, with the agent's Python,

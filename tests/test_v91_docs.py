@@ -32,7 +32,8 @@ def test_deploy_says_how_to_turn_on_reading_the_log():
     for part in ("Read ChemStation's log", "HPCORELOG-ONLINE.TXT", "_INSTPATH$",
                  "is ever sent to ChemStation", "ChemMain.exe", "GC-1",
                  "ChemStation's log isn't there", "python -B -m gc_agent.chemstation.corelog --now",
-                 "--replay", "v9.0.x", "Remote control stays off"):
+                 "--replay", "v9.0.x", "Remote control stays off", "instrument error",
+                 "ChemStation crashed", "WER"):
         assert part in sec, part
 
 
@@ -44,7 +45,7 @@ def test_claude_md_names_the_log_bridge():
 def test_release_notes_in_plain_words():
     text = _read(ROOT / "docs" / "release-notes" / "v9.1.0.md")
     for part in ("**v9.1.0", "stuck", "closed unexpectedly", "Nothing is ever sent to ChemStation",
-                 "Remote control stays off", "Run setup"):
+                 "Remote control stays off", "Run setup", "instrument error", "crashed"):
         assert part in text, part
     assert "DDE" not in text.split("## ")[0]          # the lead is plain words
 
@@ -56,3 +57,19 @@ def test_master_plan_and_spec_note_the_log_rules():
                  / "2026-12-01-chemstation-bridge-sequences-qc-design.md")
     block = spec[spec.index("## 24. v9.1"):]
     assert "Replay result (v9.1.0 build)" in block and "2026-11-05" in block
+
+
+def test_spec_s_table_no_longer_calls_idle_periods_stuck():
+    """Coordinator: §24's 2026-09-25 / 2026-11-05 'stuck during a sequence'
+    figures were an artefact (the stats kept the last _SEQUENCEON)."""
+    spec = _read(ROOT / "docs" / "superpowers" / "specs"
+                 / "2026-12-01-chemstation-bridge-sequences-qc-design.md")
+    block = spec[spec.index("## 24. v9.1"):]
+    table = block[block.index("**States and stuck rules.**"):block.index("**Heartbeat block.**")]
+    assert "once 111 h" not in table and "days (2026-11-05)" not in table
+    assert "5.2 / 6.1 min; at most 34 min (2026-06-29)" in table
+    assert "0.1 / 1.9 min; at most 143 min (2026-10-26)" in table
+    assert "A run aborted by an instrument error" in table
+    verify = block[block.index("**Verification on GC-2**"):]
+    assert "must raise exactly the known stuck periods (2026-09-25" not in verify
+    assert "25 aborted runs" in verify and "ChemStation crashed" in block

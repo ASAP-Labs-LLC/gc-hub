@@ -18,17 +18,17 @@ What the rules find (2026-06-09 .. 2026-12-03 11:00):
   those). Aborts less than a minute apart count once (08-12 11:17-11:19:
   three tries in a row). No ERROR state lasted over a minute.
 
-Spec §24 names "2026-09-25 NOTREADY" and "2026-11-05 PRERUN" as the known
-stuck periods. Both were idle, so its own rule ("with no sequence on ...
-never stuck") keeps them quiet, and they are pinned as NOT raised: on 11-05
-the sequence finished at 06:26:11 and ChemStation sat ready (PRERUN,
-_SEQUENCEON==0) until a new sequence began on 11-10 15:32; on 09-25 the
-sequence had been stopped by a person on 09-23 10:21, and the GC went
-NOTREADY at 01:23 (a severe error at 01:28) with no sequence. The stats
-script behind §24's table read _SEQUENCEON at the END of each period (its
-sort puts a same-millisecond _SEQUENCEON==1, logged as the next sequence
-started, before the state line), so both were counted as "during a
-sequence"."""
+Spec §24 first named "2026-09-25 NOTREADY" and "2026-11-05 PRERUN" as
+stuck periods (corrected since). Both were idle, so "with no sequence on ...
+never stuck" keeps them quiet, and they are pinned as NOT stuck: on 11-05
+the sequence ended normally (bStopReq=1 after the last vial, 06:25:59) and
+ChemStation sat ready (PRERUN, _SEQUENCEON==0) until a new sequence began
+on 11-10 15:32; on 09-25 at 01:28:08 an instrument error
+(ACQ_RUNREPLY_SEVEREERROR, bAbortMethod = TRUE, then HandleSeqRunDone
+RC_ERROR, bStopReq=1) ended the sequence (an aborted run, pinned above) and
+the GC then sat idle 111 h. The quick stats behind §24's first table kept
+the last _SEQUENCEON read (its sort put a same-millisecond _SEQUENCEON==1,
+logged as the next sequence started, before the state line)."""
 from __future__ import annotations
 
 import glob
