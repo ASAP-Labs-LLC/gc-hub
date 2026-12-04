@@ -31,7 +31,8 @@ CUT_LABELS = ("IBP", "5%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%
               "95%", "FBP")
 REASON_CODES = ("stuck", "error", "no-injection", "refused", "failed", "unknown",
                 "external-run", "restarted", "agent-offline",
-                "lem-stopped", "lem-missing", "lem-unreachable")   # lane W: why vetting turned on
+                "lem-stopped", "lem-missing", "lem-unreachable",   # lane W: why vetting turned on
+                "instrument-error", "instrument-error-stopped")    # v9.1: a run aborted
 CS_STATES = ("STANDBY", "PRERUN", "INJECTING", "RUN", "POSTRUN", "NOTREADY", "ERROR", "BREAK",
              "READY", "BUSY")
 _NAME_RE = re.compile(r"[A-Za-z0-9 _.\-]{1,40}")
@@ -211,6 +212,12 @@ def compose(event: str, facts: Mapping) -> tuple[str, str, str]:
                     + (f", at vial {vial}" if vial else "") + ". Check the GC.")
         else:
             body = "ChemStation is stuck during its sequence. Check the GC."
+    elif event == "gc-error" and code in ("instrument-error", "instrument-error-stopped"):
+        title = f"{who}: a run was stopped by an instrument error"
+        body = (f"Vial {vial} was stopped" if vial else "A run was stopped") + " by an instrument error."
+        if code == "instrument-error-stopped":
+            body += " The sequence stopped."
+        body += " Check the GC."
     elif event == "gc-error":
         title = f"{who}: ChemStation shows an error"
         body = "ChemStation has been in ERROR for over a minute. Check the GC."

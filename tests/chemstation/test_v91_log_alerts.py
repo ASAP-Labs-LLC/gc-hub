@@ -130,3 +130,45 @@ def test_hostile_facts_are_covered_for_the_new_events():
     customer) through every event in alerts_text.EVENTS, these included."""
     for event in ("gc-stuck", "gc-error", "cs-closed-unexpectedly", "cs-closed"):
         assert event in alerts_text.EVENTS
+
+
+# ── a run aborted by an instrument error (the log's error events) ──────────
+
+ABORT = _ev(20, "error", "PRERUN",
+            "A run was stopped by an instrument error (vial 37); the sequence stopped")
+
+
+def test_an_aborted_run_alerts_with_its_vial(cshub, seen):
+    _log_gc(cshub)
+    cs_status.add_events("gc2", [ABORT], db=cshub.db)
+    assert seen == [("gc2", "gc-error", {"instrument": "GC-2", "reason_code":
+                                         "instrument-error-stopped", "vial": 37},
+                     "cs-log:gc2:20")]
+
+
+def test_an_aborted_run_without_a_sequence(cshub, seen):
+    _log_gc(cshub)
+    cs_status.add_events("gc2", [_ev(21, "error", "RUN",
+                                     "A run was stopped by an instrument error")], db=cshub.db)
+    assert seen[0][1:3] == ("gc-error", {"instrument": "GC-2", "reason_code": "instrument-error"})
+
+
+def test_a_run_stopped_at_the_pc_is_kept_but_not_alerted(cshub, seen):
+    _log_gc(cshub)
+    cs_status.add_events("gc2", [_ev(22, "error", "PRERUN", "A run was stopped at the PC (vial 16); "
+                                                            "the sequence stopped")], db=cshub.db)
+    assert seen == []
+    assert [e["detail"] for e in cs_store.timeline.list_for("gc2", db=cshub.db)
+            if e["kind"] == "error"] == ["A run was stopped at the PC (vial 16); the sequence stopped"]
+
+
+@pytest.mark.parametrize("facts,want", [
+    ({"instrument": "GC-2", "reason_code": "instrument-error-stopped", "vial": 37},
+     ("GC-2: a run was stopped by an instrument error",
+      "Vial 37 was stopped by an instrument error. The sequence stopped. Check the GC.")),
+    ({"instrument": "GC-2", "reason_code": "instrument-error"},
+     ("GC-2: a run was stopped by an instrument error",
+      "A run was stopped by an instrument error. Check the GC.")),
+])
+def test_the_abort_words(facts, want):
+    assert alerts_text.compose("gc-error", facts) == want + ("urgent",)

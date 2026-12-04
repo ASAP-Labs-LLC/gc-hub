@@ -342,6 +342,8 @@ PROBLEM_KINDS = ("stuck", "error", "no-injection", "external-run")
 LOG_ALERT_KINDS = ("stuck", "error", "cs-closed")     # v9.1: from ChemStation's own log
 _MINUTES_RE = re.compile(r"for over (\d{1,4}) min")
 _VIAL_RE = re.compile(r"\(vial (\d{1,3})\)")
+ABORT_INSTRUMENT = "A run was stopped by an instrument error"   # the agent's logrules words
+ABORT_PERSON = "A run was stopped at the PC"
 MAX_EVENTS = 500
 MAX_METHODS = 500
 SEQ_MAX = 2 ** 63
@@ -508,7 +510,8 @@ def _log_alerts(iid: str, rows: list, *, db, now) -> None:
     """v9.1 (spec §24): a GC whose agent reads ChemStation's log (its block's
     ``service`` is ``"log"``) runs ChemStation's own sequences, so with no hub
     sequence active its ``stuck``/``error``/``cs-closed`` events alert by
-    themselves, one alert per stored event (the key names its seq)."""
+    themselves, one alert per stored event (the key names its seq). A run a
+    person stopped at the PC is kept in the timeline with no alert."""
     rows = [r for r in rows if r["kind"] in LOG_ALERT_KINDS]
     if not rows:
         return
@@ -529,6 +532,15 @@ def _log_alerts(iid: str, rows: list, *, db, now) -> None:
             m, v = _MINUTES_RE.search(detail), _VIAL_RE.search(detail)
             facts.update(state=r.get("to_state"), minutes=int(m.group(1)) if m else None,
                          vial=int(v.group(1)) if v else None)
+        elif r["kind"] == "error" and detail.startswith(ABORT_PERSON):
+            continue                     # a person stopped the run at the PC: kept, no alert
+        elif r["kind"] == "error" and detail.startswith(ABORT_INSTRUMENT):
+            event = "gc-error"
+            v = _VIAL_RE.search(detail)
+            facts["reason_code"] = ("instrument-error-stopped" if "the sequence stopped" in detail
+                                    else "instrument-error")
+            if v:
+                facts["vial"] = int(v.group(1))
         elif r["kind"] == "error":
             event = "gc-error"
             facts["state"] = r.get("to_state")

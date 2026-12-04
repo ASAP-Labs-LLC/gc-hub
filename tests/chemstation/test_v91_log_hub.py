@@ -102,3 +102,14 @@ def test_the_agent_s_log_block_passes_the_hub_unchanged():
                           polled_at=datetime(2026, 12, 3, 10, 43)),
                   r.block(log_found=False, inst_name=None, control_enabled=False, polled_at=None)):
         assert cs_status.clean_block(block) == block
+
+
+def test_the_hub_reads_the_agent_s_abort_words():
+    import sys
+    from pathlib import Path
+    agent = str(Path(__file__).resolve().parents[2] / "agent")
+    if agent not in sys.path:
+        sys.path.insert(0, agent)
+    from gc_agent.chemstation import logrules
+    assert cs_status.ABORT_INSTRUMENT == logrules.ABORT_INSTRUMENT
+    assert cs_status.ABORT_PERSON == logrules.ABORT_PERSON
