@@ -10,13 +10,24 @@
   from it. The private key never leaves the store: it is never served, never
   logged, and the diagnostics bundle drops and redacts it (``VAPID_KEY`` is a
   secret key name: ``diagnostics.is_secret_key``).
+* **One request** (``post``): https to a public push service only (SSRF
+  guard), pinned to the checked address, no redirects, a hard deadline.
+  ``deliver`` encrypts one message for one device, signs it and reads the
+  answer: ``ok``, ``gone`` (404/410: drop the subscription) or ``failed``
+  with the reason in words that never carry the endpoint (a secret URL).
 """
 from __future__ import annotations
 
 import base64
+import http.client
+import ipaddress
+import json
 import re
+import socket
+import ssl
+import threading
 import urllib.parse
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 import admin_auth
 import store
@@ -146,3 +157,257 @@ def vapid_authorization(private_raw: str, endpoint: str, *, sub: str, now: float
     from py_vapid import Vapid02
     claims = {"aud": origin(endpoint), "exp": int(now) + VAPID_LIFETIME_S, "sub": sub}
     return Vapid02(_private(private_raw)).sign(claims)["Authorization"]
+
+
+# ── one push request (SSRF-safe) ────────────────────────────────────────────
+#
+# The endpoint comes from a browser, so the hub POSTs to it only when it is an
+# https push service on a public address: ``endpoint_problem`` (the URL's
+# form: https, a DNS name with a dot, port 443, no credentials or fragment;
+# never this machine, the LAN, an IP literal or ``*.local``), then every
+# address the name resolves to must be public (``allowed_ip``), and the
+# connection goes to the address that was checked, with TLS verified against
+# the name (``_request``: no second lookup, so no DNS rebinding). Nothing
+# follows a redirect (http.client never does), the answer is read up to
+# 64 KiB, and the whole request ends within ``timeout`` whatever the far end
+# does: it runs on a daemon thread whose sockets are shut at the deadline.
+
+
+PUSH_PORT = 443
+TIMEOUT_SECONDS = 8
+MAX_ENDPOINT = 2048
+MAX_ANSWER = 64 * 1024
+_LAN_SUFFIXES = (".localhost", ".local", ".lan", ".internal", ".home.arpa", ".localdomain")
+_HOST_RE = re.compile(r"(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+                      r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+")
+_PATH_RE = re.compile(r"[\x21-\x7e]*")
+
+
+class PushError(Exception):
+    """A push request that did not get an HTTP answer."""
+
+
+class PushRefused(PushError):
+    """The endpoint is not a public https push service (nothing was sent)."""
+
+
+class PushFailed(PushError):
+    """No answer: the name did not resolve, the connection or TLS failed."""
+
+
+class PushTimeout(PushError):
+    """No complete answer within the deadline."""
+
+
+def endpoint_problem(url: Any) -> Optional[str]:
+    """Why ``url`` can't be a push endpoint, or None when its form is fine."""
+    if not isinstance(url, str) or not url:
+        return "the push address is missing"
+    if len(url) > MAX_ENDPOINT or not _PATH_RE.fullmatch(url):
+        return "the push address is too long or holds spaces or control characters"
+    try:
+        u = urllib.parse.urlsplit(url)
+        port = u.port
+    except ValueError:
+        return "the push address is not a URL"
+    if u.scheme != "https":
+        return "the push address must be https"
+    if u.username is not None or u.password is not None or "@" in u.netloc:
+        return "the push address must not hold a user name or password"
+    if u.fragment or url.endswith("#"):
+        return "the push address must not have a fragment"
+    if port not in (None, PUSH_PORT):
+        return "the push address must use the https port"
+    host = (u.hostname or "").rstrip(".").lower()
+    if not _HOST_RE.fullmatch(host) or re.fullmatch(r"[0-9.]+|0x[0-9a-f.x]+", host):
+        return "the push address must be a public name, not an address"
+    if host == "localhost" or host.endswith(_LAN_SUFFIXES):
+        return "the push address must not be this machine or the lab network"
+    try:
+        socket.inet_aton(host)          # 127.1, 0x7f.1, 2130706433: an address after all
+        return "the push address must be a public name, not an address"
+    except OSError:
+        pass
+    return None
+
+
+def allowed_ip(text: Any) -> bool:
+    """A public unicast address (never loopback, private, link-local, shared,
+    reserved, multicast or unspecified; an IPv4-mapped IPv6 by its IPv4)."""
+    try:
+        ip = ipaddress.ip_address(str(text).split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    return bool(ip.is_global) and not ip.is_multicast
+
+
+def _resolve(host: str) -> list:
+    """Every address ``host`` resolves to (TCP, port 443)."""
+    try:
+        infos = socket.getaddrinfo(host, PUSH_PORT, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as exc:
+        raise PushFailed("the name did not resolve") from exc
+    out = []
+    for info in infos:
+        ip = info[4][0]
+        if ip not in out:
+            out.append(ip)
+    return out
+
+
+class _Sockets:
+    """The sockets one request opened, so the deadline can shut them."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._socks: list = []
+        self._aborted = False
+
+    def add(self, sock) -> None:
+        with self._lock:
+            self._socks.append(sock)
+            aborted = self._aborted
+        if aborted:
+            self._kill(sock)
+
+    def abort(self) -> None:
+        with self._lock:
+            self._aborted = True
+            socks = list(self._socks)
+        for s in socks:
+            self._kill(s)
+
+    @staticmethod
+    def _kill(sock) -> None:
+        for step in (lambda: sock.shutdown(socket.SHUT_RDWR), sock.close):
+            try:
+                step()
+            except OSError:
+                pass
+
+
+class _Pinned(http.client.HTTPSConnection):
+    """HTTPS to ``ip``, TLS verified against ``host`` (the checked address)."""
+
+    def __init__(self, host: str, ip: str, port: int, timeout: float, context, holder):
+        super().__init__(host, port, timeout=timeout, context=context)
+        self._ip, self._holder = ip, holder
+
+    def connect(self):
+        sock = socket.create_connection((self._ip, self.port), self.timeout)
+        self._holder.add(sock)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+
+
+def _request(host: str, ip: str, port: int, target: str, body: bytes, headers: dict,
+             timeout: float, context, holder: _Sockets) -> tuple:
+    """One POST; ``(status, Retry-After or None)``. Raises on no answer."""
+    conn = _Pinned(host, ip, port, timeout, context or ssl.create_default_context(), holder)
+    try:
+        conn.request("POST", target, body=body, headers=headers)
+        resp = conn.getresponse()
+        resp.read(MAX_ANSWER)
+        return resp.status, resp.getheader("Retry-After")
+    finally:
+        conn.close()
+
+
+def post(endpoint: str, body: bytes, headers: dict, *, timeout: float = TIMEOUT_SECONDS,
+         resolve=_resolve, context=None) -> tuple:
+    """POST ``body`` to a push endpoint under the rules above:
+    ``(status, retry_after)``, or ``PushRefused``/``PushFailed``/``PushTimeout``."""
+    problem = endpoint_problem(endpoint)
+    if problem:
+        raise PushRefused(problem)
+    u = urllib.parse.urlsplit(endpoint)
+    host = u.hostname.rstrip(".").lower()
+    target = (u.path or "/") + (f"?{u.query}" if u.query else "")
+    holder, box = _Sockets(), {}
+
+    def run():
+        try:
+            ips = resolve(host)
+            if not ips or not all(allowed_ip(ip) for ip in ips):
+                raise PushRefused("the push service's name points at this network")
+            last: Optional[BaseException] = None
+            for ip in ips:
+                try:
+                    box["ok"] = _request(host, ip, PUSH_PORT, target, body, headers, timeout,
+                                         context, holder)
+                    return
+                except (TimeoutError, socket.timeout) as exc:
+                    raise PushTimeout("no answer in time") from exc
+                except (OSError, http.client.HTTPException) as exc:
+                    last = exc
+                    if holder._aborted:
+                        break
+            raise PushFailed("no answer") from last
+        except BaseException as exc:  # handed to the caller
+            box["err"] = exc
+
+    worker = threading.Thread(target=run, name="gc-push", daemon=True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        holder.abort()
+        raise PushTimeout(f"no complete answer within {timeout} s")
+    if "err" in box:
+        err = box["err"]
+        raise err if isinstance(err, PushError) else PushFailed("no answer") from err
+    return box["ok"]
+
+
+def failure_text(exc: BaseException) -> str:
+    """Why a push failed, in words that never carry the endpoint (a secret)."""
+    if isinstance(exc, PushTimeout):
+        return f"the push service did not answer within {TIMEOUT_SECONDS} s"
+    if isinstance(exc, PushRefused):
+        return "the device's push address is not a public https push service"
+    return "the push service could not be reached"
+
+
+# ── one message to one device ───────────────────────────────────────────────
+
+GONE = (404, 410)                 # RFC 8030: the subscription has ended
+_WHY = {429: "too many messages", 413: "the message is too large",
+        401: "it refused the hub's signature", 403: "it refused the hub's signature",
+        400: "it refused the request"}
+
+
+class Outcome(NamedTuple):
+    """``kind``: ``ok`` (the push service took it), ``gone`` (404/410: the
+    subscription ended; drop it) or ``failed`` (``error`` says why, in words)."""
+    kind: str
+    status: Optional[int]
+    error: Optional[str]
+
+
+def deliver(sub: dict, message: dict, *, private_key: str, sub_claim: str, ttl: int,
+            urgency: str, now: float, transport=None,
+            timeout: float = TIMEOUT_SECONDS) -> Outcome:
+    """Encrypt ``message`` (JSON) for one subscription row and POST it to its
+    endpoint, signed with the hub's VAPID key. Never raises."""
+    import version
+    try:
+        body = encrypt(json.dumps(message, ensure_ascii=False, separators=(",", ":"))
+                       .encode("utf-8"), sub["p256dh"], sub["auth"])
+    except ValueError:
+        return Outcome("failed", None, "this device's keys are not valid")
+    headers = {"Content-Type": "application/octet-stream", "Content-Encoding": "aes128gcm",
+               "TTL": str(int(ttl)), "Urgency": urgency,
+               "Authorization": vapid_authorization(private_key, sub["endpoint"], sub=sub_claim,
+                                                    now=now),
+               "User-Agent": f"gc-hub/{version.APP_VERSION}"}
+    try:
+        status, _retry = (transport or post)(sub["endpoint"], body, headers, timeout=timeout)
+    except Exception as exc:  # noqa: BLE001 - every failure becomes words
+        return Outcome("failed", None, failure_text(exc))
+    if 200 <= status < 300:
+        return Outcome("ok", status, None)
+    if status in GONE:
+        return Outcome("gone", status, "the push service no longer knows this device")
+    why = _WHY.get(status)
+    return Outcome("failed", status, f"the push service answered HTTP {status}"
+                   + (f" ({why})" if why else ""))
