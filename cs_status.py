@@ -545,7 +545,8 @@ def _log_alerts(iid: str, rows: list, *, db, now) -> None:
             event = "gc-error"
             facts["state"] = r.get("to_state")
         else:
-            event = "cs-closed-unexpectedly" if "unexpectedly" in detail else "cs-closed"
+            event = ("cs-crashed" if "crashed" in detail
+                     else "cs-closed-unexpectedly" if "unexpectedly" in detail else "cs-closed")
         alert(iid, event, facts, dedupe_key=f"cs-log:{iid}:{r['agent_seq']}", db=db, now=now)
 
 

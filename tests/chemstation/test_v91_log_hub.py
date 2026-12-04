@@ -113,3 +113,7 @@ def test_the_hub_reads_the_agent_s_abort_words():
     from gc_agent.chemstation import logrules
     assert cs_status.ABORT_INSTRUMENT == logrules.ABORT_INSTRUMENT
     assert cs_status.ABORT_PERSON == logrules.ABORT_PERSON
+    # the closed words the hub tells apart (cs_status._log_alerts)
+    assert "crashed" in logrules.CRASHED and "unexpectedly" in logrules.CLOSED_UNEXPECTED
+    assert "crashed" not in logrules.CLOSED_UNEXPECTED + logrules.CLOSED_NORMAL
+    assert "unexpectedly" not in logrules.CLOSED_NORMAL

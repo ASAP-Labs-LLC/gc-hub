@@ -56,7 +56,8 @@ def test_one_alert_per_event(cshub, seen):
     (_ev(7, "cs-closed", None, "ChemStation closed unexpectedly"), "cs-closed-unexpectedly"),
     (_ev(8, "cs-closed", None, "ChemStation closed unexpectedly (its last log line was at "
                                "10:33:44)"), "cs-closed-unexpectedly"),
-    (_ev(9, "cs-closed", None, "ChemStation was closed"), "cs-closed")])
+    (_ev(9, "cs-closed", None, "ChemStation was closed"), "cs-closed"),
+    (_ev(10, "cs-closed", None, "ChemStation crashed"), "cs-crashed")])
 def test_errors_and_closes(cshub, seen, ev, event):
     _log_gc(cshub)
     cs_status.add_events("gc2", [ev], db=cshub.db)
@@ -116,6 +117,10 @@ def test_the_queued_alert_carries_the_words(cshub, monkeypatch):
     ("cs-closed-unexpectedly", {"instrument": "GC-2"},
      ("GC-2: ChemStation closed unexpectedly",
       "Nothing runs on GC-2 until someone opens ChemStation again.", "urgent")),
+    ("cs-crashed", {"instrument": "GC-2"},
+     ("GC-2: ChemStation crashed",
+      "Windows recorded a ChemStation crash. Nothing runs on GC-2 until someone opens "
+      "ChemStation again.", "urgent")),
     ("cs-closed", {"instrument": "GC-2"},
      ("GC-2: ChemStation was closed",
       "Nothing runs on GC-2 until someone opens ChemStation again.", "default")),
@@ -128,7 +133,7 @@ def test_the_words(event, facts, want):
 def test_hostile_facts_are_covered_for_the_new_events():
     """tests/chemstation/test_alerts_text.py runs its hostile facts (a Lab ID, a
     customer) through every event in alerts_text.EVENTS, these included."""
-    for event in ("gc-stuck", "gc-error", "cs-closed-unexpectedly", "cs-closed"):
+    for event in ("gc-stuck", "gc-error", "cs-closed-unexpectedly", "cs-closed", "cs-crashed"):
         assert event in alerts_text.EVENTS
 
 

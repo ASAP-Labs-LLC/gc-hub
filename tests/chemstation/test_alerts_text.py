@@ -18,7 +18,7 @@ def test_events_and_priorities():
         "sequence-finished": "default", "qc-only-ended": "default", "offline-runs": "default",
         "vetting-on": "high", "vetting-off": "default",
         "gc-stuck": "urgent", "gc-error": "urgent", "cs-closed-unexpectedly": "urgent",
-        "cs-closed": "default",                                  # v9.1, from the log
+        "cs-crashed": "urgent", "cs-closed": "default",          # v9.1, from the log
         "test": "default"}
 
 
@@ -161,6 +161,9 @@ def test_events_and_priorities():
      "ChemStation has been in ERROR for over a minute. Check the GC."),
     ("cs-closed-unexpectedly", {"instrument": "GC-2"}, "GC-2: ChemStation closed unexpectedly",
      "Nothing runs on GC-2 until someone opens ChemStation again."),
+    ("cs-crashed", {"instrument": "GC-2"}, "GC-2: ChemStation crashed",
+     "Windows recorded a ChemStation crash. Nothing runs on GC-2 until someone opens ChemStation "
+     "again."),
     ("cs-closed", {}, "The GC: ChemStation was closed",
      "Nothing runs on The GC until someone opens ChemStation again."),
 ])
@@ -172,7 +175,7 @@ def test_every_event_has_a_case_above():
     covered = {"qc-failed", "sequence-paused", "qc-late", "qc-no-limits", "agent-offline",
                "pc-used", "agent-restarted", "sequence-started", "sequence-finished",
                "qc-only-ended", "offline-runs", "vetting-on", "vetting-off", "test",
-               "gc-stuck", "gc-error", "cs-closed-unexpectedly", "cs-closed"}
+               "gc-stuck", "gc-error", "cs-closed-unexpectedly", "cs-closed", "cs-crashed"}
     assert covered == set(alerts_text.EVENTS)
 
 
