@@ -32,7 +32,14 @@
         const key = U.setupKey(n);
         return key ? U.setupItemTitle(key) : 'a setup line';
     }
-    function linesText(list) { return listText((list || []).map(lineTitle)); }
+    // a GC whose results LEM never reads: its QC line can't tick (part 2 doesn't count it;
+    // remote control still needs it, so every line that waits for it says why)
+    const HUB_ONLY_QC = "Not needed for live status. Remote control needs it, and it can't tick while LEM doesn't read this GC's results.";
+    const HUB_ONLY_NOTE = " (it can't tick while LEM doesn't read this GC's results)";
+    function linesText(list, view) {
+        const hubOnly = !!(view && view.hub_only === true);
+        return listText((list || []).map(n => lineTitle(n) + (n === 5 && hubOnly ? HUB_ONLY_NOTE : '')));
+    }
 
     /** "7", "7 and 8", "7, 8 and 9" (numbers or words). */
     function listText(list) {
@@ -173,7 +180,7 @@
         }
         if (phase0Blocks(opts)) return { open: false, canStart: false, text: 'No trial running.', why: PHASE0_WHY };
         const missing = _missing(cl.items, TRIAL_NEEDS);
-        return { open: false, canStart: missing.length === 0, text: 'No trial running.', why: missing.length ? 'Needs: ' + linesText(missing) : '' };
+        return { open: false, canStart: missing.length === 0, text: 'No trial running.', why: missing.length ? 'Needs: ' + linesText(missing, cl.view) : '' };
     }
 
     /** Item 10's switch: locked until 1–9 are done (and phase 0, opts.phase0); turning it
@@ -183,14 +190,14 @@
             // on, but a control item has gone back to not done: the server holds every go
             const held = _missing(cl.items, CONTROL_ITEMS);
             if (held.length) {
-                return { on: true, canChange: true, text: 'On, but held: ' + lineTitle(held[0]) + " isn't done" };
+                return { on: true, canChange: true, text: 'On, but held: ' + linesText([held[0]], cl.view) + " isn't done" };
             }
             return { on: true, canChange: true, text: 'On · turning it off stops control at once' };
         }
         if (phase0Blocks(opts)) return { on: false, canChange: false, text: 'Off · ' + PHASE0_WHY[0].toLowerCase() + PHASE0_WHY.slice(1) };
         const missing = _missing(cl.items, SWITCH_NEEDS);
         if (missing.length) {
-            return { on: false, canChange: false, text: 'Off · unlocks when these are done: ' + linesText(missing) };
+            return { on: false, canChange: false, text: 'Off · unlocks when these are done: ' + linesText(missing, cl.view) };
         }
         return { on: false, canChange: true, text: 'Off · ready to turn on' };
     }
@@ -337,7 +344,8 @@
         case 'qc': {
             const machine = v.lem_title ? ' (' + v.lem_title + ')' : '';
             if (done) return { title, text: "Done: the hub judges every QC against LEM's limits" + machine + '.' };
-            if (v.hub_only === true) return { title, text: "Not needed: LEM doesn't read " + gc + "'s results (they stay on the hub)." };
+            // ruling: remote control still needs the pairing, so never a plain "Not needed"
+            if (v.hub_only === true) return { title, text: HUB_ONLY_QC };
             if (v.lem_set === true && v.lem_unreachable === true) {
                 return { title, text: "LEM can't be reached right now; this ticks once it answers." };
             }

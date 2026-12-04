@@ -143,7 +143,7 @@
             switch (state) {
             case 'current': return 'Now';
             case 'todo': return 'To do';
-            case 'na': return 'Not needed';
+            case 'na': return 'Not needed for live status';
             case 'waits': return by ? 'Nothing to do · after item ' + by.n : 'Nothing to do · waiting';
             case 'blocked': return by ? 'After item ' + by.n : 'Waiting';
             default: return '';

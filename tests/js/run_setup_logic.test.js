@@ -141,6 +141,13 @@ module.exports = (t) => {
     t.eq(RS.controlView(nine, true), { on: true, canChange: true, text: 'On · turning it off stops control at once' });
     const eight = RS.fromChecklist({ items: Array.from({ length: 10 }, (_, i) => item(i + 1, i !== 8)), done: 9, total: 10 }, NOW);
     t.eq(RS.controlView(eight, false).text, 'Off · unlocks when these are done: Each control tried once');
+    // a GC LEM never reads: the switch names the QC line the same way, and why it can't tick
+    const hubOnly = RS.fromChecklist({ items: Array.from({ length: 10 }, (_, i) => item(i + 1, i !== 4)), done: 9, total: 10,
+                                       view: { hub_only: true } }, NOW);
+    t.eq(RS.controlView(hubOnly, false).text,
+         "Off · unlocks when these are done: QC check paired with LEM (it can't tick while LEM doesn't read this GC's results)");
+    t.eq(RS.trialView(RS.fromChecklist({ items: Array.from({ length: 10 }, (_, i) => item(i + 1, i !== 4)), view: { hub_only: true } }, NOW),
+                      NOW).why, "Needs: QC check paired with LEM (it can't tick while LEM doesn't read this GC's results)");
     // review fix: on, but a control item (1, 2, 3, 5, 8) has gone back to not done -> held, say which
     const held = RS.fromChecklist({ items: Array.from({ length: 10 }, (_, i) => item(i + 1, i !== 7 && i !== 9)), done: 8, total: 10 }, NOW);
     t.eq(RS.controlView(held, true), { on: true, canChange: true,
@@ -253,7 +260,9 @@ module.exports = (t) => {
     t.eq(p('qc', { matched: 5, lem_title: 'Agilent GC 2' }, { done: true }).text,
          "Done: the hub judges every QC against LEM's limits (Agilent GC 2).");
     // no dead ends: a GC LEM never reads, and LEM out of reach
-    t.eq(p('qc', { hub_only: true, lem_set: false }).text, "Not needed: LEM doesn't read GC-2's results (they stay on the hub).");
+    // (ruling: the control gate still needs the pairing, so never a plain "Not needed")
+    t.eq(p('qc', { hub_only: true, lem_set: false }).text,
+         "Not needed for live status. Remote control needs it, and it can't tick while LEM doesn't read this GC's results.");
     t.eq(p('qc', { lem_unreachable: true }).text, "LEM can't be reached right now; this ticks once it answers.");
     // Alerts set up (item 6)
     t.eq(p('alerts', {}), { title: 'Alerts set up',
