@@ -181,3 +181,40 @@ def test_brief_is_reused_until_an_event_or_a_heartbeat(cshub, monkeypatch):     
     clock[0] += 6
     cache.get("gc2", db=cshub.db, now=utcnow())
     assert len(calls) == 4
+
+
+# ── v9.2 review (Ryan: "the steps are not very clear"): the facts each line's
+#    concrete action is worded from ──
+
+def test_view_names_the_lem_machine_never_the_qc_sample():
+    """The QC sample rotates (Ryan): the page says "the QC sample", so the view
+    carries no QC name."""
+    v = view(lem_title="Agilent GC 2")
+    assert v["lem_title"] == "Agilent GC 2" and "qc_name" not in v
+    assert view()["lem_title"] is None
+
+
+def test_view_pairs_each_lem_test_with_its_result_column():
+    """Item 5's "pair each of LEM's QC tests with its result": from the pairing
+    data, a differing test's matching column first, else its paired column,
+    else the default for its name; never a fixed list."""
+    pairing = [dict(p) for p in READY["pairing"]]
+    pairing[0].update(state="differs", column="2887 T5", matching_column="D86 IBP")
+    pairing[1].update(state="differs", column=None, matching_column=None)
+    v = view(pairing=pairing)
+    assert v["pairs"] == [
+        {"test": "IBP", "column": "D86 IBP"}, {"test": "10% Recovery", "column": "2887 T10"},
+        {"test": "50% Recovery", "column": "2887 T50"}, {"test": "90% Recovery", "column": "2887 T90"},
+        {"test": "FBP", "column": "2887 FBP"}]
+    assert view(pairing=[])["pairs"] == []
+
+
+def test_the_checklist_names_the_lem_machine_from_the_cache_only(cshub, monkeypatch):  # noqa: F811
+    import lem_machines
+    import setup_state
+    seen = []
+    monkeypatch.setattr(setup_state, "_lem_title",
+                        lambda conf, uid: seen.append(uid) or "Agilent GC 2")
+    cl = run_setup.checklist("gc2", db=cshub.db, now=utcnow())
+    assert cl["view"]["lem_title"] == "Agilent GC 2" and seen
+    assert lem_machines is not None

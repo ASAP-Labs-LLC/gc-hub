@@ -151,13 +151,37 @@
         return one ? one.title : String(key);
     }
 
-    function partOf(key, items, gc) {
+    /** v9.2 review (Ryan: "the steps are not very clear"): a line a person can act on
+        now ('do'), one that ticks itself ('waits': nothing to click), or 'done'.
+        From the run setup answer's view; `locked`: remote control is locked (item 1
+        is then the "Read ChemStation's log" switch). */
+    function setupItemState(key, view, done, locked) {
+        if (done) return 'done';
+        const v = view && typeof view === 'object' ? view : {};
+        switch (key) {
+        case 'log': return locked !== false && v.log === 'waiting' ? 'waits' : 'do';
+        case 'found': case 'status': return 'waits';
+        case 'qc':
+            if (v.lem_set !== true || v.qc_named !== true) return 'do';
+            return Array.isArray(v.differs) && v.differs.length ? 'do' : 'waits';
+        case 'name': return v.cs_name ? 'do' : 'waits';
+        default: return 'do';
+        }
+    }
+
+    // the run setup rules' item numbers -> the page's lines (blocked_by)
+    const KEY_OF_ITEM = { 1: 'log', 2: 'found', 3: 'status', 4: 'tray', 5: 'qc', 6: 'alerts',
+                          7: 'week', 8: 'allowed', 9: 'tried', 10: 'on' };
+
+    function partOf(key, items) {
         const done = items.filter(i => i.done).length;
-        const next = items.find(i => !i.done) || null;
+        const open = items.filter(i => !i.done);
+        const next = open.find(i => i.state === 'do' && !i.blocked_by) || open[0] || null;
+        const waiting = !!next && next.state !== 'do';
         return { key, title: PART_TITLES[key], anchor: '#' + key, available: true, items,
-                 done, total: items.length, complete: !next,
-                 line: next ? done + ' of ' + items.length + ' done: ' + next.title : 'Done',
-                 next: next ? { anchor: next.anchor, title: next.title } : null };
+                 done, total: items.length, complete: !next, waiting,
+                 line: next ? done + ' of ' + items.length + ' done: ' + (waiting ? 'waiting for ' : '') + next.title : 'Done',
+                 next: next ? { anchor: next.anchor, title: next.title, waiting } : null };
     }
 
     /** opts = {id, name, setup, runSetup, agent}: setup is GET /api/instruments/<id>/setup
@@ -185,7 +209,7 @@
             p1 = { key: 'results', title: PART_TITLES.results, anchor: '#results', available: true, items: [],
                    done: sm.done || 0, total: sm.total, complete: !!sm.ready,
                    line: sm.ready ? 'Done' : 'Step ' + (cur ? cur.n : sm.step) + ' of ' + sm.total + (title ? ': ' + title : ''),
-                   next: sm.ready ? null : { anchor: key ? '#step-' + key : '#results', title: title || 'Results' } };
+                   next: sm.ready ? null : { anchor: key ? '#step-' + key : '#results', title: title || 'Results', waiting: false } };
         }
 
         // 2 Live status and alerts; 3 Run from the hub
@@ -194,17 +218,27 @@
         const agentIn = checkin ? checkin.status === 'done' : !!(o.agent && o.agent.last_seen);
         const view = rs && rs.view && typeof rs.view === 'object' ? rs.view : {};
         const doneOf = (n) => !!(rs && rs.items.find(i => i.item === n && i.done === true));
-        const shown = (spec, prefix) => {
+        const locked = !rs || !!rs.bridge_locked;
+        const shown = (spec, prefix, n) => {
             let done;
             if (spec.key === 'found') done = view.found === true;
             else if (spec.key === 'status') done = view.reads === true;
             else if (spec.key === 'name') done = view.names_match === true;
             else done = doneOf(spec.item);
             const title = spec.key === 'name' ? nameTitle(gc) : spec.title;
-            return { item: spec.item, key: spec.key, title, done, anchor: '#' + prefix + '-' + spec.key };
+            const rule = rs && typeof spec.item === 'number' ? rs.items.find(i => i.item === spec.item) : null;
+            return { item: spec.item, key: spec.key, n, title, done, state: setupItemState(spec.key, view, done, locked),
+                     blocked_by: rule && Number.isInteger(rule.blocked_by) ? (KEY_OF_ITEM[rule.blocked_by] || null) : null,
+                     anchor: '#' + prefix + '-' + spec.key };
         };
-        const liveItems = LIVE_ITEMS.map(s => shown(s, 'live'));
-        const controlItems = CONTROL_ITEMS.map(s => shown(s, 'control'));
+        const liveItems = LIVE_ITEMS.map((s, i) => shown(s, 'live', i + 1));
+        const controlItems = CONTROL_ITEMS.map((s, i) => shown(s, 'control', i + 1));
+        // a blocker the page shows done (the log found, names aside) no longer blocks
+        const all = liveItems.concat(controlItems);
+        for (const it of all) {
+            const by = it.blocked_by ? all.find(x => x.key === it.blocked_by) : null;
+            if (it.done || !by || by.done) it.blocked_by = null;
+        }
         let p2;
         if (!agentIn) {
             p2 = { key: 'live', title: PART_TITLES.live, anchor: '#live', available: false, items: liveItems,
@@ -213,16 +247,15 @@
             p2 = { key: 'live', title: PART_TITLES.live, anchor: '#live', available: false, items: liveItems,
                    done: 0, total: 0, complete: false, line: 'Checking…', next: null };
         } else {
-            p2 = partOf('live', liveItems, gc);
+            p2 = partOf('live', liveItems);
         }
-        const locked = !rs || !!rs.bridge_locked;
         let p3;
         if (locked || !agentIn) {
             p3 = { key: 'control', title: PART_TITLES.control, anchor: '#control', available: false, items: controlItems,
                    done: 0, total: 0, complete: false, line: 'Not available yet', next: null,
                    reason: locked ? CONTROL_LOCKED : 'After the agent checks in (part 1)' };
         } else {
-            p3 = Object.assign(partOf('control', controlItems, gc), { reason: '' });
+            p3 = Object.assign(partOf('control', controlItems), { reason: '' });
         }
 
         const parts = [p1, p2, p3];
@@ -231,11 +264,12 @@
         const done = parts.reduce((a, p) => a + (p.available ? p.done : 0), 0);
         const total = parts.reduce((a, p) => a + (p.available ? p.total : 0), 0);
         const left = total - done;
-        const next = first && first.next ? { part: first.key, anchor: first.next.anchor, title: first.next.title } : null;
+        const next = first && first.next ? { part: first.key, anchor: first.next.anchor, title: first.next.title,
+                                             waiting: first.next.waiting === true } : null;
         const line = first ? PART_SHORT[first.key] + ': ' + (first.total - first.done) + ' left' : 'Done';
         const base = '/setup?instrument=' + encodeURIComponent(o.id || '');
         return { parts, next, done, total, left, complete: !first, line,
-                 long: next ? line + ' · Next: ' + next.title : line,
+                 long: next ? line + (next.waiting ? ' · Waiting for ' : ' · Next: ') + next.title : line,
                  href: base + (next ? next.anchor : '') };
     }
 
@@ -443,7 +477,7 @@
     const api = {
         LIVE_SECONDS, ACTIVITY_KINDS, relTime, clockTime, actorName, initials, agentStatus, agentAge,
         sampleStatus,
-        setupLabel, stepBadge, setupNav, setupSummary, setupItemTitle, LIVE_ITEMS, CONTROL_ITEMS, CONTROL_LOCKED, activityText, activityIcon, mergeActivity, makeAdminGate,
+        setupLabel, stepBadge, setupNav, setupSummary, setupItemTitle, setupItemState, LIVE_ITEMS, CONTROL_ITEMS, CONTROL_LOCKED, activityText, activityIcon, mergeActivity, makeAdminGate,
         recentAdd, recentClean, resolveTheme, themeChoice, THEME_CHOICES, diffSummaries, agentsFromStatus, lemTitle,
         goLiveTime, liveSinceState, RESERVED_IDS, instrumentHref, activitySample,
     };

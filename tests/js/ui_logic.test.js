@@ -103,7 +103,7 @@ module.exports = (t) => {
     t.eq(sm.parts.map(p => p.anchor), ['#results', '#live', '#control']);
     t.eq(sm.parts.map(p => p.title), ['Results', 'Live status and alerts', 'Run from the hub']);
     t.eq([sm.done, sm.total, sm.left], [3, 8, 5]);
-    t.eq(sm.next, { part: 'results', anchor: '#step-checkin', title: 'Wait for the agent to check in' });
+    t.eq(sm.next, { part: 'results', anchor: '#step-checkin', title: 'Wait for the agent to check in', waiting: false });
     t.eq(sm.line, 'Results: 5 left');
     t.eq(sm.long, 'Results: 5 left · Next: Wait for the agent to check in');
     t.eq(sm.href, '/setup?instrument=gc2#step-checkin');
@@ -112,25 +112,62 @@ module.exports = (t) => {
     // the reason is plain: never the words the spec bans
     t.eq(/ACQSTATUS|bridge|block|DDE|cs_inst_name/i.test(sm.parts[2].reason), false);
 
-    // part 1 done, the agent in: part 2 counts its five items; item 2 is "found" (names aside)
-    sm = U.setupSummary({ id: 'gc2', name: 'GC-2', setup: steps(8), runSetup: RS([1, 6], { found: true }) });
+    // part 1 done, the agent in: part 2 counts its five items; item 2 is "found" (names aside).
+    // v9.2 review (Ryan: "the steps are not very clear"): an item that ticks itself waits
+    // ("Nothing to do"); the next thing is the first item a person can do now
+    const QC_WAITS = { lem_set: true, qc_named: true, differs: [] };
+    sm = U.setupSummary({ id: 'gc2', name: 'GC-2', setup: steps(8), runSetup: RS([1, 6], Object.assign({ found: true }, QC_WAITS)) });
     t.eq(sm.parts[0].line, 'Done');
     t.eq(sm.parts[0].complete, true);
-    t.eq(sm.parts[1].line, '3 of 5 done: Status shows right');
-    t.eq(sm.parts[1].items.map(i => [i.key, i.done]),
-         [['log', true], ['found', true], ['status', false], ['qc', false], ['alerts', true]]);
+    t.eq(sm.parts[1].items.map(i => [i.key, i.n, i.done, i.state]),
+         [['log', 1, true, 'done'], ['found', 2, true, 'done'], ['status', 3, false, 'waits'], ['qc', 4, false, 'waits'],
+          ['alerts', 5, true, 'done']]);
+    t.eq(sm.parts[1].line, '3 of 5 done: waiting for Status shows right');
+    t.eq(sm.parts[1].waiting, true);
     t.eq(sm.parts[1].items.map(i => i.anchor), ['#live-log', '#live-found', '#live-status', '#live-qc', '#live-alerts']);
     t.eq(sm.parts[1].items.map(i => i.title), ["Read ChemStation's log", "ChemStation's log found", 'Status shows right',
                                                'QC check paired with LEM', 'Alerts set up']);
     t.eq([sm.done, sm.total, sm.left], [11, 13, 2]);
-    t.eq(sm.next, { part: 'live', anchor: '#live-status', title: 'Status shows right' });
+    t.eq(sm.next, { part: 'live', anchor: '#live-status', title: 'Status shows right', waiting: true });
     t.eq(sm.line, 'Live status: 2 left');
+    t.eq(sm.long, 'Live status: 2 left · Waiting for Status shows right');
     t.eq(sm.href, '/setup?instrument=gc2#live-status');
+    // a line a person can do comes before one that ticks itself
+    sm = U.setupSummary({ id: 'gc2', name: 'GC-2', setup: steps(8), runSetup: RS([1], { found: true, lem_set: false }) });
+    t.eq(sm.parts[1].items.map(i => i.state), ['done', 'done', 'waits', 'do', 'do']);
+    t.eq(sm.next, { part: 'live', anchor: '#live-qc', title: 'QC check paired with LEM', waiting: false });
+    t.eq(sm.parts[1].line, '2 of 5 done: QC check paired with LEM');
+    t.eq(sm.long, 'Live status: 3 left · Next: QC check paired with LEM');
     // part 3's items are listed (for the page) but never counted or the next step while locked
     t.eq(sm.parts[2].items.map(i => i.key), ['tray', 'name', 'week', 'allowed', 'tried', 'on']);
     t.eq(sm.parts[2].items[1].title, "ChemStation's name for GC-2 matches the hub's");
     t.eq(sm.parts[2].items.map(i => i.anchor)[0], '#control-tray');
     t.eq([sm.parts[2].done, sm.parts[2].total], [0, 0]);
+
+    // what each line waits on, from the run setup answer's own blocked_by (rules item numbers),
+    // mapped to the page's lines; a blocker shown done (the log found, names aside) no longer blocks
+    const blocked = (n, by) => ({ item: n, done: false, blocked_by: by });
+    const full = { items: [{ item: 1, done: false, blocked_by: null }, blocked(2, 1), blocked(3, 2), { item: 4, done: false, blocked_by: null },
+                           { item: 5, done: false, blocked_by: null }, { item: 6, done: false, blocked_by: null }, blocked(7, 3), blocked(8, 1),
+                           blocked(9, 1), blocked(10, 1)],
+                   view: Object.assign({}, VIEW, { log: 'off', lem_set: false }), bridge_locked: LOCK };
+    sm = U.setupSummary({ id: 'gc2', name: 'GC-2', setup: steps(8), runSetup: full });
+    t.eq(sm.parts[1].items.map(i => [i.key, i.state, i.blocked_by]),
+         [['log', 'do', null], ['found', 'waits', 'log'], ['status', 'waits', 'found'], ['qc', 'do', null], ['alerts', 'do', null]]);
+    t.eq(sm.next.anchor, '#live-log');
+    full.items[0].done = true;
+    full.items[2].blocked_by = 2;                    // the rules' item 2 needs the names too
+    full.view = Object.assign({}, full.view, { log: 'reading', found: true });
+    sm = U.setupSummary({ id: 'gc2', name: 'GC-2', setup: steps(8), runSetup: full });
+    t.eq(sm.parts[1].items.map(i => i.blocked_by), [null, null, null, null, null]);
+    t.eq(U.setupItemState('log', { log: 'waiting' }, false, true), 'waits');
+    t.eq(U.setupItemState('log', { log: 'off' }, false, true), 'do');
+    t.eq(U.setupItemState('log', { log: 'old-agent' }, false, true), 'do');
+    t.eq(U.setupItemState('qc', { lem_set: true, qc_named: true, differs: ['IBP'] }, false, true), 'do');
+    t.eq(U.setupItemState('qc', { lem_set: true, qc_named: true, differs: [] }, false, true), 'waits');
+    t.eq(U.setupItemState('name', { cs_name: null }, false, true), 'waits');
+    t.eq(U.setupItemState('name', { cs_name: 'GC 3' }, false, true), 'do');
+    t.eq(U.setupItemState('alerts', {}, true, true), 'done');
 
     // item 2's display follows found, item 3's reads; never the rules' done (which needs the names)
     sm = U.setupSummary({ id: 'gc2', name: 'GC-2', setup: steps(8), runSetup: RS([1, 2, 3, 5, 6], { found: false, reads: false }) });
@@ -152,6 +189,7 @@ module.exports = (t) => {
                           runSetup: RS([], {}) });
     t.eq(sm.parts[1].available, true);
     t.eq(sm.line, 'Live status: 5 left');
+    t.eq(sm.next.anchor, '#live-log');
     sm = U.setupSummary({ id: 'gc2', name: 'GC-2', setup: steps(3).summary, agent: null, runSetup: RS([]) });
     t.eq(sm.parts[1].available, false);
     t.eq(sm.next.anchor, '#step-checkin');            // the step's key from its number
@@ -163,6 +201,9 @@ module.exports = (t) => {
     // remote control unlocked (a later release): part 3 counts its six lines, the name match included
     sm = U.setupSummary({ id: 'gc2', name: 'GC-2', setup: steps(8), runSetup: RS([1, 4, 5, 6], { found: true, reads: true }, null) });
     t.eq(sm.parts[2].available, true);
+    t.eq(sm.parts[2].line, '1 of 6 done: A week of runs watched');     // the name waits for ChemStation's report
+    t.eq(sm.next.anchor, '#control-week');
+    sm = U.setupSummary({ id: 'gc2', name: 'GC-2', setup: steps(8), runSetup: RS([1, 4, 5, 6], { found: true, reads: true, cs_name: 'GC 2' }, null) });
     t.eq(sm.parts[2].line, '1 of 6 done: ChemStation\'s name for GC-2 matches the hub\'s');
     t.eq(sm.next.anchor, '#control-name');
     t.eq(sm.line, 'Run from the hub: 5 left');
@@ -179,8 +220,8 @@ module.exports = (t) => {
         row('gc2', 'GC-2', 1, 8, [1, 6], { found: true }),
     ];
     let nav = U.setupNav(insts);
-    t.eq([nav.instrument_id, nav.text, nav.href], ['gc2', 'GC-2 · Live status: 2 left', '/setup?instrument=gc2#live-status']);
-    t.eq(nav.title, 'Setup: GC-2 · Live status: 2 left · Next: Status shows right');
+    t.eq([nav.instrument_id, nav.text, nav.href], ['gc2', 'GC-2 · Live status: 2 left', '/setup?instrument=gc2#live-qc']);
+    t.eq(nav.title, 'Setup: GC-2 · Live status: 2 left · Next: QC check paired with LEM');
     t.eq(U.setupNav([insts[0]]), null);
     const many = [
         row('gc1', 'GC-1', 1, 2, [], {}, false),
@@ -190,7 +231,7 @@ module.exports = (t) => {
     nav = U.setupNav(many);
     t.eq(nav.instrument_id, 'gc2');
     t.eq(nav.text, 'GC-2 · Live status: 2 left');
-    t.eq(nav.title, 'Setup: GC-2 · Live status: 2 left · Next: Status shows right; ' +
+    t.eq(nav.title, 'Setup: GC-2 · Live status: 2 left · Next: QC check paired with LEM; ' +
          'GC-1 · Results: 6 left · Next: Download the installer; GC-4 · Results: 7 left · Next: Enter correction factors');
     t.eq(U.setupNav(many, 'gc4').text, 'GC-4 · Results: 7 left');
     t.eq(U.setupNav(many, 'nope').instrument_id, 'gc2');

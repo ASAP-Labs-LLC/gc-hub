@@ -337,6 +337,15 @@ def items(f: Mapping) -> list[dict]:
     return out
 
 
+def _pair_column(p: Mapping) -> str | None:
+    """The result column a LEM test should be read from: a differing test's
+    matching column first, else its paired column, else its name's default."""
+    import cs_settings
+    if p.get("state") == "differs" and _text(p.get("matching_column")):
+        return p["matching_column"]
+    return _text(p.get("column")) or cs_settings.default_qc_column(str(p.get("test", "")))
+
+
 def _log_state(g, block, fresh) -> str:
     """Item 1's state while the bridge is locked, as one word for the page."""
     if g("log_bridge") is not True:
@@ -396,6 +405,8 @@ def view(f: Mapping, item_list: list | None = None) -> dict:
         "targets": len(targets),
         "matched": sum(1 for t in targets if ever.get(t) is True),
         "differs": [_short(str(p.get("test", ""))) for p in pairing if p.get("state") == "differs"],
+        "pairs": [{"test": _short(str(p.get("test", ""))), "column": _pair_column(p)} for p in pairing],
+        "lem_title": _text(g("lem_title")),
         "alerts_ready": g("alerts_ready") is True,
         "settings_complete": g("settings_complete") is True,
         "consent": g("consent") if isinstance(g("consent"), bool) else None,

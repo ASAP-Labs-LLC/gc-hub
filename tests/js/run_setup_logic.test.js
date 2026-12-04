@@ -208,41 +208,53 @@ module.exports = (t) => {
     // Read ChemStation's log (item 1, the switch)
     t.eq(p('log', {}), { title: "Read ChemStation's log", text: 'Lets the hub see what GC-2 is doing. Turn it on here.' });
     t.eq(p('log', { log: 'reading' }, { done: true }).text, "On. GC-2's computer is reading ChemStation's log.");
-    t.eq(p('log', { log: 'waiting' }).text, "On. GC-2's computer starts reading it at its next check-in.");
+    t.eq(p('log', { log: 'waiting' }).text, "On. Nothing to click: GC-2's computer starts reading the log at its next check-in, usually within a minute.");
     t.eq(p('log', { log: 'old-agent' }).text, "On, but GC-2's agent is too old to read it: update the agent on GC-2's computer (v9.1 or later).");
     t.eq(p('log', { log: 'stale', log_minutes: 15 }).text, "On, but GC-2's computer last reported 15 min ago. Check that it is on and connected.");
     t.eq(p('log', { log: 'not-found', log_why: "ChemStation's log isn't there" }).text,
          "On, but GC-2's computer can't read it: ChemStation's log isn't there.");
-    // ChemStation's log found (item 2, names aside)
-    t.eq(p('found', {}), { title: "ChemStation's log found", text: "Nothing to do: ticks itself once GC-2's computer finds the log." });
+    // ChemStation's log found (item 2, names aside): what makes it tick, and how
+    t.eq(p('found', { log: 'waiting' }), { title: "ChemStation's log found",
+         text: "Nothing to click. This ticks itself a few seconds after GC-2's computer finds ChemStation's log (ChemStation must be open on GC-2)." });
+    t.eq(p('found', {}).text, "Nothing to click. This ticks itself once the switch above is on and GC-2's computer finds ChemStation's log.");
     t.eq(p('found', { log: 'not-found', log_why: "ChemStation's log isn't there" }).text,
-         "Nothing to do: ticks itself once GC-2's computer finds the log. Right now: ChemStation's log isn't there.");
+         "Nothing to click. This ticks itself a few seconds after GC-2's computer finds ChemStation's log (ChemStation must be open on GC-2). " +
+         "Right now: ChemStation's log isn't there.");
     t.eq(p('found', { log: 'reading', found: true }, { done: true }).text, "Done: GC-2's computer found ChemStation's log.");
-    // Status shows right (item 3)
+    // Status shows right (item 3): Ryan got stuck here, so it says exactly what to do
+    const RUN_IT = 'Nothing to click. Run anything on GC-2 the usual way in ChemStation (the QC sample is a good choice). ' +
+                   'This ticks itself a few minutes after that run finishes (a run takes about 12 minutes).';
     t.eq(p('status', { log: 'reading', found: true, acq_status: 'PRERUN' }), { title: 'Status shows right',
-         text: 'Nothing to do: ticks itself after the next run on GC-2 starts and finishes (for example the QC). Right now ChemStation says Ready.' });
-    t.eq(p('status', { found: true, acq_status: 'RUN', starts: 1 }).text,
-         'Nothing to do: ticks itself after the next run on GC-2 starts and finishes (for example the QC). Right now ChemStation says Running.');
-    t.eq(p('status', {}).text, 'Nothing to do: ticks itself after the next run on GC-2 starts and finishes (for example the QC).');
+         text: RUN_IT + ' Waiting for a run to start and finish; right now ChemStation says Ready.' });
+    t.eq(p('status', { found: true, acq_status: 'RUN', sequence_on: true, starts: 1 }).text,
+         RUN_IT + ' Waiting for the run to finish; right now ChemStation says Running.');
+    t.eq(p('status', {}).text, RUN_IT + " Waiting for ChemStation's log to be found first.");
     t.eq(p('status', { reads: true }, { done: true }).text, 'Done: the hub saw a run start and finish on GC-2.');
     t.eq(RS.acqWord('PRERUN', false), 'Ready');
     t.eq(RS.acqWord('PRERUN', true), 'Waiting to start a run');
     t.eq(RS.acqWord('NOTREADY', false), 'Not ready');
     t.eq(RS.acqWord('POSTRUN', true), 'Finishing a run');
     t.eq(RS.acqWord('WEIRDSTATE', false), 'Weirdstate');
-    // QC check paired with LEM (item 5): the next concrete action
+    // QC check paired with LEM (item 5): the concrete actions, in order
     const lem = p('qc', { lem_set: false });
-    t.eq(lem, { title: 'QC check paired with LEM', text: "Pick GC-2's LEM machine in Edit details. Then the hub can check each QC against LEM's limits.",
+    t.eq(lem, { title: 'QC check paired with LEM',
+                text: "First pick GC-2's LEM machine in Edit details. Then, if the hub asks, pair each of LEM's QC tests with its result here.",
                 link: { text: 'Edit details', edit: true } });
-    t.eq(p('qc', { qc_named: false }).text, "LEM has no QC sample for GC-2's machine yet. Add one in LEM; this ticks itself once LEM names it.");
-    t.eq(p('qc', { differs: ['IBP', 'FBP'] }).text,
-         "Pair each LEM QC test with the hub's result column below, then Save columns. Not matching yet: IBP and FBP.");
+    t.eq(p('qc', { qc_named: false, lem_title: 'Agilent GC 2' }).text,
+         "LEM has no QC sample for GC-2's machine (Agilent GC 2) yet. Add one in LEM; this ticks itself once LEM names it.");
+    // the pairs come from the hub's pairing data (a differing test's matching column), never a fixed list
+    t.eq(p('qc', { differs: ['IBP'], pairs: [{ test: 'IBP', column: 'D86 IBP' }, { test: '10% Recovery', column: 'D86 T10' },
+                                             { test: 'FBP', column: null }] }).text,
+         "Pair each of LEM's QC tests with its result below, then press Save columns: IBP → D86 IBP, 10% Recovery → D86 T10, FBP → choose one.");
     t.eq(p('qc', { matched: 2 }).text,
-         'Nothing to do: ticks itself after the next QC that both LEM and the hub have (2 of 5 tests matched so far).');
-    t.eq(p('qc', { matched: 5 }, { done: true }).text, "Done: the hub judges every QC against LEM's limits.");
+         'Nothing to click. Run the QC sample on GC-2 the usual way; this ticks itself once LEM and the hub both have its result ' +
+         '(2 of 5 tests matched so far).');
+    t.eq(p('qc', { matched: 5, lem_title: 'Agilent GC 2' }, { done: true }).text,
+         "Done: the hub judges every QC against LEM's limits (Agilent GC 2).");
     // Alerts set up (item 6)
-    t.eq(p('alerts', {}), { title: 'Alerts set up', text: 'Choose a topic in Settings → Alerts, subscribe your phone in the ntfy app, then Send test.',
-                            link: { text: 'Settings → Alerts', href: '/settings#alerts' } });
+    t.eq(p('alerts', {}), { title: 'Alerts set up',
+                            text: 'In Settings → Alerts: choose a topic, subscribe to it in the ntfy app on your phone, then press Send test.',
+                            link: { text: 'Open Settings → Alerts', href: '/settings#alerts' } });
     t.eq(p('alerts', { alerts_ready: true }, { done: true }).text, 'Done: alerts go to the phones subscribed in the ntfy app.');
 
     // part 3: the name match is its own line (only matters for starting vials)
@@ -250,7 +262,7 @@ module.exports = (t) => {
          { title: "ChemStation's name for GC-2 matches the hub's", text: 'Done: ChemStation and the hub both call it GC-2.' });
     t.eq(p('name', { cs_name: 'GC 3', hub_name: 'GC-3' }, { gc: 'GC-3' }).text,
          "ChemStation calls this GC 'GC 3', but the hub would send 'GC-3', so its computer would refuse vials. Use ChemStation's name here, or rename it in ChemStation.");
-    t.eq(p('name', { cs_name: null }).text, "Nothing to do: checked once GC-2's computer reads ChemStation's log.");
+    t.eq(p('name', { cs_name: null }).text, "Nothing to click: this is checked once GC-2's computer reads ChemStation's log.");
     t.eq(p('tray', {}).title, 'Tray and vials');
     t.eq(p('tray', {}).text, "Tell the hub which vials hold the Blank, QC and CAL, and GC-2's default method. Not saved yet.");
     t.eq(p('tray', { settings_complete: true }, { done: true }).text, "Tell the hub which vials hold the Blank, QC and CAL, and GC-2's default method. Saved.");
@@ -270,9 +282,31 @@ module.exports = (t) => {
     t.eq(p('log', { log: null }, { locked: false }), { title: 'Connect to ChemStation', text: 'Lets the hub see what GC-2 is doing. Turn it on here.' });
     t.eq(p('log', { log: null }, { locked: false, done: true }).text, "On. GC-2's computer reads ChemStation's status.");
     t.eq(p('found', { log: null, found: true }, { locked: false, done: true }), { title: 'ChemStation found', text: "Done: GC-2's computer found ChemStation." });
-    t.eq(p('found', { log: null }, { locked: false }).text, "Nothing to do: ticks itself once GC-2's computer finds ChemStation.");
-    // nothing a person reads uses the hub's internal words
+    t.eq(p('found', { log: null }, { locked: false }).text, "Nothing to click. This ticks itself once GC-2's computer finds ChemStation.");
+    // nothing a person reads uses the hub's internal words, or names a QC sample (it rotates)
     t.eq(said.filter(x => BANNED.test(x)), []);
+    t.eq(said.filter(x => /AF26/.test(x)), []);
+
+    // "Meanwhile you can do …": while a line waits (or is blocked), the other lines a person can
+    // do now, from the summary's states and blocked_by (the page's own numbers)
+    const line = (key, n, state, blocked_by, done) => ({ key, n, title: key, state, blocked_by: blocked_by || null, done: !!done });
+    const part = (key, items, extra) => Object.assign({ key, title: key === 'live' ? 'Live status and alerts' : 'Results', available: true,
+                                                        complete: false, items }, extra || {});
+    const SM = { parts: [part('results', [], { complete: true }),
+                         part('live', [line('log', 1, 'done', null, true), line('found', 2, 'done', null, true), line('status', 3, 'waits'),
+                                       line('qc', 4, 'do'), line('alerts', 5, 'do')]),
+                         part('control', [], { available: false })] };
+    t.eq(RS.meanwhileText(SM, 'status'), 'Meanwhile you can do items 4 and 5.');
+    t.eq(RS.meanwhileText(SM, 'qc'), '');                       // a line you can do needs no "meanwhile"
+    SM.parts[1].items[4] = line('alerts', 5, 'done', null, true);
+    t.eq(RS.meanwhileText(SM, 'status'), 'Meanwhile you can do item 4.');
+    SM.parts[1].items[3] = line('qc', 4, 'do', 'found');        // blocked: not offered
+    t.eq(RS.meanwhileText(SM, 'status'), '');
+    // nothing left to do in this part: the next part with something to do
+    SM.parts[0] = part('results', [], { complete: false, next: { title: 'Set the calibration', waiting: false } });
+    t.eq(RS.meanwhileText(SM, 'status'), 'Meanwhile you can carry on with Results: Set the calibration.');
+    t.eq(RS.meanwhileText(SM, 'nope'), '');
+    t.eq(RS.meanwhileText(null, 'status'), '');
     t.eq(RS.plainItem('nope', { gc: 'GC-2', view: V() }), { title: 'nope', text: '' });
 
     // fromChecklist keeps the view (and an absent one is {})

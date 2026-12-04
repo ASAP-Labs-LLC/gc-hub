@@ -263,6 +263,23 @@
     }
 
     const CONTROL_LOCKED = U.CONTROL_LOCKED;
+    const RUN_MINUTES = 12;           // spec §24: a run on GC-2 takes 11.6 min (median)
+
+    /** "Meanwhile you can do items 4 and 5.": while the line `key` waits (it ticks itself,
+        or waits on another line), the lines of its part a person can do now (state 'do',
+        not blocked, by the page's numbers); none: the next part with something to do.
+        sm = GCUi.setupSummary(...). '' when the line can be done now. */
+    function meanwhileText(sm, key) {
+        const parts = sm && Array.isArray(sm.parts) ? sm.parts : [];
+        const part = parts.find(p => (p.items || []).some(i => i.key === key));
+        if (!part) return '';
+        const it = part.items.find(i => i.key === key);
+        if (it.done || (it.state === 'do' && !it.blocked_by)) return '';
+        const can = part.items.filter(i => i.key !== key && !i.done && i.state === 'do' && !i.blocked_by).map(i => i.n);
+        if (can.length) return 'Meanwhile you can do item' + (can.length === 1 ? ' ' : 's ') + listText(can) + '.';
+        const other = parts.find(p => p !== part && p.available && !p.complete && p.next && !p.next.waiting);
+        return other ? 'Meanwhile you can carry on with ' + other.title + ': ' + other.next.title + '.' : '';
+    }
 
     /** key (GCUi.LIVE_ITEMS / CONTROL_ITEMS: log, found, status, qc, alerts; tray, name,
         week, allowed, tried, on), ctx = {gc, view, done, locked} -> {title, text, link?}.
@@ -283,7 +300,7 @@
             }
             const words = {
                 off: 'Lets the hub see what ' + gc + ' is doing. Turn it on here.',
-                waiting: 'On. ' + pc + ' starts reading it at its next check-in.',
+                waiting: 'On. Nothing to click: ' + pc + ' starts reading the log at its next check-in, usually within a minute.',
                 'old-agent': 'On, but ' + gc + "'s agent is too old to read it: update the agent on " + pc + ' (v9.1 or later).',
                 stale: 'On, but ' + pc + ' last reported ' + (v.log_minutes === null || v.log_minutes === undefined ? 'a while' : v.log_minutes + ' min') +
                        ' ago. Check that it is on and connected.',
@@ -293,39 +310,55 @@
             return { title, text: words[v.log] || words.off };
         }
         case 'found': {
-            const what = locked ? 'the log' : 'ChemStation';
-            if (done) return { title: locked ? title : 'ChemStation found', text: 'Done: ' + pc + ' found ' + (locked ? "ChemStation's log" : 'ChemStation') + '.' };
+            if (!locked) {
+                return { title: 'ChemStation found', text: done ? 'Done: ' + pc + ' found ChemStation.'
+                    : 'Nothing to click. This ticks itself once ' + pc + ' finds ChemStation.' };
+            }
+            if (done) return { title, text: 'Done: ' + pc + " found ChemStation's log." };
+            if (!v.log || v.log === 'off') {
+                return { title, text: 'Nothing to click. This ticks itself once the switch above is on and ' + pc + " finds ChemStation's log." };
+            }
             const now = v.log === 'not-found' && v.log_why ? ' Right now: ' + String(v.log_why).replace(/\.$/, '') + '.' : '';
-            return { title: locked ? title : 'ChemStation found', text: 'Nothing to do: ticks itself once ' + pc + ' finds ' + what + '.' + now };
+            return { title, text: 'Nothing to click. This ticks itself a few seconds after ' + pc + " finds ChemStation's log " +
+                                  '(ChemStation must be open on ' + gc + ').' + now };
         }
         case 'status': {
             if (done) return { title, text: 'Done: the hub saw a run start and finish on ' + gc + '.' };
-            const word = v.found === true && v.acq_status ? acqWord(v.acq_status, v.sequence_on === true) : '';
-            return { title, text: 'Nothing to do: ticks itself after the next run on ' + gc + ' starts and finishes (for example the QC).' +
-                                  (word ? ' Right now ChemStation says ' + word + '.' : '') };
+            // Ryan got stuck here: say exactly what makes it tick (never a QC sample's name: it rotates)
+            const how = 'Nothing to click. Run anything on ' + gc + ' the usual way in ChemStation (the QC sample is a good choice). ' +
+                        'This ticks itself a few minutes after that run finishes (a run takes about ' + RUN_MINUTES + ' minutes).';
+            if (v.found !== true) return { title, text: how + " Waiting for ChemStation's log to be found first." };
+            const word = v.acq_status ? acqWord(v.acq_status, v.sequence_on === true) : '';
+            const running = ['RUN', 'POSTRUN', 'INJECTING'].includes(v.acq_status);
+            return { title, text: how + (running ? ' Waiting for the run to finish' : ' Waiting for a run to start and finish') +
+                                  (word ? '; right now ChemStation says ' + word + '.' : '.') };
         }
         case 'qc': {
-            if (done) return { title, text: "Done: the hub judges every QC against LEM's limits." };
+            const machine = v.lem_title ? ' (' + v.lem_title + ')' : '';
+            if (done) return { title, text: "Done: the hub judges every QC against LEM's limits" + machine + '.' };
             if (v.lem_set !== true) {
-                return { title, text: 'Pick ' + gc + "'s LEM machine in Edit details. Then the hub can check each QC against LEM's limits.",
+                return { title, text: 'First pick ' + gc + "'s LEM machine in Edit details. Then, if the hub asks, pair each of LEM's QC tests with its result here.",
                          link: { text: 'Edit details', edit: true } };
             }
-            if (v.qc_named !== true) return { title, text: 'LEM has no QC sample for ' + gc + "'s machine yet. Add one in LEM; this ticks itself once LEM names it." };
+            if (v.qc_named !== true) return { title, text: 'LEM has no QC sample for ' + gc + "'s machine" + machine + ' yet. Add one in LEM; this ticks itself once LEM names it.' };
             const differs = Array.isArray(v.differs) ? v.differs : [];
             if (differs.length) {
-                return { title, text: "Pair each LEM QC test with the hub's result column below, then Save columns. Not matching yet: " + listText(differs) + '.' };
+                const pairs = (Array.isArray(v.pairs) ? v.pairs : []).filter(x => x && x.test)
+                    .map(x => x.test + ' → ' + (x.column || 'choose one'));
+                return { title, text: "Pair each of LEM's QC tests with its result below, then press Save columns" +
+                                      (pairs.length ? ': ' + pairs.join(', ') : '') + '.' };
             }
             const n = Number.isInteger(v.targets) ? v.targets : 0;
-            return { title, text: 'Nothing to do: ticks itself after the next QC that both LEM and the hub have (' +
+            return { title, text: 'Nothing to click. Run the QC sample on ' + gc + ' the usual way; this ticks itself once LEM and the hub both have its result (' +
                                   (v.matched || 0) + ' of ' + n + ' test' + (n === 1 ? '' : 's') + ' matched so far).' };
         }
         case 'alerts':
             if (done) return { title, text: 'Done: alerts go to the phones subscribed in the ntfy app.' };
-            return { title, text: 'Choose a topic in Settings → Alerts, subscribe your phone in the ntfy app, then Send test.',
-                     link: { text: 'Settings → Alerts', href: '/settings#alerts' } };
+            return { title, text: 'In Settings → Alerts: choose a topic, subscribe to it in the ntfy app on your phone, then press Send test.',
+                     link: { text: 'Open Settings → Alerts', href: '/settings#alerts' } };
         case 'name': {
             if (done) return { title, text: 'Done: ChemStation and the hub both call it ' + (v.cs_name || gc) + '.' };
-            if (!v.cs_name) return { title, text: 'Nothing to do: checked once ' + pc + " reads ChemStation's log." };
+            if (!v.cs_name) return { title, text: 'Nothing to click: this is checked once ' + pc + " reads ChemStation's log." };
             return { title, text: "ChemStation calls this GC '" + v.cs_name + "', but the hub would send '" + (v.hub_name || gc) +
                                   "', so its computer would refuse vials. Use ChemStation's name here, or rename it in ChemStation." };
         }
@@ -351,7 +384,7 @@
     }
 
     const api = {
-        acqWord, plainItem, CONTROL_LOCKED,
+        acqWord, plainItem, meanwhileText, CONTROL_LOCKED, RUN_MINUTES,
         TITLES, CONTROL_ITEMS, TRIAL_NEEDS, SWITCH_NEEDS, TRY_OPS, CS_NAME_LABEL, PHASE0_WHY, phase0Ok, tickView,
         itemTitle, listText, lowerFirst, typedMatches, fromChecklist, bridgeSwitchView, logSwitchView, LOG_EXPLAIN,
         summaryText, navText, itemStates,

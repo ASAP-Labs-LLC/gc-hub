@@ -122,6 +122,17 @@ def _method_loaded_in_trial(iid: str, db) -> Optional[dict]:
     return {"at": iso(at) if at else hits[-1]["at"], "state": "done", "error": None}
 
 
+def _lem_title(uid) -> Optional[str]:
+    """The LEM machine's title from the cached list (never a fetch), or None."""
+    if not uid:
+        return None
+    try:
+        import setup_state
+        return setup_state._lem_title(qc_check._conf(), uid)
+    except Exception:  # noqa: BLE001 - a title is a nicety
+        return None
+
+
 def _facts(iid: str, *, db, now, fetch) -> dict:
     inst = _inst(iid, db)
     raw = store.instruments.get(iid, db=db) or {}
@@ -148,6 +159,7 @@ def _facts(iid: str, *, db, now, fetch) -> dict:
         "settings_complete": bool(raw.get("cs_settings")) and bool(settings.get("cal_name"))
         and bool(settings.get("default_method")),
         "lem_uid": inst.get("lem_machine_uid"),
+        "lem_title": _lem_title(inst.get("lem_machine_uid")),      # v9.2: the page names it
         "qc_name": specs.names.get(qc_cf) if qc_cf else None,
         "targets": tests,
         "pairing": qc_check.pairing(iid, db=db, now=now, fetch=fetch) if specs else [],
