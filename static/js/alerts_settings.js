@@ -175,6 +175,10 @@
         return out;
     }
 
+    /** This browser's subscription is dead when the hub doesn't know it (a push
+        service answered 404/410 and the hub dropped it): turning on replaces it. */
+    function needsFresh(env) { return !!(env && env.subscribed && !env.device); }
+
     function takeOverText(owner) {
         return 'Alerts on this computer or phone were turned on by ' + owner + '. Make them yours? ' +
                'Every device gets every alert either way; only who manages it changes.';
@@ -200,7 +204,7 @@
     }
 
     const pure = { HUB_URL, MAX_LABEL, EVENTS, eventRows, saveBody, summaryText, httpsHub, phoneUrl, isIOS,
-                   deviceState, deviceLine, sentence, showsSwitch, takeOverText, offConfirmText, keyBytes,
+                   deviceState, deviceLine, sentence, showsSwitch, needsFresh, takeOverText, offConfirmText, keyBytes,
                    validLabel, qrPath };
     root.GCAlerts = pure;
     if (typeof module !== 'undefined' && module.exports) { module.exports = pure; return; }
@@ -354,16 +358,21 @@
     }
 
     // ── on, off, test ───────────────────────────────────────────────────────
-    async function subscribe(reg) {
+    /** This browser's subscription for the hub's key: the one it has, unless
+        the hub no longer knows it (fresh: a push service ended it) or it was
+        made with another hub key; then a new one (and the hub forgets the old). */
+    async function subscribe(reg, fresh) {
         const k = await S().getJSON('/api/push/key');
         if (k.status !== 200 || !k.body || !k.body.public_key) throw new Error((k.body && k.body.error) || 'no push key');
         const opts = { userVisibleOnly: true, applicationServerKey: keyBytes(k.body.public_key) };
-        let sub = await reg.pushManager.getSubscription();
+        const sub = await reg.pushManager.getSubscription();
         if (sub) {
             const had = sub.options && sub.options.applicationServerKey;
             const same = had && new Uint8Array(had).join() === opts.applicationServerKey.join();
-            if (same) return sub;
-            await sub.unsubscribe();                 // made with another hub key: start again
+            if (same && !fresh) return sub;
+            const old = sub.endpoint;
+            await sub.unsubscribe();
+            if (!fresh) await postJSON('/api/push/unsubscribe', { endpoint: old });
         }
         return reg.pushManager.subscribe(opts);
     }
@@ -378,7 +387,7 @@
             }
             const reg = await root.navigator.serviceWorker.register('/sw.js', { scope: '/' });
             await root.navigator.serviceWorker.ready;
-            const sub = await subscribe(reg);
+            const sub = await subscribe(reg, needsFresh(st.env));
             let r = await postJSON('/api/push/subscribe', sub.toJSON());
             if (r.status === 409 && r.body && r.body.reason === 'owned') {
                 const owner = (st.here && st.here.user_name) || 'someone else';

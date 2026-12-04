@@ -39,8 +39,8 @@ MAX_DEVICES = 200
 TEST_TTL = 600                      # a test that waits longer than 10 minutes is no test
 SUBSCRIBE_KEYS = frozenset({"endpoint", "keys", "label", "expirationTime", "take_over"})
 _KEY_RE = re.compile(r"[0-9a-f]{16}")
-GONE_TEXT = ("This device's alert subscription has ended (the browser dropped it). "
-             "Turn alerts off and on again here.")
+GONE_TEXT = ("This device's alert subscription had ended, so the hub removed it. "
+             "Turn alerts on again here: that makes a fresh one.")
 _SERVICES = (("fcm.googleapis.com", "Google (Chrome)"), ("android.googleapis.com", "Google (Chrome)"),
              (".notify.windows.com", "Microsoft (Edge)"), ("push.apple.com", "Apple (Safari)"),
              (".push.services.mozilla.com", "Mozilla (Firefox)"))

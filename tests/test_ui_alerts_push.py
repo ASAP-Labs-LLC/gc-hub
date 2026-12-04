@@ -45,7 +45,11 @@ STUB = """
       const v = localStorage.getItem(KEY); return v ? make(JSON.parse(v)) : null; };
     PushManager.prototype.subscribe = async function (opts) {
       window.__subscribeKeyLength = opts && opts.applicationServerKey ? opts.applicationServerKey.length : 0;
-      localStorage.setItem(KEY, JSON.stringify(FAKE)); return make(FAKE); };
+      if (localStorage.getItem(KEY)) throw new Error('subscribe over a live subscription');
+      const n = Number(localStorage.getItem('__fakePushN') || 0) + 1;         // a fresh endpoint each time
+      localStorage.setItem('__fakePushN', String(n));
+      const sub = Object.assign({}, FAKE, { endpoint: FAKE.endpoint + '-' + n });
+      localStorage.setItem(KEY, JSON.stringify(sub)); return make(sub); };
   }
 })();
 """
@@ -193,6 +197,7 @@ def test_settings_alerts_states_both_themes_both_sizes(tmp_path):
                     _js(drv, "document.getElementById('al-switch').click();")
                     assert _wait(lambda: _state(drv) == "off", 30)
                     assert get(port, "/api/push/devices")[1]["devices"] == []
+                    _dead_subscription(drv, base, data, theme, size, sub)
                     _ios(drv, base, theme, size, sfx)
                     _insecure(drv, port, theme, size, sfx)
         finally:
@@ -206,6 +211,27 @@ def _mark_tested(data):
     db = Path(data) / store.DB_FILENAME
     (d,) = push_devices.list_all(db=db)
     push_devices.record(d["id"], push.Outcome("ok", 201, None), at=store.now_iso(), db=db, test=True)
+
+
+def _endpoints(data):
+    import push_devices
+    import store
+    return [s["endpoint"] for s in push_devices.for_sending(db=Path(data) / store.DB_FILENAME)]
+
+
+def _dead_subscription(drv, base, data, theme, size, sub):
+    """Review (v9.3): this browser still holds a subscription the hub dropped
+    (its push service answered 410). Off, and turning on makes a fresh one."""
+    dead = dict(sub, endpoint="https://fcm.googleapis.com/fcm/send/dead-one")
+    _js(drv, "localStorage.setItem('__fakePush', arguments[0]);", json.dumps(dead))
+    _open(drv, base, theme, size)
+    assert _wait(lambda: _state(drv) == "off")
+    _js(drv, "document.getElementById('al-switch').click();")
+    assert _wait(lambda: _state(drv) == "on", 30), _text(drv, "alerts-msg")
+    (endpoint,) = _endpoints(data)
+    assert endpoint != dead["endpoint"] and endpoint.startswith(sub["endpoint"] + "-")
+    _js(drv, "document.getElementById('al-switch').click();")      # off again for what follows
+    assert _wait(lambda: _state(drv) == "off", 30)
 
 
 def _set_owner(data, name):

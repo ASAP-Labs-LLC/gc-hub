@@ -247,6 +247,9 @@ def test_send_test_says_why_it_failed(db):
                        deliver=lambda *a, **k: push.Outcome("gone", 410, "gone"))
     assert out == {"ok": False, "gone": True, "error": pd.GONE_TEXT}
     assert pd.list_all(db=db) == []
+    # the advice works: the page shows Off, and turning on makes a fresh subscription
+    assert pd.GONE_TEXT == ("This device's alert subscription had ended, so the hub removed it. "
+                            "Turn alerts on again here: that makes a fresh one.")
 
 
 def test_send_test_only_to_own_device(db):

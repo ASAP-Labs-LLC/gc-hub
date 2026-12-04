@@ -122,6 +122,12 @@ module.exports = (t) => {
     t.eq(['insecure', 'ios-install', 'unsupported', 'blocked', 'off', 'on'].map(k => A.showsSwitch(k)),
         [false, false, false, false, true, true]);
 
+    // review: a subscription the hub doesn't know (it answered 404/410 and dropped it) is dead:
+    // turning on replaces it with a fresh one; one the hub knows (anyone's) is reused
+    t.eq(A.needsFresh({ subscribed: true, device: null }), true);
+    t.eq(A.needsFresh({ subscribed: true, device: { on: true, mine: false } }), false);
+    t.eq(A.needsFresh({ subscribed: false, device: null }), false);
+
     // the push key, as PushManager.subscribe wants it
     t.eq(Array.from(A.keyBytes('BAEC_-8')), [4, 1, 2, 255, 239]);
     t.eq(A.validLabel('  Front desk  '), 'Front desk');
