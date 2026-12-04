@@ -91,11 +91,13 @@
         return !d.last_ok_at || Date.parse(d.last_error_at) > Date.parse(d.last_ok_at);
     }
 
-    /** "Alerts on this computer/phone": {key, tone, text, on, can: {toggle, test}, action?}.
-        env = {secure, sw, push, notify, ios, standalone, permission, subscribed, device, busy}. */
+    /** "Alerts on this computer/phone": {key, tone, text, on, can: {toggle, test, takeOver}, action?, owner?}.
+        env = {secure, sw, push, notify, ios, standalone, permission, subscribed, device, busy};
+        device is the hub's answer for this browser (GET /api/push/devices?here=<key>):
+        null (not on at the hub) or {on, mine, id, user_name, label, last_ok_at, last_error, …}. */
     function deviceState(env, nowMs, hub) {
         const e = env || {};
-        const none = { toggle: false, test: false };
+        const none = { toggle: false, test: false, takeOver: false };
         const out = (key, tone, text, extra) => Object.assign({ key, tone, text, on: false, can: none }, extra || {});
         if (!e.secure) {
             return out('insecure', 'held', 'Open ' + hub + " to turn on alerts: browsers allow them only on the hub's secure address.",
@@ -116,9 +118,19 @@
         const busy = !!e.busy;
         const d = e.device;
         if (!e.subscribed || !d) {
-            return out('off', 'never', 'Off: this computer or phone gets no alerts.', { can: { toggle: !busy, test: false } });
+            return out('off', 'never', 'Off: this computer or phone gets no alerts.',
+                       { can: { toggle: !busy, test: false, takeOver: false } });
         }
-        const can = { toggle: !busy, test: !busy };
+        if (d.mine === false) {          // a shared PC: someone else turned it on
+            const who = 'On (turned on by ' + d.user_name + ')';
+            const extra = { on: true, owner: d.user_name, can: { toggle: !busy, test: false, takeOver: !busy } };
+            if (errorIsNewer(d)) {
+                return out('on-other', 'error', who + ", but the last alert didn't reach it (" +
+                           U.clockTime(d.last_error_at, nowMs) + ': ' + d.last_error + ').', extra);
+            }
+            return out('on-other', 'final', who + ': alerts show here as notifications, even with no hub tab open.', extra);
+        }
+        const can = { toggle: !busy, test: !busy, takeOver: false };
         if (errorIsNewer(d)) {
             return out('on', 'error', "On, but the last alert didn't reach it (" + U.clockTime(d.last_error_at, nowMs) + ': ' +
                        d.last_error + '). Send a test to try again.', { on: true, can });
@@ -151,7 +163,7 @@
     }
 
     /** Where the switch is no use, the line says what to do instead. */
-    function showsSwitch(key) { return key === 'off' || key === 'on'; }
+    function showsSwitch(key) { return key === 'off' || key === 'on' || key === 'on-other'; }
 
     /** The hub's base64url public key as the bytes PushManager.subscribe wants. */
     function keyBytes(b64url) {
@@ -161,6 +173,14 @@
         const out = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
         return out;
+    }
+
+    function takeOverText(owner) {
+        return 'Alerts on this computer or phone were turned on by ' + owner + '. Make them yours? ' +
+               'Every device gets every alert either way; only who manages it changes.';
+    }
+    function offConfirmText(owner) {
+        return owner ? 'Turn alerts off on this computer or phone? ' + owner + ' turned them on.' : null;
     }
 
     function validLabel(v) {
@@ -180,7 +200,8 @@
     }
 
     const pure = { HUB_URL, MAX_LABEL, EVENTS, eventRows, saveBody, summaryText, httpsHub, phoneUrl, isIOS,
-                   deviceState, deviceLine, sentence, showsSwitch, keyBytes, validLabel, qrPath };
+                   deviceState, deviceLine, sentence, showsSwitch, takeOverText, offConfirmText, keyBytes,
+                   validLabel, qrPath };
     root.GCAlerts = pure;
     if (typeof module !== 'undefined' && module.exports) { module.exports = pure; return; }
     if (typeof document === 'undefined') return;
@@ -188,7 +209,7 @@
     // ── the section ─────────────────────────────────────────────────────────
     const $ = (id) => document.getElementById(id);
     const S = () => root.GCShell;
-    const st = { settings: null, devices: [], hereKey: null, sub: null, reg: null, busy: false,
+    const st = { settings: null, devices: [], here: null, hereKey: null, sub: null, reg: null, busy: false,
                  hub: HUB_URL, env: null };
     root.GCAlertsPage = st;
 
@@ -221,8 +242,7 @@
         return { secure: root.isSecureContext === true, sw: 'serviceWorker' in nav, push: 'PushManager' in root,
                  notify: 'Notification' in root, ios: isIOS(nav), standalone: !!standalone,
                  permission: 'Notification' in root ? root.Notification.permission : 'default',
-                 subscribed: !!st.sub, device: st.devices.find(d => st.hereKey && d.endpoint_key === st.hereKey) || null,
-                 busy: st.busy };
+                 subscribed: !!st.sub, device: st.here, busy: st.busy };
     }
 
     async function readBrowser() {
@@ -249,6 +269,8 @@
         sw.setAttribute('aria-checked', s.on ? 'true' : 'false');
         $('al-switch-text').textContent = s.on ? 'On' : 'Off';
         $('al-test').disabled = !s.can.test;
+        $('al-test').hidden = s.key === 'on-other';
+        $('al-take').hidden = !s.can.takeOver;
         $('al-controls').hidden = !showsSwitch(s.key);
         $('al-action').hidden = !s.action;
         if (s.action) { $('al-action-link').textContent = s.action.text; $('al-action-link').href = s.action.href; }
@@ -308,8 +330,10 @@
     }
 
     async function loadDevices() {
-        const r = await S().getJSON('/api/push/devices');
+        const q = st.hereKey ? '?here=' + encodeURIComponent(st.hereKey) : '';
+        const r = await S().getJSON('/api/push/devices' + q);
         st.devices = (r.status === 200 && r.body && Array.isArray(r.body.devices)) ? r.body.devices : [];
+        st.here = (r.status === 200 && r.body && r.body.here) || null;
         renderMine();
         renderHere();
     }
@@ -355,7 +379,12 @@
             const reg = await root.navigator.serviceWorker.register('/sw.js', { scope: '/' });
             await root.navigator.serviceWorker.ready;
             const sub = await subscribe(reg);
-            const r = await postJSON('/api/push/subscribe', sub.toJSON());
+            let r = await postJSON('/api/push/subscribe', sub.toJSON());
+            if (r.status === 409 && r.body && r.body.reason === 'owned') {
+                const owner = (st.here && st.here.user_name) || 'someone else';
+                if (!root.confirm(takeOverText(owner))) { msg('alerts-msg', 'Left as ' + owner + "'s."); return; }
+                r = await postJSON('/api/push/subscribe', Object.assign(sub.toJSON(), { take_over: true }));
+            }
             if (r.status !== 200) { msg('alerts-msg', sentence((r.body && r.body.error) || ('HTTP ' + r.status)), 'err'); return; }
             msg('alerts-msg', 'On. Send a test to make sure it reaches this device.', 'ok');
         } catch (e) {
@@ -366,7 +395,18 @@
         }
     }
 
+    async function takeOver() {
+        const owner = st.here && st.here.user_name;
+        if (!st.sub || !owner || !root.confirm(takeOverText(owner))) return;
+        const r = await postJSON('/api/push/subscribe', Object.assign(st.sub.toJSON(), { take_over: true }));
+        if (r.status === 200) msg('alerts-msg', 'This computer or phone is yours now.', 'ok');
+        else msg('alerts-msg', sentence((r.body && r.body.error) || ('HTTP ' + r.status)), 'err');
+        await refresh();
+    }
+
     async function turnOff() {
+        const ask = offConfirmText(st.here && st.here.mine === false ? st.here.user_name : null);
+        if (ask && !root.confirm(ask)) { renderHere(); return; }
         st.busy = true; renderHere();
         try {
             if (st.sub) {
@@ -381,8 +421,8 @@
     }
 
     async function sendTest() {
-        const d = st.env && st.env.device;
-        if (!d) return;
+        const d = st.here;
+        if (!d || !d.mine) return;
         $('al-test').disabled = true;
         msg('alerts-msg', 'Sending a test…');
         const r = await postJSON('/api/push/test', { id: d.id });
@@ -468,6 +508,7 @@
         if (!$('alerts')) return;
         $('al-switch').addEventListener('change', (e) => { (e.target.checked ? turnOn : turnOff)(); });
         $('al-test').addEventListener('click', sendTest);
+        $('al-take').addEventListener('click', takeOver);
         $('al-save').addEventListener('click', saveSwitches);
         $('al-all').addEventListener('click', showAll);
         st.ready = loadHub().then(refresh).then(() => { st.loaded = true; });

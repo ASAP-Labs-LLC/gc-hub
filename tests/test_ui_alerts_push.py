@@ -172,6 +172,7 @@ def test_settings_alerts_states_both_themes_both_sizes(tmp_path):
                     assert _text(drv, "alerts-phone-link") == "https://gc.asaplabs.net/settings#alerts"
                     _checks(drv, theme, "on " + sfx)
                     _shot(drv, f"alerts-on-{sfx}.png")
+                    _shared_pc(drv, base, data, theme, size, sfx)
                     # ── every device (admin)
                     _js(drv, "document.getElementById('al-all').click();")
                     _unlock(drv, pw)
@@ -205,6 +206,39 @@ def _mark_tested(data):
     db = Path(data) / store.DB_FILENAME
     (d,) = push_devices.list_all(db=db)
     push_devices.record(d["id"], push.Outcome("ok", 201, None), at=store.now_iso(), db=db, test=True)
+
+
+def _set_owner(data, name):
+    import store
+    with store.connection(Path(data) / store.DB_FILENAME) as conn:
+        conn.execute("UPDATE push_subscriptions SET user_name=?", (name,))
+
+
+def _accept_confirm(drv, contains):
+    from selenium.webdriver.support import expected_conditions as EC
+    from selenium.webdriver.support.ui import WebDriverWait
+    alert = WebDriverWait(drv, 10).until(EC.alert_is_present())
+    assert contains in alert.text, alert.text
+    alert.accept()
+
+
+def _shared_pc(drv, base, data, theme, size, sfx):
+    """Review (v9.3): someone else turned alerts on in this browser. The page
+    says whose they are; "Make it mine" asks first, naming them."""
+    _set_owner(data, "Sam P")
+    _open(drv, base, theme, size)
+    assert _wait(lambda: _state(drv) == "on-other")
+    assert _text(drv, "alerts-status") == ("On (turned on by Sam P): alerts show here as notifications, "
+                                           "even with no hub tab open.")
+    assert _js(drv, "return document.getElementById('al-take').hidden;") is False
+    assert _js(drv, "return document.getElementById('al-test').hidden;") is True
+    assert _js(drv, "return document.getElementById('al-mine-empty').hidden;") is False   # not yours
+    _checks(drv, theme, "shared pc " + sfx)
+    _shot(drv, f"alerts-shared-pc-{sfx}.png")
+    _js(drv, "setTimeout(() => document.getElementById('al-take').click(), 0);")
+    _accept_confirm(drv, "turned on by Sam P")
+    assert _wait(lambda: _state(drv) == "on", 30)
+    assert _wait(lambda: _js(drv, "return document.querySelectorAll('#al-mine .al-dev').length;") == 1)
 
 
 def _rename(drv):

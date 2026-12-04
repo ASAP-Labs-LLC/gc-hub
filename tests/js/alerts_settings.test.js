@@ -52,7 +52,7 @@ module.exports = (t) => {
     let s = st({ secure: false });
     t.eq([s.key, s.tone, s.text, s.can], ['insecure', 'held',
         'Open https://gc.asaplabs.net to turn on alerts: browsers allow them only on the hub\'s secure address.',
-        { toggle: false, test: false }]);
+        { toggle: false, test: false, takeOver: false }]);
     t.eq(s.action, { text: 'Open https://gc.asaplabs.net', href: HUB + '/settings#alerts' });
     s = st({ ios: true, push: false });
     t.eq([s.key, s.text, s.can.toggle], ['ios-install',
@@ -68,13 +68,15 @@ module.exports = (t) => {
     t.eq(s.text, 'Notifications from the hub are blocked in this browser. In Chrome: click the icon left of the ' +
                  'address, open Site settings, set Notifications to Allow, then reload this page.');
     s = st({});
-    t.eq([s.key, s.tone, s.on, s.can], ['off', 'never', false, { toggle: true, test: false }]);
+    t.eq([s.key, s.tone, s.on, s.can], ['off', 'never', false, { toggle: true, test: false, takeOver: false }]);
     t.eq(s.text, 'Off: this computer or phone gets no alerts.');
     // the browser has a subscription the hub doesn't list as yours: off until you turn it on
     t.eq(st({ permission: 'granted', subscribed: true }).key, 'off');
-    const dev = { id: 3, label: 'Chrome on Windows', last_ok_at: null, last_error: null, last_error_at: null, test_ok_at: null };
+    // device: the hub's answer for this browser (GET /api/push/devices?here=<key>)
+    const dev = { on: true, mine: true, id: 3, user_name: 'Ryan C', label: 'Chrome on Windows', last_ok_at: null,
+                  last_error: null, last_error_at: null, test_ok_at: null };
     s = st({ permission: 'granted', subscribed: true, device: dev });
-    t.eq([s.key, s.tone, s.on, s.can], ['on', 'final', true, { toggle: true, test: true }]);
+    t.eq([s.key, s.tone, s.on, s.can], ['on', 'final', true, { toggle: true, test: true, takeOver: false }]);
     t.eq(s.text, 'On: alerts show here as notifications, even with no hub tab open. Send a test to make sure.');
     s = st({ permission: 'granted', subscribed: true, device: Object.assign({}, dev, { test_ok_at: at(14, 20), last_ok_at: at(14, 20) }) });
     t.eq(s.text, 'On: alerts show here as notifications, even with no hub tab open. Last test sent ' + U.clockTime(at(14, 20), NOW) + '.');
@@ -87,7 +89,21 @@ module.exports = (t) => {
     s = st({ permission: 'granted', subscribed: true, device: Object.assign({}, dev, {
         last_ok_at: at(14, 10), last_error: 'x', last_error_at: at(14, 2) }) });
     t.eq(s.tone, 'final');
-    t.eq(st({ busy: true }).can, { toggle: false, test: false });
+    t.eq(st({ busy: true }).can, { toggle: false, test: false, takeOver: false });
+    // a shared PC: on, turned on by someone else; it can be turned off or made yours, not tested
+    s = st({ permission: 'granted', subscribed: true, device: Object.assign({}, dev, { mine: false, id: null, user_name: 'Sam P' }) });
+    t.eq([s.key, s.tone, s.on, s.can], ['on-other', 'final', true, { toggle: true, test: false, takeOver: true }]);
+    t.eq(s.text, 'On (turned on by Sam P): alerts show here as notifications, even with no hub tab open.');
+    t.eq(s.owner, 'Sam P');
+    s = st({ permission: 'granted', subscribed: true, device: Object.assign({}, dev, { mine: false, id: null, user_name: 'Sam P',
+        last_error: 'the push service answered HTTP 500', last_error_at: at(14, 2) }) });
+    t.eq([s.key, s.tone], ['on-other', 'error']);
+    t.eq(s.text, "On (turned on by Sam P), but the last alert didn't reach it (" + U.clockTime(at(14, 2), NOW) +
+                 ': the push service answered HTTP 500).');
+    t.eq(A.takeOverText('Sam P'), 'Alerts on this computer or phone were turned on by Sam P. Make them yours? ' +
+                                  'Every device gets every alert either way; only who manages it changes.');
+    t.eq(A.offConfirmText('Sam P'), 'Turn alerts off on this computer or phone? Sam P turned them on.');
+    t.eq(A.offConfirmText(null), null);
 
     // a device's line
     t.eq(A.deviceLine(Object.assign({}, dev, { endpoint_key: 'k1' }), NOW, 'k1'),

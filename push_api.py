@@ -100,8 +100,12 @@ def api_push_key():
 
 @bp.route("/api/push/devices", methods=["GET"])
 def api_push_devices():
+    """Your devices; with ``?here=<endpoint_key>`` also whether this
+    browser's subscription is on and who turned it on (a shared PC)."""
     me = _me()
-    return _ok({"devices": push_devices.list_for(me, db=_db()), "me": me})
+    key = request.args.get("here")
+    here = push_devices.here(key, user=me, db=_db()) if key is not None else None
+    return _ok({"devices": push_devices.list_for(me, db=_db()), "me": me, "here": here})
 
 
 @bp.route("/api/push/subscribe", methods=["POST"])

@@ -90,11 +90,36 @@ def test_subscribing_again_updates_the_same_device(db):
     assert len(pd.list_for("Ryan C", db=db)) == 1
 
 
-def test_a_device_taken_over_by_another_person_is_theirs(db):
+def test_another_person_takes_a_device_over_only_when_asked(db):
+    """Review (v9.3, a shared PC): the page confirms, naming the owner, and
+    sends ``take_over``; without it the hub refuses, naming the owner."""
     first = _add(db)
-    again = _add(db, user="Sam P")
+    with pytest.raises(Refused) as exc:
+        _add(db, user="Sam P")
+    assert exc.value.reason == "owned" and "Ryan C" in exc.value.message
+    assert pd.list_for("Ryan C", db=db)[0]["id"] == first["id"]
+    again = _add(db, user="Sam P", take_over=True)
     assert again["id"] == first["id"] and again["user_name"] == "Sam P"
     assert pd.list_for("Ryan C", db=db) == [] and len(pd.list_for("Sam P", db=db)) == 1
+    assert _add(db, user="Sam P")["id"] == first["id"]          # your own again: no question
+    with pytest.raises(BadRequest):
+        _add(db, user="Ryan C", take_over="yes")
+
+
+def test_here_says_whether_this_browser_is_on_and_whose_it_is(db):
+    d = _add(db)
+    key = d["endpoint_key"]
+    mine = pd.here(key, user="Ryan C", db=db)
+    assert mine["on"] is True and mine["mine"] is True and mine["id"] == d["id"]
+    assert mine["user_name"] == "Ryan C" and mine["label"] == "Chrome on Windows"
+    other = pd.here(key, user="Sam P", db=db)
+    assert other["on"] is True and other["mine"] is False and other["id"] is None
+    assert other["user_name"] == "Ryan C"
+    assert "endpoint" not in json.dumps(other) and "p256dh" not in json.dumps(other)
+    assert pd.here("0" * 16, user="Ryan C", db=db) is None
+    for bad in ("", "xyz", "0" * 15, "0" * 17, "G" * 16, None, 5):
+        with pytest.raises(BadRequest):
+            pd.here(bad, user="Ryan C", db=db)
 
 
 @pytest.mark.parametrize("body", [

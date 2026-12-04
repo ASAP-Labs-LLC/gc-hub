@@ -84,7 +84,14 @@ def test_subscribe_list_label_test_unsubscribe(hub, monkeypatch):
     hub.post("/api/push/subscribe", _sub(2))
     code, body, _r = hub.get("/api/push/devices")
     assert code == 200 and [d["user_name"] for d in body["devices"]] == ["Sam P"]
-    assert body["me"] == "Sam P"
+    assert body["me"] == "Sam P" and body["here"] is None
+    # this browser's endpoint key: the hub says it is on and who turned it on
+    code, body, _r = hub.get("/api/push/devices?here=" + dev["endpoint_key"])
+    assert body["here"]["on"] is True and body["here"]["user_name"] == "Ryan C"
+    assert body["here"]["mine"] is False
+    assert hub.get("/api/push/devices?here=nothex")[0] == 400
+    code, body = hub.post("/api/push/subscribe", _sub(1))
+    assert code == 409 and body["reason"] == "owned" and "Ryan C" in body["error"]
     hub.who["name"] = "Ryan C"
     code, body = hub.post("/api/push/label", {"id": dev["id"], "label": "Lab PC"})
     assert code == 200 and body["label"] == "Lab PC"

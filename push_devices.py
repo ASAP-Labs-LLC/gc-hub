@@ -37,7 +37,8 @@ MAX_LABEL = 40
 MAX_PER_PERSON = 10
 MAX_DEVICES = 200
 TEST_TTL = 600                      # a test that waits longer than 10 minutes is no test
-SUBSCRIBE_KEYS = frozenset({"endpoint", "keys", "label", "expirationTime"})
+SUBSCRIBE_KEYS = frozenset({"endpoint", "keys", "label", "expirationTime", "take_over"})
+_KEY_RE = re.compile(r"[0-9a-f]{16}")
 GONE_TEXT = ("This device's alert subscription has ended (the browser dropped it). "
              "Turn alerts off and on again here.")
 _SERVICES = (("fcm.googleapis.com", "Google (Chrome)"), ("android.googleapis.com", "Google (Chrome)"),
@@ -138,8 +139,10 @@ def _own(conn, sub_id: int, user: str) -> dict:
 def subscribe(body: Any, *, user: str, user_agent: Optional[str], db=None, now=None) -> dict:
     """``POST /api/push/subscribe``: store (or refresh) this browser's
     subscription (``PushSubscription.toJSON()``, plus an optional ``label``)
-    for ``user``. The same endpoint again is the same device (its keys and
-    owner refreshed, its label kept unless one is given)."""
+    for ``user``. The same endpoint again is the same device (its keys
+    refreshed, its label kept unless one is given). Another person's device
+    (a shared PC) changes hands only with ``take_over: true``, which the page
+    sends after a confirm naming the owner; else ``Refused("owned")``."""
     if not isinstance(body, dict):
         raise BadRequest("expected a push subscription object")
     unknown = set(body) - SUBSCRIBE_KEYS
@@ -158,6 +161,9 @@ def subscribe(body: Any, *, user: str, user_agent: Optional[str], db=None, now=N
     except ValueError:
         raise BadRequest("the browser's keys (p256dh, auth) are not valid") from None
     label = _label(body["label"]) if "label" in body else None
+    take_over = body.get("take_over", False)
+    if not isinstance(take_over, bool):
+        raise BadRequest("take_over must be true or false")
     ua = (user_agent or "")[:store.USER_AGENT_MAX]
     at = store._ts(now) if now is not None else store.now_iso()
     with store._writing(_db(db)) as conn:
@@ -177,6 +183,9 @@ def subscribe(body: Any, *, user: str, user_agent: Optional[str], db=None, now=N
                 (endpoint, keys["p256dh"], keys["auth"], user, label or label_from_ua(ua), ua,
                  at, at)).lastrowid
         else:
+            if old["user_name"] != user and not take_over:
+                raise Refused("owned", f"Alerts on this device were turned on by {old['user_name']}. "
+                              "Make them yours only if this is now your computer or phone.")
             sid = old["id"]
             conn.execute("UPDATE push_subscriptions SET p256dh=?, auth=?, user_name=?, "
                          "label=COALESCE(?, label), user_agent=?, updated_at=? WHERE id=?",
@@ -209,6 +218,25 @@ def rename(body: Any, *, user: str, db=None) -> dict:
         _own(conn, sid, user)
         conn.execute("UPDATE push_subscriptions SET label=? WHERE id=?", (label, sid))
         return view(_row(conn, "id=?", (sid,)))
+
+
+def here(key: Any, *, user: str, db=None) -> Optional[dict]:
+    """``GET /api/push/devices?here=<endpoint_key>``: is this browser's
+    subscription on at the hub, and who turned it on. ``id`` only when it is
+    ``user``'s own (what they may change); never the endpoint or keys."""
+    if not isinstance(key, str) or not _KEY_RE.fullmatch(key):
+        raise BadRequest("here must be the 16 hex characters of this browser's endpoint key")
+    with store.connection(_db(db)) as conn:
+        rows = [dict(r) for r in conn.execute(f"SELECT {_COLUMNS} FROM push_subscriptions")]
+    for row in rows:
+        if endpoint_key(row["endpoint"]) == key:
+            v = view(row)
+            mine = row["user_name"] == user
+            return {"on": True, "mine": mine, "id": v["id"] if mine else None,
+                    "user_name": v["user_name"], "label": v["label"],
+                    "last_ok_at": v["last_ok_at"], "last_error": v["last_error"],
+                    "last_error_at": v["last_error_at"], "test_ok_at": v["test_ok_at"]}
+    return None
 
 
 def list_for(user: str, *, db=None) -> list:
