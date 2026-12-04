@@ -1294,8 +1294,11 @@ is switched on.
 are using): open the hub at **https://gc.asaplabs.net**, go to **Settings →
 Alerts**, turn on **Alerts on this computer/phone**, allow notifications when
 the browser asks, then press **Send a test to this device**. The test should
-show within a few seconds. **Your devices** lists them (rename, last alert,
-last error, remove).
+show within a few seconds (at most one test per device every 15 seconds,
+and 10 an hour per person). **Your devices** lists them (rename, last alert,
+last error, remove). On a **shared computer** the line says whose alerts are
+on ("On (turned on by Sam P)"); **Make it mine** asks first, naming them
+(every device gets every alert either way; only who manages it changes).
 
 - **Computers:** Chrome or Edge on Windows or a Mac. Alerts arrive whenever
   the browser runs (Chrome keeps running in the background on Windows unless
