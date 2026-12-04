@@ -23,7 +23,7 @@ EVENTS = {  # event: priority (ntfy names)
     "vetting-on": "high", "vetting-off": "default",
     # v9.1 (spec §24): from ChemStation's own log, during ChemStation's own sequences
     "gc-stuck": "urgent", "gc-error": "urgent", "cs-closed-unexpectedly": "urgent",
-    "cs-crashed": "urgent", "cs-closed": "default",
+    "cs-crashed": "urgent", "cs-closed": "default", "run-aborted": "urgent",
     "test": "default"}
 ALLOWED_FACTS = ("instrument", "cut", "value", "low", "high", "vial", "minutes", "state",
                  "runs", "finish", "person", "reason_code")
@@ -212,7 +212,7 @@ def compose(event: str, facts: Mapping) -> tuple[str, str, str]:
                     + (f", at vial {vial}" if vial else "") + ". Check the GC.")
         else:
             body = "ChemStation is stuck during its sequence. Check the GC."
-    elif event == "gc-error" and code in ("instrument-error", "instrument-error-stopped"):
+    elif event == "run-aborted":
         title = f"{who}: a run was stopped by an instrument error"
         body = (f"Vial {vial} was stopped" if vial else "A run was stopped") + " by an instrument error."
         if code == "instrument-error-stopped":

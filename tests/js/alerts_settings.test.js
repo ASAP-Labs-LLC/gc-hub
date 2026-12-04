@@ -12,7 +12,10 @@ module.exports = (t) => {
     t.eq(A.EVENTS.map(e => e[0]), ['qc-failed', 'sequence-paused', 'qc-late', 'qc-no-limits', 'agent-offline', 'pc-used',
         'agent-restarted', 'offline-runs', 'sequence-started', 'sequence-finished', 'qc-only-ended',
         'vetting-on', 'vetting-off',     // lane W (spec §23)
-        'gc-stuck', 'gc-error', 'cs-crashed', 'cs-closed-unexpectedly', 'cs-closed']);   // v9.1 (spec §24)
+        'gc-stuck', 'run-aborted', 'gc-error', 'cs-crashed', 'cs-closed-unexpectedly', 'cs-closed']);   // v9.1 (spec §24)
+    t.eq(A.eventRows({ 'run-aborted': true, 'gc-error': false }).map(r => [r.key, r.label, r.on]), [
+        ['run-aborted', 'A run is stopped by an instrument error', true],
+        ['gc-error', 'ChemStation shows an error for over a minute', false]]);
     t.eq(A.eventRows({ 'cs-closed-unexpectedly': true }), [
         { key: 'cs-closed-unexpectedly', label: 'ChemStation closed unexpectedly', priority: 'urgent', on: true }]);
     t.eq(A.eventRows({ 'vetting-on': true }), [

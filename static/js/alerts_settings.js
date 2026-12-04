@@ -33,6 +33,7 @@
         ['vetting-off', 'Results go out again without approval', 'default'],
         // v9.1 (spec §24): read from ChemStation's own log, during ChemStation's own sequences
         ['gc-stuck', "A GC is stuck during ChemStation's sequence", 'urgent'],
+        ['run-aborted', 'A run is stopped by an instrument error', 'urgent'],
         ['gc-error', 'ChemStation shows an error for over a minute', 'urgent'],
         ['cs-crashed', 'ChemStation crashed (Windows recorded it)', 'urgent'],
         ['cs-closed-unexpectedly', 'ChemStation closed unexpectedly', 'urgent'],

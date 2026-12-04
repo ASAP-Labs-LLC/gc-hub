@@ -160,8 +160,8 @@ ABORT = _ev(20, "error", "PRERUN",
 def test_an_aborted_run_alerts_with_its_vial(cshub, seen):
     _log_gc(cshub)
     cs_status.add_events("gc2", [ABORT], db=cshub.db)
-    assert seen == [("gc2", "gc-error", {"instrument": "GC-2", "reason_code":
-                                         "instrument-error-stopped", "vial": 37},
+    assert seen == [("gc2", "run-aborted", {"instrument": "GC-2", "reason_code":
+                                            "instrument-error-stopped", "vial": 37},
                      "cs-log:gc2:20")]
 
 
@@ -169,7 +169,7 @@ def test_an_aborted_run_without_a_sequence(cshub, seen):
     _log_gc(cshub)
     cs_status.add_events("gc2", [_ev(21, "error", "RUN",
                                      "A run was stopped by an instrument error")], db=cshub.db)
-    assert seen[0][1:3] == ("gc-error", {"instrument": "GC-2", "reason_code": "instrument-error"})
+    assert seen[0][1:3] == ("run-aborted", {"instrument": "GC-2", "reason_code": "instrument-error"})
 
 
 def test_a_run_stopped_at_the_pc_is_kept_but_not_alerted(cshub, seen):
@@ -190,4 +190,25 @@ def test_a_run_stopped_at_the_pc_is_kept_but_not_alerted(cshub, seen):
       "A run was stopped by an instrument error. Check the GC.")),
 ])
 def test_the_abort_words(facts, want):
-    assert alerts_text.compose("gc-error", facts) == want + ("urgent",)
+    assert alerts_text.compose("run-aborted", facts) == want + ("urgent",)
+
+
+def test_the_error_state_words_are_their_own():
+    """Review item 6: two alerts, two switches."""
+    assert alerts_text.compose("gc-error", {"instrument": "GC-2", "reason_code": "instrument-error",
+                                            "vial": 3})[:2] == (
+        "GC-2: ChemStation shows an error",
+        "ChemStation has been in ERROR for over a minute. Check the GC.")
+
+
+def test_each_alert_has_its_own_switch(cshub, monkeypatch):
+    import alerts
+    monkeypatch.setattr(alerts, "_notify", lambda level, msg: None)
+    alerts.save_settings({"events": {"gc-error": False}}, by="Ryan", db=cshub.db)
+    assert alerts.settings(db=cshub.db)["events"]["run-aborted"] is True       # default on
+    _log_gc(cshub)
+    cs_status.add_events("gc2", [ABORT, _ev(30, "error", "ERROR",
+                                            "ChemStation in ERROR for over 1 min")], db=cshub.db)
+    with store.connection(cshub.db) as conn:
+        rows = dict(conn.execute("SELECT event, state FROM alert_outbox").fetchall())
+    assert rows["run-aborted"] != "failed" and rows["gc-error"] == "failed"

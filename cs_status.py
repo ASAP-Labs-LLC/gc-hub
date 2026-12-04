@@ -548,7 +548,7 @@ def _log_alerts(iid: str, rows: list, *, db, now) -> None:
         elif r["kind"] == "error" and detail.startswith(ABORT_PERSON):
             continue                     # a person stopped the run at the PC: kept, no alert
         elif r["kind"] == "error" and detail.startswith(ABORT_INSTRUMENT):
-            event = "gc-error"
+            event = "run-aborted"                # its own switch (review item 6)
             v = _VIAL_RE.search(detail)
             facts["reason_code"] = ("instrument-error-stopped" if "the sequence stopped" in detail
                                     else "instrument-error")
