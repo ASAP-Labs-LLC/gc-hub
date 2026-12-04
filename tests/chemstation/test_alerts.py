@@ -48,19 +48,38 @@ def test_bad_settings_are_400(cshub, body):
         alerts.save_settings(body, by="t", db=cshub.db)
 
 
-def test_the_switches_are_copied_once_from_the_ntfy_settings(cshub):
-    old = {"server": "https://ntfy.sh", "topic": "t0pic", "token": "tk_1",
-           "events": {"sequence-started": False, "qc-late": False}, "test_sent_at": None}
-    store.settings_kv.set(alerts.LEGACY_KEY, json.dumps(old), db=cshub.db)
-    ev = alerts.settings(db=cshub.db)["events"]
+# an old row in a form no rewrite would produce (compact, keys unsorted): any rewrite shows
+OLD_ROW = ('{"topic":"t0pic","server":"https://ntfy.sh","token":"tk_1",'
+           '"events":{"sequence-started":false,"qc-late":false},"test_sent_at":null}')
+
+
+def _raw(db, key):
+    with store.connection(db) as conn:
+        r = conn.execute("SELECT value, typeof(value) FROM settings_kv WHERE key=?", (key,)).fetchone()
+    return None if r is None else tuple(r)
+
+
+def test_the_first_copy_leaves_the_ntfy_row_byte_identical(cshub):
+    """Review (v9.3): the copy reads ``alerts_ntfy`` and never writes it, not
+    even to the same JSON: a rollback to v9.2 finds it exactly as it was."""
+    store.settings_kv.set(alerts.LEGACY_KEY, OLD_ROW, db=cshub.db)
+    before = _raw(cshub.db, alerts.LEGACY_KEY)
+    assert before == (OLD_ROW, "text")
+    ev = alerts.settings(db=cshub.db)["events"]                      # the first copy
     assert ev["sequence-started"] is False and ev["qc-late"] is False and ev["qc-failed"] is True
     assert json.loads(store.settings_kv.get(alerts.EVENTS_KEY, db=cshub.db)) == ev
-    # copied once: a later change to the old row (a rollback's) is not followed ...
-    store.settings_kv.set(alerts.LEGACY_KEY, json.dumps(dict(old, events={})), db=cshub.db)
-    assert alerts.settings(db=cshub.db)["events"]["qc-late"] is False
-    # ... and the old row is never written
+    assert _raw(cshub.db, alerts.LEGACY_KEY) == before
     alerts.save_settings({"events": {"qc-late": True}}, by="t", db=cshub.db)
-    assert json.loads(store.settings_kv.get(alerts.LEGACY_KEY, db=cshub.db)) == dict(old, events={})
+    alerts.enqueue("gc2", "qc-late", {"instrument": "GC-2"}, db=cshub.db)
+    assert _raw(cshub.db, alerts.LEGACY_KEY) == before
+
+
+def test_the_switches_are_copied_only_once(cshub):
+    store.settings_kv.set(alerts.LEGACY_KEY, OLD_ROW, db=cshub.db)
+    assert alerts.settings(db=cshub.db)["events"]["qc-late"] is False
+    # a later change to the old row (a rollback's) is not followed
+    store.settings_kv.set(alerts.LEGACY_KEY, json.dumps({"events": {}}), db=cshub.db)
+    assert alerts.settings(db=cshub.db)["events"]["qc-late"] is False
 
 
 def test_an_unreadable_old_row_gives_every_switch_on(cshub):

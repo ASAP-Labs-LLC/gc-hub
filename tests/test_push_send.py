@@ -154,7 +154,10 @@ def _cert(tmp_path):
 
 
 class _Stub:
-    def __init__(self, tmp_path, status=201, headers=None, hang=False):
+    def __init__(self, tmp_path, status=201, headers=None, hang=False, body=None):
+        """``hang``: no answer for 5 s. ``body``: ``("drip", seconds)`` sends the
+        headers then one byte every 0.1 s; ``("big", n)`` claims 10 MB, sends
+        ``n`` bytes at once, then waits 5 s."""
         pem = _cert(tmp_path)
         self.context = ssl.create_default_context(cadata=pem.decode())
         self.got = []
@@ -167,6 +170,24 @@ class _Stub:
                                  "body": self.rfile.read(n)})
                 if hang:
                     time.sleep(5)
+                    return
+                if body is not None:
+                    self.send_response(status)
+                    self.send_header("Content-Length", "10000000")
+                    self.end_headers()
+                    try:
+                        if body[0] == "drip":
+                            end = time.monotonic() + body[1]
+                            while time.monotonic() < end:
+                                self.wfile.write(b"x")
+                                self.wfile.flush()
+                                time.sleep(0.1)
+                        else:
+                            self.wfile.write(b"x" * body[1])
+                            self.wfile.flush()
+                            time.sleep(5)
+                    except OSError:
+                        pass
                     return
                 self.send_response(status)
                 for k, v in (headers or {}).items():
@@ -346,3 +367,39 @@ def test_deliver_never_raises_even_when_signing_fails():
                        ttl=60, urgency="normal", now=1_800_000_000,
                        transport=lambda *a, **k: pytest.fail("sent"))
     assert out == push.Outcome("failed", None, "the hub could not sign the message")
+
+
+
+# ── review: the hard deadline, and the answer's cap ──────────────────────────
+
+def _via_stub(monkeypatch, stub):
+    monkeypatch.setattr(push, "allowed_ip", lambda ip: True)
+    real = push._request
+    monkeypatch.setattr(push, "_request", lambda host, ip, port, *a: real(
+        "push.test", ip, stub.port, *a[:-2], stub.context, a[-1]))
+
+
+def test_a_dripping_push_service_is_cut_at_the_hard_deadline(tmp_path, monkeypatch):
+    """A byte every 0.1 s never trips a socket timeout: only the deadline
+    (the worker thread's join, then shutting its sockets) ends the request."""
+    stub = _Stub(tmp_path, body=("drip", 8))
+    _via_stub(monkeypatch, stub)
+    t0 = time.monotonic()
+    try:
+        with pytest.raises(push.PushTimeout):
+            push.post(FCM, b"x", {}, timeout=1.0, resolve=lambda host: ["127.0.0.1"])
+    finally:
+        stub.close()
+    assert time.monotonic() - t0 < 2.5
+
+
+def test_a_huge_answer_is_read_only_up_to_the_cap(tmp_path):
+    """The answer claims 10 MB: the hub reads MAX_ANSWER (64 KiB) and is done,
+    without waiting for the rest."""
+    stub = _Stub(tmp_path, body=("big", push.MAX_ANSWER + 8192))
+    t0 = time.monotonic()
+    try:
+        assert stub.request(timeout=3.0) == (201, None)
+    finally:
+        stub.close()
+    assert time.monotonic() - t0 < 2.0
