@@ -175,8 +175,11 @@
 
     /** A run setup item number (the gate's control_item) -> its line's key, or null. */
     function setupKey(item) { return KEY_OF_ITEM[item] || null; }
-    /** … -> its line's anchor on the setup page (#live-qc, #control-tried); none: the switch. */
-    function setupAnchor(item) {
+    /** … -> its line's anchor on the setup page (#live-qc, #control-tried); none: the switch.
+        Item 2 also needs the names to match: with the log found (`view`, the run setup
+        answer's), what holds it is the name line in part 3. */
+    function setupAnchor(item, view) {
+        if (item === 2 && view && view.found === true && view.names_match !== true) return '#control-name';
         const key = setupKey(item);
         if (!key) return '#control-on';
         return (LIVE_ITEMS.some(i => i.key === key) ? '#live-' : '#control-') + key;

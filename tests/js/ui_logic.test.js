@@ -215,6 +215,11 @@ module.exports = (t) => {
          ['#live-log', '#live-found', '#live-status', '#control-tray', '#live-qc', '#live-alerts',
           '#control-week', '#control-allowed', '#control-tried', '#control-on']);
     t.eq(U.setupAnchor(null), '#control-on');
+    // item 2 holds on the names when the log is found: the way out is the name line (part 3)
+    t.eq(U.setupAnchor(2, { found: true, names_match: false }), '#control-name');
+    t.eq(U.setupAnchor(2, { found: false, names_match: false }), '#live-found');
+    t.eq(U.setupAnchor(2, { found: true, names_match: true }), '#live-found');
+    t.eq(U.setupAnchor(5, { found: true, names_match: false }), '#live-qc');
     t.eq(U.setupKey(5), 'qc');
     t.eq(U.setupKey(42), null);
 

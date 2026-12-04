@@ -179,7 +179,8 @@
         if (action === 'setup') {
             const gate = st.view && st.view.gate;
             const item = gate && Number.isInteger(gate.item) ? gate.item : null;
-            return [h('a', { className: 'btn btn-sm', href: SETUP_BASE + U.setupAnchor(item), text: 'Open setup' })];
+            const view = st.setupBody && st.setupBody.view;
+            return [h('a', { className: 'btn btn-sm', href: SETUP_BASE + U.setupAnchor(item, view), text: 'Open setup' })];
         }
         if (action === 'resume') return [h('button', { type: 'button', className: 'btn btn-sm', text: 'Resume', onclick: resume })];
         if (action === 'resolve') return [h('button', { type: 'button', className: 'btn btn-sm', text: 'Show the run', onclick: showGateRun })];
