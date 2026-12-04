@@ -129,7 +129,8 @@ def _permission(drv, origin, setting):
 
 def test_settings_alerts_states_both_themes_both_sizes(tmp_path):
     sub = _fake_subscription()
-    with booted(tmp_path) as (port, _proc, data, _home):
+    # each theme and size sends a test: no 15 s wait between them (GC_PUSH_TEST_INTERVAL_S)
+    with booted(tmp_path, extra_env={"GC_PUSH_TEST_INTERVAL_S": "0"}) as (port, _proc, data, _home):
         pw = setup_admin(port, data)
         base = f"http://127.0.0.1:{port}"
         drv = _driver()

@@ -348,3 +348,24 @@ def test_the_test_limit_follows_the_device_not_its_row_id(db, clock):
     again = _add(db, 2)                                       # the same browser, on again
     with pytest.raises(pd.TooSoon):
         pd.send_test({"id": again["id"]}, user="Ryan C", db=db, now=NOW, deliver=ok)
+
+
+@pytest.mark.parametrize("value,wait", [(None, 15), ("2", 2), ("0", 0), ("60", 15), ("-5", 15),
+                                        ("junk", 15), ("2.5", 15), ("", 15)])
+def test_tests_may_shorten_the_device_interval_never_lengthen_it(db, clock, monkeypatch, value, wait):
+    """GC_PUSH_TEST_INTERVAL_S (read at each try): a whole number of seconds
+    up to the default 15; anything else is the default."""
+    if value is None:
+        monkeypatch.delenv("GC_PUSH_TEST_INTERVAL_S", raising=False)
+    else:
+        monkeypatch.setenv("GC_PUSH_TEST_INTERVAL_S", value)
+    assert pd.TestLimiter.device_interval() == wait
+    ok = lambda *a, **k: push.Outcome("ok", 201, None)  # noqa: E731
+    d = _add(db)
+    pd.send_test({"id": d["id"]}, user="Ryan C", db=db, now=NOW, deliver=ok)
+    if wait:
+        clock.t += wait - 1
+        with pytest.raises(pd.TooSoon):
+            pd.send_test({"id": d["id"]}, user="Ryan C", db=db, now=NOW, deliver=ok)
+        clock.t += 1
+    assert pd.send_test({"id": d["id"]}, user="Ryan C", db=db, now=NOW, deliver=ok)["ok"]

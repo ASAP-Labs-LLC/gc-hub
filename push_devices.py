@@ -21,6 +21,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 import re
 import threading
 import time
@@ -355,10 +356,19 @@ class TooSoon(Exception):
 class TestLimiter:
     """Send test: one per device per ``DEVICE_S`` seconds and ``PER_HOUR``
     per person per hour; every try counts, sent or not (in memory: a restart
-    forgets it)."""
+    forgets it). ``GC_PUSH_TEST_INTERVAL_S`` (read at each try; for tests)
+    may shorten the device interval, never lengthen it."""
     DEVICE_S = 15
     PER_HOUR = 10
+    INTERVAL_ENV = "GC_PUSH_TEST_INTERVAL_S"
     __test__ = False                 # not a pytest class
+
+    @classmethod
+    def device_interval(cls) -> int:
+        raw = os.environ.get(cls.INTERVAL_ENV, "").strip()
+        if raw.isdigit() and int(raw) <= cls.DEVICE_S:
+            return int(raw)
+        return cls.DEVICE_S
 
     def __init__(self, clock: Callable[[], float] = time.monotonic):
         self._clock = clock
@@ -371,9 +381,10 @@ class TestLimiter:
         reused after Off then On), or raise ``TooSoon``."""
         with self._lock:
             now = self._clock()
+            gap = self.device_interval()
             last = self._device.get(device)
-            if last is not None and now - last < self.DEVICE_S:
-                wait = math.ceil(self.DEVICE_S - (now - last))
+            if last is not None and now - last < gap:
+                wait = math.ceil(gap - (now - last))
                 raise TooSoon(wait, f"Wait {wait} s before sending this device another test.")
             tries = [x for x in self._person.get(user, []) if now - x < 3600]
             if len(tries) >= self.PER_HOUR:
