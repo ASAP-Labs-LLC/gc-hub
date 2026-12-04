@@ -1279,3 +1279,53 @@ def test_diagnostics_carry_the_rollback_files(tmp_path):
     assert set(got) == {"releases.json", "rollback-refused"}
     assert got["releases.json"]["content"]["previous"] == "v8.4.0"
     assert got["rollback-refused"]["content"]["why"] == "app is paused"
+
+
+# ── v9.3: Web Push (spec §26): the hub's private key and the devices ────────
+
+def test_push_secrets_never_reach_the_bundle(seeded, tmp_path):
+    """The VAPID private key, each device's endpoint (a secret URL) and its
+    keys stay out: the key row is dropped from the copy and redacted wherever
+    its value appears; the copy keeps each device's owner, label and delivery
+    record with its endpoint cut to the push service and its keys emptied."""
+    pytest.importorskip("http_ece")
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    import push
+    import push_devices
+    key = push._private_key(seeded.db)
+    pub = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
+        serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    keys = {"p256dh": push.b64url(pub), "auth": push.b64url(b"auth-" + MARKER[:11].encode())}
+    dev = push_devices.subscribe(
+        {"endpoint": f"https://fcm.googleapis.com/fcm/send/ep-{MARKER}", "keys": keys},
+        user="Ryan C", user_agent="UA", db=seeded.db)
+    push_devices.record(dev["id"], push.Outcome("failed", 500, "the push service answered HTTP 500"),
+                        at="2026-12-04T10:00:00+00:00", db=seeded.db)
+    with open(seeded.data / "app.log", "a", encoding="utf-8") as f:     # a line that leaked them
+        f.write(f"2026-12-04 10:00:00 WARNING x: leaked {key} {keys['p256dh']} {keys['auth']}\n")
+    out, _ = seeded.build()
+    members = _members(out)
+    _assert_no_marker(members)
+    for secret in (key, keys["p256dh"], keys["auth"]):
+        assert _hits(members, secret) == [], secret
+    copy = tmp_path / "copy.db"
+    copy.write_bytes(members["database/gc.db"])
+    conn = sqlite3.connect(copy)
+    try:
+        assert conn.execute("SELECT count(*) FROM settings_kv WHERE key=?",
+                            (push.VAPID_KEY,)).fetchone()[0] == 0
+        rows = conn.execute("SELECT user_name, label, endpoint, p256dh, auth, last_error "
+                            "FROM push_subscriptions").fetchall()
+    finally:
+        conn.close()
+    assert rows == [("Ryan C", dev["label"],
+                     f"https://fcm.googleapis.com/…#{dev['id']}", "", "",
+                     "the push service answered HTTP 500")]
+
+
+def test_the_old_ntfy_row_stays_a_secret():
+    """v9.3 leaves ``alerts_ntfy`` in the store for a rollback; its topic and
+    token are still secrets."""
+    assert diagnostics.is_secret_key("alerts_ntfy") is True

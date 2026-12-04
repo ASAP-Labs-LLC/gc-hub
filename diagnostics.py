@@ -86,7 +86,11 @@ only counted in the summary. A member that still holds a known value (a
 UTF-16 log, a CDF, a file name) is left out and noted. The database copy is
 taken with ``VACUUM INTO`` from a read-only connection (a WAL reader: it never
 takes the write lock, so the hub keeps processing and serving); in the copy the
-secret ``settings_kv`` rows are deleted, ``instruments.token_hash`` is nulled,
+secret ``settings_kv`` rows are deleted (the hub's Web Push private key
+``push_vapid_private_key`` among them, v9.3), ``instruments.token_hash`` is
+nulled, each ``push_subscriptions`` row keeps its owner, label and deliveries
+but its endpoint (a secret URL) is cut to the push service's host and its
+keys emptied (all three are also known values, redacted everywhere),
 every text column is redacted as above, and the file is vacuumed with
 ``secure_delete``. Before the zip is handed over every member is read back once
 more; a known value found there fails the build (``SecretLeak``).
@@ -110,6 +114,7 @@ import sqlite3
 import sys
 import threading
 import time
+import urllib.parse
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -200,7 +205,8 @@ EXCLUDED_NAME_RE = re.compile(r"^(\.qbench-.*|qbench.*\.json(\.corrupt-.*)?)$", 
 NOT_SECRET = {"pbkdf2_sha256", "pbkdf2", "sha256", "sha512", "sha1", "bcrypt", "scrypt",
               "argon2", "argon2id", "true", "false", "null", "none"}
 
-ALERTS_KV = "alerts_ntfy"          # v9 (alerts.py): its topic and token are secrets
+ALERTS_KV = "alerts_ntfy"          # v9.0-v9.2's ntfy settings (left for a rollback): topic, token
+PUSH_TABLE = "push_subscriptions"  # v9.3 (push_devices.py): endpoints and keys are secrets
 
 
 def _ntfy_secrets(value: Any) -> list:
@@ -681,6 +687,9 @@ def known_secrets(data_dir: Path, db: Optional[Path], extra: Iterable[str] = ())
                 for (h,) in conn.execute(f'SELECT token_hash FROM "{table}" '
                                          "WHERE token_hash IS NOT NULL AND token_hash != ''"):
                     exact.append(str(h))
+            if _has_table(conn, PUSH_TABLE):          # v9.3: each device's secret URL and keys
+                for row in conn.execute(f'SELECT endpoint, p256dh, auth FROM "{PUSH_TABLE}"'):
+                    exact.extend(str(v) for v in row if v)
         finally:
             conn.close()
     exact.extend(str(e) for e in extra if e)
@@ -988,6 +997,11 @@ def snapshot_db(db: Path, dest: Path, secrets: Secrets) -> None:
                 conn.execute("DELETE FROM settings_kv WHERE key=?", (k,))
         for table in _token_hash_tables(conn):     # instruments, web_sessions, ...
             conn.execute(f'UPDATE "{table}" SET token_hash = NULL')
+        if _has_table(conn, PUSH_TABLE):              # v9.3: keep who, label and deliveries
+            for sid, endpoint in conn.execute(f'SELECT id, endpoint FROM "{PUSH_TABLE}"').fetchall():
+                host = urllib.parse.urlsplit(str(endpoint)).hostname or "unknown"
+                conn.execute(f'UPDATE "{PUSH_TABLE}" SET endpoint=?, p256dh=\'\', auth=\'\' '
+                             "WHERE id=?", (f"https://{host}/…#{sid}", sid))
 
         def scrub(value):
             return redact_text(value, secrets) if isinstance(value, str) else value
@@ -1012,6 +1026,11 @@ def snapshot_db(db: Path, dest: Path, secrets: Secrets) -> None:
         conn.execute("VACUUM")
     finally:
         conn.close()
+
+
+def _has_table(conn: sqlite3.Connection, name: str) -> bool:
+    return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                        (name,)).fetchone() is not None
 
 
 def _token_hash_tables(conn: sqlite3.Connection) -> list:
