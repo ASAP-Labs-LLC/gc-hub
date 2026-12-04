@@ -117,7 +117,7 @@ class LogBridge:
         if not self.started:
             self.inst_name = corelog.inst_name(self.cfg.get("instrument", 1), self.ini_path)
             try:
-                self.rules.warm(self.tail.start(), now=local)
+                self.rules.warm(self.tail.start(), now=local, t=now)
                 self.started = True
                 log.info("reading ChemStation's log %s", self.path)
             except FileNotFoundError:
@@ -126,7 +126,7 @@ class LogBridge:
                 log.warning("cannot read ChemStation's log %s: %s", self.path, exc)
         else:
             try:
-                events.extend(self.rules.feed(self.tail.poll()))
+                events.extend(self.rules.feed(self.tail.poll(), t=now))
             except OSError as exc:
                 log.warning("cannot read ChemStation's log %s: %s", self.path, exc)
         if self.found is not self.tail.found:
@@ -144,7 +144,7 @@ class LogBridge:
             elif running:
                 self._seen_running_at = now
             events.extend(self.rules.process(running, local, crashed=crashed))
-        events.extend(self.rules.tick(local))
+        events.extend(self.rules.tick(local, t=now))
         if events:
             for e in events:
                 e["at"] = _epoch(e["at"])

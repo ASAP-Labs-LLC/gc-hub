@@ -31,7 +31,8 @@ with ``at`` a naive local datetime; kinds ``state``, ``method-loaded``,
 ``stuck``, ``error``, ``cs-closed``."""
 from __future__ import annotations
 
-from datetime import timedelta
+import time
+from datetime import datetime
 
 from . import corelog, ops
 from .bridge import BLOCK_KEYS
@@ -53,6 +54,13 @@ ABORT_INSTRUMENT = "A run was stopped by an instrument error"
 ABORT_PERSON = "A run was stopped at the PC"
 
 
+def local_epoch(dt):
+    """A naive local datetime as seconds, daylight saving decided by the
+    system (``time.mktime`` with isdst=-1): elapsed times across a DST
+    change come out right in a replay."""
+    return time.mktime(dt.timetuple()) + dt.microsecond / 1e6
+
+
 def _iso(dt):
     return dt.strftime("%Y-%m-%dT%H:%M:%S") if dt is not None else None
 
@@ -70,6 +78,9 @@ class Rules:
         self.cs_running = None          # the process list: True, False or None (not known)
         self._done = set()              # occurrences raised (or over before the agent started)
         self._closed_reported = False   # this ChemStation session's closure was raised
+        # seconds (no DST) when the current state and sequence began: live, when
+        # the agent received the line; in a replay, the line's time (local_epoch)
+        self._acq_t = self._seq_t = None
 
     def set_stuck_minutes(self, minutes):
         """The hub's ``stuck_minutes`` (a whole number 2-120); anything else is ignored."""
@@ -78,58 +89,76 @@ class Rules:
             self.stuck_minutes = minutes
 
     # ── the occurrence the clock is running for ──────────────────────────
+    def _acq_start(self):
+        st = self.state
+        return self._acq_t if self._acq_t is not None else local_epoch(st.acq_since)
+
+    def _seq_start(self):
+        st = self.state
+        return self._seq_t if self._seq_t is not None else local_epoch(st.seq_since)
+
     def _occurrence(self):
-        """``(key, deadline, event)`` for the stuck or error clock now
-        running, or None."""
+        """``(key, deadline in seconds, event)`` for the stuck or error clock
+        now running, or None. The event's ``at`` is the deadline as local time."""
         st = self.state
         acq = st.acq_status
         if acq is None or st.acq_since is None or st.closing:
             return None
         if acq == "ERROR":
-            deadline = st.acq_since + timedelta(seconds=ERROR_SECONDS)
+            deadline = self._acq_start() + ERROR_SECONDS
             return (("error", st.acq_since), deadline,
-                    event(deadline, "error", to=acq, method=st.method, data_file=st.data_file,
-                          detail="ChemStation in ERROR for over 1 min"))
+                    event(datetime.fromtimestamp(deadline), "error", to=acq, method=st.method,
+                          data_file=st.data_file, detail="ChemStation in ERROR for over 1 min"))
         if st.sequence_on != 1 or st.seq_since is None:
             return None
         minutes = self.stuck_minutes if acq == "PRERUN" else LIMIT_MINUTES.get(acq)
         if minutes is None:
             return None
-        start = max(st.acq_since, st.seq_since)
-        deadline = start + timedelta(minutes=minutes)
+        deadline = max(self._acq_start(), self._seq_start()) + minutes * 60
         detail = "%s for over %d min during a sequence" % (acq, minutes)
         if st.vial is not None:
             detail += " (vial %d)" % st.vial
         return (("stuck", acq, st.acq_since, st.seq_since, minutes), deadline,
-                event(deadline, "stuck", to=acq, method=st.method, data_file=st.data_file,
-                      detail=detail))
+                event(datetime.fromtimestamp(deadline), "stuck", to=acq, method=st.method,
+                      data_file=st.data_file, detail=detail))
 
-    def tick(self, now):
+    def tick(self, now, t=None):
         """The stuck or error event whose deadline passed by ``now`` (once),
         unless ChemStation is known to be closed; and an abort with no
-        RC_ERROR a minute on."""
+        RC_ERROR a minute on. ``t``: now in the agent's seconds (live);
+        else ``now`` converted DST-aware (a replay)."""
         out = self._changes(self.state.flush_abort(now))
         if self.cs_running is False:
             return out
         occ = self._occurrence()
-        if occ is None or occ[0] in self._done or now <= occ[1]:
+        now_t = t if t is not None else local_epoch(now)
+        if occ is None or occ[0] in self._done or now_t <= occ[1]:
             return out
         self._done.add(occ[0])
         return out + [occ[2]]
 
     # ── lines ────────────────────────────────────────────────────────────
-    def feed(self, lines):
+    def feed(self, lines, t=None):
         """Live (or replayed) lines -> events, in order. Before each line the
         clocks are checked at its time; a start line first ends the old
-        session (``cs-closed`` unless already raised)."""
+        session (``cs-closed`` unless already raised). ``t``: when the agent
+        received them (live, its seconds); None in a replay (each line's own
+        time, converted DST-aware)."""
         out = []
+        st = self.state
         for ln in lines:
             if ln.at is None:
                 continue
+            lt = t if t is not None else local_epoch(ln.at)
             starting = any(f[0] == "cs_start" for f in corelog.facts(ln))
             if not starting:
-                out.extend(self.tick(ln.at))
-            out.extend(self._changes(self.state.feed(ln)))
+                out.extend(self.tick(ln.at, t=lt))
+            acq_before, seq_before = st.acq_since, st.seq_since
+            out.extend(self._changes(st.feed(ln)))
+            if st.acq_since != acq_before:
+                self._acq_t = lt if st.acq_since is not None else None
+            if st.seq_since != seq_before:
+                self._seq_t = lt if st.seq_since is not None else None
         return out
 
     def _changes(self, changes):
@@ -174,15 +203,18 @@ class Rules:
         detail = CRASHED if crashed else CLOSED_NORMAL if normal else CLOSED_UNEXPECTED
         return [event(at, "cs-closed", detail=detail)]
 
-    def warm(self, lines, now):
+    def warm(self, lines, now, t=None):
         """The start-up tail: learn the state, raise nothing, and count a
         clock already past its deadline at ``now`` (or a session already
-        closed) as raised."""
+        closed) as raised. The tail's times are converted DST-aware."""
         for ln in lines:
             self.state.feed(ln)
         self.state.pending_abort = None          # an abort before the start raises nothing
+        st = self.state
+        self._acq_t = local_epoch(st.acq_since) if st.acq_since is not None else None
+        self._seq_t = local_epoch(st.seq_since) if st.seq_since is not None else None
         occ = self._occurrence()
-        if occ is not None and now > occ[1]:
+        if occ is not None and (t if t is not None else local_epoch(now)) > occ[1]:
             self._done.add(occ[0])
         self._closed_reported = self.state.closed
 
