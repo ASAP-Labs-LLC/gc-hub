@@ -196,6 +196,10 @@ class Rules:
         if running is None:
             return []
         was, self.cs_running = self.cs_running, running
+        if running is False and was is None:
+            # closed before this agent watched (an agent restart): the agent
+            # before it, or nobody, saw it close; the next start line is no news
+            self._closed_reported = True
         if running or was is not True:
             return []
         return self._closed(now, normal=self.state.closing, crashed=bool(crashed))
