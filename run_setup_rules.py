@@ -337,6 +337,71 @@ def items(f: Mapping) -> list[dict]:
     return out
 
 
+def _log_state(g, block, fresh) -> str:
+    """Item 1's state while the bridge is locked, as one word for the page."""
+    if g("log_bridge") is not True:
+        return "off"
+    if block is None:
+        return "waiting"
+    if not fresh:
+        return "stale"
+    if block.get("service") != "log":
+        return "old-agent"
+    return "reading" if block.get("bridge") == "ok" else "not-found"
+
+
+def view(f: Mapping, item_list: list | None = None) -> dict:
+    """v9.2 (spec §25): the plain facts the unified setup page words its items
+    from. Display and part placement only: ``items``' ``done`` (and so the
+    gate) is unchanged. ``found`` is item 2 without the name match (the log is
+    read), ``reads`` is item 3 on top of ``found``; the name match is
+    ``names_match``, shown in part 3 (it only matters for starting vials)."""
+    g = f.get
+    item_list = item_list if item_list is not None else items(f)
+    done = _done(item_list)
+    block = g("block") if isinstance(g("block"), Mapping) else None
+    age = g("block_age_s")
+    sane = (isinstance(age, (int, float)) and not isinstance(age, bool)
+            and age == age and 0 <= age < 10 ** 9)
+    fresh = block is not None and sane and age <= BLOCK_MAX_AGE_S
+    locked = _text(g("bridge_locked")) is not None
+    bridge = block.get("bridge") if block else None
+    found = done.get(1, False) and bridge == "ok"
+    hub_name, cs_name = _text(g("inst_name")), _text(g("cs_inst_name"))
+    acq = _text(block.get("acq_status")) if block else None
+    method = _text(block.get("method")) if block else None
+    starts, ends = _count(g("timeline_starts")), _count(g("timeline_ends"))
+    targets = [t for t in (g("targets") or ()) if isinstance(t, str)]
+    pairing = [p for p in (g("pairing") or ()) if isinstance(p, Mapping)]
+    ever = g("ever_matched") if isinstance(g("ever_matched"), Mapping) else {}
+    log = _log_state(g, block, fresh) if locked else None
+    why = None
+    if log == "not-found":
+        why = (_text(block.get("detail")) or BRIDGE_WORDS.get(bridge, "ChemStation was not found.")
+               ).rstrip(".")
+    return {
+        "log": log,
+        "log_minutes": int(age // 60) if log == "stale" and sane else None,
+        "log_why": why,
+        "found": found,
+        "names_match": (hub_name is not None and cs_name is not None
+                        and cs_name.casefold() == hub_name.casefold()),
+        "cs_name": cs_name, "hub_name": hub_name,
+        "reads": found and acq is not None and method is not None and starts >= 1 and ends >= 1,
+        "acq_status": acq,
+        "sequence_on": bool(block and block.get("sequence_on") in (1, True)),
+        "starts": starts, "ends": ends, "days": _count(g("timeline_days")),
+        "lem_set": bool(_text(g("lem_uid"))),
+        "qc_named": bool(_text(g("qc_name"))) and bool(targets),
+        "targets": len(targets),
+        "matched": sum(1 for t in targets if ever.get(t) is True),
+        "differs": [_short(str(p.get("test", ""))) for p in pairing if p.get("state") == "differs"],
+        "alerts_ready": g("alerts_ready") is True,
+        "settings_complete": g("settings_complete") is True,
+        "consent": g("consent") if isinstance(g("consent"), bool) else None,
+    }
+
+
 def _done(item_list) -> dict[int, bool]:
     return {i["item"]: bool(i["done"]) for i in item_list}
 

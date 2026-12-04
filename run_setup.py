@@ -169,7 +169,8 @@ def _checklist(iid: str, *, db, now, fetch) -> dict:
             "total": len(run_setup_rules.ITEMS), "trial": f["trial"],
             "trial_allowed": run_setup_rules.trial_allowed(items),
             "control_enabled": f["control_enabled"], "settings": _inst(iid, db)["settings"],
-            "bridge_locked": f["bridge_locked"]}
+            "bridge_locked": f["bridge_locked"],
+            "view": run_setup_rules.view(f, items)}            # v9.2: the page's plain facts
 
 
 def checklist(iid: str, *, db=None, now=None) -> dict:
