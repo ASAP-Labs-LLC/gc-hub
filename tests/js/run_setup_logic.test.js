@@ -273,6 +273,10 @@ module.exports = (t) => {
     t.eq(p('allowed', { consent: false }).text, "Someone at GC-2's computer turns on Allow remote control in the agent's tray icon.");
     t.eq(p('allowed', { consent: null }).text, "Someone at GC-2's computer turns on Allow remote control in the agent's tray icon. GC-2's computer hasn't said yet.");
     t.eq(p('allowed', { consent: true }, { done: true }).text, "Done: remote control is allowed at GC-2's computer.");
+    // allowed at the PC, but the hub can't use it yet: say what's actually missing
+    t.eq(p('allowed', { consent: true, log: 'off' }).text,
+         "Allow remote control is on at GC-2's computer. Nothing to click here: this ticks once GC-2's computer reads " +
+         "ChemStation's log (Read ChemStation's log, part 2).");
     t.eq(p('tried', {}).text, "With someone at GC-2's computer, try each control once in a 60-minute trial, then tick it.");
     t.eq(p('tried', {}, { done: true }).text, 'Done: each control was tried once.');
     t.eq(p('on', {}).text, "Lets the hub start GC-2's vials. It unlocks when everything above is done.");

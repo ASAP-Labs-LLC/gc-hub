@@ -370,6 +370,11 @@
                                   (v.days || 0) + ' day' + (v.days === 1 ? '' : 's') + ' and ' + (v.starts || 0) + ' run' + (v.starts === 1 ? '' : 's') + '.' };
         case 'allowed':
             if (done) return { title, text: 'Done: remote control is allowed at ' + pc + '.' };
+            if (v.consent === true) {
+                // allowed at the PC; what's missing is the hub hearing it (item 8 needs item 1)
+                return { title, text: 'Allow remote control is on at ' + pc + '. Nothing to click here: this ticks once ' + pc +
+                                      " reads ChemStation's log (Read ChemStation's log, part 2)." };
+            }
             return { title, text: 'Someone at ' + pc + " turns on Allow remote control in the agent's tray icon." +
                                   (v.consent === false ? '' : ' ' + pc + " hasn't said yet.") };
         case 'tried':

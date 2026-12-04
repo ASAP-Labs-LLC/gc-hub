@@ -168,6 +168,8 @@ module.exports = (t) => {
     t.eq(U.setupItemState('name', { cs_name: null }, false, true), 'waits');
     t.eq(U.setupItemState('name', { cs_name: 'GC 3' }, false, true), 'do');
     t.eq(U.setupItemState('alerts', {}, true, true), 'done');
+    t.eq(U.setupItemState('allowed', { consent: true }, false, true), 'waits');      // on at the PC, waits on the log
+    t.eq(U.setupItemState('allowed', { consent: false }, false, true), 'do');
 
     // item 2's display follows found, item 3's reads; never the rules' done (which needs the names)
     sm = U.setupSummary({ id: 'gc2', name: 'GC-2', setup: steps(8), runSetup: RS([1, 2, 3, 5, 6], { found: false, reads: false }) });

@@ -165,6 +165,7 @@
             if (v.lem_set !== true || v.qc_named !== true) return 'do';
             return Array.isArray(v.differs) && v.differs.length ? 'do' : 'waits';
         case 'name': return v.cs_name ? 'do' : 'waits';
+        case 'allowed': return v.consent === true ? 'waits' : 'do';      // on at the PC: waits on the log
         default: return 'do';
         }
     }
