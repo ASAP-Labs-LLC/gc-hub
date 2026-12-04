@@ -25,10 +25,13 @@
     const IID = MAIN.dataset.instrument;
     const BASE = '/api/instruments/' + enc(IID);
     const ADMIN = '/api/admin/instruments/' + enc(IID);
-    const SETUP_HREF = '/instruments/' + enc(IID) + '/run-setup';
+    // v9.2 (spec §25): run setup is part 2 (and 3) of the GC's setup page
+    const SETUP_BASE = '/setup?instrument=' + enc(IID);
+    const SETUP_HREF = SETUP_BASE + '#live';
+    let ROW = null;                 // this GC's /api/instruments row (its setup summary, agent)
     let NAME = MAIN.dataset.name || IID;
 
-    const st = { seqs: null, view: null, draftId: null, qc: null, cs: null, setup: null, loaded: false, problem: null };
+    const st = { seqs: null, view: null, draftId: null, qc: null, cs: null, setup: null, setupBody: null, loaded: false, problem: null };
     let qcCount = 3;
     let hlVial = null;
     let hlRun = null;
@@ -69,6 +72,7 @@
                 qc: qc.status === 200 ? RV.fromQcView(qc.body) : null,
                 cs: cs.status === 200 ? RV.fromChemstation(cs.body, readAt) : null,
                 setup: setup.status === 200 ? RS.fromChecklist(setup.body, readAt) : null,
+                setupBody: setup.status === 200 ? setup.body : null,
                 view: null, problem: null,
             };
             const active = Number.isInteger(seqs.body.active_id) ? seqs.body.active_id : null;
@@ -103,12 +107,21 @@
     }
 
     // ── render ──────────────────────────────────────────────────────────────
+    // the top bar's Setup link: the GC's one setup summary (GCUi.setupSummary), to part 2
+    function renderSetupLink() {
+        const link = $('setup-link');
+        if (!ROW) { link.textContent = 'Setup'; return; }
+        const sm = U.setupSummary({ id: IID, name: NAME, setup: ROW.setup, runSetup: st.setupBody || ROW.run_setup, agent: ROW.agent });
+        link.textContent = 'Setup · ' + sm.line;
+        link.title = sm.long;
+    }
+
     function render() {
         document.title = NAME + ' · Run · GC Hub';
         $('run-gc').textContent = NAME;
         $('crumb-inst').textContent = NAME;
         $('qc-title').textContent = 'Get ' + NAME + ' back to green';
-        $('setup-link').textContent = RS.navText(st.setup);
+        renderSetupLink();
         renderBar();
         renderNotes();
         renderBanner();
@@ -163,7 +176,11 @@
     }
 
     function wayOut(action) {
-        if (action === 'setup') return [h('a', { className: 'btn btn-sm', href: SETUP_HREF, text: 'Open run setup' })];
+        if (action === 'setup') {
+            const gate = st.view && st.view.gate;
+            const item = gate && Number.isInteger(gate.item) ? gate.item : null;
+            return [h('a', { className: 'btn btn-sm', href: SETUP_BASE + U.setupAnchor(item), text: 'Open setup' })];
+        }
         if (action === 'resume') return [h('button', { type: 'button', className: 'btn btn-sm', text: 'Resume', onclick: resume })];
         if (action === 'resolve') return [h('button', { type: 'button', className: 'btn btn-sm', text: 'Show the run', onclick: showGateRun })];
         if (action === 'qc-only') return [h('button', { type: 'button', className: 'btn btn-sm', text: 'What to do', onclick: () => $('qc-card').scrollIntoView({ block: 'start' }) })];
@@ -224,7 +241,7 @@
         if (draft) acts.push(h('button', { type: 'button', className: 'btn btn-ghost btn-danger', 'data-testid': 'discard-draft', text: 'Discard the draft', onclick: discardDraft }));
         if (st.setup && !st.setup.controlEnabled) {
             acts.push(h('span', { className: 'caption' }, 'Remote control is off for ' + NAME + ': build a sequence now, and ',
-                h('a', { className: 'link', href: SETUP_HREF, text: 'finish run setup' }), ' to start it.'));
+                h('a', { className: 'link', href: SETUP_BASE + '#control', text: 'finish its setup' }), ' to start it.'));
         }
         $('idle-actions').replaceChildren(...acts);
         const past = ((st.seqs && st.seqs.sequences) || []).filter(q => q.state === 'finished' || q.state === 'cancelled').slice(0, 5);
@@ -634,7 +651,9 @@
 
     S.onInstruments((body) => {
         const inst = ((body && body.instruments) || []).find(i => i.id === IID);
+        ROW = inst || ROW;
         if (inst && inst.name && inst.name !== NAME && !(st.view && st.view.instrumentName)) { NAME = inst.name; if (st.loaded) render(); }
+        else renderSetupLink();
     });
 
     let reloadTimer = null;

@@ -41,7 +41,7 @@ module.exports = (t) => {
     t.eq(A.statusText({ server: 'https://ntfy.sh', topic: null, events: {} }, NOW),
         { text: 'Not set up: make a topic, save, then send a test to your phone.', tone: 'held' });
     t.eq(A.statusText({ server: 'https://ntfy.sh', topic: 'abc', test_sent_at: null, events: { a: true } }, NOW),
-        { text: 'Sending to ntfy.sh/abc · send a test to finish setting up (run setup item 6).', tone: 'held' });
+        { text: 'Sending to ntfy.sh/abc · press Send test to finish setting up alerts.', tone: 'held' });
     const sent = new Date(2026, 11, 1, 14, 20).toISOString();
     t.eq(A.statusText({ server: 'https://ntfy.sh', topic: 'abc', test_sent_at: sent, events: { a: true, b: false, c: true } }, NOW),
         { text: 'Sending to ntfy.sh/abc · 2 of 3 alerts on · test sent ' + U.clockTime(sent, NOW), tone: 'final' });

@@ -16,7 +16,7 @@
   <span class="spacer"></span>
   {#- v9 lane W: "Vetting on · N waiting" while LEM isn't reading this GC (running_now.js) -#}
   <a class="pill held" href="/vetting" data-vetting-for="{{ instrument_id }}" data-testid="vetting-pill" hidden></a>
-  <a class="btn btn-ghost btn-sm" id="setup-link" data-testid="run-setup-link" href="/instruments/{{ instrument_id|urlencode }}/run-setup">Run setup</a>
+  <a class="btn btn-ghost btn-sm" id="setup-link" data-testid="run-setup-link" href="/setup?instrument={{ instrument_id|urlencode }}#live">Setup</a>
 {% endblock %}
 {% block content %}
 <main class="content run" id="main" data-testid="run-page" data-instrument="{{ instrument_id }}" data-name="{{ instrument_name or instrument_id }}">
@@ -207,8 +207,8 @@
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/sequence_logic.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/run_setup_logic.js') }}?v=4"></script>
-<script src="{{ url_for('static', filename='js/run_view.js') }}?v=5"></script>
+<script src="{{ url_for('static', filename='js/run_view.js') }}?v=6"></script>
 <script src="{{ url_for('static', filename='js/confirm_dialog.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/sequence_builder.js') }}?v=1"></script>
-<script src="{{ url_for('static', filename='js/run_page.js') }}?v=3"></script>
+<script src="{{ url_for('static', filename='js/run_page.js') }}?v=4"></script>
 {% endblock %}

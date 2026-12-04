@@ -210,6 +210,13 @@ module.exports = (t) => {
     sm = U.setupSummary({ id: 'gc2', name: 'GC-2', setup: steps(8), runSetup: RS([1, 4, 5, 6], { found: true, reads: true, names_match: true }, null) });
     t.eq(sm.next.anchor, '#control-week');
     t.eq(U.setupSummary(null).parts.length, 3);
+    // a run setup item (the gate's control_item) -> its line on the setup page
+    t.eq([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(U.setupAnchor),
+         ['#live-log', '#live-found', '#live-status', '#control-tray', '#live-qc', '#live-alerts',
+          '#control-week', '#control-allowed', '#control-tried', '#control-on']);
+    t.eq(U.setupAnchor(null), '#control-on');
+    t.eq(U.setupKey(5), 'qc');
+    t.eq(U.setupKey(42), null);
 
     // the sidebar's item names the GC and what's left; the one viewed first, then the fewest left
     const row = (id, name, enabled, nsteps, done, view, agent) => ({ id, name, enabled, setup: steps(nsteps).summary,

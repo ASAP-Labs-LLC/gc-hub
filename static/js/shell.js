@@ -210,7 +210,7 @@
         return null;
     }
 
-    // ── instruments (for the Setup guide nav item; pages reuse the answer) ──
+    // ── instruments (for the Setup nav item; pages reuse the answer) ──
     const instrumentListeners = [];
     let lastInstruments = null;
     async function loadInstruments(background) {
@@ -237,8 +237,8 @@
         const here = document.body.dataset.nav === 'setup';
         item.hidden = !nav && !here;
         $('nav-setup-step').textContent = nav ? nav.text : '';
-        item.title = nav ? nav.title : 'Setup guide';
-        if (nav && !here) item.setAttribute('href', '/setup?instrument=' + encodeURIComponent(nav.instrument_id));
+        item.title = nav ? nav.title : 'Setup';
+        if (nav && !here) item.setAttribute('href', nav.href);
     }
 
     // ── Recent, on this computer ────────────────────────────────────────────

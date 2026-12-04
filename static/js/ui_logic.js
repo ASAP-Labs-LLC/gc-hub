@@ -173,6 +173,15 @@
     const KEY_OF_ITEM = { 1: 'log', 2: 'found', 3: 'status', 4: 'tray', 5: 'qc', 6: 'alerts',
                           7: 'week', 8: 'allowed', 9: 'tried', 10: 'on' };
 
+    /** A run setup item number (the gate's control_item) -> its line's key, or null. */
+    function setupKey(item) { return KEY_OF_ITEM[item] || null; }
+    /** … -> its line's anchor on the setup page (#live-qc, #control-tried); none: the switch. */
+    function setupAnchor(item) {
+        const key = setupKey(item);
+        if (!key) return '#control-on';
+        return (LIVE_ITEMS.some(i => i.key === key) ? '#live-' : '#control-') + key;
+    }
+
     function partOf(key, items) {
         const done = items.filter(i => i.done).length;
         const open = items.filter(i => !i.done);
@@ -477,7 +486,7 @@
     const api = {
         LIVE_SECONDS, ACTIVITY_KINDS, relTime, clockTime, actorName, initials, agentStatus, agentAge,
         sampleStatus,
-        setupLabel, stepBadge, setupNav, setupSummary, setupItemTitle, setupItemState, LIVE_ITEMS, CONTROL_ITEMS, CONTROL_LOCKED, activityText, activityIcon, mergeActivity, makeAdminGate,
+        setupLabel, stepBadge, setupNav, setupSummary, setupItemTitle, setupItemState, setupKey, setupAnchor, LIVE_ITEMS, CONTROL_ITEMS, CONTROL_LOCKED, activityText, activityIcon, mergeActivity, makeAdminGate,
         recentAdd, recentClean, resolveTheme, themeChoice, THEME_CHOICES, diffSummaries, agentsFromStatus, lemTitle,
         goLiveTime, liveSinceState, RESERVED_IDS, instrumentHref, activitySample,
     };

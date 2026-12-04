@@ -34,8 +34,9 @@
             ? h('div', { text: inst.has_token ? 'Agent installed; waiting for its first check-in' : 'Agent not installed yet' })
             : h('div', {}, h('span', { text: 'Agent · ' }), h('b', { 'data-role': 'agent-since', text: st.since }),
                 a.version ? h('span', { text: ' · v' + a.version }) : null);
-        const setup = inst.setup;
-        const pct = setup ? Math.round(100 * setup.done / setup.total) : 0;
+        // v9.2 (spec §25): the GC's one setup summary (only what can be done now is counted)
+        const sm = U.setupSummary({ id: inst.id, name: inst.name, setup: inst.setup, runSetup: inst.run_setup, agent: a });
+        const pct = sm.total ? Math.round(100 * sm.done / sm.total) : 0;
         const stat = (n, label, testid) => h('div', { className: 'stat', 'data-testid': testid }, h('b', { text: String(n || 0) }), h('span', { text: label }));
         return h('article', { className: 'card inst-card' + (inst.enabled ? '' : ' disabled'), 'data-testid': 'instrument-card',
                               'data-instrument': inst.id },
@@ -52,10 +53,10 @@
                 h('span', { 'data-role': 'card-run-text', text: runText(inst.id) }),
                 h('a', { className: 'link', href: '/instruments/' + enc(inst.id) + '/run', text: 'Run page' })),
             h('div', { className: 'setup-row' },
-                h('span', { text: 'Setup' }),
-                h('b', { 'data-testid': 'setup-label', text: U.setupLabel(setup) || '—' })),
+                h('a', { className: 'link', href: sm.href, text: 'Setup' }),
+                h('b', { 'data-testid': 'setup-label', text: inst.setup ? sm.long : '—' })),
             h('div', { className: 'progress', role: 'progressbar', 'aria-label': 'Setup progress',
-                       'aria-valuemin': 0, 'aria-valuemax': 8, 'aria-valuenow': setup ? setup.done : 0 },
+                       'aria-valuemin': 0, 'aria-valuemax': sm.total, 'aria-valuenow': sm.done },
                 h('span', { style: 'width:' + pct + '%' })));
     }
 

@@ -163,13 +163,15 @@ def test_the_three_pages_in_both_themes_at_both_sizes(tmp_path):
                     labels = _js(drv, "return Object.fromEntries(Array.from(document.querySelectorAll("
                                       "'[data-testid=instrument-card]')).map(c => [c.dataset.instrument, "
                                       "c.querySelector('[data-testid=setup-label]').textContent]));")
-                    assert labels == {"gc1": "Ready",
-                                      "gc2": "5 of 8 done · Next: Wait for the agent to check in"}, labels
+                    # v9.2 (spec §25): the GC's one setup summary; GC-1's agent is in, so part 2 counts
+                    assert labels["gc1"].startswith("Live status: ") and "Next: " in labels["gc1"], labels
+                    assert labels["gc2"] == "Results: 3 left · Next: Wait for the agent to check in", labels
                     assert _wait(lambda: _js(drv, "return document.querySelectorAll('#feed li').length;") > 0)
                     feed = _js(drv, "return document.getElementById('feed').textContent;")
                     assert "Written to results CSV" in feed and "LEM" not in feed
                     assert _wait(lambda: not _js(drv, "return document.getElementById('nav-setup').hidden;"))
                     # v9.2: the sidebar names the GC and what's left (GCUi.setupNav)
+                    # the fewest left first: GC-2's 3 steps before GC-1's five part-2 lines
                     assert _js(drv, "return document.getElementById('nav-setup-step').textContent;") == "GC-2 · Results: 3 left"
                     # the mark goes home; v5.0 lane R: Results is its own page
                     assert _js(drv, "return document.querySelector('.sb-mark').getAttribute('href');") == "/"

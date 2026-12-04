@@ -1,5 +1,5 @@
 {#- The v4.0 sidebar (spec "Shell"): the GC Hub mark, nav (pages not yet
-    redesigned go to the classic ones; the mark is home, Samples), "Setup guide · Step N" only while an
+    redesigned go to the classic ones; the mark is home, Samples), "Setup · <GC> · <what's left>" only while an
     instrument is unfinished (shell.js shows it), Recent "on this computer"
     (localStorage), and the footer: the Live dot, the bell and the user chip
     (the name only: there are no roles). shell.js wires it. -#}
@@ -35,9 +35,10 @@
     <a class="nav-item{% if nav == 'learn' %} active{% endif %}" href="/learn" data-nav="learn" data-testid="nav-learn" title="Learn"{% if nav == 'learn' %} aria-current="page"{% endif %}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M3 6.5l9-3.5 9 3.5-9 3.5z"/><path d="M7 8.5v5c0 1.7 2.2 3 5 3s5-1.3 5-3v-5M21 6.5v6"/></svg>
       <span class="sb-label">Learn</span></a>
-    <a class="nav-item{% if nav == 'setup' %} active{% endif %}" href="/setup" id="nav-setup" data-nav="setup" data-testid="nav-setup" title="Setup guide"{% if nav == 'setup' %} aria-current="page"{% else %} hidden{% endif %}>
+    {#- v9.2 (spec §25): "Setup · GC-2 · Live status: 3 left" while any GC has something available left (GCUi.setupNav) -#}
+    <a class="nav-item{% if nav == 'setup' %} active{% endif %}" href="/setup" id="nav-setup" data-nav="setup" data-testid="nav-setup" title="Setup"{% if nav == 'setup' %} aria-current="page"{% else %} hidden{% endif %}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7l2 2 3-4M4 16l2 2 3-4M13 7h7M13 16h7"/></svg>
-      <span class="sb-label">Setup guide</span><span class="nav-meta" id="nav-setup-step"></span></a>
+      <span class="sb-label">Setup</span><span class="nav-meta" id="nav-setup-step"></span></a>
     <a class="nav-item{% if nav == 'admin' %} active{% endif %}" href="/admin/hub" data-nav="admin" title="Admin"{% if nav == 'admin' %} aria-current="page"{% endif %}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/></svg>
       <span class="sb-label">Admin</span></a>

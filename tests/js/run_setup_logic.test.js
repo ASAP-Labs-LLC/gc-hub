@@ -105,12 +105,9 @@ module.exports = (t) => {
     t.eq(RS.fromChecklist({ items: [], trial: { until: iso(at(1, 13, 0)) } }, NOW).trial.open, false);
     t.eq(RS.fromChecklist({ items: [], trial: { open: false, until } }, NOW).trial.open, false);
 
-    // ── "6 of 10 done · next: watch a week of runs"; "Run setup · 6 of 10" ──
-    t.eq(RS.summaryText(cl), '6 of 10 done · next: watch a week of runs');
-    t.eq(RS.navText(cl), 'Run setup · 6 of 10');
-    const all = RS.fromChecklist({ items: Array.from({ length: 10 }, (_, i) => item(i + 1, true)), done: 10, total: 10 }, NOW);
-    t.eq(RS.summaryText(all), '10 of 10 done · remote control is on');
-    t.eq(RS.navText(null), 'Run setup');
+    // ── v9.2 (spec §25): no "Run setup · 6 of 10" any more: every count is
+    //    GCUi.setupSummary's, of what can be done now
+    t.eq([RS.summaryText, RS.navText], [undefined, undefined]);
 
     // ── each item's glyph: done, the current one, blocked, waiting ────────
     t.eq(RS.itemStates(cl.items), { 1: 'done', 2: 'done', 3: 'done', 4: 'done', 5: 'done', 6: 'done',

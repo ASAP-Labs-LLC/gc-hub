@@ -102,16 +102,6 @@
     function _find(items, n) { return (items || []).find(i => i.item === n) || null; }
     function _missing(items, needs) { return needs.filter(n => !(_find(items, n) || {}).done); }
 
-    function summaryText(cl) {
-        const next = cl.items.find(i => !i.done);
-        return cl.done + ' of ' + cl.total + ' done' + (next ? ' · next: ' + lowerFirst(next.title) : ' · remote control is on');
-    }
-
-    /** The instrument page's link: "Run setup · 6 of 10". */
-    function navText(cl) {
-        return cl ? 'Run setup · ' + cl.done + ' of ' + cl.total : 'Run setup';
-    }
-
     /** {item: done|current|blocked|waiting}: current = the first item neither done nor blocked. */
     function itemStates(items) {
         const out = {};
@@ -388,7 +378,7 @@
         acqWord, plainItem, meanwhileText, CONTROL_LOCKED, RUN_MINUTES,
         TITLES, CONTROL_ITEMS, TRIAL_NEEDS, SWITCH_NEEDS, TRY_OPS, CS_NAME_LABEL, PHASE0_WHY, phase0Ok, tickView,
         itemTitle, listText, lowerFirst, typedMatches, fromChecklist, bridgeSwitchView, logSwitchView, LOG_EXPLAIN,
-        summaryText, navText, itemStates,
+        itemStates,
         whoText, trialCountdown, trialView, controlView, tryRows, pairingRows, csNameView,
     };
     root.GCRunSetupLogic = api;

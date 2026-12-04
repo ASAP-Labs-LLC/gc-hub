@@ -165,7 +165,7 @@ def test_run_page_idle_running_and_qc_only(hub):
     from selenium.webdriver import ActionChains
     drv, port, demo, pw = hub
 
-    # ── idle: GC-1's live state, New sequence, Run setup · N of 10 ────────
+    # ── idle: GC-1's live state, New sequence, the Setup link (v9.2: to part 2) ──
     _open(drv, port, "/instruments/gc1/run")
     assert _run_ready(drv)
     assert _js(drv, "return document.getElementById('run-idle').hidden;") is False
@@ -174,12 +174,14 @@ def test_run_page_idle_running_and_qc_only(hub):
     if cs_rules.BRIDGE_LOCKED:      # v9.0.1: GC-1's row was saved on (v9.0.0), stored off;
         # v9.1: the line is about reading ChemStation's log (not asked for here)
         assert _wait(lambda: _text(drv, "gc-state")
-                     == "Not reading ChemStation's log for this GC: turn it on in Run setup.")
+                     == "Not reading ChemStation's log for this GC: turn it on in Setup.")
     else:
         assert "ChemStation STANDBY · method SIMDISB.M" in _text(drv, "gc-state")
     assert _text(drv, "new-sequence") == "New sequence"
-    assert _wait(lambda: _text(drv, "run-setup-link").startswith("Run setup · "))
-    assert _text(drv, "run-setup-link").endswith(" of 10")
+    assert _wait(lambda: _text(drv, "run-setup-link").startswith("Setup · "))
+    assert "of 10" not in _text(drv, "run-setup-link")
+    assert _js(drv, "return document.querySelector('[data-testid=run-setup-link]').getAttribute('href');") == \
+        "/setup?instrument=gc1#live"
     assert _js(drv, "return document.querySelector('.nav-item[data-nav=instruments]').getAttribute('aria-current');") == "page"
 
     # ── running: GC-2, layout C ───────────────────────────────────────────
@@ -204,7 +206,8 @@ def test_run_page_idle_running_and_qc_only(hub):
     assert _js(drv, "return document.querySelector('#run-rows tr.now td:nth-child(4)').textContent;") == "26-1189"
     # the gate in a sentence, with its way out (control is off on a test hub)
     assert _text(drv, "run-gate").startswith("Remote control is off for GC-2")
-    assert _js(drv, "return document.querySelector('#gate-way a').getAttribute('href');") == "/instruments/gc2/run-setup"
+    # v9.2: the way out opens the setup line that holds it (part 3 while remote control is locked)
+    assert _js(drv, "return document.querySelector('#gate-way a').getAttribute('href');").startswith("/setup?instrument=gc2#")
     # pointing at a run lights its vial and its block
     qc12 = demo.runs["gc2"][11]
     row12 = drv.find_element("css selector", f'#run-rows tr[data-run="{qc12}"]')

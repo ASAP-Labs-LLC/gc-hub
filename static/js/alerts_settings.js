@@ -80,7 +80,7 @@
         if (!a) return { text: 'Checking…', tone: 'never' };
         if (!a.topic) return { text: 'Not set up: make a topic, save, then send a test to your phone.', tone: 'held' };
         const where = 'Sending to ' + host(a.server) + '/' + a.topic;
-        if (!a.test_sent_at) return { text: where + ' · send a test to finish setting up (run setup item 6).', tone: 'held' };
+        if (!a.test_sent_at) return { text: where + ' · press Send test to finish setting up alerts.', tone: 'held' };
         const ev = a.events && typeof a.events === 'object' ? a.events : {};
         const keys = Object.keys(ev);
         const on = keys.filter(k => ev[k] === true).length;

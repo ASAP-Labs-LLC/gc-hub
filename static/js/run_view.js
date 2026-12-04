@@ -374,8 +374,20 @@
         case 'stopped': return { text: 'This sequence has ended: nothing more will start.', tone: 'info', action: null };
         case 'control-off': {
             const item = Number.isInteger(gate.item) ? gate.item : null;
-            return { text: item ? 'Remote control is off for ' + gc + ': run setup item ' + item + ' (' + RS.itemTitle(item) + ') is not done.'
-                                : 'Remote control is off for ' + gc + '. Turn it on in Run setup.',
+            // v9.2 (spec §25): the setup page's own line, by its title; item 2 also holds
+            // while the names differ (its own line in part 3)
+            const key = item ? U.setupKey(item) : null;
+            let text;
+            if (item === 2) {
+                text = 'Remote control is off for ' + gc + " until ChemStation's log is found and " +
+                       U.setupItemTitle('name', gc) + '.';
+            } else if (key) {
+                text = 'Remote control is off for ' + gc + ' until this setup line is done: ' + U.setupItemTitle(key, gc) + '.';
+            } else {
+                text = item ? 'Remote control is off for ' + gc + ': setup item ' + item + ' is not done.'
+                            : 'Remote control is off for ' + gc + '. Turn it on in Setup.';
+            }
+            return { text,
                      tone: 'warn', action: 'setup' };
         }
         case 'paused': {
@@ -769,10 +781,10 @@
         if (lock) {
             // v9.0.1's lock: the DDE bridge can't be turned on, so the line is about the log
             if (settings && settings.log_bridge === true) return { text: "Waiting for the GC PC to read ChemStation's log.", tone: 'held' };
-            return { text: "Not reading ChemStation's log for this GC: turn it on in Run setup.", tone: '' };
+            return { text: "Not reading ChemStation's log for this GC: turn it on in Setup.", tone: '' };
         }
         if (settings && settings.bridge_enabled !== true) {
-            return { text: 'The ChemStation bridge is off for this GC: turn it on in Run setup.', tone: '' };
+            return { text: "Not reading ChemStation's status for this GC: turn it on in Setup.", tone: '' };
         }
         if (!cs) return { text: "No word yet from this GC's PC about ChemStation.", tone: 'held' };
         const b = cs.block;

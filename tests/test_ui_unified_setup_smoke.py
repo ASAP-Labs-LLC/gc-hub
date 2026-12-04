@@ -296,3 +296,44 @@ def test_the_gc_page_has_one_setup_card(hub):
     assert _wait(lambda: drv.current_url.endswith("/setup?instrument=gc1#live-log")), drv.current_url
     assert _ready(drv)
     assert _page_errors(drv) == []
+
+
+def test_the_sidebar_the_cards_and_the_run_page_say_the_same(hub):
+    """One summary everywhere (GCUi.setupSummary): the sidebar's Setup item names the GC
+    and what's left, the Instruments cards and the run page's link use the same line."""
+    drv, port, demo, _pw = hub
+    for theme in THEMES:
+        for size in SIZES:
+            _open(drv, port, "/instruments/gc1", theme, size)
+            assert _wait(lambda: _js(drv, "return document.querySelector('[data-testid=setup-continue]')"
+                                          ".getAttribute('href');") == "/setup?instrument=gc1#live-log")
+            if size == PHONE:
+                _js(drv, "document.getElementById('nav-open').click();")
+                assert _wait(lambda: _js(drv, "return document.documentElement.classList.contains('nav-open');"))
+            nav = "document.getElementById('nav-setup')"
+            assert _wait(lambda: _js(drv, f"return !{nav}.hidden;"))
+            assert _js(drv, f"return {nav}.querySelector('.sb-label').textContent;") == "Setup"
+            assert re.fullmatch(r"GC-1 · Live status: \d left",
+                                _js(drv, "return document.getElementById('nav-setup-step').textContent;"))
+            assert _js(drv, f"return {nav}.getAttribute('href');") == "/setup?instrument=gc1#live-log"
+            assert _js(drv, f"return {nav}.title;").startswith("Setup: GC-1 · Live status: ")
+            _shot(drv, f"sidebar-{theme}-{size[0]}.png")
+    # the Instruments cards: the same overall line, and a bar of what can be done now
+    _open(drv, port, "/instruments")
+    assert _wait(lambda: _js(drv, "return document.querySelectorAll('[data-testid=instrument-card]').length;") == 3)
+    label = _js(drv, "return document.querySelector('[data-instrument=gc1] [data-testid=setup-label]').textContent;")
+    assert re.fullmatch(r"Live status: \d left · Next: Read ChemStation's log", label), label
+    assert _js(drv, "return document.querySelector('[data-instrument=gc1] [role=progressbar]').getAttribute('aria-valuemax');") \
+        != "8"
+    # the run page's link goes to part 2
+    _open(drv, port, "/instruments/gc1/run")
+    assert _wait(lambda: (_text(drv, "run-setup-link") or "").startswith("Setup · Live status: "))
+    assert _js(drv, "return document.querySelector('[data-testid=run-setup-link]').getAttribute('href');") == \
+        "/setup?instrument=gc1#live"
+    # GC-2's gate holds on remote control: its way out opens the setup line that holds it
+    _open(drv, port, "/instruments/gc2/run")
+    assert _wait(lambda: (_text(drv, "run-gate") or "").startswith("Remote control is off for GC-2"))
+    href = _js(drv, "return document.querySelector('#gate-way a').getAttribute('href');")
+    assert href.startswith("/setup?instrument=gc2#control") or href.startswith("/setup?instrument=gc2#live"), href
+    assert "run setup" not in _text(drv, "run-gate").lower()
+    assert _page_errors(drv) == []

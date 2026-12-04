@@ -200,10 +200,16 @@ module.exports = (t) => {
     t.eq(RV.gateSentence({ reason: 'qc-only' }, ctxG), { text: 'Customer samples wait: GC-2 is QC only.', tone: 'bad', action: 'qc-only' });
     t.eq(RV.gateSentence({ reason: 'go', run_id: 5 }, ctxG), { text: 'Starting the next vial.', tone: 'info', action: null });
     t.eq(RV.gateSentence({ reason: 'stopped' }, ctxG), { text: 'This sequence has ended: nothing more will start.', tone: 'info', action: null });
+    // v9.2 (spec §25): the setup page's own line, by its title (never "run setup item 5")
     t.eq(RV.gateSentence({ reason: 'control-off', item: 5 }, ctxG),
-        { text: 'Remote control is off for GC-2: run setup item 5 (QC check matches LEM) is not done.', tone: 'warn', action: 'setup' });
+        { text: 'Remote control is off for GC-2 until this setup line is done: QC check paired with LEM.', tone: 'warn', action: 'setup' });
+    t.eq(RV.gateSentence({ reason: 'control-off', item: 9 }, ctxG),
+        { text: 'Remote control is off for GC-2 until this setup line is done: Each control tried once.', tone: 'warn', action: 'setup' });
+    // item 2 also holds while the names differ (shown as its own line in part 3)
+    t.eq(RV.gateSentence({ reason: 'control-off', item: 2 }, ctxG).text,
+        "Remote control is off for GC-2 until ChemStation's log is found and ChemStation's name for GC-2 matches the hub's.");
     t.eq(RV.gateSentence({ reason: 'control-off', item: null }, ctxG),
-        { text: 'Remote control is off for GC-2. Turn it on in Run setup.', tone: 'warn', action: 'setup' });
+        { text: 'Remote control is off for GC-2. Turn it on in Setup.', tone: 'warn', action: 'setup' });
     t.eq(RV.gateSentence({ reason: 'paused' }, ctxG),
         { text: 'Paused by Ryan C at ' + RV.clock12(NOW - 28 * MIN) + ': a QC failed. Resume when the cause is cleared.', tone: 'warn', action: 'resume' });
     t.eq(RV.gateSentence({ reason: 'paused' }, Object.assign({}, ctxG, { sequence: { state: 'paused', pause_reason: 'changing the liner' } })).text,
@@ -429,12 +435,12 @@ module.exports = (t) => {
     t.eq(RV.gcStateText(RV.fromChemstation(Object.assign({}, csBody, { block: Object.assign({}, csBody.block, { acq_status: 'ERROR' }) }), NOW), NOW, ON).tone, 'error');
     t.eq(RV.gcStateText(null, NOW, ON), { text: "No word yet from this GC's PC about ChemStation.", tone: 'held' });
     t.eq(RV.gcStateText(cs, NOW, { bridge_enabled: false }),
-        { text: 'The ChemStation bridge is off for this GC: turn it on in Run setup.', tone: '' });
+        { text: "Not reading ChemStation's status for this GC: turn it on in Setup.", tone: '' });
     // v9.0.1: while the bridge is locked the line never asks for the bridge or blames
     // agent.json; v9.1: it is about reading ChemStation's log instead (spec §24)
     const LOCK = 'Locked: reading ChemStation over DDE crashed it on GC-2 during phase 0 (Dec 3). ' +
                  'The bridge stays off until a safe way to read it is confirmed at the PC.';
-    const LOG_OFF = { text: "Not reading ChemStation's log for this GC: turn it on in Run setup.", tone: '' };
+    const LOG_OFF = { text: "Not reading ChemStation's log for this GC: turn it on in Setup.", tone: '' };
     t.eq(RV.gcStateText(cs, NOW, { bridge_enabled: false }, LOCK), LOG_OFF);
     t.eq(RV.gcStateText(cs, NOW, { bridge_enabled: true }, LOCK), LOG_OFF);
     t.eq(RV.gcStateText(null, NOW, null, LOCK), LOG_OFF);
