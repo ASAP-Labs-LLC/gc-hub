@@ -27,7 +27,7 @@ def test_replay_prints_the_timeline_and_the_events():
     assert "   2026-10-05 14:52:12 state         - -> PRERUN" in text
     assert ("!! 2026-10-05 15:02:12 stuck         PRERUN for over 10 min during a sequence "
             "(vial 96)") in text
-    assert "!! 2026-10-05 15:49:39 cs-closed     ChemStation closed unexpectedly" in text
+    assert "!! 2026-10-05 15:47:29 cs-closed     ChemStation closed unexpectedly" in text
     assert ("!! 2026-10-05 14:51:39 error         A run was stopped by an instrument error "
             "(vial 96); the sequence stopped") in text
     assert text.rstrip().endswith("3 problem event(s) (stuck, error, cs-closed)")
@@ -47,7 +47,7 @@ def test_replay_orders_files_by_their_first_line():
     days = [ln.split()[0] for ln in text.splitlines() if ln.startswith("   2026-")]
     assert code == 0 and days == sorted(days) and days[0] == "2026-11-25"
     bangs = [ln for ln in text.splitlines() if ln.startswith("!!")]
-    assert len(bangs) == 1 and "2026-12-03 10:41:47 cs-closed" in bangs[0]
+    assert len(bangs) == 1 and "2026-12-03 10:33:44 cs-closed" in bangs[0]
 
 
 def test_replay_a_missing_file_and_a_bad_time():

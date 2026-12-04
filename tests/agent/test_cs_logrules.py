@@ -64,8 +64,8 @@ def test_a_hung_sequence_is_stuck_then_closed_unexpectedly():
          "A run was stopped by an instrument error (vial 96); the sequence stopped"),
         ("stuck", T("2026-10-05 15:02:12.851"), "PRERUN",
          "PRERUN for over 10 min during a sequence (vial 96)"),
-        ("cs-closed", T("2026-10-05 15:49:39.756"), None,
-         "ChemStation closed unexpectedly (its last log line was at 15:47:29)"),
+        ("cs-closed", T("2026-10-05 15:47:29.306"), None,        # its last line (review 5)
+         "ChemStation closed unexpectedly (seen when it started again at 15:49:39)"),
     ]
 
 
@@ -90,8 +90,9 @@ def test_a_normal_close():
 
 def test_a_crash_found_at_the_restart():
     r, ev = replay("restart_after_crash.txt")
-    assert problems(ev) == [("cs-closed", T("2026-12-03 10:41:47.544"), None,
-                             "ChemStation closed unexpectedly (its last log line was at 10:33:44)")]
+    assert problems(ev) == [("cs-closed", T("2026-12-03 10:33:44.779"), None,
+                             "ChemStation closed unexpectedly (seen when it started again at "
+                             "10:41:47)")]
 
 
 @pytest.mark.parametrize("state,limit", [("RUN", 25), ("POSTRUN", 10), ("NOTREADY", 15),
@@ -299,5 +300,6 @@ def test_a_closure_found_days_later_names_the_day():
     ev = r.feed([acq("2026-09-09 17:41:02.398", "PRERUN"),
                  L("2026-09-11 08:51:43.624", "TOP: entering application's message loop - x")])
     [e] = [x for x in ev if x["kind"] == "cs-closed"]
-    assert e["detail"] == ("ChemStation closed unexpectedly (its last log line was at "
-                           "2026-09-09 17:41:02)")
+    assert e["detail"] == ("ChemStation closed unexpectedly (seen when it started again at "
+                           "2026-09-11 08:51:43)")
+    assert e["at"] == T("2026-09-09 17:41:02.398")

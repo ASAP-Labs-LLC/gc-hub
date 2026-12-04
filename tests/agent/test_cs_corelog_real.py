@@ -10,7 +10,8 @@ What the rules find (2026-06-09 .. 2026-12-03 11:00):
   finished, so ChemStation sat in PRERUN until it was killed (10-05), and
   10-26's troubleshooting (PRERUN twice).
 * 7 unexpected closes (no normal shutdown lines before the next start),
-  including 12-03 10:41 (the phase 0 probe's crash), and 18 normal closes.
+  timed at the session's last log line, including 12-03 10:33:44 (found
+  at the 10:41:47 restart: the phase 0 probe's crash), and 18 normal closes.
 * 25 aborted runs (``error``): 19 stopped by an instrument error
   (``ACQ_RUNREPLY_SEVEREERROR``), 17 of them ending a running sequence
   (10-05 14:51 began the hung sequence) and 2 with no sequence on (09-25
@@ -66,9 +67,9 @@ ABORTS = [("2026-06-29 14:10:06", "i"), ("2026-08-10 17:19:17", "i"), ("2026-08-
           ("2026-10-26 13:55:06", "i"), ("2026-10-26 16:54:45", "i"), ("2026-10-28 02:15:21", "i"),
           ("2026-10-28 13:38:15", "p"), ("2026-10-28 14:21:19", "p"), ("2026-10-28 14:42:34", "i"),
           ("2026-10-28 16:16:02", "i")]
-UNEXPECTED = ["2026-06-10 09:58:37", "2026-06-29 14:43:25", "2026-10-05 15:49:39",
-              "2026-10-26 10:43:38", "2026-10-26 13:49:51", "2026-10-26 16:46:32",
-              "2026-12-03 10:41:47"]
+UNEXPECTED = ["2026-06-10 09:45:01", "2026-06-29 14:43:18", "2026-10-05 15:47:29",   # last lines
+              "2026-10-26 10:33:18", "2026-10-26 13:48:41", "2026-10-26 16:44:38",
+              "2026-12-03 10:33:44"]
 
 
 @pytest.fixture(scope="module")

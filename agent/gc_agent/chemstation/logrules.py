@@ -76,6 +76,8 @@ class Rules:
         self.stuck_minutes = STUCK_DEFAULT
         self.set_stuck_minutes(stuck_minutes)
         self.cs_running = None          # the process list: True, False or None (not known)
+        self._process_known = False     # the last process list could be read
+        self._running_next = False      # live: a start line; running from the next line
         self._done = set()              # occurrences raised (or over before the agent started)
         self._closed_reported = False   # this ChemStation session's closure was raised
         # seconds (no DST) when the current state and sequence began: live, when
@@ -151,6 +153,8 @@ class Rules:
                 continue
             lt = t if t is not None else local_epoch(ln.at)
             starting = any(f[0] == "cs_start" for f in corelog.facts(ln))
+            if self._running_next and not starting:
+                self.cs_running, self._running_next = True, False
             if not starting:
                 out.extend(self.tick(ln.at, t=lt))
             acq_before, seq_before = st.acq_since, st.seq_since
@@ -180,20 +184,22 @@ class Rules:
                 out.append(event(c["at"], "error", to=st.acq_status, method=st.method,
                                  data_file=st.data_file, detail=detail))
             elif kind == "closed":
-                # with a process list the process check says it (it can see a crash
-                # Windows recorded; GC-2 crashed during closes); a replay has none
-                if self.cs_running is None:
+                # with a readable process list the process check says it (it can see a
+                # crash Windows recorded; GC-2 crashed during closes); a replay, or a PC
+                # whose list can't be read, has the log's word
+                if not self._process_known:
                     out.extend(self._closed(c["at"], normal=True))
             elif kind == "start":
                 if c["had_session"] and not self._closed_reported:
-                    last = c["prev_last"]
-                    fmt = "%H:%M:%S" if last.date() == c["at"].date() else "%Y-%m-%d %H:%M:%S"
+                    # timed at the old session's last line, not at the start
+                    last, at = c["prev_last"], c["at"]
+                    fmt = "%H:%M:%S" if last.date() == at.date() else "%Y-%m-%d %H:%M:%S"
                     detail = CLOSED_NORMAL if c["prev_closing"] else (
-                        "%s (its last log line was at %s)" % (CLOSED_UNEXPECTED,
-                                                              last.strftime(fmt)))
-                    out.append(event(c["at"], "cs-closed", detail=detail))
+                        "%s (seen when it started again at %s)" % (CLOSED_UNEXPECTED,
+                                                                   at.strftime(fmt)))
+                    out.append(event(last, "cs-closed", detail=detail))
                 self._closed_reported = False
-                self.cs_running = True
+                self._running_next = self._process_known    # a replay never marks it
         return out
 
     def _closed(self, at, normal, crashed=False):
@@ -226,7 +232,9 @@ class Rules:
         recorded a crash (``crashed``), else "was closed" after the log's
         normal shutdown lines, else "closed unexpectedly"."""
         if running is None:
+            self._process_known = False
             return []
+        self._process_known = True
         was, self.cs_running = self.cs_running, running
         if running is False and was is None:
             # closed before this agent watched (an agent restart): the agent
