@@ -9,7 +9,7 @@ from gc_agent import updater
 REPO = Path(__file__).resolve().parents[2]
 CS_FILES = ["gc_agent/chemstation/%s.py" % m for m in
             ("__init__", "rules", "transport", "dde", "poller", "probe", "ops", "outbox",
-             "runner", "executor", "bridge", "control")]
+             "runner", "executor", "bridge", "control", "corelog", "logrules", "logbridge")]
 MACRO = "gc_agent/chemstation/hooks/asap_hooks.mac"
 
 
