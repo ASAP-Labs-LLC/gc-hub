@@ -1,0 +1,204 @@
+"""The log bridge's rules (v9.1, spec §24 "States and stuck rules" and
+"Heartbeat block"): ChemStation's log -> the events and the heartbeat block
+the hub already knows (master §5), so its run page, alerts and timeline work
+unchanged. Pure: times are the PC's naive local datetimes, nothing is read
+or written here (``corelog`` reads, ``logbridge`` sends).
+
+Stuck, during a sequence only (measured on GC-2, 988 runs, 2026-06..12):
+RUN over 25 min, POSTRUN over 10, NOTREADY over 15, PRERUN over
+``stuck_minutes`` (the hub's setting, default 10). The time counts from the
+later of entering the state and the sequence starting. With no sequence on,
+PRERUN is Ready and NOTREADY is idle and not ready: never stuck. ERROR for
+over 1 minute is an ``error`` (the brief ERROR blips around state changes are
+not). One event per occurrence. This replaces the DDE poller's
+``not_ready()`` rule, which would raise a false "stuck" after every sequence.
+
+ChemStation closing raises ``cs-closed`` once per session: from the log's
+normal close ("ChemStation was closed"), from the process list (ChemMain.exe
+gone: "closed unexpectedly" unless the log's normal shutdown lines came just
+before), or, when neither saw it, from the next start line ("closed
+unexpectedly", with the last line before it). A replay has no process list,
+so a crash mid-sequence shows as a closure, never as stuck: deadlines are
+checked at each line's time, and a start line ends the old session first.
+
+Events are ``{"at", "kind", "from", "to", "method", "data_file", "detail"}``
+with ``at`` a naive local datetime; kinds ``state``, ``method-loaded``,
+``stuck``, ``error``, ``cs-closed``."""
+from __future__ import annotations
+
+from datetime import timedelta
+
+from . import corelog, ops
+from .bridge import BLOCK_KEYS
+
+LIMIT_MINUTES = {"RUN": 25, "POSTRUN": 10, "NOTREADY": 15}       # PRERUN: stuck_minutes
+STUCK_DEFAULT = 10
+STUCK_RANGE = (2, 120)                                           # cs_settings' own bounds
+ERROR_SECONDS = 60
+RUNNING_STATES = ("RUN", "POSTRUN", "INJECTING")
+WAITING_STATES = ("PRERUN", "NOTREADY")
+LOG_BLOCK_KEYS = BLOCK_KEYS + ("detail",)
+MAX_TEXT = 200
+CLOSED_NORMAL = "ChemStation was closed"
+CLOSED_UNEXPECTED = "ChemStation closed unexpectedly"
+NO_LOG = "ChemStation's log isn't there"
+NOT_RUNNING = "ChemStation is not running"
+
+
+def _iso(dt):
+    return dt.strftime("%Y-%m-%dT%H:%M:%S") if dt is not None else None
+
+
+def event(at, kind, frm=None, to=None, method=None, data_file=None, detail=None):
+    return {"at": at, "kind": kind, "from": frm, "to": to, "method": method,
+            "data_file": data_file, "detail": detail}
+
+
+class Rules:
+    def __init__(self, stuck_minutes=STUCK_DEFAULT):
+        self.state = corelog.LogState()
+        self.stuck_minutes = STUCK_DEFAULT
+        self.set_stuck_minutes(stuck_minutes)
+        self.cs_running = None          # the process list: True, False or None (not known)
+        self._done = set()              # occurrences raised (or over before the agent started)
+        self._closed_reported = False   # this ChemStation session's closure was raised
+
+    def set_stuck_minutes(self, minutes):
+        """The hub's ``stuck_minutes`` (a whole number 2-120); anything else is ignored."""
+        if (isinstance(minutes, int) and not isinstance(minutes, bool)
+                and STUCK_RANGE[0] <= minutes <= STUCK_RANGE[1]):
+            self.stuck_minutes = minutes
+
+    # ── the occurrence the clock is running for ──────────────────────────
+    def _occurrence(self):
+        """``(key, deadline, event)`` for the stuck or error clock now
+        running, or None."""
+        st = self.state
+        acq = st.acq_status
+        if acq is None or st.acq_since is None or st.closing:
+            return None
+        if acq == "ERROR":
+            deadline = st.acq_since + timedelta(seconds=ERROR_SECONDS)
+            return (("error", st.acq_since), deadline,
+                    event(deadline, "error", to=acq, method=st.method, data_file=st.data_file,
+                          detail="ChemStation in ERROR for over 1 min"))
+        if st.sequence_on != 1 or st.seq_since is None:
+            return None
+        minutes = self.stuck_minutes if acq == "PRERUN" else LIMIT_MINUTES.get(acq)
+        if minutes is None:
+            return None
+        start = max(st.acq_since, st.seq_since)
+        deadline = start + timedelta(minutes=minutes)
+        detail = "%s for over %d min during a sequence" % (acq, minutes)
+        if st.vial is not None:
+            detail += " (vial %d)" % st.vial
+        return (("stuck", acq, st.acq_since, st.seq_since, minutes), deadline,
+                event(deadline, "stuck", to=acq, method=st.method, data_file=st.data_file,
+                      detail=detail))
+
+    def tick(self, now):
+        """The stuck or error event whose deadline passed by ``now`` (once),
+        unless ChemStation is known to be closed."""
+        if self.cs_running is False:
+            return []
+        occ = self._occurrence()
+        if occ is None or occ[0] in self._done or now <= occ[1]:
+            return []
+        self._done.add(occ[0])
+        return [occ[2]]
+
+    # ── lines ────────────────────────────────────────────────────────────
+    def feed(self, lines):
+        """Live (or replayed) lines -> events, in order. Before each line the
+        clocks are checked at its time; a start line first ends the old
+        session (``cs-closed`` unless already raised)."""
+        out = []
+        for ln in lines:
+            if ln.at is None:
+                continue
+            starting = any(f[0] == "cs_start" for f in corelog.facts(ln))
+            if not starting:
+                out.extend(self.tick(ln.at))
+            out.extend(self._changes(self.state.feed(ln)))
+        return out
+
+    def _changes(self, changes):
+        st = self.state
+        out = []
+        for c in changes:
+            kind = c["kind"]
+            if kind == "state":
+                out.append(event(c["at"], "state", frm=c["from"], to=c["to"], method=st.method,
+                                 data_file=st.data_file))
+            elif kind == "method":
+                out.append(event(c["at"], "method-loaded", method=c["method"]))
+            elif kind == "closed":
+                out.extend(self._closed(c["at"], normal=True))
+            elif kind == "start":
+                if c["had_session"] and not self._closed_reported:
+                    detail = CLOSED_NORMAL if c["prev_closing"] else (
+                        "%s (its last log line was at %s)"
+                        % (CLOSED_UNEXPECTED, c["prev_last"].strftime("%H:%M:%S")))
+                    out.append(event(c["at"], "cs-closed", detail=detail))
+                self._closed_reported = False
+                self.cs_running = True
+        return out
+
+    def _closed(self, at, normal):
+        if self._closed_reported:
+            return []
+        self._closed_reported = True
+        return [event(at, "cs-closed", detail=CLOSED_NORMAL if normal else CLOSED_UNEXPECTED)]
+
+    def warm(self, lines, now):
+        """The start-up tail: learn the state, raise nothing, and count a
+        clock already past its deadline at ``now`` (or a session already
+        closed) as raised."""
+        for ln in lines:
+            self.state.feed(ln)
+        occ = self._occurrence()
+        if occ is not None and now > occ[1]:
+            self._done.add(occ[0])
+        self._closed_reported = self.state.closed
+
+    # ── the process list ─────────────────────────────────────────────────
+    def process(self, running, now):
+        """The process list's answer (True/False, None when it could not be
+        read). ChemMain.exe gone after it was seen running raises
+        ``cs-closed`` (once a session)."""
+        if running is None:
+            return []
+        was, self.cs_running = self.cs_running, running
+        if running or was is not True:
+            return []
+        return self._closed(now, normal=self.state.closing)
+
+    # ── the heartbeat block (master §5 + detail) ─────────────────────────
+    def block(self, log_found, inst_name, control_enabled, polled_at):
+        st = self.state
+        b = dict.fromkeys(LOG_BLOCK_KEYS)
+        b["service"] = "log"
+        b["inst_name"] = inst_name
+        b["control_enabled"] = bool(control_enabled)
+        b["abort_supported"] = ops.supported("abort")
+        b["vial_supported"] = ops.supported("run-vial")
+        b["polled_at"] = _iso(polled_at)
+        if not log_found:
+            b["bridge"], b["detail"] = "no-chemstation", NO_LOG
+        elif self.cs_running is False:
+            b["bridge"], b["detail"] = "no-chemstation", NOT_RUNNING
+        else:
+            acq = st.acq_status
+            b["bridge"] = "ok"
+            b["acq_status"] = acq
+            b["acq_status_since"] = _iso(st.acq_since)
+            b["sequence_on"] = st.sequence_on
+            if acq is not None:
+                b["method_on"] = 1 if (acq in RUNNING_STATES or (acq in WAITING_STATES
+                                                                 and st.sequence_on == 1)) else 0
+            b["method"] = st.method
+            b["data_file"] = st.data_file
+        for k, v in b.items():
+            if isinstance(v, str):
+                b[k] = v[:MAX_TEXT]
+        return b
