@@ -124,9 +124,12 @@ module.exports = (t) => {
 
     // review: a subscription the hub doesn't know (it answered 404/410 and dropped it) is dead:
     // turning on replaces it with a fresh one; one the hub knows (anyone's) is reused
-    t.eq(A.needsFresh({ subscribed: true, device: null }), true);
-    t.eq(A.needsFresh({ subscribed: true, device: { on: true, mine: false } }), false);
-    t.eq(A.needsFresh({ subscribed: false, device: null }), false);
+    t.eq(A.needsFresh({ subscribed: true, device: null, listed: true }), true);
+    t.eq(A.needsFresh({ subscribed: true, device: { on: true, mine: false }, listed: true }), false);
+    t.eq(A.needsFresh({ subscribed: false, device: null, listed: true }), false);
+    // re-review: never when the hub's answer didn't come (the list failed to load)
+    t.eq(A.needsFresh({ subscribed: true, device: null, listed: false }), false);
+    t.eq(A.needsFresh({ subscribed: true, device: null }), false);
 
     // review: the words name no one browser
     t.eq(A.NO_PERMISSION_TEXT, 'Alerts stay off: this browser did not get permission to show notifications.');

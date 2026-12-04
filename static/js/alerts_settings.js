@@ -176,9 +176,11 @@
         return out;
     }
 
-    /** This browser's subscription is dead when the hub doesn't know it (a push
-        service answered 404/410 and the hub dropped it): turning on replaces it. */
-    function needsFresh(env) { return !!(env && env.subscribed && !env.device); }
+    /** This browser's subscription is dead when the hub's device list loaded
+        (env.listed) and doesn't know it (a push service answered 404/410 and
+        the hub dropped it): turning on replaces it. Never when the list
+        failed to load: then the hub's answer is unknown, not "no". */
+    function needsFresh(env) { return !!(env && env.subscribed && env.listed === true && !env.device); }
 
     function takeOverText(owner) {
         return 'Alerts on this computer or phone were turned on by ' + owner + '. Make them yours? ' +
@@ -214,8 +216,8 @@
     // ── the section ─────────────────────────────────────────────────────────
     const $ = (id) => document.getElementById(id);
     const S = () => root.GCShell;
-    const st = { settings: null, devices: [], here: null, hereKey: null, sub: null, reg: null, busy: false,
-                 hub: HUB_URL, env: null };
+    const st = { settings: null, devices: [], here: null, listed: false, hereKey: null, sub: null, reg: null,
+                 busy: false, hub: HUB_URL, env: null };
     root.GCAlertsPage = st;
 
     function msg(id, text, kind) {
@@ -247,7 +249,7 @@
         return { secure: root.isSecureContext === true, sw: 'serviceWorker' in nav, push: 'PushManager' in root,
                  notify: 'Notification' in root, ios: isIOS(nav), standalone: !!standalone,
                  permission: 'Notification' in root ? root.Notification.permission : 'default',
-                 subscribed: !!st.sub, device: st.here, busy: st.busy };
+                 subscribed: !!st.sub, device: st.here, listed: st.listed, busy: st.busy };
     }
 
     async function readBrowser() {
@@ -336,9 +338,11 @@
 
     async function loadDevices() {
         const q = st.hereKey ? '?here=' + encodeURIComponent(st.hereKey) : '';
-        const r = await S().getJSON('/api/push/devices' + q);
-        st.devices = (r.status === 200 && r.body && Array.isArray(r.body.devices)) ? r.body.devices : [];
-        st.here = (r.status === 200 && r.body && r.body.here) || null;
+        let r;
+        try { r = await S().getJSON('/api/push/devices' + q); } catch (_e) { r = { status: 0, body: null }; }
+        st.listed = !!(r.status === 200 && r.body && Array.isArray(r.body.devices));
+        st.devices = st.listed ? r.body.devices : [];
+        st.here = (st.listed && r.body.here) || null;
         renderMine();
         renderHere();
     }
