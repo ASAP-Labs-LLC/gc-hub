@@ -142,7 +142,7 @@ def test_the_sidebar_always_has_the_vetting_item(hub_app):
     import re
     from bootapp import get_text
     port, _hub, _ = hub_app
-    for path in ("/", "/instruments", "/instruments/gc1/run-setup", "/vetting"):
+    for path in ("/", "/instruments", "/setup?instrument=gc1", "/vetting"):
         html = get_text(port, path)
         tag = re.search(r'<a [^>]*id="nav-vetting"[^>]*>', html).group(0)
         assert " hidden" not in tag, (path, tag)
@@ -150,11 +150,12 @@ def test_the_sidebar_always_has_the_vetting_item(hub_app):
 
 def test_each_gc_page_has_the_vetting_switch(hub_app):
     """Review fix 2: an admin turns vetting on (with a reason) or off from the
-    GC's Run setup and instrument pages too, not only the Vetting page."""
+    GC's setup page (v9.2: the run setup page is its parts 2 and 3) and
+    instrument page too, not only the Vetting page."""
     import re
     from bootapp import get_text
     port, _hub, _ = hub_app
-    for path in ("/instruments/gc1", "/instruments/gc1/run-setup"):
+    for path in ("/instruments/gc1", "/setup?instrument=gc1"):
         html = get_text(port, path)
         assert re.search(r'<button [^>]*data-vetting-toggle="gc1"', html), path
         for js in ("vetting_logic.js", "confirm_dialog.js", "vetting_toggle.js"):

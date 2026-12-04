@@ -130,3 +130,55 @@ details.more[open] > summary { margin-bottom: var(--s2); }
 /* v9 lane U: an instrument card's run line; above the card's whole-card link */
 .inst-card .run-row { position: relative; z-index: 1; display: flex; justify-content: space-between; align-items: baseline; gap: var(--s2); font-size: var(--fs-xs); color: var(--text-muted); }
 .inst-card .run-row span { min-width: 0; overflow-wrap: anywhere; }
+
+/* v9.2 (spec §25): one Setup per GC. The setup page's three parts (Results,
+   Live status and alerts, Run from the hub), the index of parts under its title
+   (also the GC page's Setup card), and each line's state: the line to do now is
+   highlighted, a line that ticks itself reads "Nothing to do". */
+.steps { list-style: none; margin: 0; padding: 0; }
+.setup-part { margin-top: var(--s7); scroll-margin-top: calc(var(--topbar-now, var(--topbar-h)) + var(--s4)); }
+#results.setup-part { margin-top: 0; }
+.setup-part .gstep { scroll-margin-top: calc(var(--topbar-now, var(--topbar-h)) + var(--s4)); }
+.part-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--s2) var(--s3); margin-bottom: var(--s2); }
+.part-head[hidden] { display: none; }
+.part-head h2 { font-size: var(--fs-xl); display: flex; align-items: center; gap: var(--s2); margin: 0; }
+.part-n { width: 26px; height: 26px; border-radius: 50%; background: var(--ink); color: var(--ink-fg); display: inline-grid; place-items: center; font-size: var(--fs-sm); font-weight: 650; flex: none; }
+.part-line { font-size: var(--fs-sm); color: var(--text-muted); }
+.part-intro { margin: 0 0 var(--s4); color: var(--text-muted); font-size: var(--fs-sm); max-width: 70ch; }
+.part-fold > summary { list-style: none; cursor: pointer; display: grid; gap: var(--s1); padding: var(--s4) var(--s5); border: 1.5px dashed var(--border-strong); border-radius: var(--radius-lg); }
+.part-fold > summary::-webkit-details-marker { display: none; }
+.part-fold > summary .part-head { margin: 0; }
+.part-fold[open] > summary { margin-bottom: var(--s4); }
+.part-reason { font-size: var(--fs-sm); color: var(--text-muted); }
+.part-reason[hidden] { display: none; }
+.part-more::before { content: "Show what it will need"; font-size: var(--fs-sm); color: var(--text); text-decoration: underline; }
+.part-fold[open] .part-more::before { content: "Hide"; }
+.part-fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.part-index { list-style: none; margin: var(--s4) 0 0; padding: 0; display: grid; gap: var(--s2); }
+.part-index[hidden] { display: none; }
+.part-index a { display: grid; grid-template-columns: 26px minmax(0, 1fr); column-gap: var(--s3); row-gap: 2px; align-items: center; text-decoration: none; color: var(--text); padding: var(--s2) var(--s3); border-radius: var(--radius-md); background: var(--bg-sunken); border: 1.5px solid transparent; }
+.part-index a:hover { background: var(--bg-hover); }
+.part-index li[data-state="open"] a { border-color: var(--ink); background: var(--bg-card); }
+.part-index .pi-n { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; font-weight: 650; border: 1.5px solid var(--text-muted-sunken); color: var(--text-muted-sunken); grid-row: span 2; }
+.part-index li[data-state="done"] .pi-n { background: var(--ink); border-color: var(--ink); color: var(--ink-fg); }
+.part-index li[data-state="open"] .pi-n { border-color: var(--ink); color: var(--text); }
+.part-index li[data-state="unavailable"] .pi-n { border-style: dashed; }
+.part-index b { font-weight: 600; font-size: var(--fs-sm); }
+.part-index .pi-line { font-size: var(--fs-sm); color: var(--text-muted-sunken); overflow-wrap: anywhere; }
+.part-index li[data-state="open"] .pi-line { color: var(--text-muted); }
+.gstep h3 { font-size: var(--fs-lg); flex: 1; min-width: 0; margin: 0; }
+.gstep.todo .num, .gstep.later .num { border-color: var(--text-muted); }
+.gstep.waits .num { border-style: dashed; }
+.gstep.later { box-shadow: none; }
+.gstep .meanwhile { margin: var(--s2) 0 0; font-size: var(--fs-sm); color: var(--text); }
+.gstep .item-do { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); margin-top: var(--s3); }
+.gstep .item-do > .tablewrap, .gstep .item-do > .rs-fields, .gstep .item-do > details, .gstep .item-do > .rs-d,
+.gstep .item-do > .rs-tries { flex-basis: 100%; }
+.gstep .rs-msg { margin-top: var(--s2); }
+/* the GC page's Setup card */
+.setup-card { padding: var(--s5); margin-bottom: var(--s6); }
+.setup-card .bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); }
+.setup-card .bar h2 { font-size: var(--fs-lg); }
+.setup-card .bar .spacer { flex: 1; }
+.setup-card .part-index { margin-top: var(--s3); grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 900px) { .setup-card .part-index { grid-template-columns: minmax(0, 1fr); } }

@@ -267,7 +267,12 @@ def instrument_detail_page(iid):
 
 @bp.route("/setup", methods=["GET"])
 def setup_page():
-    return _page("setup_guide.html", nav="setup")
+    """v9.2 (spec §25): a GC's one Setup page. For a known ``?instrument=`` the
+    top bar carries that GC's vetting switch, as the run setup page's did."""
+    iid = request.args.get("instrument")
+    row = store.instruments.get(iid, db=_db()) if isinstance(iid, str) and iid else None
+    return _page("setup_guide.html", nav="setup", instrument_id=row["id"] if row else None,
+                 instrument_name=(row.get("name") or row["id"]) if row else None)
 
 
 @bp.route("/api/instruments", methods=["GET"])

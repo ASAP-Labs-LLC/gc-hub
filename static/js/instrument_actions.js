@@ -1,6 +1,7 @@
 // Admin actions shared by the v4.0 instrument page and the setup guide
 // (GCActions): the LEM machine dropdown, Edit details, Download installer
-// (with the confirm-revoke step), Revoke key, Go live now and method mapping.
+// (with the confirm-revoke step), Revoke key, Go live now and method mapping;
+// v9.2: the three setup parts' rows (setupParts).
 // They call the EXISTING /api/admin/... routes through GCShell.adminPost (the
 // admin password lives in a closure for 15 minutes). DOM is text only.
 (function () {
@@ -201,6 +202,20 @@
         return false;
     }
 
+    // ── v9.2 (spec §25): the three parts of a GC's setup, one row each ──────
+    /** GCUi.setupSummary -> <li>s for an ol.part-index: each part's number, name and
+        line, linking to `base` + its anchor (the setup page itself: base ''). */
+    function setupParts(sm, base) {
+        return sm.parts.map((p, i) => {
+            const state = p.complete ? 'done' : (!p.available ? 'unavailable' : (sm.next && sm.next.part === p.key ? 'open' : 'todo'));
+            return h('li', { 'data-testid': 'setup-part', 'data-part': p.key, 'data-state': state },
+                h('a', { href: (base || '') + p.anchor },
+                    h('span', { className: 'pi-n', 'aria-hidden': 'true' }, p.complete ? S.icon('check') : String(i + 1)),
+                    h('b', { text: p.title }),
+                    h('span', { className: 'pi-line', 'data-testid': 'setup-part-line', text: p.line })));
+        });
+    }
+
     window.GCActions = { lemMachines, lemPicker, editDetails, downloadInstaller, revokeKey, agentCommand, goLiveNow,
-                         setResultsFile, keepHubOnly, setHubUrl, mapMethod };
+                         setResultsFile, keepHubOnly, setHubUrl, mapMethod, setupParts };
 })();

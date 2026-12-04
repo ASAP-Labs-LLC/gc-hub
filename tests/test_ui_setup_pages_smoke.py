@@ -169,7 +169,8 @@ def test_the_three_pages_in_both_themes_at_both_sizes(tmp_path):
                     feed = _js(drv, "return document.getElementById('feed').textContent;")
                     assert "Written to results CSV" in feed and "LEM" not in feed
                     assert _wait(lambda: not _js(drv, "return document.getElementById('nav-setup').hidden;"))
-                    assert _js(drv, "return document.getElementById('nav-setup-step').textContent;") == "GC-2 · 5/8"
+                    # v9.2: the sidebar names the GC and what's left (GCUi.setupNav)
+                    assert _js(drv, "return document.getElementById('nav-setup-step').textContent;") == "GC-2 · Results: 3 left"
                     # the mark goes home; v5.0 lane R: Results is its own page
                     assert _js(drv, "return document.querySelector('.sb-mark').getAttribute('href');") == "/"
                     assert _js(drv, "return document.querySelector('.sb-nav [data-nav=results]').getAttribute('href');") == "/results"
@@ -233,8 +234,10 @@ def test_the_guide_moves_on_when_the_agent_checks_in_and_add_a_gc(tmp_path):
             ui_setup_demo.touch_agent(hub.db, "gc2")               # the agent says hello
             assert _wait(lambda: _js(drv, "return document.querySelector('[data-testid=step-checkin]')"
                                           ".dataset.status;") == "done", timeout=20)
-            assert _js(drv, "return document.querySelector('[data-testid=guide-step]').textContent;") == \
-                "6 of 8 done · Next: Choose the results file and go live"
+            # v9.2: the agent's check-in opens part 2 (five more lines, counted from now on)
+            assert _wait(lambda: _js(drv, "return document.querySelector('[data-testid=guide-step]').textContent;") ==
+                         "6 of 13 done · Next: Choose the results file and go live")
+            assert _js(drv, "return document.querySelector('#live [data-testid=part-line]').textContent;").startswith("0 of 5 done")
             # everything fetched because of the live update or a timer is background
             later = _js(drv, "return window.__gets.slice(window.__settled);")
             assert later and all(bg == "1" for _url, bg in later), later

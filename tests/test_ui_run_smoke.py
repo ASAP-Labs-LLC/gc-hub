@@ -454,10 +454,6 @@ def test_add_runs_to_a_running_sequence_keeps_vials(hub):
     assert len(added) == 1 and added[0]["vial"] == 38 and added[0]["position"] == 41
 
 
-def _item(drv, n, script):
-    return _js(drv, "const li = document.querySelector('li[data-item=\"' + arguments[0] + '\"]'); " + script, n)
-
-
 def _type_field(drv, el_id, text):
     """Type into a field as a person does (trusted input events): the item being
     edited is never redrawn by a live reload or the 15 s redraw meanwhile."""
@@ -480,39 +476,35 @@ def _type_field(drv, el_id, text):
                 raise
 
 
-def test_run_setup_page_checklist_settings_ticks_trial_switch(hub):
-    import re
+def _setup_ready(drv):
+    """v9.2 (spec §25): the run setup lines are parts 2 and 3 of the setup page."""
+    return _wait(lambda: _js(drv, "return !!(window.GCSetupPage && window.GCSetupPage.ready());"), timeout=30)
+
+
+def _line(drv, key, script):
+    return _js(drv, "const li = document.querySelector('[data-testid=setup-item][data-key=\"' + arguments[0] + '\"]'); "
+               + script, key)
+
+
+def test_setup_parts_settings_ticks_trial_switch(hub):
+    """GC-2's setup page: its agent hasn't checked in (part 1), so part 2 says it waits
+    for that and lists nothing; part 3, collapsed while remote control is locked, holds
+    the old run setup page's tray and vials, ticks, trial and switch, which still work."""
     drv, port, demo, pw = hub
-    _open(drv, port, "/instruments/gc2/run-setup")
-    assert _wait(lambda: _js(drv, "return document.querySelectorAll('[data-testid=setup-item]').length;") == 10)
-    assert re.match(r"^\d+ of 10 done · next: \S", _text(drv, "setup-summary"))
-    assert re.match(r"^\d+ of 10$", _text(drv, "setup-count"))
-    assert _text(drv, "control-pill") == "Remote control locked"
+    _open(drv, port, "/setup?instrument=gc2#control")
+    assert _setup_ready(drv)
+    assert _js(drv, "return document.querySelector('#live [data-testid=part-line]').textContent;") == \
+        "After the agent checks in (part 1)"
+    assert _js(drv, "return document.querySelectorAll('#live [data-testid=setup-item]').length;") == 0
     if cs_rules.BRIDGE_LOCKED:
-        # v9.0.1: GC-2's row was saved on (v9.0.0) and is stored off; no bridge switch.
-        # v9.1 (spec §24): item 1 is the "Read ChemStation's log" switch, off until
-        # turned on; the lock's reason is on item 9, and there is nothing to tick
-        import run_setup_rules
-        assert _js(drv, "return !!document.querySelector('[data-testid=bridge-switch]');") is False
-        sw = "document.querySelector('[data-testid=log-switch]')"
-        assert _js(drv, f"return {sw}.disabled;") is False
-        assert _js(drv, f"return {sw}.checked;") is False
-        assert _text(drv, "log-text") == "Not reading ChemStation's log"
-        assert _text(drv, "log-explain").startswith("The GC PC reads ChemStation's own log file.")
-        assert _item(drv, 1, "return li.querySelector('h3').textContent;") == "1 · Read ChemStation's log"
-        assert _item(drv, 1, "return li.querySelector('.rs-d').textContent;") == run_setup_rules.LOG_OFF_TEXT
-        assert _item(drv, 1, "return li.dataset.state;") != "done"
-        assert _item(drv, 1, "return li.querySelectorAll('button').length;") == 0
-        assert _item(drv, 9, "return li.querySelector('.rs-d').textContent;").startswith(
-            cs_rules.BRIDGE_LOCKED_TEXT)
-    titles = _js(drv, "return Array.from(document.querySelectorAll('[data-testid=setup-item] h3')).map(h => h.textContent);")
-    assert [t.split(" · ")[0] for t in titles] == [str(n) for n in range(1, 11)]
-    assert titles[6] == "7 · A week of runs watched"              # the hub's own title (run_setup_rules)
-    # exactly one item is "current", and it is the first one not done and not blocked
-    states = _js(drv, "return Array.from(document.querySelectorAll('[data-testid=setup-item]')).map(li => li.dataset.state);")
-    assert states.count("current") == 1
-    assert states.index("current") == next(i for i, s in enumerate(states) if s not in ("done", "blocked"))
-    # item 4: the GC's saved settings, the methods the GC PC reported
+        assert _js(drv, "return document.querySelector('#control [data-testid=part-line]').textContent;") == "Not available yet"
+        assert _text(drv, "control-reason")
+    # the anchor opened part 3
+    assert _wait(lambda: _js(drv, "return document.getElementById('control-fold').open;"))
+    keys = _js(drv, "return Array.from(document.querySelectorAll('#control [data-testid=setup-item]')).map(li => li.dataset.key);")
+    assert keys == ["tray", "name", "week", "allowed", "tried", "on"]
+    assert _line(drv, "week", "return li.querySelector('h3').textContent;") == "A week of runs watched"
+    # tray and vials: the GC's saved settings, the methods the GC PC reported
     assert _js(drv, "return document.getElementById('rs-cal_name').value;") == "D2887 Cal Std"
     assert _js(drv, "return document.getElementById('rs-default_method').value;") == "SIMDISB.M"
     assert _js(drv, "return document.getElementById('rs-cs_inst_name').value;") == ""
@@ -520,22 +512,20 @@ def test_run_setup_page_checklist_settings_ticks_trial_switch(hub):
     assert _js(drv, "return !!document.querySelector('[data-testid=use-cs-name]');") is False     # GC-2's names agree
     assert _js(drv, "return Array.from(document.getElementById('rs-default_method').options)"
                     ".map(o => o.value).filter(Boolean);") == ["D7096.M", "SIMDISB.M"]
-    # item 10: locked until 1-9; the trial (item 9) needs 1-8; GC-2's PC hasn't passed phase 0
-    # (its status block: no vial variable, no abort), so both, and item 9's tick, say that first
+    # remote control: locked; the trial and its tick wait for phase 0 at the GC PC (its status
+    # block: no vial variable, no abort), and say that first
     assert _js(drv, "return document.querySelector('[data-testid=control-switch]').disabled;") is True
     assert _text(drv, "control-text") == "Off · waits for the phase 0 check at the GC PC"
     assert _js(drv, "return document.querySelector('[data-testid=start-trial]').disabled;") is True
     assert _text(drv, "trial-why") == "Waits for the phase 0 check at the GC PC"
     assert _js(drv, "return document.querySelector('[data-testid=tick-9]').disabled;") is True
     assert _text(drv, "tick9-why") == "Waits for the phase 0 check at the GC PC"
-    # item 6 points at Settings → Alerts
-    assert _item(drv, 6, "return li.querySelector('a').getAttribute('href');") == "/settings#alerts"
 
-    # a bad setting is refused in its item (the QC vial on the Blank's), nothing saved
+    # a bad setting is refused in its line (the QC vial on the Blank's), nothing saved
     _type_field(drv, "rs-qc_vial", "1")
     click_when_ready(drv, "[data-testid=save-tray]")
     _unlock(drv, pw)
-    assert _wait(lambda: _item(drv, 4, "const m = li.querySelector('.rs-msg'); return m && m.classList.contains('err');"), timeout=30)
+    assert _wait(lambda: _line(drv, "tray", "const m = li.querySelector('.rs-msg'); return m && m.classList.contains('err');"), timeout=30)
     assert get(port, "/api/instruments/gc2/run-setup")[1]["settings"]["qc_vial"] == 2
     # a good one is saved (one unlock), then put back
     _type_field(drv, "rs-qc_vial", "3")
@@ -547,28 +537,28 @@ def test_run_setup_page_checklist_settings_ticks_trial_switch(hub):
     assert _wait(lambda: get(port, "/api/instruments/gc2/run-setup")[1]["settings"]["qc_vial"] == 2, timeout=30)
     assert not _js(drv, "return document.getElementById('admin-dialog').open;")
 
-    # item 7: a person's tick, then untick
+    # a week of runs watched: a person's tick, then untick
     click_when_ready(drv, "[data-testid=tick-7]")
-    assert _wait(lambda: _item(drv, 7, "return li.dataset.state;") == "done", timeout=30)
+    assert _wait(lambda: _line(drv, "week", "return li.dataset.state;") == "done", timeout=30)
     assert _text(drv, "tick-7") == "Untick"
     click_when_ready(drv, "[data-testid=tick-7]")
-    assert _wait(lambda: _item(drv, 7, "return li.dataset.state;") != "done", timeout=30)
+    assert _wait(lambda: _line(drv, "week", "return li.dataset.state;") != "done", timeout=30)
     # the timeline, on demand
     _js(drv, "const d = document.querySelector('[data-testid=timeline-details]'); d.open = true; d.dispatchEvent(new Event('toggle'));")
-    assert _wait(lambda: len(_item(drv, 7, "return li.querySelector('.rs-timeline').textContent;")) > 0)
-    _shot(drv, "run-setup.png")
+    assert _wait(lambda: len(_line(drv, "week", "return li.querySelector('.rs-timeline').textContent;")) > 0)
+    _shot(drv, "setup-control-gc2.png")
     assert _page_errors(drv) == []
 
 
-def test_run_setup_uses_chemstation_s_name(hub_unlocked):
-    """Item 2 on GC-3, whose ChemStation calls it "GC 3": the button saves that name
-    as cs_settings.cs_inst_name (what the hub sends as a go's instrument_name).
-    On the unlocked hub: while locked, item 2 waits for item 1 and offers nothing."""
+def test_setup_uses_chemstation_s_name(hub_unlocked):
+    """The name line on GC-3, whose ChemStation calls it "GC 3": the button saves that
+    name as cs_settings.cs_inst_name (what the hub sends as a go's instrument_name).
+    On the unlocked hub (part 3 open and counted)."""
     drv, port, demo, pw = hub_unlocked
-    _open(drv, port, "/instruments/gc3/run-setup")
-    assert _wait(lambda: _js(drv, "return document.querySelectorAll('[data-testid=setup-item]').length;") == 10)
+    _open(drv, port, "/setup?instrument=gc3#control-name")
+    assert _setup_ready(drv)
     assert _wait(lambda: _text(drv, "use-cs-name") == "Use 'GC 3'")
-    assert "ChemStation calls this GC 'GC 3'; the hub sends 'GC-3'" in _item(drv, 2, "return li.textContent;")
+    assert "ChemStation calls this GC 'GC 3', but the hub would send 'GC-3'" in _line(drv, "name", "return li.textContent;")
     click_when_ready(drv, "[data-testid=use-cs-name]")
     _unlock(drv, pw)
     assert _wait(lambda: get(port, "/api/instruments/gc3/run-setup")[1]["settings"]["cs_inst_name"] == "GC 3", timeout=30)
@@ -671,14 +661,14 @@ def test_calibration_opens_a_cal_run(hub):
 
 
 SWEEP = [("idle", "/instruments/gc1/run"), ("running", "/instruments/gc2/run"), ("qc-only", "/instruments/gc3/run"),
-         ("run-setup", "/instruments/gc2/run-setup"), ("alerts", "/settings#alerts")]
+         ("setup", "/setup?instrument=gc2#control"), ("alerts", "/settings#alerts")]
 
 
 def _ready(drv, path, where):
     if path.endswith("/run"):
         assert _run_ready(drv), where
-    elif path.endswith("/run-setup"):
-        assert _wait(lambda: _js(drv, "return document.querySelectorAll('[data-testid=setup-item]').length;") == 10), where
+    elif path.startswith("/setup"):
+        assert _setup_ready(drv), where
     else:
         assert _wait(lambda: (_text(drv, "alerts-status") or "Checking…") != "Checking…"), where
         _js(drv, "document.getElementById('alerts').scrollIntoView();")
@@ -687,7 +677,7 @@ def _ready(drv, path, where):
 def test_every_run_page_in_both_themes_at_three_sizes(hub):
     """AA on every visible text, no sideways scroll, nothing under the version
     badge, the shell (rail at 1366, full sidebar at 1440, the drawer at 390):
-    the run page idle, running and QC only, run setup, Settings → Alerts, and
+    the run page idle, running and QC only, the setup page's part 3, Settings → Alerts, and
     the builder sheet open over the run page."""
     drv, port, demo, _pw = hub
     for theme in THEMES:

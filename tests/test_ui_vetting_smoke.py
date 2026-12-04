@@ -282,11 +282,11 @@ def test_an_admin_turns_vetting_on_from_the_instrument_page(tmp_path):
                          == "Turn vetting off")
             st = store.instruments.get("gc1", db=hub.db)
             assert st["vetting_since"] and st["vetting_reason"] == "LEM module stopped at the bench"
-            # the Run setup page shows the same state and offers the off
-            drv.get(f"http://127.0.0.1:{port}/instruments/gc1/run-setup")
+            # the GC's setup page (v9.2: where run setup lives) shows the same state and offers the off
+            drv.get(f"http://127.0.0.1:{port}/setup?instrument=gc1")
             assert _wait(lambda: _js(drv, f"const b = document.querySelector('{sel}');"
                                           "return !b.hidden && b.textContent;") == "Turn vetting off")
-            _shot(drv, "vetting-run-setup-switch.png")
+            _shot(drv, "vetting-setup-switch.png")
             assert _errors(drv) == []
         finally:
             drv.quit()

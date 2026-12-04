@@ -5,7 +5,7 @@
     /api/sequences/<id>, worded by lane J's GCRunView. The builder is a sheet
     over it (Task U5). Text only; no inline script. -#}
 {% block title %}{{ instrument_name or instrument_id }} · Run{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/gc_pages.css') }}?v=4">
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/gc_pages.css') }}?v=5">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/run.css') }}?v=1">{% endblock %}
 {% block topbar %}
   <nav class="crumbs" aria-label="Breadcrumb">
@@ -206,7 +206,7 @@
 {% endblock %}
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/sequence_logic.js') }}?v=1"></script>
-<script src="{{ url_for('static', filename='js/run_setup_logic.js') }}?v=3"></script>
+<script src="{{ url_for('static', filename='js/run_setup_logic.js') }}?v=4"></script>
 <script src="{{ url_for('static', filename='js/run_view.js') }}?v=5"></script>
 <script src="{{ url_for('static', filename='js/confirm_dialog.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/sequence_builder.js') }}?v=1"></script>

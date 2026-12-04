@@ -316,21 +316,30 @@ def test_a_qc_row_with_no_name_from_lem_says_so_and_waits(hub):
     assert _wait(lambda: not _js(drv, "return document.getElementById('builder').open;"))
 
 
-def test_run_setup_keeps_open_details_open_across_a_redraw(hub):
+def _setup_ready(drv):
+    """v9.2: the run setup lines are parts 2 and 3 of the setup page."""
+    return _wait(lambda: _js(drv, "return !!(window.GCSetupPage && window.GCSetupPage.ready() && window.GCSetupPage.live);"),
+                 timeout=30)
+
+
+def test_setup_keeps_open_details_open_across_a_redraw(hub):
     """The 15 s redraw and a live reload keep each <details> a person opened
-    open (the timeline under item 7, "When to alert" under item 4)."""
+    open (the timeline under "A week of runs watched", "When to alert" under
+    "Tray and vials"), part 3 itself included."""
     drv, port, demo, _pw = hub
-    _open(drv, port, "/instruments/gc2/run-setup")
-    assert _wait(lambda: _js(drv, "return document.querySelectorAll('[data-testid=setup-item]').length;") == 10)
+    _open(drv, port, "/setup?instrument=gc2#control")
+    assert _setup_ready(drv)
+    assert _wait(lambda: _js(drv, "return document.querySelectorAll('#control [data-testid=setup-item]').length;") == 6)
+    assert _wait(lambda: _js(drv, "return document.getElementById('control-fold').open;"))     # the anchor opens part 3
     drv.find_element("css selector", "[data-testid=timeline-details] summary").click()
-    drv.find_element("css selector", "li[data-item='4'] details summary").click()
+    drv.find_element("css selector", "li[data-key='tray'] details summary").click()
     assert _wait(lambda: len(_js(drv, "return document.querySelector('.rs-timeline').textContent;")) > 0)
-    drv.find_element("id", "rs-heading").click()
     _js(drv, "document.activeElement && document.activeElement.blur();")
-    _js(drv, "window.GCRunSetupPage.reload();")
+    _js(drv, "window.GCSetupPage.live.reload();")
     time.sleep(1.5)
+    assert _js(drv, "return document.getElementById('control-fold').open;") is True
     assert _js(drv, "return document.querySelector('[data-testid=timeline-details]').open;") is True
-    assert _js(drv, "return document.querySelector(\"li[data-item='4'] details\").open;") is True
+    assert _js(drv, "return document.querySelector(\"li[data-key='tray'] details\").open;") is True
     assert len(_js(drv, "return document.querySelector('.rs-timeline').textContent;")) > 0
     assert _page_errors(drv) == []
 
@@ -436,15 +445,17 @@ def test_live_refreshes_only_for_this_gc_and_timers_rest_in_a_hidden_tab(hub):
     assert _page_errors(drv) == []
 
 
-def test_run_setup_and_the_builder_say_when_the_hub_cant_be_reached(hub):
+def test_setup_and_the_builder_say_when_the_hub_cant_be_reached(hub):
     drv, port, demo, _pw = hub
-    _open(drv, port, "/instruments/gc2/run-setup")
-    assert _wait(lambda: _js(drv, "return document.querySelectorAll('[data-testid=setup-item]').length;") == 10)
+    _open(drv, port, "/setup?instrument=gc2#live")
+    assert _setup_ready(drv)
+    count = "return document.querySelectorAll('#control [data-testid=setup-item]').length;"
+    assert _wait(lambda: _js(drv, count) == 6)
     _js(drv, "window.__f0 = window.fetch; window.fetch = () => Promise.reject(new TypeError('Failed to fetch'));"
-             "window.GCRunSetupPage.reload();")
+             "window.GCSetupPage.live.reload();")
     assert _wait(lambda: (_text(drv, "setup-problem") or "").startswith("The hub can't be reached"))
-    assert _js(drv, "return document.querySelectorAll('[data-testid=setup-item]').length;") == 10   # kept
-    _js(drv, "window.fetch = window.__f0; window.GCRunSetupPage.reload();")
+    assert _js(drv, count) == 6   # kept
+    _js(drv, "window.fetch = window.__f0; window.GCSetupPage.live.reload();")
     assert _wait(lambda: _js(drv, "return document.getElementById('rs-problem').hidden;"))
     # the builder opens even when the GC's method list can't be read, and says so
     _open(drv, port, "/instruments/gc1/run")
@@ -524,13 +535,14 @@ def test_typed_confirms_wait_for_the_gc_name(hub):
     assert _js(drv, "return window.__posts;") == []
     assert _seq(port, demo)["sequence"]["state"] in ("running", "paused")
     # the 60-minute trial: the typed name and the box
-    _open(drv, port, "/instruments/gc2/run-setup")
-    assert _wait(lambda: _js(drv, "return document.querySelectorAll('[data-testid=setup-item]').length;") == 10)
+    _open(drv, port, "/setup?instrument=gc2#control-tried")
+    assert _setup_ready(drv)
+    assert _wait(lambda: _js(drv, "return !!document.querySelector('[data-testid=start-trial]');"))
     # the page's own belief, set, drawn and clicked in one script: a live reload
     # (the hub's data: phase 0 not passed) can't come between them
-    assert _js(drv, "const st = window.GCRunSetupPage.state; st.cl.items.forEach(i => { if (i.item <= 8) i.done = true; });"
+    assert _js(drv, "const st = window.GCSetupPage.live.state; st.cl.items.forEach(i => { if (i.item <= 8) i.done = true; });"
                     "st.cs.block = Object.assign({}, st.cs.block, {vial_supported: true, abort_supported: true});"   # phase 0 passed
-                    "window.GCRunSetupPage.render();"
+                    "window.GCSetupPage.live.render();"
                     "const b = document.querySelector('[data-testid=start-trial]'); const off = b.disabled;"
                     "b.click(); return off;") is False
     assert _wait(lambda: _js(drv, "return document.getElementById('confirm-dialog').open;"))
@@ -629,22 +641,23 @@ def test_the_builder_can_always_be_closed_and_offers_its_copy_back(hub):
     assert [e for e in _page_errors(drv) if "Failed to fetch" not in e] == []
 
 
-def test_a_refused_run_setup_change_shows_the_hub_s_reason_in_its_item(hub):
-    """Item 10's switch, turned on when the hub won't (409): the hub's words in
-    item 10, where the person acted (integration review)."""
+def test_a_refused_setup_change_shows_the_hub_s_reason_in_its_line(hub):
+    """"Remote control on"'s switch, turned on when the hub won't (409): the hub's
+    words in that line, where the person acted (integration review)."""
     drv, port, demo, pw = hub
-    _open(drv, port, "/instruments/gc2/run-setup")
-    assert _wait(lambda: _js(drv, "return document.querySelectorAll('[data-testid=setup-item]').length;") == 10)
+    _open(drv, port, "/setup?instrument=gc2#control-on")
+    assert _setup_ready(drv)
+    assert _wait(lambda: _js(drv, "return !!document.querySelector('[data-testid=control-switch]');"))
     # the page believes 1-9 are done and phase 0 passed; the hub knows better
     # set, drawn and clicked in one script: a live reload can't come between them
-    assert _js(drv, "const st = window.GCRunSetupPage.state; st.cl.items.forEach(i => { if (i.item <= 9) i.done = true; });"
+    assert _js(drv, "const st = window.GCSetupPage.live.state; st.cl.items.forEach(i => { if (i.item <= 9) i.done = true; });"
                     "st.cs.block = Object.assign({}, st.cs.block, {vial_supported: true, abort_supported: true});"
-                    "window.GCRunSetupPage.render();"
+                    "window.GCSetupPage.live.render();"
                     "const b = document.querySelector('[data-testid=control-switch]'); const off = b.disabled;"
                     "b.click(); return off;") is False
     click_when_ready(drv, "[data-testid=confirm-ok]")
     _unlock(drv, pw)
-    assert _wait(lambda: _js(drv, "const m = document.querySelector(\"li[data-item='10'] .rs-msg.err\");"
+    assert _wait(lambda: _js(drv, "const m = document.querySelector(\"li[data-key='on'] .rs-msg.err\");"
                                   "return m ? m.textContent : '';").startswith("Finish run setup items 1-9 first"),
                  timeout=30)
     assert get(port, "/api/instruments/gc2/run-setup")[1]["control_enabled"] is False

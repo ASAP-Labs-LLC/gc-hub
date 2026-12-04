@@ -1,0 +1,30 @@
+{#- v9.2 (spec §25): parts 2 and 3 of a GC's one setup page (setup_guide.html),
+    the run setup checklist that was its own page in v9.0-v9.1. The hub derives
+    every line (run_setup_rules); GCRunSetupLogic words it plainly and
+    static/js/setup_live.js draws it, with the old page's switches, pairing,
+    ticks and trial. Changes need the admin password (the page's one unlock).
+    Text only; no inline script. -#}
+<section class="setup-part" id="live" data-testid="part-live" aria-labelledby="live-title" hidden>
+  <div class="part-head">
+    <h2 id="live-title"><span class="part-n">2</span>Live status and alerts</h2>
+    <span class="part-line" data-testid="part-line"></span>
+  </div>
+  <p class="part-intro">The hub follows what the GC is doing through ChemStation's own log, and tells your phone when something needs you. Nothing is ever sent to ChemStation.</p>
+  <div class="rs-problem" id="rs-problem" role="alert" hidden>
+    <p class="rs-msg err" id="rs-problem-text" data-testid="setup-problem"></p>
+    <button type="button" class="btn btn-sm" id="rs-retry">Try again</button></div>
+  <ol class="steps" id="live-list" data-testid="live-items" aria-label="Live status and alerts, line by line"></ol>
+</section>
+<section class="setup-part" id="control" data-testid="part-control" aria-labelledby="control-title" hidden>
+  <details class="part-fold" id="control-fold" data-testid="control-fold">
+    <summary>
+      <span class="part-head">
+        <h2 id="control-title"><span class="part-n">3</span>Run from the hub</h2>
+        <span class="part-line" data-testid="part-line"></span>
+      </span>
+      <span class="part-reason" id="control-reason" data-testid="control-reason"></span>
+      <span class="part-more" aria-hidden="true"></span>
+    </summary>
+    <ol class="steps" id="control-list" data-testid="control-items" aria-label="Run from the hub, line by line"></ol>
+  </details>
+</section>

@@ -1,7 +1,10 @@
-// /setup (v4.0): the GC setup guide. One instrument's eight steps (GET
-// /api/instruments/<id>/setup, derived by setup_state on the server) as
-// plain-language cards with each step's explanation, primary button and
-// blocker; "Add a new GC" (?new=1) starts at step 1 with the create form. The
+// /setup (v4.0): the GC setup guide; v9.2 (spec §25): a GC's one Setup page.
+// Part 1 Results is one instrument's eight steps (GET /api/instruments/<id>/
+// setup, derived by setup_state on the server) as plain-language cards with
+// each step's explanation, primary button and blocker; parts 2 and 3 (the run
+// setup lines) are setup_live.js's. GCUi.setupSummary counts and places every
+// line, and this page draws the title, the progress and the index of parts
+// from it. "Add a new GC" (?new=1) starts at step 1 with the create form. The
 // steps refresh by themselves when the agent checks in or the instrument
 // changes (GCLiveAdapter). Text only.
 (function () {
@@ -19,6 +22,14 @@
     let inst = null;
     let SETUP = null;
     let agentSeen = null;
+    let LIVE = null;                // parts 2 and 3 (GCSetupLive)
+    let RS_BODY = null;             // GET /api/instruments/<id>/run-setup
+    let rsLoaded = false;
+    let newDrawn = false;
+    let scrolled = false;
+    // the smoke tests wait on this: part 1 drawn and parts 2 and 3 loaded (or "Add a new GC")
+    window.GCSetupPage = { ready: () => newDrawn || (!!SETUP && rsLoaded), summary: () => (inst && SETUP ? summary() : null),
+                           live: null };
 
     // ── the words ───────────────────────────────────────────────────────────
     function guide(key, n) {
@@ -144,7 +155,7 @@
             : '';
         const badge = step.status === 'done' ? null : h('span', { className: 'badge', text: U.stepBadge(step.status) });
         const body = [
-            h('div', { className: 'top' }, h('h2', { text: g.title }), by ? h('span', { className: 'by', text: by }) : null, badge),
+            h('div', { className: 'top' }, h('h3', { text: g.title }), by ? h('span', { className: 'by', text: by }) : null, badge),
             h('p', { className: 'detail', text: step.detail }),
         ];
         if (open) {
@@ -170,16 +181,44 @@
             h('div', {}, ...body));
     }
 
+    function summary() {
+        return U.setupSummary({ id: inst.id, name: inst.name, setup: SETUP, runSetup: RS_BODY, agent: inst.agent });
+    }
+
     function renderInstrument() {
         const sm = SETUP.summary;
+        const all = summary();
         $('guide-title').textContent = 'Set up ' + inst.name;
-        $('guide-sub').textContent = sm.ready
-            ? inst.name + ' is set up. Every step is done.'
-            : 'Eight steps. You can stop at any point: the hub remembers where you got to.';
-        $('guide-bar').style.width = Math.round(100 * sm.done / sm.total) + '%';
-        $('guide-step').textContent = U.setupLabel(sm);
+        $('guide-sub').textContent = all.complete
+            ? 'Everything that can be set up on ' + inst.name + ' now is done.'
+            : 'Three parts. You can stop at any point: the hub remembers where you got to.';
+        $('guide-bar').style.width = (all.total ? Math.round(100 * all.done / all.total) : 0) + '%';
+        $('guide-step').textContent = all.complete ? 'Done' : all.done + ' of ' + all.total + ' done · ' +
+            (all.next.waiting ? 'Waiting for ' : 'Next: ') + all.next.title;
+        $('part-index').replaceChildren(...A.setupParts(all, ''));
+        $('part-index').hidden = false;
+        $('results-head').hidden = false;
+        $('results-intro').hidden = false;
+        $('results').querySelector('[data-testid=part-line]').textContent = all.parts[0].line;
         $('steps').replaceChildren(...SETUP.steps.map(s => stepCard(s, sm.step)));
-        document.title = 'Setup guide · ' + inst.name + ' · GC Hub';
+        if (LIVE) LIVE.render(all);
+        document.title = 'Setup · ' + inst.name + ' · GC Hub';
+    }
+
+    // an anchor (#live, #control-name, #step-calibration …): open part 3 when it is inside, then scroll
+    function showHash() {
+        const id = location.hash.slice(1);
+        const el = id ? document.getElementById(id) : null;
+        if (!el) return false;
+        const fold = $('control-fold');
+        if (el === $('control') || fold.contains(el)) fold.open = true;      // part 3, or a line in it
+        el.scrollIntoView({ block: 'start' });
+        return true;
+    }
+    function scrollOnce() {
+        if (scrolled || !SETUP || !rsLoaded) return;
+        scrolled = true;
+        showHash();
     }
 
     // ── "Add a new GC": step 1's form ───────────────────────────────────────
@@ -223,15 +262,16 @@
         });
         const first = h('li', { className: 'card gstep current', id: 'step-create', 'data-testid': 'step-create', 'data-status': 'current', 'aria-current': 'step' },
             h('span', { className: 'num', 'aria-hidden': 'true', text: '1' }),
-            h('div', {}, h('div', { className: 'top' }, h('h2', { text: guide('create').title }), h('span', { className: 'badge', text: 'Now' })),
+            h('div', {}, h('div', { className: 'top' }, h('h3', { text: guide('create').title }), h('span', { className: 'badge', text: 'Now' })),
                 h('p', { className: 'why', text: guide('create').why }), form));
         const rest = ['corrections', 'installer', 'checkin', 'calibration', 'method', 'go_live', 'first_result'].map((key, i) =>
             h('li', { className: 'card gstep waiting', 'data-testid': 'step-' + key, 'data-status': 'waiting' },
                 h('span', { className: 'num', 'aria-hidden': 'true', text: String(i + 2) }),
-                h('div', {}, h('div', { className: 'top' }, h('h2', { text: guide(key).title }), h('span', { className: 'badge', text: 'Waiting' })),
+                h('div', {}, h('div', { className: 'top' }, h('h3', { text: guide(key).title }), h('span', { className: 'badge', text: 'Waiting' })),
                     h('p', { className: 'detail', text: guide(key).why }),
                     h('p', { className: 'blocker' }, S.icon('lock'), h('span', { text: 'Starts after step 1.' })))));
         $('steps').replaceChildren(first, ...rest);
+        newDrawn = true;
         name.focus();
     }
 
@@ -246,7 +286,10 @@
 
     function renderPicker(current) {
         const pick = $('picker');
-        const opts = (LIST.instruments || []).map(i => h('option', { value: i.id, text: i.name + (i.setup && !i.setup.ready ? ' · ' + U.setupLabel(i.setup) : '') }));
+        const opts = (LIST.instruments || []).map(i => {
+            const sm = U.setupSummary({ id: i.id, name: i.name, setup: i.setup, runSetup: i.run_setup, agent: i.agent });
+            return h('option', { value: i.id, text: i.name + (i.setup && !sm.complete ? ' · ' + sm.line : '') });
+        });
         opts.push(h('option', { value: NEW, text: 'Add a new GC' }));
         pick.replaceChildren(...opts);
         pick.value = current;
@@ -292,15 +335,20 @@
             return;
         }
         agentSeen = inst.agent ? inst.agent.last_seen : null;
+        LIVE = window.GCSetupLive.mount({ iid: inst.id, name: inst.name, onLoad: (body) => {
+            RS_BODY = body;
+            rsLoaded = true;
+            if (SETUP) renderInstrument();
+            scrollOnce();
+        } });
+        window.GCSetupPage.live = LIVE;            // parts 2 and 3: {state, render, reload}
         const r = await S.getJSON('/api/instruments/' + enc(inst.id) + '/setup');
         if (r.status !== 200) { S.toast((r.body && r.body.error) || 'Could not load the setup steps', 'err'); return; }
         SETUP = r.body;
         renderInstrument();
-        if (location.hash) {
-            const el = document.getElementById(location.hash.slice(1));
-            if (el) el.scrollIntoView({ block: 'center' });
-        }
+        scrollOnce();
     });
+    window.addEventListener('hashchange', showHash);
 
     $('picker').addEventListener('change', (ev) => {
         const v = ev.target.value;
