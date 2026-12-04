@@ -1112,6 +1112,50 @@ ChemStation on GC-2. Check `current.txt` first.
    run setup item 9 shows "Blocked by phase 0", and remote control can't be
    turned on.
 
+### Reading ChemStation's log (v9.1)
+
+v9.1 shows each GC's state without asking ChemStation anything: the GC PC's
+agent reads the log ChemStation already writes,
+`<_INSTPATH$>TEMP\HPCORELOG-ONLINE.TXT` (`_INSTPATH$` from
+`C:\Windows\ChemStation.ini`, `[PCS,1]`; `C:\Chem32\1\` on GC-2, which is
+also the fallback). **Nothing is ever sent to ChemStation**: no DDE, no
+messages, no macros. The agent opens the file for each read (with sharing
+that lets ChemStation rename it at 100 MB), reads at most 2 MB every 2 s and
+closes it, and every 30 s it looks for `ChemMain.exe` in the process list
+(it never opens the process). Remote control stays off: run vial, abort and
+run setup item 9 stay locked as in v9.0.1.
+
+**Turning it on, per GC** (admin): Instruments > the GC > Run setup, item 1
+**Read ChemStation's log**, switch it on. The hub sends it to the GC PC at
+its next check-in (agent v9.1 or later; the agents update themselves within
+the hour), and item 1 is done once a fresh report says the agent reads the
+log. Item 1 says why when it isn't: waiting for the agent, an old agent,
+"ChemStation's log isn't there" (wrong folder, or a ChemStation that doesn't
+write it: **GC-1 may not have this log**; then its line says so and nothing
+else changes) or "ChemStation is not running".
+
+**What the lab then sees:**
+- The run page's ChemStation line: the state from the log, **Ready** when
+  ChemStation sits in PRERUN with no sequence, the method and how long.
+- Alerts (Settings > Alerts, a switch each): **stuck** during ChemStation's
+  own sequence (RUN over 25 min, POSTRUN over 10, NOTREADY over 15, PRERUN
+  over the GC's "Stuck after" minutes; never while idle), ChemStation in
+  ERROR for over a minute, ChemStation **closed unexpectedly** (urgent) and
+  ChemStation closed (default).
+
+**Checking it at the GC PC (read-only):** in a Command Prompt in the agent's
+running version folder, with the agent's Python,
+`python -B -m gc_agent.chemstation.corelog --now` prints what the agent
+would report now; `python -B -m gc_agent.chemstation.corelog --replay
+<copy of HPCORELOG-ONLINE.TXT> <copies of its .bak files> --events` replays
+saved logs and prints every stuck, error and closed event the rules would
+raise (`--from`/`--to` for a window, without `--events` the whole state
+timeline). It never writes anything (`-B`: no `.pyc` either).
+
+**Rolling back to v9.0.x** is safe: v9.0.x hubs drop the saved
+`log_bridge`, v9.0.x agents ignore `chemstation.log_enabled`, and a v9.1
+agent told nothing about the log by an older hub stops reading it.
+
 ### Real-PC check of the agent (the agent's tests on a GC PC)
 
 The agent's own test suite can run on a GC PC to check the agent there
@@ -1160,7 +1204,9 @@ phase 0 on GC-2 before anyone relies on the macro.
 ### Run setup, per GC (Instruments > GC > Run setup)
 
 1. **Bridge on** (admin): sends the bridge settings to the GC's agent.
-   **Locked off in v9.0.1** (above): the switch is greyed out and says why.
+   **Locked off in v9.0.1** (above). **Since v9.1 this item is "Read
+   ChemStation's log"** while the bridge is locked:
+   [Reading ChemStation's log (v9.1)](#reading-chemstations-log-v91).
 2. **ChemStation found**: automatic, once the agent reaches ChemStation and
    ChemStation's instrument name matches the one the hub sends (the page
    offers "Use '<name>'" when they differ; the PC refuses every vial until
