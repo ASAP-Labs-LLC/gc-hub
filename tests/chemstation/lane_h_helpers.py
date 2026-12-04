@@ -161,10 +161,11 @@ class CsHub:
         return sid
 
 
-def device(n: int = 1, host: str = "push.example.invalid") -> dict:
+def device(n: int = 1, host: str = "fcm.googleapis.com") -> dict:
     """v9.3: a browser's push subscription (``PushSubscription.toJSON()``)
-    with real P-256 keys, on a push service that is never reached in tests
-    (the Sender's ``deliver`` is a fake wherever one is sent)."""
+    with real P-256 keys, on an allowed push service that is never reached in
+    tests (GC_PUSH_OFFLINE; the Sender's ``deliver`` is a fake wherever one
+    is checked)."""
     import push
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ec

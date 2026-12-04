@@ -57,9 +57,11 @@ LEM_OFFLINE_URL = "http://127.0.0.1:9"
 os.environ["LEM_URL"] = LEM_OFFLINE_URL
 # v9: nor LabVision's sample list (LABVISION_URL wins over labvision_url).
 os.environ["LABVISION_URL"] = LEM_OFFLINE_URL
-# v9.3: alerts go by Web Push to the devices' push services: a test never
-# subscribes a reachable endpoint, and the Sender's ``deliver`` is a fake
-# wherever a test sends (tests/chemstation/test_alerts_sender.py).
+# v9.3: alerts go by Web Push to the browsers' push services (an allowlist:
+# fcm.googleapis.com, …), so a test's subscriptions name them; GC_PUSH_OFFLINE
+# makes every send fail at once, booted hubs included (they inherit it), and
+# the Sender's ``deliver`` is a fake wherever a test checks a delivery.
+os.environ["GC_PUSH_OFFLINE"] = "1"
 
 _DEPLOY_ENV_VARS = ("PORT", "GC_PORT", "GC_DATA_DIR", "GC_CAL_CDF")
 

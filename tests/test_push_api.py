@@ -28,7 +28,7 @@ def _sub(n=1):
     k = ec.generate_private_key(ec.SECP256R1())
     pub = k.public_key().public_bytes(serialization.Encoding.X962,
                                       serialization.PublicFormat.UncompressedPoint)
-    return {"endpoint": f"https://push.example.invalid/fcm/send/dev-{n}",     # never reachable
+    return {"endpoint": f"https://fcm.googleapis.com/fcm/send/test-dev-{n}",  # GC_PUSH_OFFLINE: never sent
             "keys": {"p256dh": push.b64url(pub), "auth": push.b64url(b"0123456789abcdef")},
             "expirationTime": None}
 

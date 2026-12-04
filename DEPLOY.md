@@ -1325,10 +1325,14 @@ error. A device whose push service answers that the subscription is gone
 the browser) is removed by itself; other failures are retried at 30 s, 2 min,
 10 min and 30 min, then one hub notification names the device. An admin sees
 and can remove every device (**Every device**, admin password). The hub
-needs outbound https to the push services (`fcm.googleapis.com`,
-`*.notify.windows.com`, `web.push.apple.com`,
-`updates.push.services.mozilla.com`); it never sends to a LAN or loopback
-address, whatever a browser hands it.
+needs outbound https to the push services, and sends only to them:
+`fcm.googleapis.com` (Chrome, Android), `*.notify.windows.com` (Edge),
+`web.push.apple.com` (Safari, iPhone) and `*.push.services.mozilla.com`
+(Firefox). Any other address a browser hands it is refused when the device
+is turned on and again at every send, and so is a push service's name that
+resolves to a LAN, loopback or other non-public address. `GC_PUSH_OFFLINE=1`
+turns every send off (the test suite sets it; never set it on ASAPSV1:
+every alert and test would fail with "sending is off on this hub").
 
 **Roll back to v9.2:** v9.2 starts on this database and sends with its own
 ntfy settings, which v9.3 left as they were (the per-alert switches were

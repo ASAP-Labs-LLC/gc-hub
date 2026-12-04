@@ -1,7 +1,7 @@
 """v9.3 (spec §26) in a real browser: Settings → Alerts, both themes, at 1440
 and 390 px. Notifications are allowed over CDP (``Browser.grantPermissions``)
 and the browser's push subscription is a stub (headless Chrome has no push
-service), whose endpoint is on ``.invalid`` so nothing can reach a real push
+service); the booted hub has GC_PUSH_OFFLINE, so nothing reaches a real push
 service. The service worker itself is the real one (http://127.0.0.1 is a
 secure context). States: off, on (with a failed and then a passed test),
 blocked, not https (the hub at this machine's LAN address), an iPhone not yet
@@ -62,7 +62,7 @@ def _fake_subscription() -> dict:
     from cryptography.hazmat.primitives.asymmetric import ec
     pub = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
         serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
-    return {"endpoint": "https://push.example.invalid/wpush/v2/ui-test-device", "expirationTime": None,
+    return {"endpoint": "https://fcm.googleapis.com/fcm/send/ui-test-device", "expirationTime": None,
             "keys": {"p256dh": push.b64url(pub), "auth": push.b64url(b"0123456789abcdef")}}
 
 
@@ -161,7 +161,8 @@ def test_settings_alerts_states_both_themes_both_sizes(tmp_path):
                     assert _wait(lambda: _js(drv, "return document.querySelectorAll('#al-mine .al-here-chip').length;") == 1)
                     # Send a test: the stub's push service can't be reached, and the page says so
                     _js(drv, "document.getElementById('al-test').click();")
-                    assert _wait(lambda: _text(drv, "alerts-msg") == "The push service could not be reached.", 30)
+                    assert _wait(lambda: _text(drv, "alerts-msg") ==
+                                 "Sending is off on this hub (GC_PUSH_OFFLINE is set).", 30)
                     assert _wait(lambda: "didn't reach it" in (_text(drv, "alerts-status") or ""))
                     _checks(drv, theme, "test failed " + sfx)
                     _shot(drv, f"alerts-test-failed-{sfx}.png")

@@ -26,12 +26,33 @@ import push  # noqa: E402
 FCM = "https://fcm.googleapis.com/fcm/send/dXk:APA91b"
 
 
+@pytest.fixture(autouse=True)
+def _online(monkeypatch):
+    """tests/conftest.py turns sending off for the session (GC_PUSH_OFFLINE);
+    these tests check the request itself, against fakes and a local stub."""
+    monkeypatch.delenv("GC_PUSH_OFFLINE", raising=False)
+
+
 @pytest.mark.parametrize("url", [
     FCM, "https://updates.push.services.mozilla.com/wpush/v2/gAAAA",
+    "https://autopush.push.services.mozilla.com/wpush/v2/x",
     "https://web.push.apple.com/QGuQyavXutnMH", "https://wns2-par02p.notify.windows.com/w/?token=BQY",
-    "https://fcm.googleapis.com:443/fcm/send/x"])
+    "https://db5p.notify.windows.com/w/?token=x", "https://fcm.googleapis.com:443/fcm/send/x",
+    "https://FCM.googleapis.com/fcm/send/x"])
 def test_push_services_are_valid_endpoints(url):
     assert push.endpoint_problem(url) is None
+
+
+@pytest.mark.parametrize("url", [
+    "https://push.example.com/x", "https://push.example.invalid/x", "https://googleapis.com/x",
+    "https://android.googleapis.com/gcm/send/x", "https://fcm.googleapis.com.evil.example/x",
+    "https://evilfcm.googleapis.com/x", "https://notify.windows.com/w/x",
+    "https://notify.windows.com.evil.example/x", "https://push.services.mozilla.com/x",
+    "https://evil.example/web.push.apple.com", "https://apple.com/x", "https://push.apple.com/x"])
+def test_only_the_browsers_push_services(url):
+    """Review (v9.3): an allowlist, at subscribe and at send."""
+    assert push.endpoint_problem(url) == ("the push address must be one of the browsers' push "
+                                          "services (Google, Microsoft, Apple, Mozilla)")
 
 
 @pytest.mark.parametrize("url", [
@@ -51,7 +72,13 @@ def test_anything_else_is_refused(url):
     ("127.0.0.1", False), ("10.1.2.3", False), ("192.168.1.10", False), ("172.16.0.1", False),
     ("169.254.169.254", False), ("100.64.0.1", False), ("0.0.0.0", False), ("224.0.0.1", False),
     ("::1", False), ("fe80::1", False), ("fd00::1", False), ("::ffff:127.0.0.1", False),
-    ("::ffff:10.0.0.1", False), ("not an ip", False)])
+    ("::ffff:10.0.0.1", False), ("not an ip", False),
+    # review: IPv4 inside IPv6, and site-local
+    ("::ffff:8.8.8.8", True), ("::10.0.0.1", False), ("::8.8.8.8", False), ("::127.0.0.1", False),
+    ("64:ff9b::a00:1", False), ("64:ff9b::7f00:1", False), ("64:ff9b::808:808", True),
+    ("64:ff9b:1::a00:1", False), ("2002:a00:1::1", False), ("2002:7f00:1::1", False),
+    ("2001:0:4136:e378:8000:63bf:3fff:fdd2", False), ("2001:0:a00:1::1", False),
+    ("fec0::1", False), ("fec0:1::8.8.8.8", False), ("2001:4860:4860::8888", True)])
 def test_only_public_addresses_are_used(ip, ok):
     assert push.allowed_ip(ip) is ok
 
@@ -90,8 +117,19 @@ def test_the_checked_address_is_the_one_connected(monkeypatch):
 
 def test_an_unknown_name_is_a_plain_failure_with_no_address_in_it():
     with pytest.raises(push.PushFailed) as exc:
-        push.post("https://push.example.invalid/secret-token", b"x", {}, timeout=5)
-    assert "secret-token" not in str(exc.value) and "example.invalid" not in str(exc.value)
+        push.post(FCM + "-secret-token", b"x", {}, timeout=5,
+                  resolve=lambda host: push._resolve("no-such-host.invalid"))
+    assert "secret-token" not in str(exc.value) and "invalid" not in str(exc.value)
+
+
+def test_with_push_off_nothing_is_resolved_or_sent(monkeypatch):
+    """GC_PUSH_OFFLINE (tests set it for the whole session, booted hubs
+    included): every send fails at once, with words that say why."""
+    monkeypatch.setenv("GC_PUSH_OFFLINE", "1")
+    _refused_before_connecting(monkeypatch)
+    with pytest.raises(push.PushOff) as exc:
+        push.post(FCM, b"x", {}, resolve=lambda host: pytest.fail("resolved"))
+    assert push.failure_text(exc.value) == "sending is off on this hub (GC_PUSH_OFFLINE is set)"
 
 
 # ── the real request, against a local TLS stub ──────────────────────────────
@@ -205,12 +243,11 @@ def test_a_push_service_that_never_answers_is_cut_at_the_deadline(tmp_path, monk
     monkeypatch.setattr(push, "allowed_ip", lambda ip: True)
     real = push._request
     monkeypatch.setattr(push, "_request", lambda host, ip, port, *a: real(
-        host, ip, stub.port, *a[:-2], stub.context, a[-1]))
+        "push.test", ip, stub.port, *a[:-2], stub.context, a[-1]))
     t0 = time.monotonic()
     try:
         with pytest.raises(push.PushTimeout):
-            push.post("https://push.test/x", b"x", {}, timeout=0.6,
-                      resolve=lambda host: ["127.0.0.1"])
+            push.post(FCM, b"x", {}, timeout=0.6, resolve=lambda host: ["127.0.0.1"])
     finally:
         stub.close()
     assert time.monotonic() - t0 < 3

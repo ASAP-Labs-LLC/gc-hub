@@ -22,6 +22,7 @@ import base64
 import http.client
 import ipaddress
 import json
+import os
 import re
 import socket
 import ssl
@@ -164,7 +165,9 @@ def vapid_authorization(private_raw: str, endpoint: str, *, sub: str, now: float
 # The endpoint comes from a browser, so the hub POSTs to it only when it is an
 # https push service on a public address: ``endpoint_problem`` (the URL's
 # form: https, a DNS name with a dot, port 443, no credentials or fragment;
-# never this machine, the LAN, an IP literal or ``*.local``), then every
+# never this machine, the LAN, an IP literal or ``*.local``; and one of the
+# browsers' push services, ``PUSH_SERVICES``, checked at subscribe and at
+# every send), then every
 # address the name resolves to must be public (``allowed_ip``), and the
 # connection goes to the address that was checked, with TLS verified against
 # the name (``_request``: no second lookup, so no DNS rebinding). Nothing
@@ -175,6 +178,16 @@ def vapid_authorization(private_raw: str, endpoint: str, *, sub: str, now: float
 
 PUSH_PORT = 443
 TIMEOUT_SECONDS = 8
+OFF_ENV = "GC_PUSH_OFFLINE"        # set: nothing is sent (the test suite sets it; never on ASAPSV1)
+# The browsers' push services (review, v9.3): an exact name, or ".name" for its subdomains.
+PUSH_SERVICES = ("fcm.googleapis.com",                       # Chrome, Android, Opera, Samsung
+                 ".notify.windows.com",                      # Edge (WNS)
+                 "web.push.apple.com",                       # Safari, iPhone and iPad
+                 ".push.services.mozilla.com")               # Firefox (updates., autopush.)
+NOT_A_PUSH_SERVICE = ("the push address must be one of the browsers' push services "
+                      "(Google, Microsoft, Apple, Mozilla)")
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+_NAT64_LOCAL = ipaddress.ip_network("64:ff9b:1::/48")
 MAX_ENDPOINT = 2048
 MAX_ANSWER = 64 * 1024
 _LAN_SUFFIXES = (".localhost", ".local", ".lan", ".internal", ".home.arpa", ".localdomain")
@@ -197,6 +210,10 @@ class PushFailed(PushError):
 
 class PushTimeout(PushError):
     """No complete answer within the deadline."""
+
+
+class PushOff(PushFailed):
+    """``GC_PUSH_OFFLINE`` is set: nothing is resolved or sent."""
 
 
 def endpoint_problem(url: Any) -> Optional[str]:
@@ -228,18 +245,48 @@ def endpoint_problem(url: Any) -> Optional[str]:
         return "the push address must be a public name, not an address"
     except OSError:
         pass
+    if not push_service(host):
+        return NOT_A_PUSH_SERVICE
     return None
 
 
+def push_service(host: str) -> bool:
+    """``host`` is one of ``PUSH_SERVICES`` (case-insensitive, no trailing dot)."""
+    h = host.rstrip(".").lower()
+    return any(h.endswith(s) and len(h) > len(s) if s.startswith(".") else h == s
+               for s in PUSH_SERVICES)
+
+
+def _v4_ok(ip) -> bool:
+    return bool(ip.is_global) and not ip.is_multicast
+
+
 def allowed_ip(text: Any) -> bool:
-    """A public unicast address (never loopback, private, link-local, shared,
-    reserved, multicast or unspecified; an IPv4-mapped IPv6 by its IPv4)."""
+    """A public unicast address: never loopback, private, link-local, shared,
+    reserved, multicast or unspecified. IPv6 site-local (fec0::/10) and
+    IPv4-compatible (::/96) are refused; an IPv4 inside an IPv6 address
+    (::ffff:, NAT64 64:ff9b::/96, 6to4, Teredo's server and client) must be
+    public itself, and the IPv6 address too (except a mapped one, which is
+    its IPv4)."""
     try:
         ip = ipaddress.ip_address(str(text).split("%", 1)[0])
     except ValueError:
         return False
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv4Address):
+        return _v4_ok(ip)
+    if ip.ipv4_mapped is not None:
+        return _v4_ok(ip.ipv4_mapped)
+    if ip.is_site_local or int(ip) >> 32 == 0 or ip in _NAT64_LOCAL:
+        return False
+    inner = []
+    if ip in _NAT64:
+        inner.append(ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF))
+    if ip.sixtofour is not None:
+        inner.append(ip.sixtofour)
+    if ip.teredo is not None:
+        inner.extend(ip.teredo)
+    if not all(_v4_ok(v4) for v4 in inner):
+        return False
     return bool(ip.is_global) and not ip.is_multicast
 
 
@@ -318,6 +365,8 @@ def post(endpoint: str, body: bytes, headers: dict, *, timeout: float = TIMEOUT_
          resolve=_resolve, context=None) -> tuple:
     """POST ``body`` to a push endpoint under the rules above:
     ``(status, retry_after)``, or ``PushRefused``/``PushFailed``/``PushTimeout``."""
+    if os.environ.get(OFF_ENV, "").strip() not in ("", "0"):
+        raise PushOff(f"{OFF_ENV} is set")
     problem = endpoint_problem(endpoint)
     if problem:
         raise PushRefused(problem)
@@ -363,6 +412,8 @@ def failure_text(exc: BaseException) -> str:
     """Why a push failed, in words that never carry the endpoint (a secret)."""
     if isinstance(exc, PushTimeout):
         return f"the push service did not answer within {TIMEOUT_SECONDS} s"
+    if isinstance(exc, PushOff):
+        return f"sending is off on this hub ({OFF_ENV} is set)"
     if isinstance(exc, PushRefused):
         return "the device's push address is not a public https push service"
     return "the push service could not be reached"
