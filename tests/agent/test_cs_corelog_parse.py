@@ -128,7 +128,6 @@ def test_facts_of_a_restart_after_a_crash():
     ("MTH: MTH_WindowProc: WM_MethodLoaded success: SIMDISTB.M", ("method", "SIMDISTB.M")),
     ("SEQ: HandleGMStart: sequence valid, setting status: eSTAT_SequenceRunning",
      ("seq_start", None)),
-    ("SEQ: SeqEngWndProc: WMU_SEQ_ENDSEQUENCE", ("seq_ending", None)),
     ("SEQ: HandleEndPostSequence, bStopped=1", ("seq_end", True)),
     ("SEQ: HandleGMStop, bStopReq=1", ("stop_requested", None)),
     ("SEQ: SeqEngWndProc: GM_ABORT, calling SeqX_StopSequence", ("stop_requested", None)),
@@ -145,6 +144,7 @@ def test_each_fact(text, fact):
 
 @pytest.mark.parametrize("text", [
     "SEQ: SeqEngWndProc: WMU_SEQ_ENDSEQUENCE2",
+    "SEQ: SeqEngWndProc: WMU_SEQ_ENDSEQUENCE",         # review 10: nothing read it
     "TOP: in WM_TOP_BYE2",
     "TOP: in WM_CLOSE",                # a click on close that did not close (GC-2, 2026-10-05)
     "MTH: MTH_WindowProc: WM_MethodStored success: DA.M",

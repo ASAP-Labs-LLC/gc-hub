@@ -106,8 +106,8 @@ def facts(line):
     ``acq`` (ACQSTATUS, e.g. PRERUN), ``seq_on`` (0/1 from ``_SEQUENCEON``),
     ``injection`` (InjNum or None), ``vial``, ``data_file`` (the run's
     ``.D`` folder name), ``method`` (not the copies inside a ``.D``),
-    ``seq_start`` (HandleGMStart: sequence valid), ``seq_ending``
-    (WMU_SEQ_ENDSEQUENCE), ``seq_end`` (HandleEndPostSequence; True when
+    ``seq_start`` (HandleGMStart: sequence valid), ``seq_end``
+    (HandleEndPostSequence; True when
     ``bStopped=1``), ``stop_requested`` (a person pressed Stop or Abort:
     HandleGMStop / GM_ABORT; a ``bStopReq=1`` alone is also a normal end),
     ``cs_start`` (entering the message loop), ``cs_closing`` (WM_TOP_BYE, or
@@ -163,8 +163,6 @@ def facts(line):
     if mod == "SEQ":
         if t.startswith("HandleGMStart: sequence valid"):
             return [("seq_start", None)]
-        if t.strip() == "SeqEngWndProc: WMU_SEQ_ENDSEQUENCE":
-            return [("seq_ending", None)]
         m = SEQ_END_RE.match(t)
         if m:
             return [("seq_end", m.group(1) == "1")]
@@ -218,14 +216,11 @@ class LogState:
         self.sequence_on = None
         self.seq_since = None
         self._seq_latched = False
-        self.seq_ending_at = None
         self.stop_requested = False
-        self.seq_end_stopped = False
         self.vial = None
         self.data_file = None
         self.method = None
         self.last_injection = None
-        self.inj_num = None
         self.started_at = None
         self.closing = False
         self.closed = False
@@ -276,16 +271,12 @@ class LogState:
                     self._seq(True, at, out)
             elif kind == "seq_start":
                 self._seq_latched = False
-                self.stop_requested = self.seq_end_stopped = False
-                self.seq_ending_at = None
+                self.stop_requested = False
                 self.vial = None
                 if self.sequence_on == 1:          # a new sequence: its own start time
                     self.seq_since = at
                 self._seq(True, at, out)
-            elif kind == "seq_ending":
-                self.seq_ending_at = at
             elif kind == "seq_end":
-                self.seq_end_stopped = bool(value) or self.stop_requested
                 self._seq_latched = True
                 self._seq(False, at, out)
                 self.vial = None
@@ -319,8 +310,6 @@ class LogState:
                 self._last_abort_at = at
             elif kind == "injection":
                 self.last_injection = at
-                if value is not None:
-                    self.inj_num = value
             elif kind == "vial":
                 self.vial, self._vial_at = value, at
             elif kind == "data_file":
@@ -339,8 +328,7 @@ class LogState:
                 self._seq_latched = True
                 self.acq_status = self.acq_since = None
                 self.vial = self.data_file = self.method = None
-                self.stop_requested = self.seq_end_stopped = False
-                self.seq_ending_at = None
+                self.stop_requested = False
                 self.started_at = at
                 self.closing = self.closed = False
             elif kind == "cs_closing":
@@ -781,6 +769,11 @@ def now_report(instrument=1, path=None, ini_path=None, out=None, stuck_minutes=1
         out.write("ChemStation %s since %s%s; sequence %s\n" % (
             st.acq_status, st.acq_since, ready,
             {1: "on", 0: "off"}.get(st.sequence_on, "not known")))
+    if found:
+        out.write(("ChemStation started at %s" % st.started_at.strftime("%Y-%m-%d %H:%M:%S")
+                   if st.started_at else "ChemStation started: not in the log's tail")
+                  + ("; last injection at %s\n" % st.last_injection.strftime("%Y-%m-%d %H:%M:%S")
+                     if st.last_injection else "; no injection in the log's tail\n"))
     return 0 if found else 2
 
 

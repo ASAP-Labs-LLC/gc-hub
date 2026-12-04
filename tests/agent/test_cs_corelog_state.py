@@ -82,9 +82,8 @@ def test_a_new_sequence_after_an_end_turns_it_on_again():
 def test_a_person_stopping_it():
     st, _ = run("stopped_by_person.txt")
     assert st.stop_requested is True and st.sequence_on == 0
-    assert st.seq_end_stopped is True              # stopped (HandleGMStop) before the end
     st.feed(L("2026-09-23 11:00:00.000", "SEQ: HandleGMStart: sequence valid, setting status: x"))
-    assert st.stop_requested is False and st.seq_end_stopped is False
+    assert st.stop_requested is False
 
 
 def test_a_restart_after_a_crash():
