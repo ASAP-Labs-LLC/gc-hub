@@ -16,7 +16,10 @@ def test_events_and_priorities():
         "qc-no-limits": "urgent", "agent-offline": "urgent", "pc-used": "high",
         "agent-restarted": "high", "sequence-started": "default",
         "sequence-finished": "default", "qc-only-ended": "default", "offline-runs": "default",
-        "vetting-on": "high", "vetting-off": "default", "test": "default"}
+        "vetting-on": "high", "vetting-off": "default",
+        "gc-stuck": "urgent", "gc-error": "urgent", "cs-closed-unexpectedly": "urgent",
+        "cs-closed": "default",                                  # v9.1, from the log
+        "test": "default"}
 
 
 @pytest.mark.parametrize("event,facts,title,body", [
@@ -150,6 +153,16 @@ def test_events_and_priorities():
     ("test", {"instrument": "GC-2", "person": "Ryan"},
      "GC-2: test alert", "Alerts from the GC hub reach this phone. Sent by Ryan."),
     ("test", {}, "GC hub: test alert", "Alerts from the GC hub reach this phone."),
+    ("gc-stuck", {"instrument": "GC-2", "state": "PRERUN", "minutes": 10, "vial": 96},
+     "GC-2: stuck in PRERUN",
+     "ChemStation has been in PRERUN for over 10 min during its sequence, at vial 96. "
+     "Check the GC."),
+    ("gc-error", {"instrument": "GC-2"}, "GC-2: ChemStation shows an error",
+     "ChemStation has been in ERROR for over a minute. Check the GC."),
+    ("cs-closed-unexpectedly", {"instrument": "GC-2"}, "GC-2: ChemStation closed unexpectedly",
+     "Nothing runs on GC-2 until someone opens ChemStation again."),
+    ("cs-closed", {}, "The GC: ChemStation was closed",
+     "Nothing runs on The GC until someone opens ChemStation again."),
 ])
 def test_compose(event, facts, title, body):
     assert compose(event, facts) == (title, body, alerts_text.EVENTS[event])
@@ -158,7 +171,8 @@ def test_compose(event, facts, title, body):
 def test_every_event_has_a_case_above():
     covered = {"qc-failed", "sequence-paused", "qc-late", "qc-no-limits", "agent-offline",
                "pc-used", "agent-restarted", "sequence-started", "sequence-finished",
-               "qc-only-ended", "offline-runs", "vetting-on", "vetting-off", "test"}
+               "qc-only-ended", "offline-runs", "vetting-on", "vetting-off", "test",
+               "gc-stuck", "gc-error", "cs-closed-unexpectedly", "cs-closed"}
     assert covered == set(alerts_text.EVENTS)
 
 

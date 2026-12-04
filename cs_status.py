@@ -25,6 +25,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import re
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -338,6 +339,9 @@ def alert(iid: Optional[str], event: str, facts: dict, *, dedupe_key: Optional[s
 EVENT_KINDS = ("state", "pre-run", "post-run", "method-loaded", "cs-closed", "stuck", "error",
                "no-injection", "external-run")
 PROBLEM_KINDS = ("stuck", "error", "no-injection", "external-run")
+LOG_ALERT_KINDS = ("stuck", "error", "cs-closed")     # v9.1: from ChemStation's own log
+_MINUTES_RE = re.compile(r"for over (\d{1,4}) min")
+_VIAL_RE = re.compile(r"\(vial (\d{1,3})\)")
 MAX_EVENTS = 500
 MAX_METHODS = 500
 SEQ_MAX = 2 ** 63
@@ -485,6 +489,8 @@ def add_events(iid: str, events: Any, *, db=None, now=None) -> int:
             stored_top = cs_store.timeline.max_seq(iid, db=conn)
     if fresh:
         live.publish("instrument", {"instrument_id": iid})
+    if seq_id is None and fresh:
+        _log_alerts(iid, fresh, db=db, now=now)
     if seq_id is not None:
         if paused:
             live.publish("sequence", {"instrument_id": iid})
@@ -496,6 +502,39 @@ def add_events(iid: str, events: Any, *, db=None, now=None) -> int:
                "state": p.get("to_state") or p.get("from_state")},
               dedupe_key=pause_key, db=db, now=now)
     return max(last, stored_top - base, 0)
+
+
+def _log_alerts(iid: str, rows: list, *, db, now) -> None:
+    """v9.1 (spec §24): a GC whose agent reads ChemStation's log (its block's
+    ``service`` is ``"log"``) runs ChemStation's own sequences, so with no hub
+    sequence active its ``stuck``/``error``/``cs-closed`` events alert by
+    themselves, one alert per stored event (the key names its seq)."""
+    rows = [r for r in rows if r["kind"] in LOG_ALERT_KINDS]
+    if not rows:
+        return
+    try:
+        block, _seen = cs_store.agent_cs.get(iid, db=db)
+        if not isinstance(block, dict) or block.get("service") != "log":
+            return
+        inst = cs_store.cs_instrument.get(iid, db=db)
+        name = (inst or {}).get("name") or iid
+    except Exception:  # noqa: BLE001 - an alert is never worth failing the events
+        log.exception("cs_status: log alerts for %s", iid)
+        return
+    for r in rows:
+        detail = r.get("detail") or ""
+        facts: dict = {"instrument": name}
+        if r["kind"] == "stuck":
+            event = "gc-stuck"
+            m, v = _MINUTES_RE.search(detail), _VIAL_RE.search(detail)
+            facts.update(state=r.get("to_state"), minutes=int(m.group(1)) if m else None,
+                         vial=int(v.group(1)) if v else None)
+        elif r["kind"] == "error":
+            event = "gc-error"
+            facts["state"] = r.get("to_state")
+        else:
+            event = "cs-closed-unexpectedly" if "unexpectedly" in detail else "cs-closed"
+        alert(iid, event, facts, dedupe_key=f"cs-log:{iid}:{r['agent_seq']}", db=db, now=now)
 
 
 def set_inventory(iid: str, names: Any, *, db=None, now=None) -> int:

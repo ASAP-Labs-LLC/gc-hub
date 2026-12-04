@@ -31,6 +31,11 @@
         ['qc-only-ended', 'QC only ended', 'default'],
         ['vetting-on', "LEM isn't reading a GC: results wait for approval", 'high'],
         ['vetting-off', 'Results go out again without approval', 'default'],
+        // v9.1 (spec §24): read from ChemStation's own log, during ChemStation's own sequences
+        ['gc-stuck', "A GC is stuck during ChemStation's sequence", 'urgent'],
+        ['gc-error', 'ChemStation shows an error for over a minute', 'urgent'],
+        ['cs-closed-unexpectedly', 'ChemStation closed unexpectedly', 'urgent'],
+        ['cs-closed', 'ChemStation was closed', 'default'],
     ];
 
     function eventRows(events) {

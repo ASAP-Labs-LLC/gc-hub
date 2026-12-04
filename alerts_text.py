@@ -21,6 +21,9 @@ EVENTS = {  # event: priority (ntfy names)
     "offline-runs": "default",
     # lane W (spec D19, §23): LEM-down vetting per GC
     "vetting-on": "high", "vetting-off": "default",
+    # v9.1 (spec §24): from ChemStation's own log, during ChemStation's own sequences
+    "gc-stuck": "urgent", "gc-error": "urgent", "cs-closed-unexpectedly": "urgent",
+    "cs-closed": "default",
     "test": "default"}
 ALLOWED_FACTS = ("instrument", "cut", "value", "low", "high", "vial", "minutes", "state",
                  "runs", "finish", "person", "reason_code")
@@ -201,6 +204,20 @@ def compose(event: str, facts: Mapping) -> tuple[str, str, str]:
         title = (f"{who}: QC only ended by {person}" if f["person"] is not None
                  else f"{who}: QC only ended")
         body = "Customer samples can run again."
+    elif event == "gc-stuck":
+        title = f"{who}: stuck in {state}" if state else f"{who}: stuck"
+        if state and minutes:
+            body = (f"ChemStation has been in {state} for over {minutes} min during its sequence"
+                    + (f", at vial {vial}" if vial else "") + ". Check the GC.")
+        else:
+            body = "ChemStation is stuck during its sequence. Check the GC."
+    elif event == "gc-error":
+        title = f"{who}: ChemStation shows an error"
+        body = "ChemStation has been in ERROR for over a minute. Check the GC."
+    elif event in ("cs-closed-unexpectedly", "cs-closed"):
+        title = (f"{who}: ChemStation closed unexpectedly" if event == "cs-closed-unexpectedly"
+                 else f"{who}: ChemStation was closed")
+        body = f"Nothing runs on {who} until someone opens ChemStation again."
     elif event == "vetting-on":
         waits = "New results wait for approval in the hub."
         if f["person"] is not None:
