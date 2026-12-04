@@ -384,7 +384,7 @@
             } else if (key) {
                 text = 'Remote control is off for ' + gc + ' until this setup line is done: ' + U.setupItemTitle(key, gc) + '.';
             } else {
-                text = item ? 'Remote control is off for ' + gc + ': setup item ' + item + ' is not done.'
+                text = item ? 'Remote control is off for ' + gc + ": a setup line isn't done."
                             : 'Remote control is off for ' + gc + '. Turn it on in Setup.';
             }
             return { text,

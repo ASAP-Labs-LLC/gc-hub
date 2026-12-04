@@ -142,7 +142,9 @@ def test_the_switch_needs_items_1_to_9(cshub):
     assert len(_events(cshub.db, "cs_control_changed")) == 2
 
 
-PHASE0_TEXT = "Not yet: this GC's PC hasn't confirmed how to set the vial and abort a run (phase 0)."
+# v9.2: in the setup page's words (no "phase 0")
+PHASE0_TEXT = ("Not yet: starting runs from the hub waits for the supervised test at this GC's computer, "
+               "which confirms how to set the vial and stop a run.")
 
 
 def _phase0(cshub):

@@ -61,6 +61,30 @@ BRIDGE_WORDS = {
 }
 
 
+# v9.2 (spec §25): the setup page's line titles (GCUi's), for what the hub says
+# about a run setup item (a refusal, a held gate): never "item <n>"
+LINE_TITLES = {
+    1: "Read ChemStation's log",
+    2: "ChemStation's log found (and its name matching the hub's)",
+    3: "Status shows right",
+    4: "Tray and vials",
+    5: "QC check paired with LEM",
+    6: "Alerts set up",
+    7: "A week of runs watched",
+    8: "Allowed at the PC",
+    9: "Each control tried once",
+    10: "Remote control on",
+}
+
+
+def lines_text(numbers) -> str:
+    """Run setup items as the setup page's lines: "A, B and C"."""
+    titles = [LINE_TITLES.get(n, "a setup line") for n in numbers]
+    if len(titles) <= 1:
+        return titles[0] if titles else ""
+    return ", ".join(titles[:-1]) + " and " + titles[-1]
+
+
 def _plural(n: int, word: str) -> str:
     return f"{n} {word}" if n == 1 else f"{n} {word}s"
 

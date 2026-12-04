@@ -515,14 +515,14 @@ def test_setup_parts_settings_ticks_trial_switch(hub):
     assert _js(drv, "return !!document.querySelector('[data-testid=use-cs-name]');") is False     # GC-2's names agree
     assert _js(drv, "return Array.from(document.getElementById('rs-default_method').options)"
                     ".map(o => o.value).filter(Boolean);") == ["D7096.M", "SIMDISB.M"]
-    # remote control: locked; the trial and its tick wait for phase 0 at the GC PC (its status
-    # block: no vial variable, no abort), and say that first
+    # remote control: locked; the trial and its tick wait for the supervised test at the GC PC
+    # (phase 0: its status block has no vial variable, no abort), and say that first
     assert _js(drv, "return document.querySelector('[data-testid=control-switch]').disabled;") is True
-    assert _text(drv, "control-text") == "Off · waits for the phase 0 check at the GC PC"
+    assert _text(drv, "control-text") == "Off · waits for the supervised test at the GC's computer"
     assert _js(drv, "return document.querySelector('[data-testid=start-trial]').disabled;") is True
-    assert _text(drv, "trial-why") == "Waits for the phase 0 check at the GC PC"
+    assert _text(drv, "trial-why") == "Waits for the supervised test at the GC's computer"
     assert _js(drv, "return document.querySelector('[data-testid=tick-9]').disabled;") is True
-    assert _text(drv, "tick9-why") == "Waits for the phase 0 check at the GC PC"
+    assert _text(drv, "tick9-why") == "Waits for the supervised test at the GC's computer"
 
     # a bad setting is refused in its line (the QC vial on the Blank's), nothing saved
     _type_field(drv, "rs-qc_vial", "1")

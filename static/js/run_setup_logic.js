@@ -25,6 +25,15 @@
 
     function itemTitle(n) { return TITLES[n] || ('Item ' + n); }
 
+    /** v9.2 (spec §25): a run setup item as the setup page's line (GCUi's titles; item 2
+        also needs the names to match), never "item <n>". */
+    function lineTitle(n) {
+        if (n === 2) return "ChemStation's log found (and its name matching the hub's)";
+        const key = U.setupKey(n);
+        return key ? U.setupItemTitle(key) : 'a setup line';
+    }
+    function linesText(list) { return listText((list || []).map(lineTitle)); }
+
     /** "7", "7 and 8", "7, 8 and 9" (numbers or words). */
     function listText(list) {
         const a = (list || []).map(String);
@@ -140,7 +149,7 @@
 
     // phase 0 (integration review): the hub refuses item 9's tick, the trial and the switch
     // (409) until the GC PC's status block says the vial variable and abort work
-    const PHASE0_WHY = 'Waits for the phase 0 check at the GC PC';
+    const PHASE0_WHY = "Waits for the supervised test at the GC's computer";
     function phase0Ok(block) {
         return !!(block && block.vial_supported === true && block.abort_supported === true);
     }
@@ -164,7 +173,7 @@
         }
         if (phase0Blocks(opts)) return { open: false, canStart: false, text: 'No trial running.', why: PHASE0_WHY };
         const missing = _missing(cl.items, TRIAL_NEEDS);
-        return { open: false, canStart: missing.length === 0, text: 'No trial running.', why: missing.length ? 'needs ' + listText(missing) : '' };
+        return { open: false, canStart: missing.length === 0, text: 'No trial running.', why: missing.length ? 'Needs: ' + linesText(missing) : '' };
     }
 
     /** Item 10's switch: locked until 1–9 are done (and phase 0, opts.phase0); turning it
@@ -174,14 +183,14 @@
             // on, but a control item has gone back to not done: the server holds every go
             const held = _missing(cl.items, CONTROL_ITEMS);
             if (held.length) {
-                return { on: true, canChange: true, text: 'On, but held: item ' + held[0] + ' (' + itemTitle(held[0]) + ') is not done' };
+                return { on: true, canChange: true, text: 'On, but held: ' + lineTitle(held[0]) + " isn't done" };
             }
             return { on: true, canChange: true, text: 'On · turning it off stops control at once' };
         }
-        if (phase0Blocks(opts)) return { on: false, canChange: false, text: 'Off · waits for the phase 0 check at the GC PC' };
+        if (phase0Blocks(opts)) return { on: false, canChange: false, text: 'Off · ' + PHASE0_WHY[0].toLowerCase() + PHASE0_WHY.slice(1) };
         const missing = _missing(cl.items, SWITCH_NEEDS);
         if (missing.length) {
-            return { on: false, canChange: false, text: 'Off · locked until ' + listText(missing) + (missing.length === 1 ? ' is' : ' are') + ' done' };
+            return { on: false, canChange: false, text: 'Off · unlocks when these are done: ' + linesText(missing) };
         }
         return { on: false, canChange: true, text: 'Off · ready to turn on' };
     }
@@ -375,7 +384,7 @@
     }
 
     const api = {
-        acqWord, plainItem, meanwhileText, CONTROL_LOCKED, RUN_MINUTES,
+        acqWord, plainItem, meanwhileText, CONTROL_LOCKED, RUN_MINUTES, lineTitle, linesText,
         TITLES, CONTROL_ITEMS, TRIAL_NEEDS, SWITCH_NEEDS, TRY_OPS, CS_NAME_LABEL, PHASE0_WHY, phase0Ok, tickView,
         itemTitle, listText, lowerFirst, typedMatches, fromChecklist, bridgeSwitchView, logSwitchView, LOG_EXPLAIN,
         itemStates,

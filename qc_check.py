@@ -619,7 +619,7 @@ def run_calibration(iid: str, *, blank_first: Any, by: str, db=None) -> dict:
     def build(conn, inst):
         cal = inst["settings"].get("cal_name")
         if not cal:
-            raise Refused("no-cal-name", "Set the CAL name on the run setup page first.")
+            raise Refused("no-cal-name", "Set the CAL name in Setup (Run from the hub: Tray and vials) first.")
         rows = ([{"name": "Blank", "kind": "blank", "vial": None}] if blank_first else [])
         rows.append({"name": cal, "kind": "cal", "vial": None})
         return {"rows": rows, "qc_only_runs": True, "reuse": False}

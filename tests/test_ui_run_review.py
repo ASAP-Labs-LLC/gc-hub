@@ -658,7 +658,7 @@ def test_a_refused_setup_change_shows_the_hub_s_reason_in_its_line(hub):
     click_when_ready(drv, "[data-testid=confirm-ok]")
     _unlock(drv, pw)
     assert _wait(lambda: _js(drv, "const m = document.querySelector(\"li[data-key='on'] .rs-msg.err\");"
-                                  "return m ? m.textContent : '';").startswith("Finish run setup items 1-9 first"),
+                                  "return m ? m.textContent : '';").startswith("Finish these setup lines first: "),
                  timeout=30)
     assert get(port, "/api/instruments/gc2/run-setup")[1]["control_enabled"] is False
     assert [e for e in _page_errors(drv) if "/chemstation/settings" not in e] == []

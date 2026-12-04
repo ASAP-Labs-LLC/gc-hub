@@ -167,7 +167,7 @@
             const can = flying && !!(st.cs && st.cs.abortSupported);
             out.push(h('button', { type: 'button', className: 'btn btn-sm btn-danger', 'data-testid': 'abort', text: 'Abort…', disabled: !can,
                                    title: !flying ? 'Nothing is injecting.' : (can ? 'Stop the run injecting now'
-                                       : "Abort isn't confirmed on this ChemStation yet (phase 0)."), onclick: abortRun }));
+                                       : "Abort waits for the supervised test at the GC's computer."), onclick: abortRun }));
         }
         if (!qcOnly()) {
             out.push(h('button', { type: 'button', className: 'btn btn-ghost btn-sm', 'data-testid': 'start-qc-only', text: 'QC only…', onclick: startQcOnly }));

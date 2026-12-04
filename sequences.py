@@ -21,6 +21,7 @@ import eta
 import gate
 import live
 import run_setup
+import run_setup_rules
 import sequence_rules
 import store
 from cs_status import BadRequest, NotFound, Refused, iso, parse_iso, utc_now  # noqa: F401 (contract: sequences.Refused)
@@ -327,7 +328,8 @@ HOLD_TEXT = {
 
 
 def _hold_message(d, name: str) -> str:
-    item = f" (run setup item {d.item})" if d.item else ""
+    # v9.2: the setup page's line that holds it, by its title (never "item <n>")
+    item = f": {run_setup_rules.LINE_TITLES.get(d.item, 'a setup line')} isn't done" if d.item else ""
     return HOLD_TEXT.get(d.reason, "{name} can't start now.").format(name=name, item=item)
 
 

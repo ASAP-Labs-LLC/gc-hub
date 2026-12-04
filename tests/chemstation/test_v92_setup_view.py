@@ -7,6 +7,7 @@ requirement it had: control never unlocks on a mismatched name."""
 from __future__ import annotations
 
 import copy
+import re
 
 import pytest
 
@@ -218,3 +219,57 @@ def test_the_checklist_names_the_lem_machine_from_the_cache_only(cshub, monkeypa
     cl = run_setup.checklist("gc2", db=cshub.db, now=utcnow())
     assert cl["view"]["lem_title"] == "Agilent GC 2" and seen
     assert lem_machines is not None
+
+
+# ── v9.2 review: words by the setup page's line titles, never the old item numbers ──
+
+def test_the_refusals_name_the_setup_lines(cshub):     # noqa: F811
+    import pytest
+    from cs_status import BadRequest, Refused
+    with pytest.raises(Refused) as exc:
+        run_setup.save_settings("gc2", {"control_enabled": True}, by="Ryan", db=cshub.db)
+    assert exc.value.reason == "checklist"
+    assert exc.value.message.startswith("Finish these setup lines first: Read ChemStation's log, ")
+    assert "Each control tried once." in exc.value.message
+    with pytest.raises(Refused) as exc:
+        run_setup.trial("gc2", confirm="GC-2", end=False, by="Ryan", db=cshub.db)
+    assert exc.value.reason == "trial-not-allowed"
+    assert exc.value.message.startswith("The trial needs these setup lines done first: ")
+    assert "A week of runs watched" in exc.value.message
+    with pytest.raises(BadRequest) as exc:
+        run_setup.tick_item("gc2", 5, done=True, by="Ryan", db=cshub.db)
+    assert "A week of runs watched" in str(exc.value) and "Each control tried once" in str(exc.value)
+    assert "phase 0" not in run_setup.PHASE0_TEXT
+
+
+def test_a_held_gate_names_the_line(cshub):     # noqa: F811
+    from types import SimpleNamespace
+    import sequences
+    assert sequences._hold_message(SimpleNamespace(reason="control-off", item=5), "GC-2") == \
+        "Remote control is off for GC-2: QC check paired with LEM isn't done."
+    assert sequences._hold_message(SimpleNamespace(reason="control-off", item=None), "GC-2") == \
+        "Remote control is off for GC-2."
+    assert rsr.lines_text([2]) == "ChemStation's log found (and its name matching the hub's)"
+    assert rsr.lines_text([5, 6]) == "QC check paired with LEM and Alerts set up"
+
+
+def test_no_user_facing_text_uses_old_item_numbers():
+    """Every refusal or gate line the hub shows about setup names a line, never
+    "item <n>", "items 1-9", "the run setup page" or phase 0. (The rules' own
+    ``detail``/``who`` stay in the API for tools and tests; no page shows them:
+    the setup page words each line with GCRunSetupLogic.plainItem.)"""
+    import ast
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent.parent
+    bad = re.compile(r"\bitems? \d|run setup (item|page)|phase 0\)")
+    found = []
+    for name in ("run_setup.py", "sequences.py", "qc_check.py"):
+        tree = ast.parse((root / name).read_text(encoding="utf-8"))
+        docstrings = {id(n.body[0].value) for n in ast.walk(tree)
+                      if isinstance(n, (ast.Module, ast.FunctionDef, ast.ClassDef)) and n.body
+                      and isinstance(n.body[0], ast.Expr) and isinstance(n.body[0].value, ast.Constant)}
+        for node in ast.walk(tree):
+            if (isinstance(node, ast.Constant) and isinstance(node.value, str)
+                    and id(node) not in docstrings and bad.search(node.value)):
+                found.append((name, node.lineno, node.value[:60]))
+    assert found == []

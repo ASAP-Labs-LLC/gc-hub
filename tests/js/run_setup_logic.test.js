@@ -121,8 +121,9 @@ module.exports = (t) => {
     t.eq(RS.whoText(cl.items[1], NOW), 'checked just now');            // no read time: never throws
     t.eq(RS.whoText(cl.items[1], NOW, NaN), 'checked just now');
 
-    // ── the trial: needs 1–8; open shows its countdown ────────────────────
-    t.eq(RS.trialView(cl, NOW), { open: false, canStart: false, text: 'No trial running.', why: 'needs 7 and 8' });
+    // ── the trial: needs 1–8 (v9.2: named by the setup page's lines); open shows its countdown ──
+    t.eq(RS.trialView(cl, NOW), { open: false, canStart: false, text: 'No trial running.',
+                                  why: 'Needs: A week of runs watched and Allowed at the PC' });
     const ready = RS.fromChecklist(Object.assign({}, BODY, { items: BODY.items.map(i => (i.item <= 8 ? item(i.item, true) : i)) }), NOW);
     t.eq(RS.trialView(ready, NOW), { open: false, canStart: true, text: 'No trial running.', why: '' });
     const open = RS.fromChecklist(Object.assign({}, BODY, { trial: { open: true, until, by: 'Ryan C (10.0.0.5)', tries: {} } }), NOW);
@@ -133,24 +134,27 @@ module.exports = (t) => {
     t.eq(RS.trialCountdown(null, NOW), 'no end time');
 
     // ── item 10, the switch: locked until 1–9 are done ────────────────────
-    t.eq(RS.controlView(cl, false), { on: false, canChange: false, text: 'Off · locked until 7, 8 and 9 are done' });
+    t.eq(RS.controlView(cl, false), { on: false, canChange: false,
+        text: 'Off · unlocks when these are done: A week of runs watched, Allowed at the PC and Each control tried once' });
     const nine = RS.fromChecklist({ items: Array.from({ length: 10 }, (_, i) => item(i + 1, i < 9)), done: 9, total: 10 }, NOW);
     t.eq(RS.controlView(nine, false), { on: false, canChange: true, text: 'Off · ready to turn on' });
     t.eq(RS.controlView(nine, true), { on: true, canChange: true, text: 'On · turning it off stops control at once' });
     const eight = RS.fromChecklist({ items: Array.from({ length: 10 }, (_, i) => item(i + 1, i !== 8)), done: 9, total: 10 }, NOW);
-    t.eq(RS.controlView(eight, false).text, 'Off · locked until 9 is done');
+    t.eq(RS.controlView(eight, false).text, 'Off · unlocks when these are done: Each control tried once');
     // review fix: on, but a control item (1, 2, 3, 5, 8) has gone back to not done -> held, say which
     const held = RS.fromChecklist({ items: Array.from({ length: 10 }, (_, i) => item(i + 1, i !== 7 && i !== 9)), done: 8, total: 10 }, NOW);
     t.eq(RS.controlView(held, true), { on: true, canChange: true,
-        text: 'On, but held: item 8 (Allowed at the PC) is not done' });
+        text: "On, but held: Allowed at the PC isn't done" });
     const held2 = RS.fromChecklist({ items: Array.from({ length: 10 }, (_, i) => item(i + 1, ![1, 4].includes(i))), done: 8, total: 10 }, NOW);
-    t.eq(RS.controlView(held2, true).text, 'On, but held: item 2 (ChemStation found) is not done');
+    t.eq(RS.controlView(held2, true).text, "On, but held: ChemStation's log found (and its name matching the hub's) isn't done");
+    t.eq(RS.lineTitle(5), 'QC check paired with LEM');
+    t.eq(RS.lineTitle(42), 'a setup line');
     t.eq(RS.controlView(nine, true).text, 'On · turning it off stops control at once');
 
     // ── phase 0 (integration review): until the GC PC's status says the vial variable and
     //    abort work (vial_supported, abort_supported), item 9's tick, the trial and turning
     //    the switch on wait, and say why; turning it off and unticking never wait ──
-    t.eq(RS.PHASE0_WHY, 'Waits for the phase 0 check at the GC PC');
+    t.eq(RS.PHASE0_WHY, "Waits for the supervised test at the GC's computer");
     t.eq(RS.phase0Ok({ vial_supported: true, abort_supported: true }), true);
     t.eq(RS.phase0Ok({ vial_supported: true, abort_supported: false }), false);
     t.eq(RS.phase0Ok({ vial_supported: false, abort_supported: true }), false);
@@ -159,7 +163,7 @@ module.exports = (t) => {
     t.eq(RS.trialView(ready, NOW, { phase0: true }).canStart, true);
     t.eq(RS.trialView(open, NOW, { phase0: false }).open, true);                         // an open trial can still end
     t.eq(RS.controlView(nine, false, { phase0: false }),
-        { on: false, canChange: false, text: 'Off · waits for the phase 0 check at the GC PC' });
+        { on: false, canChange: false, text: "Off · waits for the supervised test at the GC's computer" });
     t.eq(RS.controlView(nine, true, { phase0: false }).canChange, true);                 // off is always allowed
     t.eq(RS.controlView(nine, false, { phase0: true }).canChange, true);
     const i9 = (done) => ({ item: 9, done, title: '', detail: '', who: '', blocked_by: null, action: null });

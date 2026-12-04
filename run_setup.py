@@ -31,8 +31,8 @@ TICKABLE = (7, 9)
 SWITCH_ITEMS = tuple(range(1, 10))
 ALLOWED = frozenset({"settings", "control_enabled", "password"})
 PHASE0_ITEM = 9
-PHASE0_TEXT = ("Not yet: this GC's PC hasn't confirmed how to set the vial and abort a run "
-               "(phase 0).")
+PHASE0_TEXT = ("Not yet: starting runs from the hub waits for the supervised test at this GC's "
+               "computer, which confirms how to set the vial and stop a run.")
 
 
 def phase0_open(block) -> bool:
@@ -254,7 +254,7 @@ def control_ok(iid: str, *, db=None, now=None) -> tuple:
 
 def tick_item(iid: str, item: Any, *, done: Any, by: str, db=None) -> dict:
     if isinstance(item, bool) or item not in TICKABLE:
-        raise BadRequest("Only items 7 and 9 are ticked by a person.")
+        raise BadRequest(f"Only {run_setup_rules.lines_text(TICKABLE)} are ticked by a person.")
     if not isinstance(done, bool):
         raise BadRequest("done must be true or false")
     db = _db(db)
@@ -286,8 +286,12 @@ def trial(iid: str, *, confirm: Any, end: bool, by: str, db=None, now=None) -> d
     else:
         if not isinstance(confirm, str) or confirm.strip().casefold() != name.casefold():
             raise Refused("confirm", f"Type the GC's name ({name}) to start the trial.")
-        if not _checklist(iid, db=db, now=now, fetch=False)["trial_allowed"]:
-            raise Refused("trial-not-allowed", "The trial needs run setup items 1-8 done first.")
+        cl = _checklist(iid, db=db, now=now, fetch=False)
+        if not cl["trial_allowed"]:
+            missing = [i["item"] for i in cl["items"]
+                       if i["item"] in run_setup_rules.TRIAL_ITEMS and not i["done"]]
+            raise Refused("trial-not-allowed", "The trial needs these setup lines done first: "
+                                               f"{run_setup_rules.lines_text(missing)}.")
         _refuse_phase0(iid, db)
         until = iso(now + timedelta(minutes=TRIAL_MINUTES))
         with store.connection(db) as conn:
@@ -329,8 +333,8 @@ def save_settings(iid: str, body: Any, *, by: str, db=None) -> dict:
                     missing = [i["item"] for i in items
                                if i["item"] in SWITCH_ITEMS and not i["done"]]
                     if missing:
-                        raise Refused("checklist", f"Finish run setup items 1-9 first "
-                                                   f"(item {missing[0]} isn't done).")
+                        raise Refused("checklist", "Finish these setup lines first: "
+                                                   f"{run_setup_rules.lines_text(missing)}.")
                     _refuse_phase0(iid, conn)
                 if on != bool(inst["control_enabled"]):
                     cs_store.cs_instrument.set_control(iid, on, db=conn)
