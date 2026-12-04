@@ -30,6 +30,7 @@ log = logging.getLogger("gc_agent.chemstation.logbridge")
 
 POLL_S = 2.0
 PROCESS_EVERY_S = 30.0
+INI_EVERY_S = 60.0           # ChemStation.ini read at most this often while the log is missing
 CRASH_SLACK_S = 60.0         # a WER report this much older than the last sighting still counts
 
 
@@ -59,8 +60,10 @@ class LogBridge:
     def _setup(self, cs_cfg, path):
         self.cfg = dict(cs_cfg)
         instrument = self.cfg.get("instrument", 1)
+        self._path_given = bool(path)
         self.path = path or corelog.log_path(instrument, self.ini_path)
         self.tail = corelog.LogTail(self.path)
+        self._next_ini = 0.0
         self.rules = logrules.Rules()
         self.inst_name = None
         self.started = False
@@ -115,7 +118,17 @@ class LogBridge:
         local = datetime.fromtimestamp(now)
         events = []
         if not self.started:
-            self.inst_name = corelog.inst_name(self.cfg.get("instrument", 1), self.ini_path)
+            if now >= self._next_ini:
+                # ChemStation.ini at most once a minute while the log isn't there
+                # (GC-1 may never have one); a path it names later is picked up
+                self._next_ini = now + INI_EVERY_S
+                instrument = self.cfg.get("instrument", 1)
+                self.inst_name = corelog.inst_name(instrument, self.ini_path)
+                if not self._path_given:
+                    path = corelog.log_path(instrument, self.ini_path)
+                    if path != self.path:
+                        log.info("ChemStation's log: now %s", path)
+                        self.path, self.tail = path, corelog.LogTail(path)
             try:
                 self.rules.warm(self.tail.start(), now=local, t=now)
                 self.started = True
