@@ -1112,6 +1112,32 @@ ChemStation on GC-2. Check `current.txt` first.
    run setup item 9 shows "Blocked by phase 0", and remote control can't be
    turned on.
 
+### Real-PC check of the agent (the agent's tests on a GC PC)
+
+The agent's own test suite can run on a GC PC to check the agent there
+(Windows, the PC's Python). It is **read-only toward ChemStation**: every
+test reads fixtures and temporary copies only, never `C:\Chem32` or the
+real `win.ini`/`ChemStation.ini` (the suite points those at an empty temp
+folder and refuses to open anything under `C:\Chem32`), and on a PC where
+ChemStation is installed the tests that would open a real DDE conversation
+skip, saying why (a DDE connect broadcasts to every window, ChemStation's
+included, and reading ChemStation over DDE crashed it on GC-2).
+`GC_ALLOW_DDE_TESTS=1` lets those run: never set it on a GC PC.
+
+1. Copy a checkout of the release (or branch) to a folder of its own, not
+   the agent's version folder, and make a venv there with the PC's Python:
+   `python -m venv .venv`, then
+   `.venv\Scripts\python -m pip install pytest pystray Pillow pytest-timeout`
+   (`pytest-timeout` is optional; without it drop `--timeout=90`).
+2. From that folder:
+   `.venv\Scripts\python -m pytest tests\agent -q -rs -p no:cacheprovider --timeout=90`
+   (90 s per test; the suite takes a few minutes). `-p no:cacheprovider`
+   keeps pytest from writing `.pytest_cache`.
+3. Optional, v9.1: to replay the GC's own six months of ChemStation log
+   through the stuck rules, copy `C:\Chem32\1\TEMP\HPCORELOG-ONLINE.TXT` and
+   its `.bak*` files into another folder (a copy: the test refuses a folder
+   under `C:\Chem32`) and set `GC_CORELOG_DIR` to it for step 2.
+
 ### The hook macro (optional, read-only)
 
 `gc_agent\chemstation\hooks\asap_hooks.mac` (in the agent's version folder)
