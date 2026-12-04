@@ -582,3 +582,44 @@ Fixtures are cut from GC-2's logs with sample and data-file names replaced.
 - *Plain steps (Ryan, 2026-12-04, on the live page).* A line that ticks itself says exactly what makes it tick and how ("Nothing to click. Run anything on GC-2 the usual way in ChemStation (the QC sample is a good choice). This ticks itself a few minutes after that run finishes (a run takes about 12 minutes).") with the live state; it is marked "Nothing to do · waiting", never like a missed step, and says what can be done meanwhile ("Meanwhile you can do items 4 and 5.", from the lines' real `blocked_by`). The next line a person can do is highlighted with the primary button, and "Continue setup" goes there. Item 5 gives its actions in order (the LEM machine, then each pairing from the hub's pairing data); item 6: "In Settings → Alerts: choose a topic, subscribe to it in the ntfy app on your phone, then press Send test." No step names a QC sample ("AF26 rotates"): it says "the QC sample".
 - The run setup page's vetting switch moves to the setup page's top bar (for `?instrument=`). The run page's gate names the setup line that holds control and links to it.
 - *QC pairing by value (fix, Ryan: "step 5 won't progress").* LEM's `last_qc_at` is when LabStation read the line, not the injection (GC-2, 2026-12-04: AF26 injected 11:55:22, read 12:19:53), so the ±60 s window never found the hub's row and the pairing stayed "unknown". `qc_check._hub_row` now picks the written line by LEM's values (§9, "The pairing check"; a held run, never written, drops out; a weekend's approval counts by when it was written); the QC verdict never used that window (it judges the run's own results). **What this enables:** the pairing now works in production, so the hub records which form (corrected or raw) each QC test matched (`cs_pairing:<iid>`) and judges every later QC with it (`qc_check.forms_for` → `qc_gate.judge`), as §9 always intended. With LEM's corrections on the GCs at zero today both forms are the same number, so no verdict changes. It stays v9.2.0 (MINOR): designed behaviour now runs; no result is recalculated or rewritten.
+
+## 26. v9.3: alerts through Chrome's own notifications, not ntfy (2026-12-04)
+
+**Ryan's decisions:** "use chromes built in notification system instead of ntfy". Alerts reach a device **even when no hub tab is open** (Web Push), and **ntfy is removed**.
+
+**What stays.**
+- `alerts.enqueue`, `alerts_text.compose` (no Lab IDs or customer names, ever), the `alert_outbox` (dedupe key: at most once per problem), the bell panel.
+- Which alerts are on: the per-alert switches, admin-only, as today.
+- Only the transport changes, from the ntfy Sender to a Web Push Sender.
+
+**Devices.**
+- A signed-in person turns alerts on for the device they are using, in **Settings → Alerts → "Alerts on this computer/phone"**.
+- The page asks Chrome for permission and registers the hub's service worker (`/sw.js`, scope `/`). It sends the push subscription (endpoint and keys) to `POST /api/push/subscribe`, which needs a session, passes the cross-site guard, is JSON and is at most 64 KiB.
+- Each subscription is stored with the signed-in name, a short device label (browser and OS from the user agent, editable), when it was added, when it last received an alert, and its last error.
+- "Send a test to this device" sends a real push to that one device.
+- The page lists the person's own devices. An admin sees and can remove every device.
+- A push service answer of 404/410 removes that subscription; other failures retry with backoff, and the device shows "last error".
+- Every device gets every alert that is switched on.
+
+**Server.**
+- A VAPID key pair is made once and stored in the store (`settings_kv`).
+- The public key is served at `GET /api/push/key` (session). The private key never leaves the store, is redacted from the diagnostics bundle, and is never logged.
+- Payloads are encrypted per RFC 8291 (aes128gcm) and signed per RFC 8292 (VAPID, ES256), with a vetted, pinned library. The push request has a hard timeout and goes to the subscription's endpoint only (an https push service; never this machine or a LAN address).
+- The payload is `{title, body, tag, url, urgent}`. `tag` is the dedupe key, so a repeat replaces the earlier one on the screen. `url` is a hub path that opens the GC's run or vetting page. `urgent` alerts stay on screen until clicked (`requireInteraction`).
+
+**Service worker** (`static` via a root route, `Service-Worker-Allowed: /`):
+- `push` → `showNotification(title, {body, tag, data: {url}, requireInteraction: urgent, icon})`.
+- `notificationclick` → focus an open hub tab or open `url`.
+- It caches nothing and never intercepts fetches.
+
+**Where it works.**
+- Desktop Chrome and Edge on any computer: alerts arrive whenever the browser runs. Android Chrome works the same.
+- iPhone and iPad: only after the hub is added to the Home Screen from Safari. The page detects this case and says so, and the hub serves a web app manifest for it.
+- Push needs https: the LAN address (`http://asapsv1:5560`) can't turn alerts on, and the page says "Open https://gc.asaplabs.net to turn on alerts".
+
+**ntfy removed.**
+- The ntfy Sender, its settings (server/topic/token), its UI and `NTFY_URL` go.
+- The per-alert switches move to a new key, `alerts_events`, copied once from `alerts_ntfy.events`. The `alerts_ntfy` row is left untouched, so a rollback to v9.2 keeps its settings.
+- Setup part 2's "Alerts set up" is done when at least one device has alerts on and a test reached it. It says: "Turn alerts on for this computer or phone in Settings → Alerts, then Send test."
+
+**Release.** v9.3.0 (MINOR: no results or rules change). Release notes say plainly that ntfy is gone and how to turn alerts on.
