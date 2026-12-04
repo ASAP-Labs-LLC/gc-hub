@@ -151,8 +151,7 @@ def test_the_old_address_lands_on_part_2_and_the_page_has_three_parts(hub):
                                   "(the QC sample is a good choice).")
     assert items[2][1] == "waits"                         # it ticks itself: never a missed step
     assert _item(drv, "status", "return li.querySelector('.badge').textContent;").startswith("Nothing to do")
-    assert items[4][3] == ("In Settings → Alerts: choose a topic, subscribe to it in the ntfy app on your phone, "
-                           "then press Send test.")
+    assert items[4][3] == "Turn alerts on for this computer or phone in Settings → Alerts, then Send test."
     assert _item(drv, "alerts", "return li.querySelector('a[href=\"/settings#alerts\"]') !== null;")
     # meanwhile: what a person can do while a line waits (its blocker aside: it says so already)
     assert _item(drv, "status", "const m = li.querySelector('[data-testid=item-meanwhile]'); return m && m.textContent;") \

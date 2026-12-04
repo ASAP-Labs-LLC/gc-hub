@@ -366,8 +366,8 @@
                                   (v.matched || 0) + ' of ' + n + ' test' + (n === 1 ? '' : 's') + ' matched so far).' };
         }
         case 'alerts':
-            if (done) return { title, text: 'Done: alerts go to the phones subscribed in the ntfy app.' };
-            return { title, text: 'In Settings → Alerts: choose a topic, subscribe to it in the ntfy app on your phone, then press Send test.',
+            if (done) return { title, text: 'Done: a computer or phone has alerts on and a test reached it. Turn alerts on for more in Settings → Alerts.' };
+            return { title, text: 'Turn alerts on for this computer or phone in Settings → Alerts, then Send test.',
                      link: { text: 'Open Settings → Alerts', href: '/settings#alerts' } };
         case 'name': {
             if (done) return { title, text: 'Done: ChemStation and the hub both call it ' + (v.cs_name || gc) + '.' };

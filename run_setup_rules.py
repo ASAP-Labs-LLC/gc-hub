@@ -42,7 +42,7 @@ WHO = {
     3: "Automatic",
     4: "Admin",
     5: "Automatic (an admin pairs the columns here)",
-    6: "Admin (Settings → Alerts)",
+    6: "Anyone signed in (Settings → Alerts)",
     7: "Admin tick, name logged",
     8: "The person at the GC PC (tray: Allow remote control)",
     9: "Admin tick, name logged",
@@ -286,10 +286,11 @@ def items(f: Mapping) -> list[dict]:
         detail = f"All {_plural(len(targets), 'QC test')} match LEM."
     out.append(_item(5, five, detail, None, action))
 
-    # 6 Alerts
+    # 6 Alerts (v9.3, spec §26: Web Push): a device has alerts on and a test reached it
     six = g("alerts_ready") is True
-    out.append(_item(6, six, "Topic set and a test sent." if six else
-                     "Set the ntfy topic and send a test in Settings → Alerts.", None, "alerts"))
+    out.append(_item(6, six, "A computer or phone has alerts on and a test reached it." if six else
+                     "Turn alerts on for this computer or phone in Settings → Alerts, then Send test.",
+                     None, "alerts"))
 
     # 7 A week of runs watched
     tick7 = _tick(g("ticks"), 7)

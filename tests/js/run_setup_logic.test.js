@@ -265,10 +265,12 @@ module.exports = (t) => {
          "Not needed for live status. Remote control needs it, and it can't tick while LEM doesn't read this GC's results.");
     t.eq(p('qc', { lem_unreachable: true }).text, "LEM can't be reached right now; this ticks once it answers.");
     // Alerts set up (item 6)
+    // v9.3 (spec §26): Web Push to each computer or phone; done when one has alerts on and a test reached it
     t.eq(p('alerts', {}), { title: 'Alerts set up',
-                            text: 'In Settings → Alerts: choose a topic, subscribe to it in the ntfy app on your phone, then press Send test.',
+                            text: 'Turn alerts on for this computer or phone in Settings → Alerts, then Send test.',
                             link: { text: 'Open Settings → Alerts', href: '/settings#alerts' } });
-    t.eq(p('alerts', { alerts_ready: true }, { done: true }).text, 'Done: alerts go to the phones subscribed in the ntfy app.');
+    t.eq(p('alerts', { alerts_ready: true }, { done: true }).text,
+         'Done: a computer or phone has alerts on and a test reached it. Turn alerts on for more in Settings → Alerts.');
 
     // part 3: the name match is its own line (only matters for starting vials)
     t.eq(p('name', { names_match: true, cs_name: 'GC-2' }, { done: true }),

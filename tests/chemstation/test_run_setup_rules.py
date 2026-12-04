@@ -229,7 +229,14 @@ def test_item5_done_detail():
 def test_item6():
     f = facts(alerts_ready=False)
     assert not_done(f) == {6, 10}
-    assert by_item(rsr.items(f))[6]["action"] == "alerts"
+    six = by_item(rsr.items(f))[6]
+    assert six["action"] == "alerts"
+    # v9.3 (spec §26): Web Push; anyone signed in turns it on for their own device
+    assert six["detail"] == ("Turn alerts on for this computer or phone in Settings → Alerts, "
+                             "then Send test.")
+    assert six["who"] == "Anyone signed in (Settings → Alerts)"
+    assert by_item(rsr.items(READY))[6]["detail"] == ("A computer or phone has alerts on and a test "
+                                                      "reached it.")
     assert rsr.control_gate(rsr.items(f), True) == (True, None)
 
 
