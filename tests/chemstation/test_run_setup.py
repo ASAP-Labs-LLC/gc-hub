@@ -24,7 +24,13 @@ def _events(db, kind):
 
 
 def _alerts_ready(db):
-    alerts._save(dict(alerts._load(db), topic="labtopic123", test_sent_at=store.now_iso()), db)
+    """v9.3: a device has alerts on and a test reached it (run setup item 6)."""
+    import push
+    import push_devices
+    from lane_h_helpers import device
+    sid = push_devices.subscribe(device(), user="Ryan C", user_agent="", db=db)["id"]
+    push_devices.record(sid, push.Outcome("ok", 201, None), at=store.now_iso(), db=db, test=True)
+    assert alerts.ready(db=db) is True
 
 
 def test_a_new_gc_is_not_ready(cshub):

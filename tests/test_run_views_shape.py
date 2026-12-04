@@ -116,8 +116,8 @@ def test_the_hub_answers_the_fields_the_pages_read(tmp_path):
         # GET /api/alerts/settings (alerts_settings.js)
         code, al = get(port, "/api/alerts/settings")
         assert code == 200
-        assert {"server", "topic", "has_token", "events", "test_sent_at", "subscribe_url"} <= set(al)
-        assert al["topic"] is None                       # contract note 7: no topic in a test hub
+        assert set(al) == {"events", "devices", "ready"}         # v9.3: Web Push, no ntfy fields
+        assert al["devices"] == 0 and al["ready"] is False      # no device in a test hub
 
         # POST /api/sequences/check: {instrument_id, runs, method}; no side effects
         code, ck = post(port, "/api/sequences/check", {

@@ -1084,13 +1084,15 @@ def test_outbox_add_refusals(db):
 def test_outbox_sent_retry_and_failed(db):
     a, b, c = _alert(db), _alert(db), _alert(db)
     cs_store.outbox.sent(a, at=T1, db=db)
-    cs_store.outbox.retry(b, next_try_at=T5, error="ntfy answered 502", db=db)
-    cs_store.outbox.failed(c, error="ntfy answered 401", db=db)
+    cs_store.outbox.retry(b, next_try_at=T5, error="the push service answered HTTP 502", db=db)
+    cs_store.outbox.failed(c, error="the push service answered HTTP 401", db=db)
     rows = _outbox_rows(db)
     assert (rows[a]["state"], rows[a]["sent_at"], rows[a]["tries"]) == ("sent", T1, 0)
     assert (rows[b]["state"], rows[b]["next_try_at"], rows[b]["tries"], rows[b]["error"]) == (
-        "pending", T5, 1, "ntfy answered 502")
-    assert (rows[c]["state"], rows[c]["tries"], rows[c]["error"]) == ("failed", 1, "ntfy answered 401")
+        "pending", T5, 1, "the push service answered HTTP 502")
+    assert (rows[c]["state"], rows[c]["tries"], rows[c]["error"]) == (
+        "failed", 1, "the push service answered HTTP 401")
+    assert {rows[x]["devices"] for x in (a, b, c)} == {None}
     assert cs_store.outbox.due(now=T2, db=db) == []
     assert [r["id"] for r in cs_store.outbox.due(now=T5, db=db)] == [b]
     cs_store.outbox.retry(b, next_try_at=T5, error="again", db=db)
@@ -1101,6 +1103,24 @@ def test_outbox_sent_retry_and_failed(db):
         cs_store.outbox.retry(999, next_try_at=T5, error="e", db=db)
     with pytest.raises(KeyError):
         cs_store.outbox.failed(999, error="e", db=db)
+
+
+def test_outbox_keeps_each_devices_outcome(db):
+    """v9.3: ``devices`` (each device's outcome for the alert) is written by
+    ``sent``/``retry``/``failed`` when given, and left alone when not."""
+    a, b, c = _alert(db), _alert(db), _alert(db)
+    cs_store.outbox.retry(a, next_try_at=T5, error="e", devices={"1": "retry", "2": "sent"}, db=db)
+    cs_store.outbox.sent(a, at=T1, devices={"1": "sent", "2": "sent"}, db=db)
+    cs_store.outbox.failed(b, error="e", devices={"3": "gone"}, db=db)
+    cs_store.outbox.retry(c, next_try_at=T5, error="e", devices={"4": "retry"}, db=db)
+    cs_store.outbox.retry(c, next_try_at=T5, error="e", db=db)
+    rows = _outbox_rows(db)
+    assert json.loads(rows[a]["devices"]) == {"1": "sent", "2": "sent"}
+    assert json.loads(rows[b]["devices"]) == {"3": "gone"}
+    assert json.loads(rows[c]["devices"]) == {"4": "retry"}
+    assert cs_store.outbox.devices(rows[a]) == {"1": "sent", "2": "sent"}
+    assert cs_store.outbox.devices({"devices": None}) is None
+    assert cs_store.outbox.devices({"devices": "not json"}) is None
 
 
 def _case_outbox_add(db):

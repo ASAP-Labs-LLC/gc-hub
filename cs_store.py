@@ -75,6 +75,7 @@ API (master plan §4)::
     inventory.replace(iid, names, *, seen_at) / names(iid) -> set
     checklist.set(iid, item, *, done, by, at, note=None) / get(iid) -> {item: tick}
     outbox.add(...) -> int | None / due(*, now, limit=20) / sent / retry / failed
+    # v9.3: sent/retry/failed(..., devices={sub_id: outcome}); outbox.devices(row)
     # lane W (LEM-down vetting, spec §23):
     vetting.get(iid) -> {on, since, by, reason, ended_at} | None / on_ids() -> set
     vetting.turn_on(iid, *, since, by, reason) -> bool / turn_off(iid, *, at) -> bool
@@ -932,11 +933,29 @@ class checklist:  # noqa: N801
                                           "WHERE instrument_id=? ORDER BY item", (iid,))}
 
 
-# ── the ntfy outbox ─────────────────────────────────────────────────────────
+# ── the alert outbox ────────────────────────────────────────────────────────
+
+def _devices_sql(assignments: str, args: list, devices: Optional[dict]) -> tuple:
+    if devices is None:
+        return assignments, args
+    return assignments + ", devices=?", [*args, json.dumps(devices, sort_keys=True)]
+
 
 class outbox:  # noqa: N801
-    """Alerts waiting for ntfy (``OUTBOX_STATES``). ``tries`` counts failed
-    attempts: ``retry`` and ``failed`` add one, ``sent`` does not."""
+    """Alerts waiting to be sent (``OUTBOX_STATES``; by Web Push since v9.3).
+    ``tries`` counts failed attempts: ``retry`` and ``failed`` add one, ``sent``
+    does not. ``devices`` (schema v6) is each device's outcome for the alert,
+    ``{"<subscription id>": "sent"|"retry"|"gone"|"failed"}``, written by
+    ``sent``/``retry``/``failed`` when given (``alerts.Sender``)."""
+
+    @staticmethod
+    def devices(row: dict) -> Optional[dict]:
+        """A row's ``devices`` (None before its first try, or unreadable)."""
+        try:
+            val = json.loads(row.get("devices") or "null")
+        except (TypeError, ValueError):
+            return None
+        return val if isinstance(val, dict) else None
 
     @staticmethod
     def add(*, at: Any, iid: Optional[str], event: str, title: str, body: str, priority: str,
@@ -986,23 +1005,29 @@ class outbox:  # noqa: N801
                 "ORDER BY next_try_at, id LIMIT ?", (_utc(now), _limit(limit, 500))))
 
     @staticmethod
-    def sent(alert_id: int, *, at: Any, db: store.Db = None) -> None:
+    def sent(alert_id: int, *, at: Any, devices: Optional[dict] = None,
+             db: store.Db = None) -> None:
         at = _utc(at)
         with store._writing(db) as conn:
-            _update_one(conn, "alert_outbox", alert_id, "state='sent', sent_at=?", [at], "alert")
+            _update_one(conn, "alert_outbox", alert_id,
+                        *_devices_sql("state='sent', sent_at=?", [at], devices), "alert")
 
     @staticmethod
-    def retry(alert_id: int, *, next_try_at: Any, error: str, db: store.Db = None) -> None:
+    def retry(alert_id: int, *, next_try_at: Any, error: str, devices: Optional[dict] = None,
+              db: store.Db = None) -> None:
         nxt = _utc(next_try_at)
         with store._writing(db) as conn:
-            _update_one(conn, "alert_outbox", alert_id, "tries=tries+1, next_try_at=?, error=?",
-                        [nxt, error], "alert")
+            _update_one(conn, "alert_outbox", alert_id,
+                        *_devices_sql("tries=tries+1, next_try_at=?, error=?", [nxt, error],
+                                      devices), "alert")
 
     @staticmethod
-    def failed(alert_id: int, *, error: str, db: store.Db = None) -> None:
+    def failed(alert_id: int, *, error: str, devices: Optional[dict] = None,
+               db: store.Db = None) -> None:
         with store._writing(db) as conn:
-            _update_one(conn, "alert_outbox", alert_id, "state='failed', tries=tries+1, error=?",
-                        [error], "alert")
+            _update_one(conn, "alert_outbox", alert_id,
+                        *_devices_sql("state='failed', tries=tries+1, error=?", [error], devices),
+                        "alert")
 
 
 # ── LEM-down vetting (lane W, spec D19, §23) ────────────────────────────────

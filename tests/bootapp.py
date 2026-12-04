@@ -172,7 +172,6 @@ def child_env(tmp: Path, port: int, extra_env=None) -> dict:
     env.pop("QBENCH_CLIENT_SECRET", None)
     env["LABCORE_URL"] = "http://127.0.0.1:9"   # never the real LabCore (tests use a stub)
     env["LABVISION_URL"] = "http://127.0.0.1:9"  # nor the real LabVision (v9)
-    env["NTFY_URL"] = "http://127.0.0.1:9"       # nor ntfy (v9 alerts)
     env.update(extra_env or {})
     return env
 

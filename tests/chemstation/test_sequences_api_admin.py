@@ -22,8 +22,7 @@ ADMIN = ["/api/admin/instruments/gc2/chemstation/settings", "/api/admin/instrume
          "/api/admin/instruments/gc2/qc-only/run-qc", "/api/admin/instruments/gc2/qc-only/requeue",
          "/api/admin/sequences/1/pause", "/api/admin/sequences/1/resume",
          "/api/admin/sequences/1/cancel", "/api/admin/sequences/1/runs",
-         "/api/admin/sequences/1/runs/1/resolve", "/api/admin/alerts/settings",
-         "/api/admin/alerts/test"]
+         "/api/admin/sequences/1/runs/1/resolve", "/api/admin/alerts/settings"]
 
 
 @pytest.fixture()
@@ -122,14 +121,13 @@ def test_sequence_routes(admin, cshub):
     assert post(base + "/cancel", confirm="GC-2")[1]["sequence"]["state"] == "cancelled"
 
 
-def test_alert_routes(admin, monkeypatch):
+def test_alert_routes(admin):
+    """v9.3: the switches only; ntfy's fields are refused and its test route is gone."""
     post, client = admin
-
-    def no_network(*a, **k):
-        raise TimeoutError("no network in tests")
-    monkeypatch.setattr(alerts, "post_ntfy", no_network)
-    code, body = post("/api/admin/alerts/settings", topic="generate", token="tk_1")
-    assert code == 200 and len(body["topic"]) == 24 and "tk_1" not in str(body)
-    assert post("/api/admin/alerts/settings", colour=1)[0] == 400
-    code, body = post("/api/admin/alerts/test")
-    assert code == 200 and body == {"ok": False, "error": "ntfy did not answer within 8 s"}
+    code, body = post("/api/admin/alerts/settings", events={"sequence-started": False})
+    assert code == 200 and body["events"]["sequence-started"] is False
+    assert set(body) == {"events", "devices", "ready"}
+    for bad in ({"topic": "generate"}, {"token": "tk_1"}, {"server": "https://ntfy.sh"},
+                {"colour": 1}):
+        assert post("/api/admin/alerts/settings", **bad)[0] == 400
+    assert post("/api/admin/alerts/test")[0] == 404

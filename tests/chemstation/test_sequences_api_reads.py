@@ -10,6 +10,7 @@ from lane_h_helpers import cshub, make_sequence  # noqa: F401
 flask = pytest.importorskip("flask")
 
 import alerts  # noqa: E402
+import store  # noqa: E402
 import sequences_api  # noqa: E402
 
 PAGES = {"run.html": "RUN {{ instrument_id }}|{{ instrument_name }}|{{ page }}|{{ nav }}",
@@ -101,11 +102,14 @@ def test_check_is_session_json_without_side_effects(client, cshub):
     assert client.post("/api/sequences/check", json={"instrument_id": "gc2", "runs": "x"}).status_code == 400
 
 
-def test_alert_settings_never_show_the_token(client, cshub):
-    alerts.save_settings({"topic": "labtopic123", "token": "tk_secret_1"}, by="t", db=cshub.db)
+def test_alert_settings_are_the_switches_and_the_devices(client, cshub):
+    """v9.3: no ntfy fields; a leftover ntfy row (kept for a rollback) never shows."""
+    store.settings_kv.set("alerts_ntfy", '{"topic": "labtopic123", "token": "tk_secret_1"}',
+                          db=cshub.db)
+    alerts.save_settings({"events": {"qc-late": False}}, by="t", db=cshub.db)
     body = client.get("/api/alerts/settings").get_json()
-    assert body["topic"] == "labtopic123" and body["has_token"] is True
-    assert "tk_secret_1" not in str(body)
+    assert set(body) == {"events", "devices", "ready"} and body["events"]["qc-late"] is False
+    assert "labtopic123" not in str(body) and "tk_secret_1" not in str(body)
 
 
 @pytest.mark.parametrize("path", ["/api/instruments/gc2/chemstation/timeline?limit=%C2%B2",

@@ -161,6 +161,19 @@ class CsHub:
         return sid
 
 
+def device(n: int = 1, host: str = "fcm.googleapis.com") -> dict:
+    """v9.3: a browser's push subscription (``PushSubscription.toJSON()``)
+    with real P-256 keys, on a push service that is never reached in tests
+    (the Sender's ``deliver`` is a fake wherever one is sent)."""
+    import push
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    pub = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
+        serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    return {"endpoint": f"https://{host}/fcm/send/device-{n}",
+            "keys": {"p256dh": push.b64url(pub), "auth": push.b64url(b"0123456789abcdef")}}
+
+
 def set_admin_password(db, monkeypatch) -> str:
     monkeypatch.setattr(admin_auth, "ITERATIONS", 1000)        # speed only
     store.settings_kv.set(admin_auth.KEY, admin_auth._encode(PW), db=db)

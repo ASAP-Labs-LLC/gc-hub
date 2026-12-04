@@ -383,10 +383,3 @@ def api_admin_alerts_settings():
         return err
     return _ok(alerts.save_settings(body, by=_by(), db=_db()))
 
-
-@bp.route("/api/admin/alerts/test", methods=["POST"])
-def api_admin_alerts_test():
-    _body, err = _admin()
-    if err:
-        return err
-    return _ok(alerts.send_test(by=_by(), db=_db()))
