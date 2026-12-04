@@ -83,3 +83,11 @@ def test_spec_settles_09_25():
     assert "No Seq On" in block and "ended the sequence, and the GC then sat idle" not in block
     assert block.count("09-25") >= 2
     assert "17 of them ending a running sequence" in block
+
+
+def test_spec_s_injection_row():
+    spec = _read(ROOT / "docs" / "superpowers" / "specs"
+                 / "2026-12-01-chemstation-bridge-sequences-qc-design.md")
+    block = spec[spec.index("## 24. v9.1"):]
+    assert "| `AcqSetNewAcqCpStatus: RUN` | an injection (the run started)." in block
+    assert "`ACQ_STA_INJECTOR` | an injection |" not in block

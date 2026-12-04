@@ -81,7 +81,7 @@ def facts_of(name):
 
 def test_facts_of_one_sequence_with_one_run():
     got = [f for _at, f in facts_of("one_run_sequence.txt")]
-    kinds = [f[0] for f in got if f[0] != "injection"]
+    kinds = [f[0] for f in got]
     assert kinds[0] == "seq_start"
     acq = [f[1] for f in got if f[0] == "acq"]
     assert acq == ["NOTREADY", "PRERUN", "NOTREADY", "PRERUN", "RUN", "POSTRUN", "PRERUN",
@@ -91,7 +91,7 @@ def test_facts_of_one_sequence_with_one_run():
     assert ("method", "SIMDISTB.M") in got
     assert ("method", "RUN.M") not in got           # the copy inside the .D folder
     assert ("seq_end", False) in got and ("seq_on", 0) in got and ("seq_on", 1) in got
-    assert any(f[0] == "injection" for f in got)
+    assert not any(f[0] == "injection" for f in got)          # the RUN state is the injection
 
 
 def test_facts_of_a_person_stopping_a_sequence():
@@ -117,8 +117,6 @@ def test_facts_of_a_restart_after_a_crash():
     ("ACQ: AcqSetNewAcqCpStatus: ERROR", ("acq", "ERROR")),
     ("ACQ: AcqRunState: WMU_ACQ_STA_RUNSTATE0: Get _SEQUENCEON==1.000000", ("seq_on", 1)),
     ("ACQ: AcqRunState: WMU_ACQ_STA_RUNSTATE0: Get _SEQUENCEON==0.000000", ("seq_on", 0)),
-    ("ACQ: AcqSendIniInjMsg: CurrInj=GC Injector; hMdl=1; InjNum=3", ("injection", 3)),
-    ("ACQ: AcqRunState: WMU_ACQ_STA_RUNSTATE0:ACQ_STA_INJECTOR", ("injection", None)),
     ("TOP: RunMethWindowProc in WMU_MTH_ACQRUN, szVial for LBK entry = Vial 87", ("vial", 87)),
     ("TOP: RunMethWindowProc in WMU_MTH_ACQREMOTERUN, szVial for LBK entry = 5 (front)",
      ("vial", 5)),

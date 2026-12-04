@@ -502,7 +502,7 @@ From the GC-2 PC's phase 0 report and the coordinator's reading of its HPCORELOG
 |---|---|
 | `ACQ: AcqSetNewAcqCpStatus: <STATE>` | `acq_status` (RUN, POSTRUN, PRERUN, NOTREADY, INITIALIZING, ERROR, POWEROFF, RAWDATA, …) |
 | `Get _SEQUENCEON==1.000000` / `==0.000000` | `sequence_on` |
-| `AcqSendIniInjMsg … InjNum=<n>`, `ACQ_STA_INJECTOR` | an injection |
+| `AcqSetNewAcqCpStatus: RUN` | an injection (the run started). `AcqSendIniInjMsg … InjNum=<n>` and `ACQ_STA_INJECTOR` are not: ChemStation logs them at start-up (GC-2, 2026-12-03 17:15:14, no run) and while it loads a method |
 | `szVial for LBK entry = Vial <n>` | the vial of the run starting |
 | `MTH: StartStateMachine, load Data … file <path>\<name>.D\RUN.M\` | `data_file` (the run's `.D` folder) |
 | `WM_MethodStored success: <name>.M` | `method` |

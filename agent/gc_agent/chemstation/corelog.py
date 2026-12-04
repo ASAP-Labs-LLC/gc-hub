@@ -88,7 +88,6 @@ def parse_physical(raw):
 
 ACQ_RE = re.compile(r"AcqSetNewAcqCpStatus: ([A-Z_]+)\s*\Z")
 SEQON_RE = re.compile(r"Get _SEQUENCEON==(\d+(?:\.\d+)?)\s*\Z")
-INJNUM_RE = re.compile(r"AcqSendIniInjMsg: CurrInj=.*InjNum=(\d+)")
 VIAL_RE = re.compile(r"szVial for LBK entry = (?:Vial )?(\d{1,4})\b")
 DATA_RE = re.compile(r"StartStateMachine, load Data .* file (?:.*\\)?([^\\]+\.D)\\[^\\]+\.M\\?\s*\Z",
                      re.I)
@@ -103,8 +102,10 @@ SEVERE = "ACQ_RUNREPLY_SEVEREERROR"
 def facts(line):
     """The facts one ``Line`` states, as ``[(kind, value)]``:
 
-    ``acq`` (ACQSTATUS, e.g. PRERUN), ``seq_on`` (0/1 from ``_SEQUENCEON``),
-    ``injection`` (InjNum or None), ``vial``, ``data_file`` (the run's
+    ``acq`` (ACQSTATUS, e.g. PRERUN; entering RUN is the injection:
+    ``AcqSendIniInjMsg`` and ``ACQ_STA_INJECTOR`` are logged at start-up and
+    on a method load too, so they are no fact), ``seq_on`` (0/1 from
+    ``_SEQUENCEON``), ``vial``, ``data_file`` (the run's
     ``.D`` folder name), ``method`` (not the copies inside a ``.D``),
     ``seq_start`` (HandleGMStart: sequence valid), ``seq_end``
     (HandleEndPostSequence; True when
@@ -133,11 +134,6 @@ def facts(line):
         m = SEQON_RE.search(t)
         if m:
             return [("seq_on", 1 if float(m.group(1)) >= 0.5 else 0)]
-        m = INJNUM_RE.search(t)
-        if m:
-            return [("injection", int(m.group(1)))]
-        if t.endswith(":ACQ_STA_INJECTOR"):
-            return [("injection", None)]
         return []
     if mod == "TOP":
         m = VIAL_RE.search(t)
@@ -264,6 +260,8 @@ class LogState:
                 if value != self.acq_status:
                     out.append({"kind": "state", "from": self.acq_status, "to": value, "at": at})
                     self.acq_status, self.acq_since = value, at
+                    if value == "RUN":
+                        self.last_injection = at         # the run started: injected
             elif kind == "seq_on":
                 if value == 0:
                     self._seq(False, at, out)
@@ -308,8 +306,6 @@ class LogState:
                                            "person" if self.stop_requested else "instrument",
                                            stopped))
                 self._last_abort_at = at
-            elif kind == "injection":
-                self.last_injection = at
             elif kind == "vial":
                 self.vial, self._vial_at = value, at
             elif kind == "data_file":
