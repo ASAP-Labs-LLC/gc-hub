@@ -79,6 +79,7 @@
             controlEnabled: b.control_enabled === true,
             settings: b.settings && typeof b.settings === 'object' && !Array.isArray(b.settings) ? b.settings : null,
             bridgeLocked: str(b.bridge_locked),       // v9.0.1: the lock's reason, or null
+            view: b.view && typeof b.view === 'object' && !Array.isArray(b.view) ? b.view : {},   // v9.2
         };
     }
 
@@ -246,7 +247,111 @@
         });
     }
 
+    // ── v9.2 (spec §25): one Setup per GC ──────────────────────────────────
+    // Each line of the setup page's parts 2 and 3 in plain words: what it is,
+    // what you do (or "Nothing to do: ticks itself …") and its state, from the
+    // run setup answer's view (run_setup_rules.view). Never the hub's internal
+    // words (no ChemStation variable names, no "bridge", "block" or DDE).
+    const ACQ_WORDS = { RUN: 'Running', POSTRUN: 'Finishing a run', NOTREADY: 'Not ready', INITIALIZING: 'Starting up',
+                        ERROR: 'Error', POWEROFF: 'Off', RAWDATA: 'Saving data', STANDBY: 'Standby', INJECTING: 'Injecting' };
+    /** ChemStation's state as a person says it: PRERUN with no sequence on is Ready. */
+    function acqWord(acq, sequenceOn) {
+        const a = String(acq || '');
+        if (a === 'PRERUN') return sequenceOn ? 'Waiting to start a run' : 'Ready';
+        if (ACQ_WORDS[a]) return ACQ_WORDS[a];
+        return a ? a[0].toUpperCase() + a.slice(1).toLowerCase() : '';
+    }
+
+    const CONTROL_LOCKED = U.CONTROL_LOCKED;
+
+    /** key (GCUi.LIVE_ITEMS / CONTROL_ITEMS: log, found, status, qc, alerts; tray, name,
+        week, allowed, tried, on), ctx = {gc, view, done, locked} -> {title, text, link?}.
+        link: {text, edit: true} (the GC's Edit details) or {text, href}. */
+    function plainItem(key, ctx) {
+        const c = ctx || {};
+        const gc = c.gc || 'this GC';
+        const pc = gc + "'s computer";
+        const v = c.view && typeof c.view === 'object' ? c.view : {};
+        const done = c.done === true;
+        const locked = c.locked !== false;
+        const title = U.setupItemTitle(key, gc);
+        switch (key) {
+        case 'log': {
+            if (!locked) {
+                return { title: 'Connect to ChemStation',
+                         text: done ? 'On. ' + pc + " reads ChemStation's status." : 'Lets the hub see what ' + gc + ' is doing. Turn it on here.' };
+            }
+            const words = {
+                off: 'Lets the hub see what ' + gc + ' is doing. Turn it on here.',
+                waiting: 'On. ' + pc + ' starts reading it at its next check-in.',
+                'old-agent': 'On, but ' + gc + "'s agent is too old to read it: update the agent on " + pc + ' (v9.1 or later).',
+                stale: 'On, but ' + pc + ' last reported ' + (v.log_minutes === null || v.log_minutes === undefined ? 'a while' : v.log_minutes + ' min') +
+                       ' ago. Check that it is on and connected.',
+                'not-found': 'On, but ' + pc + " can't read it: " + String(v.log_why || "ChemStation's log isn't there").replace(/\.$/, '') + '.',
+                reading: 'On. ' + pc + " is reading ChemStation's log.",
+            };
+            return { title, text: words[v.log] || words.off };
+        }
+        case 'found': {
+            const what = locked ? 'the log' : 'ChemStation';
+            if (done) return { title: locked ? title : 'ChemStation found', text: 'Done: ' + pc + ' found ' + (locked ? "ChemStation's log" : 'ChemStation') + '.' };
+            const now = v.log === 'not-found' && v.log_why ? ' Right now: ' + String(v.log_why).replace(/\.$/, '') + '.' : '';
+            return { title: locked ? title : 'ChemStation found', text: 'Nothing to do: ticks itself once ' + pc + ' finds ' + what + '.' + now };
+        }
+        case 'status': {
+            if (done) return { title, text: 'Done: the hub saw a run start and finish on ' + gc + '.' };
+            const word = v.found === true && v.acq_status ? acqWord(v.acq_status, v.sequence_on === true) : '';
+            return { title, text: 'Nothing to do: ticks itself after the next run on ' + gc + ' starts and finishes (for example the QC).' +
+                                  (word ? ' Right now ChemStation says ' + word + '.' : '') };
+        }
+        case 'qc': {
+            if (done) return { title, text: "Done: the hub judges every QC against LEM's limits." };
+            if (v.lem_set !== true) {
+                return { title, text: 'Pick ' + gc + "'s LEM machine in Edit details. Then the hub can check each QC against LEM's limits.",
+                         link: { text: 'Edit details', edit: true } };
+            }
+            if (v.qc_named !== true) return { title, text: 'LEM has no QC sample for ' + gc + "'s machine yet. Add one in LEM; this ticks itself once LEM names it." };
+            const differs = Array.isArray(v.differs) ? v.differs : [];
+            if (differs.length) {
+                return { title, text: "Pair each LEM QC test with the hub's result column below, then Save columns. Not matching yet: " + listText(differs) + '.' };
+            }
+            const n = Number.isInteger(v.targets) ? v.targets : 0;
+            return { title, text: 'Nothing to do: ticks itself after the next QC that both LEM and the hub have (' +
+                                  (v.matched || 0) + ' of ' + n + ' test' + (n === 1 ? '' : 's') + ' matched so far).' };
+        }
+        case 'alerts':
+            if (done) return { title, text: 'Done: alerts go to the phones subscribed in the ntfy app.' };
+            return { title, text: 'Choose a topic in Settings → Alerts, subscribe your phone in the ntfy app, then Send test.',
+                     link: { text: 'Settings → Alerts', href: '/settings#alerts' } };
+        case 'name': {
+            if (done) return { title, text: 'Done: ChemStation and the hub both call it ' + (v.cs_name || gc) + '.' };
+            if (!v.cs_name) return { title, text: 'Nothing to do: checked once ' + pc + " reads ChemStation's log." };
+            return { title, text: "ChemStation calls this GC '" + v.cs_name + "', but the hub would send '" + (v.hub_name || gc) +
+                                  "', so its computer would refuse vials. Use ChemStation's name here, or rename it in ChemStation." };
+        }
+        case 'tray':
+            return { title, text: 'Tell the hub which vials hold the Blank, QC and CAL, and ' + gc + "'s default method." + (done ? ' Saved.' : ' Not saved yet.') };
+        case 'week':
+            if (done) return { title, text: "Done: someone compared the timeline with ChemStation's logbook and ticked it." };
+            return { title, text: "Compare a week of the hub's timeline with ChemStation's logbook, then tick it. So far: " +
+                                  (v.days || 0) + ' day' + (v.days === 1 ? '' : 's') + ' and ' + (v.starts || 0) + ' run' + (v.starts === 1 ? '' : 's') + '.' };
+        case 'allowed':
+            if (done) return { title, text: 'Done: remote control is allowed at ' + pc + '.' };
+            return { title, text: 'Someone at ' + pc + " turns on Allow remote control in the agent's tray icon." +
+                                  (v.consent === false ? '' : ' ' + pc + " hasn't said yet.") };
+        case 'tried':
+            if (done) return { title, text: 'Done: each control was tried once.' };
+            return { title, text: 'With someone at ' + pc + ', try each control once in a 60-minute trial, then tick it.' };
+        case 'on':
+            if (done) return { title, text: 'On: the hub may start ' + gc + "'s vials." };
+            return { title, text: 'Lets the hub start ' + gc + "'s vials. It unlocks when everything above is done." };
+        default:
+            return { title: String(key), text: '' };
+        }
+    }
+
     const api = {
+        acqWord, plainItem, CONTROL_LOCKED,
         TITLES, CONTROL_ITEMS, TRIAL_NEEDS, SWITCH_NEEDS, TRY_OPS, CS_NAME_LABEL, PHASE0_WHY, phase0Ok, tickView,
         itemTitle, listText, lowerFirst, typedMatches, fromChecklist, bridgeSwitchView, logSwitchView, LOG_EXPLAIN,
         summaryText, navText, itemStates,

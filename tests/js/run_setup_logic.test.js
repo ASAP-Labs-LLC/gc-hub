@@ -192,4 +192,90 @@ module.exports = (t) => {
         { test: 'FBP', column: '2887 T95', lem: '364.82', hub: '350.10', state: 'differs', text: 'differs · 2887 FBP matches' },
         { test: '50% Recovery', column: '2887 T50', lem: '251.76', hub: '—', state: 'unknown', text: 'no run in the hub yet' }]);
     t.eq(RS.pairingRows(null), []);
+
+    // ── v9.2 (spec §25): each part-2/3 line in plain words: what it is, what you do
+    //    (or "Nothing to do: it ticks itself when …") and its state. Never the hub's
+    //    internal words.
+    const V = (over) => Object.assign({ log: 'off', log_minutes: null, log_why: null, found: false, names_match: false,
+        cs_name: null, hub_name: 'GC-2', reads: false, acq_status: null, sequence_on: false, starts: 0, ends: 0, days: 0,
+        lem_set: true, qc_named: true, targets: 5, matched: 0, differs: [], alerts_ready: false,
+        settings_complete: false, consent: null }, over || {});
+    const P = (key, view, extra) => RS.plainItem(key, Object.assign({ gc: 'GC-2', view: V(view), locked: true, done: false }, extra || {}));
+    const BANNED = /ACQSTATUS|bridge|block|DDE|cs_inst_name/i;
+    const said = [];
+    const p = (key, view, extra) => { const out = P(key, view, extra); said.push(out.title + ' ' + out.text); return out; };
+
+    // Read ChemStation's log (item 1, the switch)
+    t.eq(p('log', {}), { title: "Read ChemStation's log", text: 'Lets the hub see what GC-2 is doing. Turn it on here.' });
+    t.eq(p('log', { log: 'reading' }, { done: true }).text, "On. GC-2's computer is reading ChemStation's log.");
+    t.eq(p('log', { log: 'waiting' }).text, "On. GC-2's computer starts reading it at its next check-in.");
+    t.eq(p('log', { log: 'old-agent' }).text, "On, but GC-2's agent is too old to read it: update the agent on GC-2's computer (v9.1 or later).");
+    t.eq(p('log', { log: 'stale', log_minutes: 15 }).text, "On, but GC-2's computer last reported 15 min ago. Check that it is on and connected.");
+    t.eq(p('log', { log: 'not-found', log_why: "ChemStation's log isn't there" }).text,
+         "On, but GC-2's computer can't read it: ChemStation's log isn't there.");
+    // ChemStation's log found (item 2, names aside)
+    t.eq(p('found', {}), { title: "ChemStation's log found", text: "Nothing to do: ticks itself once GC-2's computer finds the log." });
+    t.eq(p('found', { log: 'not-found', log_why: "ChemStation's log isn't there" }).text,
+         "Nothing to do: ticks itself once GC-2's computer finds the log. Right now: ChemStation's log isn't there.");
+    t.eq(p('found', { log: 'reading', found: true }, { done: true }).text, "Done: GC-2's computer found ChemStation's log.");
+    // Status shows right (item 3)
+    t.eq(p('status', { log: 'reading', found: true, acq_status: 'PRERUN' }), { title: 'Status shows right',
+         text: 'Nothing to do: ticks itself after the next run on GC-2 starts and finishes (for example the QC). Right now ChemStation says Ready.' });
+    t.eq(p('status', { found: true, acq_status: 'RUN', starts: 1 }).text,
+         'Nothing to do: ticks itself after the next run on GC-2 starts and finishes (for example the QC). Right now ChemStation says Running.');
+    t.eq(p('status', {}).text, 'Nothing to do: ticks itself after the next run on GC-2 starts and finishes (for example the QC).');
+    t.eq(p('status', { reads: true }, { done: true }).text, 'Done: the hub saw a run start and finish on GC-2.');
+    t.eq(RS.acqWord('PRERUN', false), 'Ready');
+    t.eq(RS.acqWord('PRERUN', true), 'Waiting to start a run');
+    t.eq(RS.acqWord('NOTREADY', false), 'Not ready');
+    t.eq(RS.acqWord('POSTRUN', true), 'Finishing a run');
+    t.eq(RS.acqWord('WEIRDSTATE', false), 'Weirdstate');
+    // QC check paired with LEM (item 5): the next concrete action
+    const lem = p('qc', { lem_set: false });
+    t.eq(lem, { title: 'QC check paired with LEM', text: "Pick GC-2's LEM machine in Edit details. Then the hub can check each QC against LEM's limits.",
+                link: { text: 'Edit details', edit: true } });
+    t.eq(p('qc', { qc_named: false }).text, "LEM has no QC sample for GC-2's machine yet. Add one in LEM; this ticks itself once LEM names it.");
+    t.eq(p('qc', { differs: ['IBP', 'FBP'] }).text,
+         "Pair each LEM QC test with the hub's result column below, then Save columns. Not matching yet: IBP and FBP.");
+    t.eq(p('qc', { matched: 2 }).text,
+         'Nothing to do: ticks itself after the next QC that both LEM and the hub have (2 of 5 tests matched so far).');
+    t.eq(p('qc', { matched: 5 }, { done: true }).text, "Done: the hub judges every QC against LEM's limits.");
+    // Alerts set up (item 6)
+    t.eq(p('alerts', {}), { title: 'Alerts set up', text: 'Choose a topic in Settings → Alerts, subscribe your phone in the ntfy app, then Send test.',
+                            link: { text: 'Settings → Alerts', href: '/settings#alerts' } });
+    t.eq(p('alerts', { alerts_ready: true }, { done: true }).text, 'Done: alerts go to the phones subscribed in the ntfy app.');
+
+    // part 3: the name match is its own line (only matters for starting vials)
+    t.eq(p('name', { names_match: true, cs_name: 'GC-2' }, { done: true }),
+         { title: "ChemStation's name for GC-2 matches the hub's", text: 'Done: ChemStation and the hub both call it GC-2.' });
+    t.eq(p('name', { cs_name: 'GC 3', hub_name: 'GC-3' }, { gc: 'GC-3' }).text,
+         "ChemStation calls this GC 'GC 3', but the hub would send 'GC-3', so its computer would refuse vials. Use ChemStation's name here, or rename it in ChemStation.");
+    t.eq(p('name', { cs_name: null }).text, "Nothing to do: checked once GC-2's computer reads ChemStation's log.");
+    t.eq(p('tray', {}).title, 'Tray and vials');
+    t.eq(p('tray', {}).text, "Tell the hub which vials hold the Blank, QC and CAL, and GC-2's default method. Not saved yet.");
+    t.eq(p('tray', { settings_complete: true }, { done: true }).text, "Tell the hub which vials hold the Blank, QC and CAL, and GC-2's default method. Saved.");
+    t.eq(p('week', { days: 8, starts: 40 }).text,
+         "Compare a week of the hub's timeline with ChemStation's logbook, then tick it. So far: 8 days and 40 runs.");
+    t.eq(p('week', { days: 1, starts: 1 }, { done: true }).text, "Done: someone compared the timeline with ChemStation's logbook and ticked it.");
+    t.eq(p('allowed', { consent: false }).text, "Someone at GC-2's computer turns on Allow remote control in the agent's tray icon.");
+    t.eq(p('allowed', { consent: null }).text, "Someone at GC-2's computer turns on Allow remote control in the agent's tray icon. GC-2's computer hasn't said yet.");
+    t.eq(p('allowed', { consent: true }, { done: true }).text, "Done: remote control is allowed at GC-2's computer.");
+    t.eq(p('tried', {}).text, "With someone at GC-2's computer, try each control once in a 60-minute trial, then tick it.");
+    t.eq(p('tried', {}, { done: true }).text, 'Done: each control was tried once.');
+    t.eq(p('on', {}).text, "Lets the hub start GC-2's vials. It unlocks when everything above is done.");
+    t.eq(p('on', {}, { done: true }).text, "On: the hub may start GC-2's vials.");
+    // the remote-control lock's reason is GCUi's one line
+    t.eq(RS.CONTROL_LOCKED, U.CONTROL_LOCKED);
+    // a later release that unlocks it: item 1 is the old switch, worded plainly
+    t.eq(p('log', { log: null }, { locked: false }), { title: 'Connect to ChemStation', text: 'Lets the hub see what GC-2 is doing. Turn it on here.' });
+    t.eq(p('log', { log: null }, { locked: false, done: true }).text, "On. GC-2's computer reads ChemStation's status.");
+    t.eq(p('found', { log: null, found: true }, { locked: false, done: true }), { title: 'ChemStation found', text: "Done: GC-2's computer found ChemStation." });
+    t.eq(p('found', { log: null }, { locked: false }).text, "Nothing to do: ticks itself once GC-2's computer finds ChemStation.");
+    // nothing a person reads uses the hub's internal words
+    t.eq(said.filter(x => BANNED.test(x)), []);
+    t.eq(RS.plainItem('nope', { gc: 'GC-2', view: V() }), { title: 'nope', text: '' });
+
+    // fromChecklist keeps the view (and an absent one is {})
+    t.eq(RS.fromChecklist({ items: [], view: { found: true } }, NOW).view, { found: true });
+    t.eq(RS.fromChecklist({ items: [] }, NOW).view, {});
 };
