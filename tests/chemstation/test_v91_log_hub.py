@@ -83,3 +83,22 @@ def test_a_v9_0_block_without_detail_still_reads(hub):
     old = {k: v for k, v in LOG_BLOCK.items() if k != "detail"}
     assert cs_status.clean_block(old)["detail"] is None
 
+
+
+def test_the_agent_s_log_block_passes_the_hub_unchanged():
+    """The contract: every key the agent's log bridge sends is one the hub keeps."""
+    import sys
+    from datetime import datetime
+    from pathlib import Path
+    agent = str(Path(__file__).resolve().parents[2] / "agent")
+    if agent not in sys.path:
+        sys.path.insert(0, agent)
+    from gc_agent.chemstation import corelog, logrules
+    r = logrules.Rules()
+    [ln] = corelog.parse_physical("Instr 1[2026-12-03 10:42:22.249]: ACQ: AcqSetNewAcqCpStatus: "
+                                  "PRERUN")
+    r.feed([ln])
+    for block in (r.block(log_found=True, inst_name="D7096", control_enabled=False,
+                          polled_at=datetime(2026, 12, 3, 10, 43)),
+                  r.block(log_found=False, inst_name=None, control_enabled=False, polled_at=None)):
+        assert cs_status.clean_block(block) == block
