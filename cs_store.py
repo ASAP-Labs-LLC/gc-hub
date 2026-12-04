@@ -75,7 +75,7 @@ API (master plan §4)::
     inventory.replace(iid, names, *, seen_at) / names(iid) -> set
     checklist.set(iid, item, *, done, by, at, note=None) / get(iid) -> {item: tick}
     outbox.add(...) -> int | None / due(*, now, limit=20) / sent / retry / failed
-    # v9.3: sent/retry/failed(..., devices={sub_id: outcome}); outbox.devices(row)
+    # v9.3: sent/retry/failed(..., devices={sub_id: outcome}); set_devices; outbox.devices(row)
     # lane W (LEM-down vetting, spec §23):
     vetting.get(iid) -> {on, since, by, reason, ended_at} | None / on_ids() -> set
     vetting.turn_on(iid, *, since, by, reason) -> bool / turn_off(iid, *, at) -> bool
@@ -1003,6 +1003,13 @@ class outbox:  # noqa: N801
             return store._rows(conn.execute(
                 "SELECT * FROM alert_outbox WHERE state='pending' AND next_try_at <= ? "
                 "ORDER BY next_try_at, id LIMIT ?", (_utc(now), _limit(limit, 500))))
+
+    @staticmethod
+    def set_devices(alert_id: int, devices: dict, *, db: store.Db = None) -> None:
+        """Save the devices' outcomes alone (mid-row, after each delivery)."""
+        with store._writing(db) as conn:
+            _update_one(conn, "alert_outbox", alert_id, "devices=?",
+                        [json.dumps(devices, sort_keys=True)], "alert")
 
     @staticmethod
     def sent(alert_id: int, *, at: Any, devices: Optional[dict] = None,

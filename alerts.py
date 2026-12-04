@@ -196,7 +196,9 @@ class Sender:
     it. The row is ``sent`` once no device is left to try and one got it,
     else ``failed``; with no device at all it fails quietly (``NO_DEVICES``).
     A device that failed in a pass is not tried again in that pass, so a pass
-    takes at most one deadline per device. Never blocks the Worker, a request
+    takes at most one deadline per device. Each device's outcome is saved
+    right after its delivery, so a row resumed after the hub stopped mid-row
+    never goes twice to a device that got it. Never blocks the Worker, a request
     or the gate."""
 
     def __init__(self, db, *, deliver: Optional[Callable] = None,
@@ -253,6 +255,8 @@ class Sender:
                         subs.pop(sub["id"], None)
                     else:
                         errors[key] = down[sub["id"]] = out.error or "failed"
+                    # saved at once: a row resumed after a stop here never re-sends to it
+                    cs_store.outbox.set_devices(a["id"], state, db=self.db)
                 if self._finish(a, state, errors, now, subs):
                     sent += 1
             return sent

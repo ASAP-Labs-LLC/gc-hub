@@ -1119,6 +1119,11 @@ def test_outbox_keeps_each_devices_outcome(db):
     assert json.loads(rows[b]["devices"]) == {"3": "gone"}
     assert json.loads(rows[c]["devices"]) == {"4": "retry"}
     assert cs_store.outbox.devices(rows[a]) == {"1": "sent", "2": "sent"}
+    cs_store.outbox.set_devices(c, {"4": "sent"}, db=db)          # mid-row: nothing else changes
+    row = _outbox_rows(db)[c]
+    assert json.loads(row["devices"]) == {"4": "sent"} and (row["state"], row["tries"]) == ("pending", 2)
+    with pytest.raises(KeyError):
+        cs_store.outbox.set_devices(999, {}, db=db)
     assert cs_store.outbox.devices({"devices": None}) is None
     assert cs_store.outbox.devices({"devices": "not json"}) is None
 
@@ -1142,11 +1147,17 @@ def _case_outbox_failed(db):
     return lambda conn: cs_store.outbox.failed(a, error="e", db=conn)
 
 
+def _case_outbox_set_devices(db):
+    a = _alert(db)
+    return lambda conn: cs_store.outbox.set_devices(a, {"1": "sent"}, db=conn)
+
+
 JOIN_CASES.update({
     "outbox.add": _case_outbox_add,
     "outbox.sent": _case_outbox_sent,
     "outbox.retry": _case_outbox_retry,
     "outbox.failed": _case_outbox_failed,
+    "outbox.set_devices": _case_outbox_set_devices,
 })
 
 

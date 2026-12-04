@@ -243,6 +243,28 @@ def test_a_device_removed_while_waiting_is_dropped(cshub):
     assert _devices(cshub.db, aid) == {str(one): "gone", str(two): "sent"}
 
 
+def test_a_stop_mid_row_never_resends_to_a_device_that_got_it(cshub):
+    """Review (v9.3): each device's outcome is saved right after its delivery,
+    so a row resumed after the hub stopped mid-row goes only to the devices
+    that had not got it."""
+    one, two = _add(cshub.db, 1), _add(cshub.db, 2)
+    aid = alerts.enqueue("gc2", "qc-failed", {"instrument": "GC-2"}, dedupe_key="qc-failed:1",
+                         db=cshub.db)
+    d = Deliveries()
+
+    def stopped(sub):
+        raise SystemExit("the hub stopped mid-row")
+    d.answers[two] = stopped
+    with pytest.raises(SystemExit):
+        alerts.Sender(cshub.db, deliver=d).run_once()
+    assert _devices(cshub.db, aid) == {str(one): "sent", str(two): "retry"}
+    assert _row(cshub.db, aid)["state"] == "pending"
+    d.answers.pop(two)
+    assert alerts.Sender(cshub.db, deliver=d).run_once() == 1
+    assert [c[0] for c in d.calls] == [one, two, two]           # one got it once
+    assert _devices(cshub.db, aid) == {str(one): "sent", str(two): "sent"}
+
+
 def test_the_thread_starts_and_stops(cshub):
     s = alerts.Sender(cshub.db, deliver=Deliveries())
     s.start(interval=0.05)
