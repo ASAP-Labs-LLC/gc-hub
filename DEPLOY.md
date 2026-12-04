@@ -383,13 +383,12 @@ the v3.0.0 release notes first. Nothing needs editing on the server:
   with the admin password: `POST /api/settings` with JSON
   `{"lem_url": "https://…", "password": "…"}`; or set the `LEM_URL`
   environment variable for the hub, which wins over the setting.
-- v9's phone alerts post to the ntfy server saved on **Settings → Alerts**
-  (https only). The `NTFY_URL` environment variable (environment only, a test
-  or operator override, like `LEM_URL`) wins over it: a bare
-  `https://host[:port]`, or `http://` to this machine only (a test stub);
-  anything else is ignored. `GET /api/alerts/settings` reports the server
-  alerts actually go to and `server_source: "NTFY_URL"` while the variable is
-  in use. Likewise `LABVISION_URL` wins over the `labvision_url` setting.
+- Since v9.3 alerts go to each computer or phone as its browser's own
+  notification (Web Push; [Alerts](#alerts-web-push-since-v93)), straight
+  from the hub to Google's, Apple's, Microsoft's or Mozilla's push service
+  over https. ntfy and the `NTFY_URL` variable are gone (a leftover
+  `NTFY_URL` is ignored). `LABVISION_URL` still wins over the
+  `labvision_url` setting, as `LEM_URL` does over `lem_url`.
 - The deviation-bullet thresholds were tuned on synthetic data. Before
   relying on them, run the Analysis tab on a few real runs whose answer is
   known and adjust Settings > **Deviation Bullets** (admin password) if
@@ -1147,6 +1146,15 @@ else changes) or "ChemStation is not running".
   report folders, WER's `ReportArchive` and `ReportQueue` under
   `%ProgramData%`, for a new `AppCrash_ChemMain.exe_*` report), **closed
   unexpectedly** (all urgent) and ChemStation closed (default).
+- **The GC's methods** (v9.3): the agent also lists ChemStation's method
+  folder (`_METHPATH$` from the same `[PCS,n]` section of ChemStation.ini,
+  else `<_INSTPATH$>METHODS\`; a folder listing, nothing opened), at start and
+  every 10 minutes, so the setup page's **Default method** and the run
+  builder's method choices fill without DDE. A folder it can't read is
+  retried every 30 s and logged once.
+- **The tray** (v9.3): while remote control is locked the GC PC's tray shows
+  **Remote control: locked (not available yet)**, greyed out, where **Allow
+  remote control** will be.
 
 **Checking it at the GC PC (read-only):** in a Command Prompt in the agent's
 running version folder, with the agent's Python,
@@ -1235,9 +1243,10 @@ first result), as before.
   details), then, if the hub asks, pair each of LEM's QC tests with its result
   column here (Save columns); it ticks once a QC that LEM and the hub both have
   matches.
-- **Alerts set up** (item 6; admin, Settings > Alerts): choose a topic,
-  subscribe to it in the ntfy app on each phone (or the QR code), then press
-  **Send test**.
+- **Alerts set up** (item 6; anyone signed in): turn alerts on for this
+  computer or phone in **Settings → Alerts**, then **Send test**. It ticks
+  once one device has alerts on and a test reached it
+  ([Alerts](#alerts-web-push-since-v93)).
 
 **3. Run from the hub** (`#control`): while remote control is locked it says
 **Not available yet** with the reason, stays folded and is never counted. Its
@@ -1271,12 +1280,59 @@ sequence, turns on **QC only** and sends an urgent alert; a QC run can't be
 skipped or passed by hand (re-run it, or treat it as failed). A person ends
 QC only after a batch of QCs all passed.
 
-### Alerts (ntfy)
+### Alerts (Web Push, since v9.3)
 
-Settings > Alerts holds the ntfy server (default `https://ntfy.sh`), the topic
-(generated; treat it like a password, anyone with it can read the alerts),
-and an optional access token. Alert text never contains customer names or
-Lab IDs. The diagnostics bundle redacts the topic and token.
+Alerts show as the browser's own notifications on every computer or phone
+that turned them on, **even with no hub tab open** (the browser only has to
+be running; on a phone, nothing has to be open). ntfy is gone: the ntfy app
+and its topic get nothing from v9.3 on. Alert text never contains customer
+names or Lab IDs. Which alerts are sent (the switches) is still admin-only,
+in **Settings → Alerts → Which alerts**; every device gets every alert that
+is switched on.
+
+**Turning alerts on for a device** (anyone signed in, for the device they
+are using): open the hub at **https://gc.asaplabs.net**, go to **Settings →
+Alerts**, turn on **Alerts on this computer/phone**, allow notifications when
+the browser asks, then press **Send a test to this device**. The test should
+show within a few seconds. **Your devices** lists them (rename, last alert,
+last error, remove).
+
+- **Computers:** Chrome or Edge on Windows or a Mac. Alerts arrive whenever
+  the browser runs (Chrome keeps running in the background on Windows unless
+  that is turned off in its settings). Windows' **Focus assist / Do not
+  disturb** hides them; Windows **Settings → System → Notifications** must
+  allow Chrome (or Edge).
+- **Android:** Chrome, the same steps.
+- **iPhone or iPad (iOS 16.4 or later):** push works only for a hub added to
+  the Home Screen. In **Safari**, open https://gc.asaplabs.net, tap **Share →
+  Add to Home Screen**, open **GC Hub** from the Home Screen, sign in there
+  (it keeps its own sign-in), then turn alerts on in Settings → Alerts. The
+  page says so when it is opened in Safari instead.
+- **Not on the LAN address:** browsers allow push only on a secure address,
+  so `http://asapsv1:5560` can't turn alerts on; the page says "Open
+  https://gc.asaplabs.net to turn on alerts" and links there.
+- **Blocked:** if notifications were refused once, Chrome won't ask again;
+  the page says how to allow them (the icon left of the address → Site
+  settings → Notifications → Allow) and then reload.
+- **On your phone too:** Settings → Alerts → "Turn alerts on for your phone
+  too" has a QR code that opens the page on the phone.
+
+**What the hub keeps.** A key pair made once (the private key stays in the
+store, never shown or logged; the diagnostics bundle drops it) and one row
+per device: who turned it on, its name, when it last got an alert, its last
+error. A device whose push service answers that the subscription is gone
+(HTTP 404/410: the browser was reset, the app removed, alerts turned off in
+the browser) is removed by itself; other failures are retried at 30 s, 2 min,
+10 min and 30 min, then one hub notification names the device. An admin sees
+and can remove every device (**Every device**, admin password). The hub
+needs outbound https to the push services (`fcm.googleapis.com`,
+`*.notify.windows.com`, `web.push.apple.com`,
+`updates.push.services.mozilla.com`); it never sends to a LAN or loopback
+address, whatever a browser hands it.
+
+**Roll back to v9.2:** v9.2 starts on this database and sends with its own
+ntfy settings, which v9.3 left as they were (the per-alert switches were
+copied from them once, and changes made in v9.3 are not copied back).
 
 ### LEM down: results wait for approval (vetting)
 
