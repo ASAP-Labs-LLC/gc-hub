@@ -152,8 +152,8 @@ def test_events_and_priorities():
      "GC-2: vetting turned off by Ryan C",
      "New results go out as usual. 3 results still wait for approval."),
     ("test", {"instrument": "GC-2", "person": "Ryan"},
-     "GC-2: test alert", "Alerts from the GC hub reach this phone. Sent by Ryan."),
-    ("test", {}, "GC hub: test alert", "Alerts from the GC hub reach this phone."),
+     "GC-2: test alert", "Alerts from the GC hub reach this device. Sent by Ryan."),
+    ("test", {}, "GC hub: test alert", "Alerts from the GC hub reach this device."),
     ("gc-stuck", {"instrument": "GC-2", "state": "PRERUN", "minutes": 10, "vial": 96},
      "GC-2: stuck in PRERUN",
      "ChemStation has been in PRERUN for over 10 min during its sequence, at vial 96. "

@@ -252,6 +252,14 @@ routes also need the admin password in the body, as before. `—` = removed.
 | `/api/admin/alerts/settings` | POST | new | session | v9 `sequences_api` (admin) → `alerts.save_settings`: `{server? (https only), topic? ("generate"), token?, events?}`; the token is never returned; a new server, topic or token needs a new test (`NTFY_URL` overrides the server) |
 | `/api/alerts/settings` | GET | new | session | v9 `sequences_api` → `alerts.settings`: `{server (the one alerts go to), server_source (saved\|NTFY_URL), saved_server, topic, has_token, events, test_sent_at, subscribe_url}` |
 | `/api/admin/alerts/test` | POST | new | session | v9 `sequences_api` (admin) → `alerts.send_test`: one ntfy publish now → `{ok, sent_at?\|error?}`; 409 `no-topic` |
+| `/api/push/key` | GET | new | session | v9.3 `push_api` (spec §26) → `{public_key}`: the hub's VAPID public key (base64url, the browser's `applicationServerKey`), made once in `settings_kv`; the private key is never served |
+| `/api/push/devices` | GET | new | session | v9.3 → `{devices: [push_devices.view], me}`: the signed-in person's own devices, newest first (`id, user_name, label, created_at, updated_at, last_try_at, last_ok_at, last_error, last_error_at, fails, test_ok_at, endpoint_key, service`; never an endpoint or keys) |
+| `/api/push/subscribe` | POST | new | session | v9.3 → `push_devices.subscribe`: `PushSubscription.toJSON()` (`{endpoint, keys: {p256dh, auth}, expirationTime?}`) + optional `label` → the device; the same endpoint again is the same device; 400 a non-https/private endpoint or bad keys, 409 `too-many-devices` (10 a person, 200 in all), 403 no signed-in name; JSON, 64 KiB, the cross-site guard applies |
+| `/api/push/unsubscribe` | POST | new | session | v9.3 → `{endpoint}` (this browser's) or `{id}` (one of yours) → `{removed}`; 404 another person's id |
+| `/api/push/label` | POST | new | session | v9.3 → `{id, label}` (1–40 characters) on one of your devices → the device; 404 another person's |
+| `/api/push/test` | POST | new | session | v9.3 → `push_devices.send_test`: one real push to one of your devices now (8 s at most) → `{ok: true, sent_at, device}` (recorded as `test_ok_at`: run setup item 6) or `{ok: false, error, gone?}` (404/410 removes the device); 404 another person's |
+| `/api/admin/push/devices` | POST | new | session | v9.3 (admin password) → `{devices}`: every device, with its owner |
+| `/api/admin/push/devices/<int:sub_id>/remove` | POST | new | session | v9.3 (admin password) → `{removed}` |
 <!-- route-fates:end -->
 
 ## Flags and best-fit (`sample_cache`)

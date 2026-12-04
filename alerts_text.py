@@ -1,4 +1,4 @@
-"""The words of every ntfy alert (spec §12, master plan §3.7). Pure.
+"""The words of every alert (spec §12, master plan §3.7; sent by Web Push since v9.3). Pure.
 
 No customer names or Lab IDs, ever (decision D7): ``compose`` reads only
 ``ALLOWED_FACTS`` and re-renders each one: numbers through ``format``, the
@@ -14,7 +14,7 @@ from collections.abc import Mapping
 
 import cs_rules
 
-EVENTS = {  # event: priority (ntfy names)
+EVENTS = {  # event: priority (urgent: stays on screen until clicked; high, default)
     "qc-failed": "urgent", "sequence-paused": "urgent", "qc-late": "urgent", "qc-no-limits": "urgent",
     "agent-offline": "urgent", "pc-used": "high", "agent-restarted": "high",
     "sequence-started": "default", "sequence-finished": "default", "qc-only-ended": "default",
@@ -247,7 +247,7 @@ def compose(event: str, facts: Mapping) -> tuple[str, str, str]:
                      f" {'>999999' if runs >= BIG else runs} results still wait for approval.")
     else:  # "test"
         title = f"{gc}: test alert" if gc else "GC hub: test alert"
-        body = "Alerts from the GC hub reach this phone."
+        body = "Alerts from the GC hub reach this device."
         if f["person"] is not None:
             body = f"{body} Sent by {person}."
     return title, body, EVENTS[event]

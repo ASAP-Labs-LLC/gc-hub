@@ -239,6 +239,7 @@ import cs_status  # noqa: E402  (v9: /api/live's chemstation summary)
 import rollback_api; app.register_blueprint(rollback_api.bp)  # noqa: E402,E702 (v9.0 lane V: Roll back, spec D18)
 import vetting_api; app.register_blueprint(vetting_api.bp)  # noqa: E402,E702 (v9.0 lane W: LEM-down vetting, spec D19)
 import vetting  # noqa: E402  (v9 lane W: /api/live's vetting summary)
+import push_api; app.register_blueprint(push_api.bp)  # noqa: E402,E702 (v9.3: alerts through Web Push, spec §26)
 import web_auth  # noqa: E402  (sign-in: LabLink sessions, the session gate)
 app.register_blueprint(web_auth.bp)
 # Order matters (before_request runs in registration order): the https
