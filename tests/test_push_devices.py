@@ -331,3 +331,20 @@ def test_a_long_body_is_cut_by_bytes_to_fit_one_push_message():
 def test_a_message_opens_only_a_hub_path(url, path):
     """Review (v9.3): ``//host`` (and ``/\\host``) would open another site."""
     assert pd.message("t", "b", tag="g", url=url, urgent=False)["url"] == path
+
+
+def test_the_test_limit_follows_the_device_not_its_row_id(db, clock):
+    """Re-review: SQLite reuses a removed row's id, so after Off then On a
+    different device could inherit the wait; the limit is keyed on the
+    device's endpoint key."""
+    ok = lambda *a, **k: push.Outcome("ok", 201, None)  # noqa: E731
+    first = _add(db, 1)
+    assert pd.send_test({"id": first["id"]}, user="Ryan C", db=db, now=NOW, deliver=ok)["ok"]
+    pd.unsubscribe({"id": first["id"]}, user="Ryan C", db=db)
+    second = _add(db, 2)                                      # another browser
+    assert second["id"] == first["id"]                        # the same row id, reused
+    assert pd.send_test({"id": second["id"]}, user="Ryan C", db=db, now=NOW, deliver=ok)["ok"]
+    pd.unsubscribe({"id": second["id"]}, user="Ryan C", db=db)
+    again = _add(db, 2)                                       # the same browser, on again
+    with pytest.raises(pd.TooSoon):
+        pd.send_test({"id": again["id"]}, user="Ryan C", db=db, now=NOW, deliver=ok)

@@ -363,14 +363,15 @@ class TestLimiter:
     def __init__(self, clock: Callable[[], float] = time.monotonic):
         self._clock = clock
         self._lock = threading.Lock()
-        self._device: dict = {}      # device id -> when its last test was tried
+        self._device: dict = {}      # device endpoint_key -> when its last test was tried
         self._person: dict = {}      # name -> times of the tries in the last hour
 
-    def take(self, sub_id: int, user: str) -> None:
-        """Count one try now, or raise ``TooSoon``."""
+    def take(self, device: str, user: str) -> None:
+        """Count one try now for ``device`` (its ``endpoint_key``: row ids are
+        reused after Off then On), or raise ``TooSoon``."""
         with self._lock:
             now = self._clock()
-            last = self._device.get(sub_id)
+            last = self._device.get(device)
             if last is not None and now - last < self.DEVICE_S:
                 wait = math.ceil(self.DEVICE_S - (now - last))
                 raise TooSoon(wait, f"Wait {wait} s before sending this device another test.")
@@ -379,7 +380,7 @@ class TestLimiter:
                 wait = math.ceil(3600 - (now - tries[0]))
                 raise TooSoon(wait, f"You sent {self.PER_HOUR} tests in the last hour: wait "
                                     f"{math.ceil(wait / 60)} min before the next one.")
-            self._device[sub_id] = now
+            self._device[device] = now
             self._person[user] = tries + [now]
 
 
@@ -401,7 +402,7 @@ def send_test(body: Any, *, user: str, db=None, now=None,
         _own(conn, sid, user)
         sub = dict(conn.execute("SELECT id, endpoint, p256dh, auth FROM push_subscriptions "
                                 "WHERE id=?", (sid,)).fetchone())
-    LIMITER.take(sid, user)                     # TooSoon: 429
+    LIMITER.take(endpoint_key(sub["endpoint"]), user)      # TooSoon: 429
     at = store._ts(now) if now is not None else store.now_iso()
     title, text, _priority = alerts_text.compose("test", {"person": user})
     msg = message(title, text, tag="gc:test", url="/settings#alerts", urgent=False)
