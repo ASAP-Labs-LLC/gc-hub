@@ -1337,6 +1337,14 @@ every alert and test would fail with "sending is off on this hub").
 **Roll back to v9.2:** v9.2 starts on this database and sends with its own
 ntfy settings, which v9.3 left as they were (the per-alert switches were
 copied from them once, and changes made in v9.3 are not copied back).
+**One privacy cost:** v9.2's diagnostics bundle doesn't know the new
+`push_subscriptions` table, so a bundle made on v9.2 after a rollback
+carries, in its database copy, every device's push address (a secret URL)
+and its keys, with who turned it on. The hub's private key is still dropped
+(its name is a secret key name to v9.2 too), so nobody can send to those
+devices with the bundle alone; still, treat such a bundle like a password,
+or have an admin remove every device (Settings → Alerts → Every device)
+before rolling back.
 
 ### LEM down: results wait for approval (vetting)
 
