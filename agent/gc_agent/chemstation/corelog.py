@@ -38,6 +38,7 @@ MODULE_RE = re.compile(r"([A-Z]{2,4}): (.*)\Z", re.S)
 _TIME_FORMATS = ("%Y-%m-%d %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S")
 BOM = "\ufeff"
 ABORT_WINDOW_S = 60          # the lines of one aborted run come within a minute
+VIAL_SLACK_S = 10            # a szVial this close before its run's start line is that run's
 
 
 def decode(data):
@@ -95,6 +96,7 @@ METHOD_RE = re.compile(r"WM_Method(?:Stored|Loaded) success: (.+\.M)\s*\Z")
 INNER_METHODS = ("RUN.M", "DA.M", "ACQ.M")          # the copies inside a run's .D folder
 SEQ_END_RE = re.compile(r"HandleEndPostSequence, bStopped=(\d)")
 RUN_ERROR_RE = re.compile(r"HandleSeqRunDone RC_ERROR, bStopReq=(\d)")
+DONEXT_RE = re.compile(r"HandleSeqDoNext, iSelectRunVial=(\d+)")
 SEVERE = "ACQ_RUNREPLY_SEVEREERROR"
 
 
@@ -113,8 +115,12 @@ def facts(line):
     not close) and ``cs_closed`` (DISP_MessageAll() left / end of PHOENIX
     Toplevel); ``severe_error`` (a run aborted by an instrument error:
     ``ACQ_RUNREPLY_SEVEREERROR``, as ``RunResult = …`` or a ``…, bAbortMethod``
-    line) and ``run_error`` (``HandleSeqRunDone RC_ERROR``; True when
-    ``bStopReq=1``: the sequence stops)."""
+    line), ``run_error`` (``HandleSeqRunDone RC_ERROR``; True when
+    ``bStopReq=1``: the sequence engine ends), ``run_start`` (a run begins:
+    True for a sequence's run, ``SeqStartMethodRun … normal seq found run``;
+    False for a single run, ``ChkRunMethod``) and ``seq_running``
+    (``HandleSeqDoNext, iSelectRunVial=n``, n >= 1: the next vial of a
+    running sequence)."""
     if line.at is None:
         return []
     t, mod = line.text, line.module
@@ -137,6 +143,8 @@ def facts(line):
         m = VIAL_RE.search(t)
         if m:
             return [("vial", int(m.group(1)))]
+        if t.strip() == "in ChkRunMethod":
+            return [("run_start", False)]
         if t.startswith("entering application's message loop"):
             return [("cs_start", None)]
         if t.strip() in ("in WM_TOP_BYE", "in WM_CLOSE, calling ClosePhx macro"):
@@ -165,6 +173,11 @@ def facts(line):
         m = RUN_ERROR_RE.match(t)
         if m:
             return [("run_error", m.group(1) == "1")]
+        if t.startswith("SeqStartMethodRun, normal seq found run"):
+            return [("run_start", True)]
+        m = DONEXT_RE.match(t)
+        if m and int(m.group(1)) >= 1:
+            return [("seq_running", None)]
     return []
 
 
@@ -190,8 +203,11 @@ class LogState:
       the same last lines while the online session runs on).
 
     A sequence is on from ``HandleGMStart: sequence valid`` (or a
-    ``_SEQUENCEON==1`` read while no sequence end was seen) until
-    ``HandleEndPostSequence`` or ``_SEQUENCEON==0``. After an end, a
+    ``_SEQUENCEON==1`` read while no sequence end was seen, or a line only a
+    running sequence logs: SeqStartMethodRun's "normal seq found run",
+    HandleSeqDoNext with a vial) until ``HandleEndPostSequence`` or
+    ``_SEQUENCEON==0``. The vial is the run in progress's: cleared at a
+    sequence's start and end and at each run's start, set by its szVial line. After an end, a
     ``_SEQUENCEON==1`` is ChemStation's stale read (GC-2 logs one right after
     the end) and is ignored until the next sequence starts; a ChemStation
     start ends any sequence the same way."""
@@ -216,6 +232,7 @@ class LogState:
         self.last_line_at = None
         self.pending_abort = None        # {"at", "vial"}: severe lines, no RC_ERROR yet
         self._last_abort_at = None       # the RC_ERROR of the last abort (repeats are one)
+        self._vial_at = None
 
     def _abort(self, at, vial, cause, seq_stopped):
         return {"kind": "abort", "at": at, "vial": vial, "cause": cause,
@@ -261,6 +278,7 @@ class LogState:
                 self._seq_latched = False
                 self.stop_requested = self.seq_end_stopped = False
                 self.seq_ending_at = None
+                self.vial = None
                 if self.sequence_on == 1:          # a new sequence: its own start time
                     self.seq_since = at
                 self._seq(True, at, out)
@@ -270,6 +288,15 @@ class LogState:
                 self.seq_end_stopped = bool(value) or self.stop_requested
                 self._seq_latched = True
                 self._seq(False, at, out)
+                self.vial = None
+            elif kind in ("run_start", "seq_running"):
+                if kind == "run_start" and (self._vial_at is None
+                                            or (at - self._vial_at).total_seconds() > VIAL_SLACK_S):
+                    self.vial = None                 # this run's szVial line follows (a remote
+                                                     # run logs it just before: kept)
+                if (kind == "seq_running" or value) and self.sequence_on != 1:
+                    self._seq_latched = False        # only a running sequence logs these
+                    self._seq(True, at, out)
             elif kind == "stop_requested":
                 self.stop_requested = True
             elif kind == "severe_error":
@@ -282,19 +309,20 @@ class LogState:
                 out.extend(self.flush_abort(at))
                 p, self.pending_abort = self.pending_abort, None
                 last = self._last_abort_at
+                stopped = bool(value) and self.sequence_on == 1     # a sequence was running
                 if p is not None:
-                    out.append(self._abort(p["at"], p["vial"], "instrument", value))
+                    out.append(self._abort(p["at"], p["vial"], "instrument", stopped))
                 elif last is None or (at - last).total_seconds() > ABORT_WINDOW_S:
                     out.append(self._abort(at, self.vial,
                                            "person" if self.stop_requested else "instrument",
-                                           value))
+                                           stopped))
                 self._last_abort_at = at
             elif kind == "injection":
                 self.last_injection = at
                 if value is not None:
                     self.inj_num = value
             elif kind == "vial":
-                self.vial = value
+                self.vial, self._vial_at = value, at
             elif kind == "data_file":
                 self.data_file = value
             elif kind == "method":

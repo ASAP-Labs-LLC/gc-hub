@@ -78,7 +78,9 @@ def test_a_normal_sequence_has_none():
 
 def test_one_event_for_several_lines_of_one_abort():
     r = logrules.Rules()
-    ev = r.feed([L("2026-12-01 08:00:00.000", "TOP: RunMethWindowProc in WMU_MTH_ACQRUN, szVial "
+    ev = r.feed([L("2026-12-01 07:59:00.000", "SEQ: HandleGMStart: sequence valid, setting status: "
+                                              "eSTAT_SequenceRunning"),
+                 L("2026-12-01 08:00:00.000", "TOP: RunMethWindowProc in WMU_MTH_ACQRUN, szVial "
                                               "for LBK entry = Vial 37"),
                  L("2026-12-01 08:10:00.000", "ACQ: AcqRunState: WMU_ACQ_STA_RUNSTATE0: RunResult "
                                               "= ACQ_RUNREPLY_SEVEREERROR"),

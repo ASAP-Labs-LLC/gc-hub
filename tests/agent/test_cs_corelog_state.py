@@ -28,7 +28,8 @@ def test_one_sequence_with_one_run():
     st, ch = run("one_run_sequence.txt")
     assert st.acq_status == "PRERUN" and st.acq_since == T("2026-11-25 12:31:32.352")
     assert st.sequence_on == 0
-    assert (st.vial, st.data_file, st.method) == (2, "S0001.D", "SIMDISTB.M")
+    # the vial is the run in progress's: none once the sequence ended (review item 1)
+    assert (st.vial, st.data_file, st.method) == (None, "S0001.D", "SIMDISTB.M")
     assert st.last_injection is not None and st.stop_requested is False
     assert st.last_line_at == T("2026-11-25 12:31:32.367")
     states = [(c["from"], c["to"]) for c in ch if c["kind"] == "state"]

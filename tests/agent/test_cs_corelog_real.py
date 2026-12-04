@@ -12,10 +12,10 @@ What the rules find (2026-06-09 .. 2026-12-03 11:00):
 * 7 unexpected closes (no normal shutdown lines before the next start),
   including 12-03 10:41 (the phase 0 probe's crash), and 18 normal closes.
 * 25 aborted runs (``error``): 19 stopped by an instrument error
-  (``ACQ_RUNREPLY_SEVEREERROR``), every one ending its sequence, among them
-  2026-09-25 01:28 (the GC then sat idle 111 h) and 10-05 14:51 (the hung
-  sequence); and 6 a person stopped at the PC (the hub sends no alert for
-  those). Aborts less than a minute apart count once (08-12 11:17-11:19:
+  (``ACQ_RUNREPLY_SEVEREERROR``), 17 of them ending a running sequence
+  (10-05 14:51 began the hung sequence) and 2 with no sequence on (09-25
+  01:28, after which the GC sat idle 111 h, and 10-28 14:42); and 6 a person
+  stopped at the PC (the hub sends no alert for those). Aborts less than a minute apart count once (08-12 11:17-11:19:
   three tries in a row). No ERROR state lasted over a minute.
 
 Spec §24 first named "2026-09-25 NOTREADY" and "2026-11-05 PRERUN" as
@@ -23,10 +23,12 @@ stuck periods (corrected since). Both were idle, so "with no sequence on ...
 never stuck" keeps them quiet, and they are pinned as NOT stuck: on 11-05
 the sequence ended normally (bStopReq=1 after the last vial, 06:25:59) and
 ChemStation sat ready (PRERUN, _SEQUENCEON==0) until a new sequence began
-on 11-10 15:32; on 09-25 at 01:28:08 an instrument error
-(ACQ_RUNREPLY_SEVEREERROR, bAbortMethod = TRUE, then HandleSeqRunDone
-RC_ERROR, bStopReq=1) ended the sequence (an aborted run, pinned above) and
-the GC then sat idle 111 h. The quick stats behind §24's first table kept
+on 11-10 15:32. On 09-25 no sequence ran: a person had stopped it on 09-23
+(ended 10:21:55, SEQFINISHED 10:21:56); at 01:28:08 an instrument error
+aborted a run left armed since (ChemStation logged "METHDONE, No Seq On";
+its engine then logged a second RC_ERROR/end, still holding the 09-23 stop
+request), and the GC sat idle 111 h. That abort is pinned above, without
+"the sequence stopped" (fixture idle_abort.txt). The quick stats behind §24's first table kept
 the last _SEQUENCEON read (its sort put a same-millisecond _SEQUENCEON==1,
 logged as the next sequence started, before the state line)."""
 from __future__ import annotations
@@ -98,5 +100,8 @@ def test_aborted_runs(problems):
             else "p" if e["detail"].startswith("A run was stopped at the PC") else e["detail"])
            for e in problems if e["kind"] == "error"]
     assert got == ABORTS and len(got) == 25
-    assert all(e["detail"].endswith("; the sequence stopped") for e in problems
-               if e["kind"] == "error")
+    # "the sequence stopped" only while one ran: on 09-25 and 10-28 14:42 a run
+    # armed after the sequence ended was aborted (ChemStation: "No Seq On")
+    no_seq = [at(e) for e in problems if e["kind"] == "error"
+              and not e["detail"].endswith("; the sequence stopped")]
+    assert no_seq == ["2026-09-25 01:28:08", "2026-10-28 14:42:34"]

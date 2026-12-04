@@ -73,3 +73,13 @@ def test_spec_s_table_no_longer_calls_idle_periods_stuck():
     verify = block[block.index("**Verification on GC-2**"):]
     assert "must raise exactly the known stuck periods (2026-09-25" not in verify
     assert "25 aborted runs" in verify and "ChemStation crashed" in block
+
+
+def test_spec_settles_09_25():
+    """Review item 1: what the log shows for 09-23 10:21 -> 09-25 01:28, said once."""
+    spec = _read(ROOT / "docs" / "superpowers" / "specs"
+                 / "2026-12-01-chemstation-bridge-sequences-qc-design.md")
+    block = spec[spec.index("## 24. v9.1"):]
+    assert "No Seq On" in block and "ended the sequence, and the GC then sat idle" not in block
+    assert block.count("09-25") >= 2
+    assert "17 of them ending a running sequence" in block
