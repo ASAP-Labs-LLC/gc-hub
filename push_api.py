@@ -7,7 +7,8 @@ admin list and removal also need the admin password in the JSON body
 (``ingest_api._admin_body``). POSTs take JSON (64 KiB) and pass the hub's
 cross-site guard (``app._refuse_cross_site_writes``). Refusals:
 ``BadRequest`` → 400, ``NotFound`` → 404, ``Refused`` → 409 ``{error,
-reason}``; no session → 403. Nothing here returns an endpoint, a device's
+reason}``, ``TooSoon`` (Send test) → 429 ``{error, retry_after}`` with
+``Retry-After``; no session → 403. Nothing here returns an endpoint, a device's
 keys or the hub's private key."""
 from __future__ import annotations
 
@@ -63,6 +64,13 @@ def _not_found(exc):
 @bp.errorhandler(BadRequest)
 def _bad(exc):
     return _ok({"error": str(exc) or "bad request"}, 400)
+
+
+@bp.errorhandler(push_devices.TooSoon)
+def _too_soon(exc):
+    resp, status = _ok({"error": str(exc), "retry_after": exc.retry_after}, 429)
+    resp.headers["Retry-After"] = str(exc.retry_after)
+    return resp, status
 
 
 class _NoName(Exception):

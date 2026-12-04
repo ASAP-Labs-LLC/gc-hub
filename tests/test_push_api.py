@@ -38,6 +38,7 @@ def hub(tmp_path, monkeypatch):
     db = tmp_path / "gc.db"
     store.migrate(db)
     monkeypatch.setattr(admin_auth, "hub_db", lambda: db)
+    monkeypatch.setattr(push_devices, "LIMITER", push_devices.TestLimiter())
     monkeypatch.setattr(admin_auth, "ITERATIONS", 1000)
     store.settings_kv.set(admin_auth.KEY, admin_auth._encode(PW), db=db)
     admin_auth.reset_throttle()
@@ -98,6 +99,10 @@ def test_subscribe_list_label_test_unsubscribe(hub, monkeypatch):
     monkeypatch.setattr(push, "deliver", lambda *a, **k: push.Outcome("ok", 201, None))
     code, body = hub.post("/api/push/test", {"id": dev["id"]})
     assert code == 200 and body["ok"] is True and body["device"]["test_ok_at"]
+    r = hub.client.post("/api/push/test", json={"id": dev["id"]})        # again at once
+    assert r.status_code == 429 and r.get_json()["retry_after"] >= 14
+    assert r.headers["Retry-After"] == str(r.get_json()["retry_after"])
+    assert "before sending this device another test" in r.get_json()["error"]
     code, body = hub.post("/api/push/unsubscribe", {"id": dev["id"]})
     assert code == 200 and body == {"removed": True}
 

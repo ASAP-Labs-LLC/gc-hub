@@ -43,6 +43,22 @@ def db(tmp_path):
     return path
 
 
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    """Send test's limits run on a clock the test moves."""
+    c = Clock()
+    monkeypatch.setattr(pd, "LIMITER", pd.TestLimiter(clock=c))
+    return c
+
+
 def _add(db, n=1, user="Ryan C", ua=CHROME_WIN, **extra):
     return pd.subscribe(dict(_sub(n), **extra), user=user, user_agent=ua, db=db, now=NOW)
 
@@ -236,13 +252,14 @@ def test_send_test_to_own_device(db):
     assert pd.ready(db=db) is True
 
 
-def test_send_test_says_why_it_failed(db):
+def test_send_test_says_why_it_failed(db, clock):
     d = _add(db)
     out = pd.send_test({"id": d["id"]}, user="Ryan C", db=db, now=NOW,
                        deliver=lambda *a, **k: push.Outcome("failed", None, "the push service "
                                                             "could not be reached"))
     assert out["ok"] is False and out["error"] == "the push service could not be reached"
     assert pd.ready(db=db) is False
+    clock.t += 15
     out = pd.send_test({"id": d["id"]}, user="Ryan C", db=db, now=NOW,
                        deliver=lambda *a, **k: push.Outcome("gone", 410, "gone"))
     assert out == {"ok": False, "gone": True, "error": pd.GONE_TEXT}
@@ -257,3 +274,30 @@ def test_send_test_only_to_own_device(db):
     with pytest.raises(NotFound):
         pd.send_test({"id": d["id"]}, user="Sam P", db=db, now=NOW,
                      deliver=lambda *a, **k: pytest.fail("sent"))
+
+
+def test_send_test_once_per_device_per_15_s_and_10_a_person_per_hour(db, clock):
+    """Review (v9.3): Send test is rate-limited; every try counts, sent or not."""
+    d = _add(db)
+    ok = lambda *a, **k: push.Outcome("ok", 201, None)  # noqa: E731
+    assert pd.send_test({"id": d["id"]}, user="Ryan C", db=db, now=NOW, deliver=ok)["ok"] is True
+    clock.t += 5
+    with pytest.raises(pd.TooSoon) as exc:
+        pd.send_test({"id": d["id"]}, user="Ryan C", db=db, now=NOW,
+                     deliver=lambda *a, **k: pytest.fail("sent"))
+    assert exc.value.retry_after == 10
+    assert str(exc.value) == "Wait 10 s before sending this device another test."
+    clock.t += 10
+    for _ in range(9):                                       # 10 in all within the hour
+        assert pd.send_test({"id": d["id"]}, user="Ryan C", db=db, now=NOW, deliver=ok)["ok"]
+        clock.t += 15
+    with pytest.raises(pd.TooSoon) as exc:
+        pd.send_test({"id": d["id"]}, user="Ryan C", db=db, now=NOW,
+                     deliver=lambda *a, **k: pytest.fail("sent"))
+    assert exc.value.retry_after == 3600 - 150
+    assert str(exc.value) == ("You sent 10 tests in the last hour: wait 58 min before the "
+                              "next one.")
+    other = _add(db, 2, user="Sam P")                        # someone else is not held back
+    assert pd.send_test({"id": other["id"]}, user="Sam P", db=db, now=NOW, deliver=ok)["ok"]
+    clock.t += 3600 - 150
+    assert pd.send_test({"id": d["id"]}, user="Ryan C", db=db, now=NOW, deliver=ok)["ok"]

@@ -19,7 +19,10 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import re
+import threading
+import time
 import unicodedata
 import urllib.parse
 from datetime import datetime
@@ -314,6 +317,48 @@ def signer(db) -> dict:
             "sub_claim": push.vapid_subject(admin_auth.effective_hub_url(db=db))}
 
 
+class TooSoon(Exception):
+    """Send test asked again too soon: 429 with ``Retry-After``."""
+
+    def __init__(self, retry_after: int, message: str):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+class TestLimiter:
+    """Send test: one per device per ``DEVICE_S`` seconds and ``PER_HOUR``
+    per person per hour; every try counts, sent or not (in memory: a restart
+    forgets it)."""
+    DEVICE_S = 15
+    PER_HOUR = 10
+    __test__ = False                 # not a pytest class
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic):
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._device: dict = {}      # device id -> when its last test was tried
+        self._person: dict = {}      # name -> times of the tries in the last hour
+
+    def take(self, sub_id: int, user: str) -> None:
+        """Count one try now, or raise ``TooSoon``."""
+        with self._lock:
+            now = self._clock()
+            last = self._device.get(sub_id)
+            if last is not None and now - last < self.DEVICE_S:
+                wait = math.ceil(self.DEVICE_S - (now - last))
+                raise TooSoon(wait, f"Wait {wait} s before sending this device another test.")
+            tries = [x for x in self._person.get(user, []) if now - x < 3600]
+            if len(tries) >= self.PER_HOUR:
+                wait = math.ceil(3600 - (now - tries[0]))
+                raise TooSoon(wait, f"You sent {self.PER_HOUR} tests in the last hour: wait "
+                                    f"{math.ceil(wait / 60)} min before the next one.")
+            self._device[sub_id] = now
+            self._person[user] = tries + [now]
+
+
+LIMITER = TestLimiter()
+
+
 def _epoch(at: str) -> float:
     return datetime.fromisoformat(at).timestamp()
 
@@ -321,13 +366,15 @@ def _epoch(at: str) -> float:
 def send_test(body: Any, *, user: str, db=None, now=None,
               deliver: Optional[Callable] = None) -> dict:
     """``POST /api/push/test``: one real push to one of ``user``'s devices now
-    (8 s at most). Recorded for run setup item 6 when the push service took it."""
+    (8 s at most). Recorded for run setup item 6 when the push service took it.
+    At most one per device per 15 s and 10 per person per hour (``LIMITER``)."""
     db = _db(db)
     sid = _id(body)
     with store.connection(db) as conn:
         _own(conn, sid, user)
         sub = dict(conn.execute("SELECT id, endpoint, p256dh, auth FROM push_subscriptions "
                                 "WHERE id=?", (sid,)).fetchone())
+    LIMITER.take(sid, user)                     # TooSoon: 429
     at = store._ts(now) if now is not None else store.now_iso()
     title, text, _priority = alerts_text.compose("test", {"person": user})
     msg = message(title, text, tag="gc:test", url="/settings#alerts", urgent=False)
