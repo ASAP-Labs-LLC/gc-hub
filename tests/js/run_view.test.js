@@ -480,6 +480,11 @@ module.exports = (t) => {
     t.eq(RV.cardText({ sequence_id: 7, gate_reason: 'paused', qc_only: false, eta: { on_hold: true } }, NOW), 'held · paused');
     t.eq(RV.cardText({ state: 'STANDBY', sequence_id: null, qc_only: false }, NOW), 'ChemStation STANDBY · no sequence');
     t.eq(RV.cardText({}, NOW), 'no sequence');
+    // v9.1 (review 7): read from ChemStation's log, the card says what the run page says
+    t.eq(RV.cardText({ state: 'PRERUN', service: 'log', sequence_on: 0, sequence_id: null }, NOW), 'ChemStation Ready · no sequence');
+    t.eq(RV.cardText({ state: 'PRERUN', service: 'log', sequence_on: 1, sequence_id: null }, NOW), 'ChemStation PRERUN · sequence running');
+    t.eq(RV.cardText({ state: 'RUN', service: 'log', sequence_on: 1, sequence_id: null }, NOW), 'ChemStation RUN · sequence running');
+    t.eq(RV.cardText({ state: 'NOTREADY', service: 'log', sequence_on: null, sequence_id: null }, NOW), 'ChemStation NOTREADY · no sequence');
     t.eq(RV.cardText(null, NOW), '');
 
     // review fix: a QC treated as failed counts as a failed QC (before-fail ids and the tray)

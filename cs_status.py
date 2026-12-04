@@ -48,7 +48,8 @@ _STR_KEYS = ("service", "cp_status", "acq_status", "acq_status_since", "method",
 _INT_KEYS = ("method_on", "sequence_on")
 _BOOL_KEYS = ("control_enabled", "abort_supported", "vial_supported")
 _RUN_STATES = ("starting", "running")
-LIVE_KEYS = ("state", "since", "sequence_id", "gate_reason", "eta", "qc_only")
+LIVE_KEYS = ("state", "since", "sequence_id", "gate_reason", "eta", "qc_only",
+             "service", "sequence_on")      # v9.1: the log's own sequence, for the cards
 
 
 # ── refusals ────────────────────────────────────────────────────────────────
@@ -183,7 +184,8 @@ def record_block(iid: str, block: Optional[dict], *, db=None, now=None) -> None:
 def block_recorded(iid: str, block: dict) -> None:
     """After a block was stored (by ``record_block``, or inside ``/next``'s
     transaction): the live summary and the live event."""
-    note_live(iid, state=_state_of(block), since=local_text(block.get("acq_status_since")))
+    note_live(iid, state=_state_of(block), since=local_text(block.get("acq_status_since")),
+              service=block.get("service"), sequence_on=block.get("sequence_on"))
     live.publish("instrument", {"instrument_id": iid})
 
 

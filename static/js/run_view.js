@@ -790,7 +790,8 @@
     }
 
     /** An instrument card's run line from its /api/instruments row's `chemstation`
-        (cs_status.live_summary: {state, since, sequence_id, gate_reason, eta, qc_only}). */
+        (cs_status.live_summary: {state, since, sequence_id, gate_reason, eta, qc_only,
+        service, sequence_on}). */
     function cardText(s, nowMs) {
         if (!s || typeof s !== 'object') return '';
         const parts = [];
@@ -802,6 +803,11 @@
             else parts.push('held · ' + (HOLD_WORDS[r] || String(r)));
             const fin = s.eta && !s.eta.on_hold ? ms(s.eta.finish_at) : null;
             if (fin !== null) parts.push('done ~' + SL.whenText(fin, nowMs));
+        } else if (s.service === 'log') {
+            // v9.1 (spec §24): ChemStation's own sequence, worded as on the run page
+            const seq = s.sequence_on === 1;
+            if (s.state) parts.push('ChemStation ' + (s.state === 'PRERUN' && !seq ? 'Ready' : s.state));
+            parts.push(seq ? 'sequence running' : 'no sequence');
         } else {
             if (s.state) parts.push('ChemStation ' + s.state);
             parts.push('no sequence');

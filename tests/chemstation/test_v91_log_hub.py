@@ -117,3 +117,11 @@ def test_the_hub_reads_the_agent_s_abort_words():
     assert "crashed" in logrules.CRASHED and "unexpectedly" in logrules.CLOSED_UNEXPECTED
     assert "crashed" not in logrules.CLOSED_UNEXPECTED + logrules.CLOSED_NORMAL
     assert "unexpectedly" not in logrules.CLOSED_NORMAL
+
+
+def test_the_live_summary_carries_the_log_s_sequence(hub):
+    """Review item 7: the instrument card words the log's state as the run page does."""
+    cs_status.reset_live()
+    cs_status.record_block("gc2", cs_status.clean_block(dict(LOG_BLOCK, sequence_on=1)), db=hub.db)
+    s = cs_status.live_summary()["gc2"]
+    assert (s["state"], s["service"], s["sequence_on"]) == ("PRERUN", "log", 1)
