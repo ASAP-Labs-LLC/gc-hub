@@ -89,7 +89,14 @@ def test_pairing_records_every_match_and_its_form(cshub):
     row = {"Lab ID": "AF26"}
     for s in machine()["effective_specs"]:
         row[cs_settings.default_qc_column(s["test_name"])] = round(s["last_qc_value"] - 1.5, 2)
-    cshub.final_sample("gc2", "AF26", "2026-12-01 09:58:27", row)
+    sid = cshub.final_sample("gc2", "AF26", "2026-12-01 09:58:27", row)
+    # v9.2: the line the hub wrote, a little before LEM read it (its last_qc_at, bench local)
+    from datetime import datetime, timezone
+    with store.connection(cshub.db) as conn:
+        with store.write_txn(conn):
+            seq = store.export_rows.append_pending(conn, "gc2", sid, 1, "line")
+    store.export_rows.mark_hub_appended(
+        seq, at=store._ts(datetime(2026, 12, 1, 9, 58, 0).astimezone().astimezone(timezone.utc)), db=cshub.db)
     payload = _corrected_payload()
     out = qc_check.pairing("gc2", db=cshub.db, fetch=lambda url: payload)
     assert len(out) == 5 and {e["state"] for e in out} == {"matches"}

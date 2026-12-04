@@ -20,7 +20,7 @@ import re
 import secrets
 import threading
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -44,8 +44,8 @@ MEMORY_SECONDS = 60.0
 RETRY_AFTER_FAILURE_SECONDS = 30.0
 HUB_ROW_SLACK = timedelta(seconds=60)
 # v9.2: LEM's last_qc_at is when LabStation read the line, minutes (or, while
-# vetting holds it, hours) after the injection: the QC row is found by value
-# among the QC sample's rows of the day before it (``_hub_row``)
+# vetting holds it, days) after the injection: the QC line is found among the
+# QC sample's lines the hub wrote in the day before it, by LEM's values (``_hub_row``)
 HUB_ROW_LOOKBACK = timedelta(hours=24)
 HUB_ROW_CANDIDATES = 50
 
@@ -166,46 +166,63 @@ def _results_of(text: Any) -> Optional[dict]:
     return val if isinstance(val, dict) else None
 
 
+def _read_at_utc(text: str) -> Optional[str]:
+    """LEM's ``last_qc_at`` (the bench's local time, naive; or with an offset) as
+    the store's UTC timestamp form, or None."""
+    try:
+        when = datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.astimezone()                  # naive: the bench's (this hub's) local time
+    return store._ts(when.astimezone(timezone.utc))
+
+
+def _lem_read_it(check: list) -> bool:
+    """``qc_gate.pairing_check``'s entries for a line: does it hold LEM's last value
+    for every test that has one (in its paired column, or another result column),
+    and for at least one? A test with no LEM value is left out."""
+    valued = [e for e in check if e.get("lem_value") is not None]
+    return bool(valued) and all(
+        e.get("state") == "matches" or (e.get("state") == "differs" and e.get("matching_column"))
+        for e in valued)
+
+
 def _hub_row(iid: str, specs: qc_gate.QcSpecs, qc_cf: str, db,
              columns: Optional[dict] = None) -> Optional[dict]:
-    """The hub's result row for the QC run LEM last read, found by value.
+    """The hub's result row for the QC line LEM last read, or None.
 
     LEM's ``last_qc_at`` is when LabStation's module READ the line from the
     results CSV, not the injection (production rows carry no instrument time;
-    GC-2, 2026-12-04: injected 11:55:22, read 12:19:53), so the row is chosen
-    among this GC's final rows of the QC sample (``lab_id`` = LEM's QC name,
-    any case) injected from ``HUB_ROW_LOOKBACK`` before ``last_qc_at`` to
-    ``HUB_ROW_SLACK`` after it: the newest whose paired ``columns`` hold LEM's
-    last value for every target (corrected or raw, ``qc_gate.pairing_check``'s
-    tolerance); none: the newest such row, so "differs" shows real numbers.
-    ``None`` when there is no such row."""
+    GC-2, 2026-12-04: injected 11:55:22, written 20:19:43Z, read 12:19:53
+    local). So the candidates are this GC's lines in the export ledger
+    (``export_rows``) of the QC sample (``lab_id`` = LEM's QC name, any case)
+    written (``hub_appended_at``) from ``HUB_ROW_LOOKBACK`` before
+    ``last_qc_at`` to ``HUB_ROW_SLACK`` after it: the lines LabStation could
+    have read (a held or never-written run drops out), newest first, each
+    compared as written (its own revision). The first that holds LEM's last
+    values (``_lem_read_it``) is the one; none: None ("unknown"), never an
+    arbitrary newer run."""
     stamps = [sp.last_qc_at for (n, _t), sp in specs.specs.items() if n == qc_cf and sp.last_qc_at]
-    if not stamps:
+    read_at = _read_at_utc(max(stamps)) if stamps else None
+    if read_at is None:
         return None
-    try:
-        when = datetime.fromisoformat(max(stamps).replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if when.tzinfo is not None:
-        when = when.astimezone().replace(tzinfo=None)
-    when = when.replace(microsecond=0)
-    lo, hi = store.local_dt(when - HUB_ROW_LOOKBACK), store.local_dt(when + HUB_ROW_SLACK)
+    at = datetime.fromisoformat(read_at)
+    lo, hi = store._ts(at - HUB_ROW_LOOKBACK), store._ts(at + HUB_ROW_SLACK)
     name = specs.names.get(qc_cf, qc_cf)
     with store.connection(db) as conn:
         found = conn.execute(
-            "SELECT r.results FROM samples s JOIN sample_results r "
-            "ON r.sample_id=s.id AND r.revision=s.current_revision "
-            "WHERE s.instrument_id=? AND s.lab_id=? COLLATE NOCASE AND s.status='final' "
-            "AND s.injection_dt BETWEEN ? AND ? ORDER BY s.injection_dt DESC, s.id DESC LIMIT ?",
-            (iid, name, lo, hi, HUB_ROW_CANDIDATES)).fetchall()
-    rows = [r for r in (_results_of(f[0]) for f in found) if r is not None]
-    if not rows:
-        return None
-    for row in rows:
-        check = qc_gate.pairing_check(specs, name, columns or {}, row)
-        if check and all(e.get("state") == "matches" for e in check):
+            "SELECT r.results FROM export_rows e JOIN samples s ON s.id=e.sample_id "
+            "JOIN sample_results r ON r.sample_id=e.sample_id AND r.revision=e.revision "
+            "WHERE e.instrument_id=? AND s.instrument_id=? AND s.lab_id=? COLLATE NOCASE "
+            "AND e.hub_appended_at IS NOT NULL AND e.hub_appended_at BETWEEN ? AND ? "
+            "ORDER BY e.hub_appended_at DESC, e.seq DESC LIMIT ?",
+            (iid, iid, name, lo, hi, HUB_ROW_CANDIDATES)).fetchall()
+    for f in found:
+        row = _results_of(f[0])
+        if row is not None and _lem_read_it(qc_gate.pairing_check(specs, name, columns or {}, row)):
             return row
-    return rows[0]
+    return None
 
 
 def _record_matches(iid: str, result: list, now: datetime, db) -> None:
