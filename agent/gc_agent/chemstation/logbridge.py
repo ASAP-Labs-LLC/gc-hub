@@ -12,6 +12,14 @@ to the hub's ``/events``, like the DDE bridge's) and the heartbeat block
 raises nothing. A missing log is retried every poll (``no-chemstation``,
 "ChemStation's log isn't there"; GC-1 may not write one).
 
+v9.3 (spec §26): it also sends the hub the method list, which only the
+locked DDE bridge did before: ``poller.list_methods`` (a read-only folder
+listing) of ``corelog.methods_path`` (ChemStation.ini's ``_METHPATH$``, else
+``<_INSTPATH$>METHODS``), at start and every ``INVENTORY_EVERY_S`` (10 min),
+again after ``INVENTORY_RETRY_S`` (30 s) when the folder can't be read
+(ChemStation.ini still read at most once a minute), and queued only when the
+list changed. It doesn't need the log.
+
 It has the DDE bridge's surface that ``core`` uses (``snapshot``,
 ``set_sequence``, ``set_stuck_minutes``, ``configure``, ``busy``,
 ``hold_starts``, ``start``, ``stop``, ``close``) but runs no vial and takes
@@ -23,7 +31,8 @@ import threading
 import time
 from datetime import datetime
 
-from . import corelog, logrules
+from . import corelog, logrules, poller
+from .bridge import INVENTORY_EVERY_S, INVENTORY_RETRY_S
 from .outbox import Outbox
 
 log = logging.getLogger("gc_agent.chemstation.logbridge")
@@ -71,6 +80,11 @@ class LogBridge:
         self.polled_at = None
         self._next_process = 0.0
         self._seen_running_at = None
+        self._next_inventory = 0.0          # the method list: at start, then every 10 min
+        self._inventory = None
+        self._methods_path = None           # from ChemStation.ini, read at most every INI_EVERY_S
+        self._methods_path_at = 0.0
+        self._methods_unread = None
         self._block = self.rules.block(log_found=False, inst_name=None,
                                        control_enabled=False, polled_at=None)
 
@@ -162,6 +176,8 @@ class LogBridge:
             for e in events:
                 e["at"] = _epoch(e["at"])
             self.outbox.add_events(events)
+        if now >= self._next_inventory:
+            self._send_inventory(now)
         client = self.client_fn()
         if client is not None and self.outbox.pending():
             self.outbox.deliver(client)
@@ -170,6 +186,31 @@ class LogBridge:
                              control_enabled=self.consent_fn(), polled_at=local)
         with self._lock:
             self._block = b
+
+    def _send_inventory(self, now):
+        """The method folders in ChemStation's method folder (the DDE bridge's
+        ``_send_inventory``, its folder from ChemStation.ini): queued for the
+        hub's ``/inventory`` when the list changed."""
+        path, why = self._methods_path, ""
+        try:
+            if path is None or now >= self._methods_path_at + INI_EVERY_S:
+                path = corelog.methods_path(self.cfg.get("instrument", 1), self.ini_path)
+                self._methods_path, self._methods_path_at = path, now
+            names = poller.list_methods(path)
+        except OSError as exc:
+            names, why = None, " (%s)" % exc
+        if names is None:
+            if path != self._methods_unread:           # said once per folder, retried quietly
+                log.warning("ChemStation's method folder can't be read: %s%s", path, why)
+                self._methods_unread = path
+            self._next_inventory = now + INVENTORY_RETRY_S
+            return
+        self._methods_unread = None
+        self._next_inventory = now + INVENTORY_EVERY_S
+        if names != self._inventory:
+            self.outbox.add_inventory(names)
+            self._inventory = names
+            log.info("ChemStation's methods (%s): %d", path, len(names))
 
     def close(self):
         """Nothing is held open between reads."""

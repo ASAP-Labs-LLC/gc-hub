@@ -8,7 +8,8 @@ check of the agent") without ever touching the real ChemStation.
   ``guard_dde`` makes ``dde._load_api`` fail first, so a test that slips past
   fails instead of broadcasting a DDE initiate.
 * The conftest also points the probe's default win.ini/ChemStation.ini at an
-  empty temp folder and refuses to open anything under C:\\Chem32: tests read
+  empty temp folder and refuses to open (or, v9.3, list the methods of)
+  anything under C:\\Chem32: tests read
   fixtures and temp copies only."""
 from __future__ import annotations
 

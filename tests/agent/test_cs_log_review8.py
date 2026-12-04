@@ -13,6 +13,7 @@ def test_the_ini_is_read_at_most_every_60_s(tmp_path, clock, monkeypatch):
     real = corelog.inst_name
     monkeypatch.setattr(corelog, "inst_name", lambda *a, **k: reads.append(1) or real(*a, **k))
     monkeypatch.setattr(corelog, "log_path", lambda *a, **k: str(tmp_path / "missing.TXT"))
+    monkeypatch.setattr(corelog, "methods_path", lambda *a, **k: str(tmp_path / "METHODS"))
     lb = logbridge.LogBridge(Ledger(tmp_path / "ledger.db"), lambda: None, {"instrument": 1},
                              clock=clock, ini_path=str(tmp_path / "ChemStation.ini"),
                              running_fn=lambda: None)
@@ -31,6 +32,7 @@ def test_a_log_path_the_ini_names_later_is_picked_up(tmp_path, clock, monkeypatc
     # the ini's _INSTPATH$ is a Windows path; here it stands for this temp folder
     monkeypatch.setattr(corelog, "log_path", lambda n=1, ini_path=None, env=None: (
         str(log) if ini.exists() else str(tmp_path / "fallback.TXT")))
+    monkeypatch.setattr(corelog, "methods_path", lambda *a, **k: str(tmp_path / "METHODS"))
     lb = logbridge.LogBridge(Ledger(tmp_path / "ledger.db"), lambda: None, {"instrument": 1},
                              clock=clock, ini_path=str(ini), running_fn=lambda: None)
     lb.step()

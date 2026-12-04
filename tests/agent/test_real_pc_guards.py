@@ -16,7 +16,7 @@ import pytest
 
 import real_pc
 from fakes.fake_chemstation import FakeChemStation, FakeRejected
-from gc_agent.chemstation import corelog, dde, ops, probe
+from gc_agent.chemstation import corelog, dde, ops, poller, probe
 
 
 def _in_temp(path):
@@ -67,6 +67,21 @@ def test_the_real_log_is_never_opened(path):
     with pytest.raises(AssertionError, match="copies"):
         corelog.open_shared(path)
     assert corelog.log_path(1).lower().startswith("c:\\chem32")    # the default, refused above
+
+
+@pytest.mark.parametrize("path", ["C:\\Chem32\\1\\METHODS\\", "c:/CHEM32/1/METHODS",
+                                  "C:\\Chem32\\1\\METHODS"])
+def test_the_real_method_folder_is_never_listed(path):
+    """v9.3: the log bridge lists the method folder (spec §26); in a test the
+    default (ChemStation.ini's _METHPATH$, else C:\\Chem32\\<n>\\METHODS) is refused."""
+    with pytest.raises(AssertionError, match="copies"):
+        poller.list_methods(path)
+    assert corelog.methods_path(1).lower().startswith("c:\\chem32")   # the default, refused above
+
+
+def test_a_temp_method_folder_is_still_listed(tmp_path):
+    (tmp_path / "DIESEL.M").mkdir()
+    assert poller.list_methods(str(tmp_path)) == ["DIESEL.M"]
 
 
 def test_chemstation_installed(tmp_path):

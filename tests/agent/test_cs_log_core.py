@@ -31,6 +31,9 @@ def logfile(tmp_path):
     p = tmp_path / "HPCORELOG-ONLINE.TXT"
     p.write_bytes(b"\xff\xfe" + "Instr 1[2026-12-03 10:42:22.249]: ACQ: AcqSetNewAcqCpStatus: "
                   "PRERUN\r\n".encode("utf-16-le"))
+    # v9.3: its ChemStation.ini names a temp method folder (tests never list C:\Chem32)
+    ini = tmp_path / (p.name + ".ini")
+    ini.write_bytes(("[PCS,1]\r\n_METHPATH$=%s\r\n" % (tmp_path / "METHODS")).encode("utf-16"))
     return p
 
 

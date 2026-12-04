@@ -47,7 +47,10 @@ class Proc:
 def setup(tmp_path, hub, clock):
     log = Log(tmp_path / "HPCORELOG-ONLINE.TXT", clock)
     ini = tmp_path / "ChemStation.ini"
-    ini.write_bytes("[PCS,1]\r\nInstName=D7096\r\n_INSTPATH$=C:\\Chem32\\1\\\r\n".encode("utf-16"))
+    # v9.3: the method folder (listed at start) is a temp one: tests never list C:\Chem32
+    meth = tmp_path / "METHODS"
+    ini.write_bytes(("[PCS,1]\r\nInstName=D7096\r\n_INSTPATH$=C:\\Chem32\\1\\\r\n"
+                     "_METHPATH$=%s\r\n[PCS,2]\r\n_METHPATH$=%s\r\n" % (meth, meth)).encode("utf-16"))
     proc = Proc()
     client = HubClient(hub.url, hub.token, version="9.1.0")
 

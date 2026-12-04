@@ -554,6 +554,19 @@ def log_path(instrument=1, ini_path=None, env=None):
     return ntpath.join(base, "TEMP", LOG_NAME)
 
 
+def methods_path(instrument=1, ini_path=None, env=None):
+    """ChemStation's method folder (v9.3, spec §26): ``_METHPATH$`` from
+    ChemStation.ini's ``[PCS,<n>]``, else ``<_INSTPATH$>METHODS``, else
+    ``C:\\Chem32\\<n>\\METHODS`` (the base ``log_path`` falls back to)."""
+    import ntpath
+    keys = _pcs_keys(instrument, ini_path, env)
+    path = (keys.get("_methpath$") or "").strip()
+    if path:
+        return path
+    base = (keys.get("_instpath$") or "").strip() or FALLBACK_INSTPATH % int(instrument)
+    return ntpath.join(base, "METHODS")
+
+
 def inst_name(instrument=1, ini_path=None, env=None):
     """ChemStation's own name for the GC (``InstName``), or None."""
     name = (_pcs_keys(instrument, ini_path, env).get("instname") or "").strip()

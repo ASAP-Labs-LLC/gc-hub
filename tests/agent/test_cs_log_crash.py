@@ -138,9 +138,11 @@ def _bridge(tmp_path, hub, clock, roots):
                     "PRERUN\r\n".encode("utf-16-le"))
     proc = Proc()
     client = HubClient(hub.url, hub.token, version="9.1.0")
+    ini = tmp_path / "ChemStation.ini"           # v9.3: a temp method folder, never C:\Chem32
+    ini.write_bytes(("[PCS,1]\r\n_METHPATH$=%s\r\n" % (tmp_path / "METHODS")).encode("utf-16"))
     lb = logbridge.LogBridge(Ledger(tmp_path / "ledger.db"), lambda: client,
                              {"instrument": 1, "log_enabled": True}, clock=clock, path=str(log),
-                             ini_path=str(tmp_path / "none.ini"), running_fn=proc, wer_roots=roots)
+                             ini_path=str(ini), running_fn=proc, wer_roots=roots)
     return lb, proc
 
 
