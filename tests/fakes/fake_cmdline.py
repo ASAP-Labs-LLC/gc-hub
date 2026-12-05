@@ -147,6 +147,7 @@ class FakeCmdChemStation:
         self.bad_columns = set()     # TabVal/TabText$ on these fail (a column name ChemStation lacks)
         self.table = [dict(self.columns, **r) for r in (rows or [])]
         self.files = {}              # file number -> [path, lines]
+        self.open_makes_file = True  # Open makes the file at once (False: the test makes it)
         self.acq = "PRERUN"
         self.method = "D2887.M"
         self.seq_on = 0
@@ -257,17 +258,28 @@ class FakeCmdChemStation:
             raise _CsError("no text column %s" % col)
         self._cell_row(row)[col] = value.replace('""', '"')
 
+    def local_path(self, path):
+        """ChemStation's name for a file, as the test's folder holds it (None:
+        a folder the test didn't map; nothing is written there)."""
+        if self.answers and path.startswith(self.answers[0] + "\\"):
+            return os.path.join(self.answers[1], path[len(self.answers[0]) + 1:])
+        return None
+
     def _open(self, path, n):
         if n in self.files:
             raise _CsError("file number in use")
         self.files[n] = [path, []]
+        local = self.local_path(path)
+        if self.open_makes_file and local:  # Open ... For Output makes the (empty) file
+            open(local, "w").close()
 
     def _close(self, n):
         if n not in self.files:
             raise _CsError("no such file number")
         path, lines = self.files.pop(n)
-        if self.answers and path.startswith(self.answers[0] + "\\"):
-            path = os.path.join(self.answers[1], path[len(self.answers[0]) + 1:])
+        path = self.local_path(path)
+        if path is None:
+            return
         with open(path, "w", encoding="cp1252", newline="") as fh:
             fh.write("".join(line + "\r\n" for line in lines))
 

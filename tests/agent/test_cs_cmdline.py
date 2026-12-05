@@ -291,3 +291,84 @@ def test_a_readback_has_a_total_time_cap(make, cs, clock):
     assert "longer than" in exc.value.reason
     prints = [x for x in cs.typed if x.startswith("Print")]
     assert len(prints) < 9                               # it stopped typing
+
+
+# ── round 3, A1: a failed Open never lets Print or Close reach ChemStation's own file ──
+MACRO_FILE = "C:\\Chem32\\1\\TEMP\\MACRO.TXT"      # a file one of ChemStation's macros holds
+
+
+def _numbers(typed):
+    return {t.rsplit("#", 1)[1].split(",")[0] for t in typed if "#" in t}
+
+
+def test_a_failed_open_sends_nothing_more_with_that_number(make, cs):
+    """GC-2's macros use file numbers 3-10, 20, 33 and 42; if one ever holds the
+    agent's number, its Open fails and a Print or Close with that number would
+    write into, and close, ChemStation's own file."""
+    cs.files["71"] = [MACRO_FILE, ["its own line"]]      # (the fake keys by the typed number)
+    with pytest.raises(cmdline.FileInUse) as exc:
+        make().ask([cb.var("ACQSTATUS$")])
+    assert exc.value.reason == "ChemStation's file #71 seems to be in use; nothing more was sent"
+    assert len(cs.typed) == 1 and cs.typed[0].startswith('Open "') and cs.typed[0].endswith("#71")
+    assert cs.files == {"71": [MACRO_FILE, ["its own line"]]}       # untouched, still open
+
+
+def test_a_number_found_in_use_is_never_used_again(make, cs):
+    cs.files["71"] = [MACRO_FILE, []]
+    t = make()
+    with pytest.raises(cmdline.FileInUse):
+        t.ask([cb.var("ACQSTATUS$")])
+    for _ in range(len(cb.FILE_NUMBERS) + 2):
+        assert t.ask([cb.var("ACQSTATUS$")]) == ["PRERUN"]
+    assert "71" not in _numbers(cs.typed[1:])
+    assert cs.files == {"71": [MACRO_FILE, []]}
+
+
+def test_every_number_in_use_types_nothing(make, cs):
+    for n in cb.FILE_NUMBERS:
+        cs.files[str(n)] = [MACRO_FILE, []]
+    t = make()
+    for _n in cb.FILE_NUMBERS:
+        with pytest.raises(cmdline.FileInUse):
+            t.ask([cb.var("ACQSTATUS$")])
+    typed = list(cs.typed)
+    with pytest.raises(cmdline.FileInUse) as exc:
+        t.ask([cb.var("ACQSTATUS$")])
+    assert "nothing was sent" in exc.value.reason and cs.typed == typed
+    assert all(t.startswith("Open ") for t in typed)
+
+
+def test_print_and_close_wait_until_the_opened_file_exists(win, cs, clock, tmp_path):
+    """ChemStation may make the file a moment after it takes Open: the agent
+    waits (capped) and only then types Print # and Close #."""
+    cs.open_makes_file = False
+    folder = tmp_path / "cs-answers"
+    seen, slept = [], []
+
+    def sleep(s):
+        clock.advance(s)
+        slept.append(s)
+        if len(slept) == 20:                              # about a second after Open
+            for path, _lines in cs.files.values():
+                open(cs.local_path(path), "w").close()
+
+    def hook(text):
+        if text.startswith(("Print", "Close")):
+            seen.append(bool(fk.answer_files(str(folder))))
+    cs.on_command = hook
+    t = cmdline.CmdLine(win, answers_dir=str(folder), clock=clock, sleep=sleep,
+                        consent_fn=lambda: True, cs_answers_dir=fk.CS_ANSWERS)
+    assert t.ask([cb.var("_InstName$"), cb.var("ACQSTATUS$")]) == ["D7096", "PRERUN"]
+    assert seen and all(seen)
+    assert len(slept) >= 20
+
+
+def test_an_opened_file_that_never_appears_sends_nothing_more(make, cs, clock):
+    cs.open_makes_file = False
+    start = clock()
+    with pytest.raises(cmdline.FileInUse) as exc:
+        make().ask([cb.var("ACQSTATUS$")])
+    assert "#71 seems to be in use" in exc.value.reason
+    assert [t.split()[0] for t in cs.typed] == ["Open"]
+    assert clock() - start <= cmdline.OPEN_WAIT_S + 1
+

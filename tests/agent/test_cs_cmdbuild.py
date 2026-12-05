@@ -255,3 +255,17 @@ def test_commands_cannot_be_made_outside_the_builder():
 ])
 def test_the_grammar_refuses_anything_else(text):
     assert not cb.allowed(text)
+
+
+def test_a_close_always_names_one_of_the_agents_file_numbers():
+    """Round 3, A1: a bare Close (every file ChemStation has open) can't be built
+    or typed; nor can a Close of one of ChemStation's own numbers."""
+    with pytest.raises(TypeError):
+        cb.close_file()                                # noqa: the number is required
+    for bad in (None, 0, 3, 7, 10, 20, 33, 42, 70, 80, "71", 71.0, True):
+        with pytest.raises(cb.BadArgument):
+            cb.close_file(bad)
+    for text in ("Close", "Close ", "Close #", "Close #3", "Close #42", "Close #71, #72",
+                 "Close #71 #72", "Close 71", "Reset"):
+        assert not cb.allowed(text), text
+    assert all(cb.allowed("Close #%d" % n) for n in cb.FILE_NUMBERS)

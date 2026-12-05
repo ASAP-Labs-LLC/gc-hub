@@ -66,7 +66,7 @@ NUMBER_COLUMNS = ("Vial", "InjVial", "Inj", "SampleType")                       
 COLUMNS = ("Vial", "SampleName", "Method", "Inj", "SampleType", "DataFile", "Comment")
 NUM_TEXT_RE = re.compile(r"-?\d{1,7}(?:\.\d{1,6})?")          # a kept number, put back
 KEPT_TEXT_RE = re.compile(r"[A-Za-z0-9 _.,:/()#+%&\-]{0,60}")    # a kept text, put back
-FILE_NUMBERS = range(71, 80)  # high numbers: ChemStation's own macros use #3..#7
+FILE_NUMBERS = range(71, 80)  # high numbers: GC-2's own macros use #3-#10, #20, #33, #42
 # variable -> True when numeric (help: StringVariables.htm; ACQSTATUS$ and the
 # _...On flags are what the log names)
 READ_VARIABLES = {

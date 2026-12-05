@@ -15,10 +15,15 @@ One command at a time (a lock). A command that changes ChemStation asks
 ``consent_fn`` right before it is typed. A hidden box (the command line
 off) is turned on first with ``CmdLine ON`` typed into that same box.
 
-``ask(exprs)`` reads values back through a file: ``Open`` an answer file in
-the agent's folder, ``Print #`` the expressions (tab-separated, tagged per
-line), an END line, ``Close``; the agent reads the file (``answer_timeout_s``)
-and deletes it. The message line can't be read (WinForms draws it)."""
+``ask(exprs)`` reads values back through a file, many commands in one go:
+``Open`` a fresh answer file in the agent's folder ``For Output As #n``
+(71-79), then, only once that file exists on disk (``OPEN_WAIT_S``), the
+``Print #n`` lines (the expressions, tab-separated, tagged per line), an END
+line and one ``Close #n``; the agent reads the file (``answer_timeout_s``) and
+deletes it. A file that never appears means the Open failed (ChemStation may
+hold #n itself): nothing more is typed with #n, ever (``FileInUse``), so a
+Print or Close never reaches ChemStation's own file. The message line can't
+be read (WinForms draws it)."""
 from __future__ import annotations
 
 import logging
@@ -40,9 +45,13 @@ WIDE_SHARE = 0.7
 TAKE_TIMEOUT_S = 10.0
 ANSWER_TIMEOUT_S = 20.0
 ASK_TOTAL_S = 120.0          # a whole readback, every command and the answer file
+OPEN_WAIT_S = 10.0           # after Open: the answer file must exist before Print/Close
 POLL_S = 0.05
 MSG_TIMEOUT_MS = 2000
 CONSENT_LOST = "remote control is off at this PC (tray: Allow remote control)"
+FILE_IN_USE = "ChemStation's file #%d seems to be in use; nothing more was sent"
+ALL_IN_USE = ("every file number the agent may use (#%d-#%d) seems to be in use in ChemStation; "
+              "nothing was sent (restarting ChemStation frees them)")
 
 
 class CmdError(Exception):
@@ -69,6 +78,11 @@ class NotTaken(CmdError):
 
 class AnswerMissing(CmdError):
     """A readback did not come back (complete) in time."""
+
+
+class FileInUse(CmdError):
+    """The answer file never appeared after Open: ChemStation may hold the file
+    number itself, so nothing more was typed with it."""
 
 
 class Found:
@@ -101,6 +115,7 @@ class CmdLine:
         self.ask_total_s = ask_total_s or ASK_TOTAL_S
         self._lock = threading.Lock()
         self._next_file = 0
+        self._suspect = set()        # file numbers whose Open didn't make the file: never again
 
     @property
     def win(self):
@@ -205,9 +220,21 @@ class CmdLine:
 
     # ── reading back through a file ───────────────────────────────────────
     def _file_number(self):
-        n = cb.FILE_NUMBERS[self._next_file % len(cb.FILE_NUMBERS)]
+        free = [n for n in cb.FILE_NUMBERS if n not in self._suspect]
+        if not free:
+            raise FileInUse(ALL_IN_USE % (cb.FILE_NUMBERS[0], cb.FILE_NUMBERS[-1]))
+        n = free[self._next_file % len(free)]
         self._next_file += 1
         return n
+
+    def _appears(self, path, deadline):
+        """True once ``path`` exists (ChemStation's Open made it), by ``deadline``."""
+        while True:
+            if os.path.exists(path):
+                return True
+            if self.clock() >= deadline:
+                return False
+            self.sleep(POLL_S)
 
     def _lines(self, n, exprs, per_line=False):
         """Pack ``exprs`` into Print # commands that fit the box: ``[(cmd, exprs)]``
@@ -246,35 +273,50 @@ class CmdLine:
             n = self._file_number()
             lines = self._lines(n, exprs, per_line=tolerant)
             os.makedirs(self.answers_dir, exist_ok=True)
+            if os.path.exists(path):
+                raise Refused("an answer file with this name is already there; nothing was sent")
             deadline = self.clock() + self.ask_total_s      # review fix 8: a cap on the whole
-            self._deliver(cb.open_file(cs_path, n))
-            stopped = False
             try:
-                for cmd, _e in lines:
-                    if self.clock() > deadline:
-                        raise AnswerMissing("reading back took longer than %d s; stopped"
-                                            % self.ask_total_s)
-                    try:
-                        self._deliver(cmd)
-                    except (NotTaken, Busy, Refused):
-                        raise
-                    except CmdError:
-                        pass                     # a line that fails is named below
-                self._deliver(cb.print_end(n, nonce))
-            except Refused:
-                stopped = True                   # consent off: nothing more is typed
-                raise
-            finally:
-                if not stopped:
-                    try:
-                        self._deliver(cb.close_file(n))
-                    except Refused:
-                        pass
-            try:
+                self._deliver(cb.open_file(cs_path, n))
+                # round 3, A1: Print and Close only once the fresh file exists: it is the
+                # agent's own #n then, never one of ChemStation's
+                if not self._appears(path, min(deadline, self.clock() + OPEN_WAIT_S)):
+                    self._suspect.add(n)
+                    log.warning("command line: the answer file never appeared after Open #%d; "
+                                "typing nothing more with #%d", n, n)
+                    raise FileInUse(FILE_IN_USE % n)
+                self._print_and_close(n, nonce, lines, deadline)
                 text = self._wait_for(path, nonce, deadline)
             finally:
                 _remove(path)
         return self._parse(text, lines, tolerant)
+
+    def _print_and_close(self, n, nonce, lines, deadline):
+        stopped = False
+        try:
+            for cmd, _e in lines:
+                if self.clock() > deadline:
+                    raise AnswerMissing("reading back took longer than %d s; stopped"
+                                        % self.ask_total_s)
+                try:
+                    self._deliver(cmd)
+                except (NotTaken, Busy, Refused):
+                    raise
+                except CmdError:
+                    pass                         # a line that fails is named below
+            self._deliver(cb.print_end(n, nonce))
+        except Refused:
+            # consent off: nothing more is typed, the Close neither; #n may stay open
+            # in ChemStation, so it is never used again
+            stopped = True
+            self._suspect.add(n)
+            raise
+        finally:
+            if not stopped:
+                try:
+                    self._deliver(cb.close_file(n))
+                except Refused:
+                    self._suspect.add(n)
 
     def _wait_for(self, path, nonce, cap=None):
         deadline = self.clock() + self.answer_timeout_s
