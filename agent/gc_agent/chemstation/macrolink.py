@@ -46,7 +46,8 @@ ANSWER_TIMEOUT_S = 45.0      # after the claim (CP mode waits up to 30 s in the 
 ASK_TOTAL_S = 120.0          # a whole readback, every file
 POLL_S = 0.05
 MAX_LINES = 500
-MAX_TEXT = 252               # a line is at most 260 characters: "0001 Q " + the text
+MAX_TEXT = 200               # "0001 Q " + the text: at most 207, so the macro's readback
+                             # string (26 more) stays under 255 characters
 MODES = {"direct": "DIRECT", "cp": "CPMAIN"}
 LEFTOVER_S = 600.0           # leftovers older than this are cleared when a link starts
 CONSENT_OFF = "Allow remote control is off at this PC (tray)"

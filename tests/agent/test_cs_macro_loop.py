@@ -346,3 +346,11 @@ def test_the_heartbeat_keeps_beating_while_cp_mode_waits_for_chemstation(env):
         ages.append(env.clock() - os.stat(str(env.box / "heartbeat.txt")).st_mtime)
     assert max(ages) <= 3
     assert _status(env.answer(18), "0001") == ["PENDING"]
+
+
+def test_a_line_longer_than_207_characters_is_refused(env):
+    env.start()
+    long_text = 'C SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", "%s"' % ("x" * 160)
+    env.write(19, [long_text])
+    ans = env.answer(19)
+    assert ans[1][0] == "R" and "too long" in ans[1][2] and env.mac.ran == []

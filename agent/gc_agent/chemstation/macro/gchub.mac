@@ -227,7 +227,7 @@ Name GCHubLineWhy$
   If Len(ln$) < 8 Then
     Return "a line is too short"
   EndIf
-  If Len(ln$) > 260 Then
+  If Len(ln$) > 207 Then
     Return "a line is too long"
   EndIf
   If GCHubOnly(ln$[1:4], "0123456789") <> 1 Then

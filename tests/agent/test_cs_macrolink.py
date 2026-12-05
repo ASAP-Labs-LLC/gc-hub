@@ -298,3 +298,10 @@ def test_every_command_and_readback_the_logic_builds_is_carried():
 def test_ping_is_an_empty_file_there_and_back(kit):
     secs = kit.link.ping()
     assert 0 <= secs < 5 and kit.sent[-1]["lines"] == 0 and kit.mac.ran == []
+
+
+def test_the_agent_refuses_what_the_macro_would_find_too_long():
+    assert ml.carried("C", 'SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", "%s"'
+                      % ("x" * 160)) is not None
+    assert ml.carried("C", 'SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", "%s"'
+                      % ("x" * 60)) is None
