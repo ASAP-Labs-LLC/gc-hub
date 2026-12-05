@@ -1182,15 +1182,22 @@ the one `WindowsForms10.EDIT…` box in the window's bottom 60 px that is wide
 (over 800 px, or most of the window); anything other than exactly one is
 refused with the reason, and finding sends nothing. Before every command it
 asks consent (Allow remote control on at the PC and the box found; reads
-too). It checks the box is empty (nobody typing), sets the text
+too), checks the window takes input (a dialog in front stops the typing at
+once) and, within one readback or write, that it is still the same window
+and box. It checks the box is empty (nobody typing), sets the text
 (`WM_SETTEXT` through `SendMessageTimeout`, abort-if-hung), reads it back,
 posts Enter to the box (no focus, no mouse) and waits for the box to clear;
 if it doesn't within 10 s it clears the box and the outcome is taken from
 ChemStation's log (the command may have run). One command at a time. It
 never messages ChemStation's `CpWndClass`/`CpDDEWndClass` windows. Answers
 come back through a file: `Open "<agent folder>\cs-answers\gchub-<random>.txt"
-For Output As #71…79`, `Print #n, …`, `Close #n`, read and deleted by the
-agent (at most 2 minutes for a whole readback). Every command is built by
+For Output As #71…79` (GC-2's own macros use #3–#10, #20, #33 and #42), then,
+only once that fresh file exists on disk (10 s at most), `Print #n, …` and one
+`Close #n`; read and deleted by the agent (at most 2 minutes for a whole
+readback). If the file never appears the Open failed (ChemStation may hold
+that number): nothing more is typed with it, ever ("ChemStation's file #n
+seems to be in use; nothing more was sent"), so a Print or Close never
+reaches ChemStation's own file. Every command is built by
 `cmdbuild` from checked fields and checked again against its grammar; there
 is no command for saving a sequence or a method.
 
@@ -1203,8 +1210,25 @@ of ChemStation's window, the window's title names the GC's ChemStation name,
 ChemStation's own answers `StartSequenceAllowed()` 1, `_SequenceOn` 0 and
 `ACQSTATUS$` idle, the log idle, and `SeqTable2` (the second injector's
 table) empty. The hub's Pause is `PauseSequence` and then `StopMethod` once
-the run in progress ended; Abort (`StopMethod`) only while ChemStation runs
-a block of the hub's, with control unlocked and allowed at the PC.
+the run in progress ended (between runs: `StopMethod` at once); Abort
+(`StopMethod`) only while ChemStation runs a block of the hub's, during a
+run or between its runs, with control unlocked and allowed at the PC.
+
+**ChemStation's table is the hub's only while it runs a block.** The agent
+writes a block only into an **empty** table or one that reads back as
+exactly the last block it wrote; anything else (the lab's own sequence
+loaded at the PC) refuses the go run ("someone's sequence is in
+ChemStation's table"): the hub pauses the sequence and alerts. **So before
+the hub's first block on a GC, empty ChemStation's sequence table at the PC**
+(after the four steps it holds the lab's table again). When a block ends
+(its QC, a pause, an abort) the agent empties the table (`DelTabRow`, read
+back as 0 rows), so pressing Run at the PC can't run it again; a table
+edited at the PC is left for the person. `StopMethod` that the log doesn't
+show taking is typed again after 2 minutes, 3 times at most; then the run
+is reported unknown (the hub pauses and alerts), nothing more is typed, and
+the agent's self-update is not held up. GC-2 logs an edit collision at the
+start of most sequences, so the agent counts only collisions after the
+sequence shows on as someone editing the block.
 
 **What unlocks control on a GC:** (a) its agent found the box (the agent
 looks every 30 s; Setup part 3 says what's missing until then, and the tray's
@@ -1221,27 +1245,41 @@ sequence, an idle state; a state the log hasn't shown yet is not idle), the
 read too; writing and running need the readiness above. The answer shows on
 the page.
 
+A step the GC PC took but never finished (its agent restarted) ends on the
+page as failed, "unknown", after its time (step 3: 4 h, step 4: 2 h, the
+others 30 min), so the buttons are never greyed out for good; the restarted
+agent also reports it at once.
+
 1. **Read ChemStation's sequence table**: changes nothing, but it is not one
    command: it types tens to hundreds of readback commands (per readback one
    `Open` of a fresh answer file, the `Print #` lines and one `Close`;
    several readbacks), so only on an idle GC. Every column (`NumberOfCol`,
    `TabColName$`, `TabColType`) and row comes back.
 2. **Write a 2-line test table (doesn't run it)**: vial 1 Blank, vial 2 the
-   QC sample, data files `GCHUB_TEST_1`/`GCHUB_TEST_2`, read back and
+   QC sample, data files `GCHUB_<yymmddHHMMSS>_1`/`_2`, read back and
    compared. First the agent keeps the lab's table, complete (every column)
    and exact (ChemStation compares each number), in a new file
    `%LOCALAPPDATA%\ASAPLabs\gc-agent\cs-table-backups\lab-table-<time>.json`
    (all kept). A link or internal column, or a value it can't type back
    exactly, stops the write; so does a kept table not yet put back.
 3. **Run the 2-line test table** (someone at the GC, vials 1 and 2 loaded,
-   named on the page): `RunSequence`; done when the log shows both vials
-   injected and the sequence off by itself.
+   named on the page): new data-file names for this run, then `RunSequence`;
+   done when the log shows both vials injected and the sequence off by
+   itself. The answer says whether ChemStation logged an edit-collision line
+   as it started and whether its log named the table's data files (if not,
+   the hub's runs would be linked by name and time).
 4. **Start it again and abort it during the blank** (someone at the GC):
-   `RunSequence`, then `StopMethod` once the log shows vial 1 injected; done
-   when the log shows the sequence off with vial 2 never injected. Then the
-   lab's table is written back and checked the same way.
+   new data-file names (never step 3's), `RunSequence`, then `StopMethod`
+   once the log shows vial 1 injected; done when the log shows the sequence
+   off with vial 2 never injected. Then the lab's table is written back and
+   checked the same way.
 
-**Put the lab's table back** does that at any time. The test table replaces
+**Put the lab's table back** does that at any time, but only over the test
+table (never over a sequence loaded at the PC since) and only once per kept
+copy. The GC PC also puts it back by itself, once ChemStation is idle and
+remote control is on, after a test run that didn't start, timed out or
+failed, or couldn't type `StopMethod`, and when its agent restarts with a
+kept copy not put back (then do step 2 again before step 3). The test table replaces
 only the table in ChemStation's memory and nothing saves a sequence file, so
 the lab's sequence file on disk (`DEF_GC1.S` on GC-2) is never changed;
 loading it again in ChemStation also restores the table.
