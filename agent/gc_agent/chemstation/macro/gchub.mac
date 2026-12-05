@@ -30,8 +30,8 @@ Name GCHubSettings
 EndMacro
 
 Name GCHubOnly
-  ! 1 when s$ is one or more characters, each one of set$
-  Parameter s$, set$
+  ! 1 when s$ is one or more characters, each one of allow$
+  Parameter s$, allow$
   Local ix, ok
   ok = 1
   If Len(s$) = 0 Then
@@ -39,7 +39,7 @@ Name GCHubOnly
   EndIf
   ix = 1
   While (ix <= Len(s$)) And (ok = 1)
-    If Instr(set$, s$[ix:ix]) = 0 Then
+    If Instr(allow$, s$[ix:ix]) = 0 Then
       ok = 0
     EndIf
     ix = ix + 1
@@ -519,14 +519,14 @@ Name GCHubRunFile
 EndMacro
 
 Name GCHubDoFile
-  ! One command file fn$ - claim it (renamed .run, so it runs once and the
+  ! One command file fl$ - claim it (renamed .run, so it runs once and the
   ! agent can no longer take it back), check it, run it, answer, remove it
-  Parameter fn$
+  Parameter fl$
   Local sq$, cf$, rf$
   On Error GCHubE = _Error
   GCHubFatal$ = ""
-  sq$ = fn$[5:10]
-  cf$ = GCHubBox$ + fn$
+  sq$ = fl$[5:10]
+  cf$ = GCHubBox$ + fl$
   rf$ = GCHubBox$ + "cmd-" + sq$ + ".run"
   GCHubE = 0
   If FileStat(MODE, rf$) <> -1 Then
@@ -549,7 +549,7 @@ EndMacro
 Name GCHubOldest$
   ! The oldest command file's name (cmd-NNNNNN.txt, the lowest number), or ""
   Parameter bx$
-  Local lst$, fn$, best$, bestn, k
+  Local lst$, fl$, best$, bestn, k
   On Error GCHubE = _Error
   GCHubE = 0
   lst$ = FindFile$(bx$ + "cmd-*.txt",,"|")
@@ -561,21 +561,21 @@ Name GCHubOldest$
   bestn = 0
   While Len(lst$) > 1
     k = Instr(lst$, "|")
-    fn$ = ""
+    fl$ = ""
     If k > 1 Then
-      fn$ = lst$[1:k - 1]
+      fl$ = lst$[1:k - 1]
     EndIf
     If Len(lst$) > k Then
       lst$ = lst$[k + 1:Len(lst$)]
     Else
       lst$ = ""
     EndIf
-    If Len(fn$) = 14 Then
-      If (fn$[1:4] = "cmd-") And (fn$[11:14] = ".txt") Then
-        If GCHubOnly(fn$[5:10], "0123456789") = 1 Then
-          If (best$ = "") Or (Val(fn$[5:10]) < bestn) Then
-            best$ = fn$
-            bestn = Val(fn$[5:10])
+    If Len(fl$) = 14 Then
+      If (fl$[1:4] = "cmd-") And (fl$[11:14] = ".txt") Then
+        If GCHubOnly(fl$[5:10], "0123456789") = 1 Then
+          If (best$ = "") Or (Val(fl$[5:10]) < bestn) Then
+            best$ = fl$
+            bestn = Val(fl$[5:10])
           EndIf
         EndIf
       EndIf
@@ -673,7 +673,7 @@ EndMacro
 Name GCHubLoop
   ! The loop, in the GCHUB processor - a heartbeat every 2 s, the stop
   ! file, the flag, the probe's time limit, then the oldest command file
-  Local cnt, last, dl, wy$, quick, fn$, t
+  Local cnt, beat, dl, wy$, quick, fl$, t
   On Error GCHubE = _Error
   GCHubSettings
   GCHubRun = 1
@@ -683,7 +683,7 @@ Name GCHubLoop
   GCHubCpBusy = 0
   GCHubCps$ = GCHubCpList$(1)
   cnt = 0
-  last = 0
+  beat = 0
   quick = 0
   dl = 0
   If GCHubMaxS > 0 Then
@@ -692,11 +692,11 @@ Name GCHubLoop
   wy$ = ""
   While wy$ = ""
     t = Time()
-    If t - last >= 2 Then
+    If t - beat >= 2 Then
       cnt = cnt + 1
       GCHubBeat cnt, dl
       wy$ = GCHubFatal$
-      last = t
+      beat = t
     EndIf
     If wy$ = "" Then
       If FileStat(MODE, GCHubBox$ + "stop.txt") = 1 Then
@@ -714,9 +714,9 @@ Name GCHubLoop
       EndIf
     EndIf
     If wy$ = "" Then
-      fn$ = GCHubOldest$(GCHubBox$)
-      If fn$ <> "" Then
-        GCHubDoFile fn$
+      fl$ = GCHubOldest$(GCHubBox$)
+      If fl$ <> "" Then
+        GCHubDoFile fl$
         wy$ = GCHubFatal$
         quick = Time() + 10
         If GCHubMaxS > 0 Then

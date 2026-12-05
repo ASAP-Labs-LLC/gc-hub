@@ -1,0 +1,335 @@
+"""v9.5 (spec §28): the REAL ``gchub.mac``, run by ``fakes/macro_interp.py``
+against the v9.4 fake ChemStation, through its file protocol alone (command
+files written here by hand, to the spec's layout, so the agent's MacroLink is
+checked against the macro and not against itself).
+
+Start (once, in its own processor), the heartbeat, readbacks, commands in
+DIRECT and CP mode, a refused verb (nothing in its file runs), ; : ! never
+run, an error line (the next still runs), a half-written file, the stop
+file, the probe's time limit, GCHubStop, ChemStation closing, a file number
+in use, oldest first, and a file the agent took back."""
+from __future__ import annotations
+
+import os
+
+import pytest
+
+from fakes import fake_cmdline as fk
+from fakes.macro_interp import MacroChemStation
+from gc_agent.chemstation import macroinstall as mi
+
+AGENT = "C:\\Users\\lab\\AppData\\Local\\ASAPLabs\\gc-agent"
+BOX = AGENT + "\\cs-mailbox"
+NONCE = "0123456789abcdef"
+
+
+class Env:
+    def __init__(self, tmp_path, clock, minutes=0, kind="probe"):
+        self.clock = clock
+        self.agent = tmp_path / "gc-agent"
+        self.box = self.agent / "cs-mailbox"
+        self.box.mkdir(parents=True)
+        self.cs = fk.FakeCmdChemStation(clock, rows=[
+            {"Vial": 1, "SampleName": "Blank", "Method": "SIMDISTB"},
+            {"Vial": 7, "SampleName": "42100", "Method": "SIMDISTB"}])
+        self.mac = MacroChemStation(self.cs, clock, {AGENT: str(self.agent)})
+        (self.agent / "gchub-probe.mac").write_bytes(
+            mi.render_macro(BOX, kind=kind, max_minutes=minutes, version="9.5.0"))
+
+    def start(self):
+        self.mac.paste('Macro "%s\\gchub-probe.mac", go' % AGENT)
+
+    def write(self, seq, lines, mode="DIRECT", end=True, name=None, count=None):
+        body = ["GCHUB-CMD 1 %06d %s %s %04d" % (seq, NONCE, mode,
+                                                 len(lines) if count is None else count)]
+        body += ["%04d %s" % (i, ln) for i, ln in enumerate(lines, 1)]
+        if end:
+            body.append("END " + NONCE)
+        p = self.box / (name or "cmd-%06d.txt" % seq)
+        p.write_bytes(("\r\n".join(body) + "\r\n").encode("ascii"))
+        return p
+
+    def answer(self, seq, wait=10):
+        p = self.box / ("ans-%06d.txt" % seq)
+        for _ in range(int(wait * 10)):
+            if p.exists():
+                break
+            self.mac.advance(0.1)
+        assert p.exists(), sorted(os.listdir(str(self.box)))
+        return [ln.split("\t") for ln in p.read_bytes().decode("cp1252").split("\r\n") if ln]
+
+    def heartbeat(self):
+        return (self.box / "heartbeat.txt").read_text().rstrip("\r\n").split("\t")
+
+    def stopped(self):
+        return (self.box / "stopped.txt").read_text().rstrip("\r\n").split("\t")
+
+
+@pytest.fixture
+def env(tmp_path, clock):
+    return Env(tmp_path, clock)
+
+
+def _status(ans, tag):
+    return next(row[1:] for row in ans if row[0] == "S" + tag)
+
+
+def _value(ans, tag):
+    row = next(row for row in ans if row[0].strip() == "L" + tag)
+    return row[1].strip()
+
+
+# ── starting ─────────────────────────────────────────────────────────────
+def test_the_pasted_line_starts_the_loop_in_its_own_processor(env):
+    env.start()
+    assert "gchub" in env.mac.cps and env.mac.busy("GCHUB")
+    assert not env.mac.busy("CP")                         # ChemStation's own processor is free
+    hb = env.heartbeat()
+    assert hb[0:3] == ["GCHUB-HB", "1", "probe"]
+    assert hb[5] == "GCHUB" and hb[6] == "D7096" and hb[10] == "9.5.0"
+    assert "GCHUB" in hb[8].split(",") and "CP" in hb[8].split(",")
+    assert any("GC Hub macro started (probe)" in t for _cp, t in env.mac.messages)
+    assert not any(cp.errors for cp in env.mac.cps.values())
+
+
+def test_the_heartbeat_beats_every_two_seconds(env):
+    env.start()
+    first = int(env.heartbeat()[3])
+    env.mac.advance(10)
+    assert int(env.heartbeat()[3]) >= first + 4
+    assert abs(os.stat(str(env.box / "heartbeat.txt")).st_mtime - env.clock()) <= 2
+
+
+def test_a_second_start_does_nothing(env):
+    env.start()
+    env.mac.advance(3)
+    env.start()
+    env.mac.advance(3)
+    assert any("already running" in t for _cp, t in env.mac.messages)
+    assert [n for n in env.mac.cps if n == "gchub"] == ["gchub"]
+    assert not any(cp.errors for cp in env.mac.cps.values())
+
+
+def test_no_mailbox_no_start(env):
+    (env.agent / "gchub-probe.mac").write_bytes(
+        mi.render_macro(AGENT + "\\no-such-box", kind="probe", version="9.5.0"))
+    env.start()
+    assert "gchub" not in env.mac.cps
+    assert any("mailbox folder is missing" in t for _cp, t in env.mac.messages)
+
+
+# ── reading back and commands ────────────────────────────────────────────
+def test_readbacks_answer_like_v94s_readback_lines(env):
+    env.start()
+    env.write(1, ["Q ACQSTATUS$", 'Q TabHdrVal(_SEQUENCE[1], "SeqTable1", "NumberOfRows")',
+                  'Q TabText$(_SEQUENCE[1], "SeqTable1", 2, "SampleName")',
+                  'Q TabVal(_SEQUENCE[1], "SeqTable1", 2, "Vial")', "Q (1 = 2)"])
+    ans = env.answer(1)
+    assert ans[0] == ["GCHUB-ANS", "1", "000001", NONCE, "DIRECT"]
+    assert ans[-1] == ["END " + NONCE]
+    assert [_value(ans, "%04d" % i) for i in range(1, 6)] == ["PRERUN", "2", "42100", "7", "0"]
+    assert all(_status(ans, "%04d" % i) == ["OK"] for i in range(1, 6))
+    assert not (env.box / "cmd-000001.run").exists() and not (env.box / "cmd-000001.txt").exists()
+
+
+def test_a_command_runs_in_gchub_in_direct_mode(env):
+    env.start()
+    env.write(2, ['C SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", "AF26"'])
+    ans = env.answer(2)
+    assert _status(ans, "0001") == ["OK"]
+    assert env.cs.table[0]["SampleName"] == "AF26"
+    assert env.mac.ran == [("GCHUB", 'SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", '
+                                     '"AF26"')]
+
+
+def test_a_command_runs_in_chemstations_own_processor_in_cp_mode(env):
+    env.start()
+    env.write(3, ['C SetTabVal _SEQUENCE[1], "SeqTable1", 2, "Vial", 9'], mode="CPMAIN")
+    ans = env.answer(3)
+    assert ans[0][-1] == "CPMAIN"
+    assert _status(ans, "0001") == ["OK"]
+    assert env.cs.table[1]["Vial"] == 9
+    assert env.mac.ran == [("CP", 'SetTabVal _SEQUENCE[1], "SeqTable1", 2, "Vial", 9')]
+    env.mac.advance(3)
+    assert env.heartbeat()[9] == "CPMAIN"
+
+
+def test_cp_mode_says_pending_when_chemstations_processor_is_busy(env):
+    env.start()
+    env.mac.cps["cp"].blocked = True
+    env.write(4, ['C SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", "X1"',
+                  'C SetTabText _SEQUENCE[1], "SeqTable1", 2, "SampleName", "X2"'], mode="CPMAIN")
+    ans = env.answer(4, wait=60)
+    assert _status(ans, "0001") == ["PENDING"]
+    assert _status(ans, "0002") == ["BUSY"]                # never queued behind the first
+    assert env.mac.ran == []
+    env.mac.cps["cp"].blocked = False
+    env.mac.advance(1)
+    assert env.mac.ran == [("CP", 'SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", "X1"')]
+    assert env.cs.table[1]["SampleName"] == "42100"
+
+
+def test_an_error_line_answers_chemstations_error_and_the_next_line_runs(env):
+    env.start()
+    env.write(5, ['C SetTabText _SEQUENCE[1], "SeqTable1", 9, "SampleName", "AF26"',
+                  'Q TabText$(_SEQUENCE[1], "SeqTable1", 9, "SampleName")',
+                  "Q _InstName$"])
+    ans = env.answer(5)
+    st = _status(ans, "0001")
+    assert st[0] == "ERR" and "out of range" in st[2]
+    assert _status(ans, "0002")[0] == "ERR"
+    assert _value(ans, "0003") == "D7096" and _status(ans, "0003") == ["OK"]
+    assert not any(row[0].strip() == "L0002" for row in ans)
+
+
+# ── what never runs ──────────────────────────────────────────────────────
+@pytest.mark.parametrize("line", [
+    "C SaveSequence", "C LoadMethod _MethPath$, \"D2887.M\"", 'C Macro "x.mac", go',
+    'C Open "C:\\x.txt" For Output As #5', "C Close", "C CmdLine ON",
+    'C SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", "a" + Foo()',
+    'C SetTabVal _SEQUENCE[1], "SeqTable1", 1, "Vial", MyMacro',
+    'C SetTabText _SEQUENCE[1], "SeqTable2", 1, "SampleName", "x"',
+    'C SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", "a;b"',
+    'C SetTabText _SEQUENCE[1], "SeqTable1", 1, "Comment", "12:30"',
+    'C SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", "a!b"',
+    'C SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", "unclosed',
+    "C RunSequence; StopMethod", "Q Delete(1)", "Q _MethFile$ + Foo$()", "X RunSequence",
+    'Q TabVal(_SEQUENCE[1], "SeqTable1", 1, "Vial") + Secret', "C runsequence2"])
+def test_a_refused_line_runs_nothing_in_its_file(env, line):
+    env.start()
+    env.write(6, ['C SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", "AF26"', line,
+                  "C RunSequence"])
+    ans = env.answer(6)
+    refused = [row for row in ans if row[0] == "R"]
+    assert len(refused) == 1 and refused[0][1] == "0002", ans
+    assert not any(row[0].startswith(("S", "L")) for row in ans)
+    assert env.mac.ran == [] and env.cs.table[0]["SampleName"] == "Blank"
+    assert env.cs.seq_on == 0
+
+
+def test_a_half_written_file_is_never_read(env):
+    env.start()
+    tmp = env.write(7, ["C RunSequence"], name="cmd-000007.tmp")
+    env.mac.advance(6)
+    assert tmp.exists() and env.cs.seq_on == 0 and env.mac.ran == []
+    assert not (env.box / "ans-000007.txt").exists()
+
+
+def test_a_file_cut_short_runs_nothing(env):
+    env.start()
+    env.write(8, ["C RunSequence", "C StopMethod"], end=False)
+    ans = env.answer(8)
+    assert ans[1][0] == "R" and "incomplete" in ans[1][2]
+    env.write(9, ["C RunSequence", "C StopMethod"], count=3)     # END read as a line
+    ans = env.answer(9)
+    assert ans[1][0] == "R" and "no tag" in ans[1][2]
+    env.write(17, ["C RunSequence", "C StopMethod"], count=4, end=False)
+    ans = env.answer(17)
+    assert ans[1][0] == "R" and "ends before" in ans[1][2]
+    assert env.mac.ran == []
+
+
+def test_a_file_the_agent_took_back_never_runs(env):
+    env.start()
+    env.mac.advance(0.5)
+    p = env.write(10, ["C RunSequence"])
+    p.rename(env.box / "cmd-000010.gone")
+    env.mac.advance(6)
+    assert env.mac.ran == [] and not (env.box / "ans-000010.txt").exists()
+
+
+def test_the_oldest_file_runs_first(env):
+    env.mac.findfile_reverse = True
+    env.write(12, ['C SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", "second"'])
+    env.write(11, ['C SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", "first"'])
+    env.start()
+    env.answer(12)
+    assert [r[1].rsplit(", ", 1)[1] for r in env.mac.ran] == ['"first"', '"second"']
+
+
+def test_a_line_whose_carriage_return_chemstation_drops_reads_the_same(env):
+    env.mac.input_strips_cr = True
+    env.start()
+    env.write(13, ["Q ACQSTATUS$"])
+    assert _value(env.answer(13), "0001") == "PRERUN"
+
+
+# ── ending ───────────────────────────────────────────────────────────────
+def test_the_stop_file_ends_the_loop_cleanly(env):
+    env.start()
+    (env.box / "stop.txt").write_text("stop")
+    env.mac.advance(3)
+    assert not env.mac.busy("GCHUB")
+    assert env.stopped()[0:3] == ["GCHUB-STOPPED", "1", "the stop file"]
+    assert not (env.box / "heartbeat.txt").exists() and not (env.box / "stop.txt").exists()
+    assert env.mac.files == {}                            # every file it opened is closed
+    # GCHUB sits idle; a new start reuses it (CpStart would refuse a second one)
+    env.start()
+    env.mac.advance(1)
+    assert env.mac.busy("GCHUB") and (env.box / "heartbeat.txt").exists()
+    assert not any(cp.errors for cp in env.mac.cps.values())
+
+
+def test_the_probe_ends_by_itself_after_its_time_unless_renewed(tmp_path, clock):
+    env = Env(tmp_path, clock, minutes=1)
+    env.start()
+    env.mac.advance(50)
+    env.write(14, ["Q ACQSTATUS$"])
+    env.answer(14)                                        # renews: another minute from now
+    env.mac.advance(50)
+    assert env.mac.busy("GCHUB")
+    env.mac.advance(15)
+    assert not env.mac.busy("GCHUB")
+    assert "time limit" in env.stopped()[2]
+
+
+def test_an_installed_copy_has_no_time_limit(tmp_path, clock):
+    env = Env(tmp_path, clock, kind="installed")
+    env.start()
+    env.mac.advance(4000, step=1)
+    assert env.mac.busy("GCHUB") and env.heartbeat()[2] == "installed"
+
+
+def test_gchubstop_typed_at_the_pc_ends_it(env):
+    env.start()
+    env.mac.paste("GCHubStop")
+    env.mac.advance(3)
+    assert not env.mac.busy("GCHUB") and "GCHubStop" in env.stopped()[2]
+
+
+def test_chemstation_closing_ends_the_loop_and_its_processor(env):
+    env.start()
+    env.mac.close_app()
+    env.mac.advance(4)
+    assert "gchub" not in env.mac.cps
+    assert env.stopped()[2] == "ChemStation is closing"
+    assert not any(cp.errors for cp in env.mac.cps.values())
+
+
+def test_a_file_number_in_use_stops_the_loop_without_touching_it(env):
+    env.mac.open_fails = {93}
+    env.start()
+    env.write(15, ["C RunSequence"])
+    env.mac.advance(4)
+    assert not env.mac.busy("GCHUB")
+    assert "#93" in env.stopped()[2]
+    assert env.mac.ran == [] and env.cs.seq_on == 0
+    assert 93 not in env.mac.files
+
+
+def test_the_heartbeat_number_in_use_stops_the_loop(env):
+    env.mac.open_fails = {91}
+    env.start()
+    env.mac.advance(3)
+    assert not env.mac.busy("GCHUB")
+    assert not (env.box / "heartbeat.txt").exists()
+
+
+def test_run_sequence_runs_and_the_loop_keeps_beating(env):
+    env.start()
+    env.write(16, ["C RunSequence"])
+    assert _status(env.answer(16), "0001") == ["OK"]
+    assert env.cs.seq_on == 1
+    before = int(env.heartbeat()[3])
+    env.mac.advance(20)
+    assert int(env.heartbeat()[3]) > before
