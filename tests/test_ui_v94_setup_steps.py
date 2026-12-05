@@ -124,7 +124,7 @@ def test_part_3_runs_the_four_steps_from_here(hub):
     assert ok, _js(drv, "const m = document.querySelector('[data-key=tried] .rs-msg');"
                         "return m && m.textContent;")
     req = next(r for r in cs_store.requests.list_for("gc3", db=demo.db) if r["op"] == "run-test")
-    assert req["args"] == {"qc_name": req["args"]["qc_name"]} and req["state"] == "pending"
+    assert set(req["args"]) == {"qc_name", "inst_name"} and req["state"] == "pending"
     assert _wait(lambda: _steps(drv)[2][1] == "sent", timeout=30)
     assert all(_js(drv, "return Array.from(document.querySelectorAll('[data-testid=cs-step] button'))"
                         ".map(b => b.disabled);"))                    # one step at a time

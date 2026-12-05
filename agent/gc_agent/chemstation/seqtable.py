@@ -200,11 +200,13 @@ def check_back(cl, rows, kinds=None, what="the sequence table"):
                        % (what, "; ".join(diffs[:5])))
 
 
-def write_and_check(cl, runs, comment=COMMENT):
+def write_and_check(cl, runs, comment=COMMENT, expected_inst=None):
     """Find the table's columns, write the hub's ``runs`` into them and read
-    them back; ``Mismatch`` on any difference."""
+    them back; ``Mismatch`` on any difference. First ``check_ready`` (the
+    window named ``expected_inst``, else the runs' instrument name)."""
     rows = rows_from_runs(runs, comment)                # a bad run types nothing at all
     try:
+        check_ready(cl, expected_inst or runs[0]["instrument_name"])
         cols = discover(cl)
         rows = rows_from_runs(runs, comment, hub_columns(cols))
         for col in rows[0]:
@@ -229,3 +231,52 @@ def check_second_table(cl):
     n = second_table_rows(cl)
     if n != 0:
         raise TableError(TABLE2_TEXT % (n, "" if n == 1 else "s"))
+
+
+# ── ready to change ChemStation (review fix 5) ───────────────────────────
+IDLE_ACQ = ("PRERUN", "STANDBY", "NOTREADY")      # idle: ready, or the oven cooling
+RUNNING_ACQ = ("RUN", "POSTRUN", "INJECTING")
+
+
+class NotReady(TableError):
+    """ChemStation isn't in a state to change its table or start a sequence;
+    nothing was typed that changes it."""
+
+
+def idle(st):
+    """The log shows ChemStation idle: no sequence and a known idle state. An
+    unknown state is never idle."""
+    return st is not None and st.sequence_on == 0 and st.acq_status in IDLE_ACQ
+
+
+def check_ready(cl, expected_inst):
+    """Before writing the table and before every RunSequence: the window takes
+    input (no dialog open) and is the GC's (its title names ``expected_inst``),
+    and ChemStation itself says, read back through the file, that a sequence
+    may start (StartSequenceAllowed() 1), none is on (_SequenceOn 0) and it is
+    idle (ACQSTATUS$). NotReady otherwise."""
+    found = cl.find()
+    if not found.enabled:
+        raise NotReady("a dialog is open in ChemStation (its window takes no input): close it "
+                       "first; nothing was written")
+    if not isinstance(expected_inst, str) or \
+            found.inst_name.casefold() != expected_inst.strip().casefold():
+        raise NotReady("ChemStation's window is for %r, not %r; nothing was written"
+                       % (found.inst_name, expected_inst))
+    allowed, seq_on, acq = (x.strip() for x in cl.ask(
+        [cb.var("StartSequenceAllowed()"), cb.var("_SequenceOn"), cb.var("ACQSTATUS$")]))
+    if _num_or_none(seq_on) != 0:
+        raise NotReady("a sequence is on in ChemStation (_SequenceOn %s); nothing was written"
+                       % seq_on)
+    if acq not in IDLE_ACQ:
+        raise NotReady("ChemStation is %s, not idle; nothing was written" % (acq or "silent"))
+    if _num_or_none(allowed) != 1:
+        raise NotReady("ChemStation says a sequence can't start now (a sequence table or "
+                       "sequence parameters window may be open); nothing was written")
+
+
+def _num_or_none(raw):
+    try:
+        return int(float(raw))
+    except (TypeError, ValueError):
+        return None

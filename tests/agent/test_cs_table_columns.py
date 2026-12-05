@@ -54,12 +54,12 @@ def test_a_column_name_outside_the_pattern_is_never_used(k):
 
 def test_the_kept_table_is_complete_and_goes_back_exactly(k):
     before = [dict(r) for r in k.cs.table]
-    rows, kept = phase0.write_test(k.cl, "AF26", "SIMDISTB.M")
+    rows, kept = phase0.write_test(k.cl, "AF26", "SIMDISTB.M", "D7096")
     saved = phase0._kept(k.cl)
     assert set(saved["columns"]) == set(COLS)
     assert saved["rows"][0]["LimsKField1"] == "K-1" and float(saved["rows"][1]["Amount"]) == 2.5
     assert any(t.startswith("Print #") and "(TabVal(" in t and ") = " in t for t in k.cs.typed)
-    assert phase0.restore(k.cl) == 2
+    assert phase0.restore(k.cl, "D7096") == 2
     assert k.cs.table == before
 
 
@@ -68,7 +68,7 @@ def test_link_and_internal_columns_refuse_the_copy(k, code, words):
     k.cs.types = {"CFSeqLineID": code}
     k.cs.columns = dict(COLS, CFSeqLineID=0)
     with pytest.raises(seqtable.TableError) as exc:
-        phase0.write_test(k.cl, "AF26", "SIMDISTB.M")
+        phase0.write_test(k.cl, "AF26", "SIMDISTB.M", "D7096")
     assert "CFSeqLineID" in exc.value.reason and words in exc.value.reason
     assert not any(t.startswith(("DelTabRow", "InsTabRow", "SetTab")) for t in k.cs.typed)
 
@@ -76,7 +76,7 @@ def test_link_and_internal_columns_refuse_the_copy(k, code, words):
 def test_a_number_that_doesnt_read_back_exactly_refuses_the_copy(k):
     k.cs.table[1]["Amount"] = 0.1234567                   # printed as 0.123457
     with pytest.raises(seqtable.TableError) as exc:
-        phase0.write_test(k.cl, "AF26", "SIMDISTB.M")
+        phase0.write_test(k.cl, "AF26", "SIMDISTB.M", "D7096")
     assert "exactly" in exc.value.reason and "Amount" in exc.value.reason
     assert not any(t.startswith(("DelTabRow", "SetTab")) for t in k.cs.typed)
 
@@ -84,7 +84,7 @@ def test_a_number_that_doesnt_read_back_exactly_refuses_the_copy(k):
 def test_chemstation_must_answer_the_comparison_as_expected(k):
     k.cs.broken_compare = True
     with pytest.raises(seqtable.TableError) as exc:
-        phase0.write_test(k.cl, "AF26", "SIMDISTB.M")
+        phase0.write_test(k.cl, "AF26", "SIMDISTB.M", "D7096")
     assert "compare" in exc.value.reason
 
 

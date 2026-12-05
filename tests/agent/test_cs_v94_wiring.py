@@ -228,7 +228,7 @@ def test_phase0_waits_while_the_hub_names_a_sequence(tmp_path, hub, clock, parts
     lb.step()
     lb.set_sequence(7, "paused")
     lb.submit({"id": "csr_8", "op": "write-test-table", "issued_by": "Ryan",
-               "args": {"qc_name": "AF26", "method": "D2887.M"}})
+               "args": {"qc_name": "AF26", "method": "D2887.M", "inst_name": "D7096"}})
     lb.step()
     final = [b for r, b in hub.cs_control_reports if r == "csr_8"]
     assert final[-1]["state"] == "refused" and "hub's sequence" in final[-1]["error"]

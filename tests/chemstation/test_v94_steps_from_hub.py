@@ -76,7 +76,7 @@ def test_a_refused_step_records_nothing_and_says_why(hub):
 def test_step_2_sends_the_qc_name_and_the_default_method(hub):
     req = run_setup.run_step("gc2", 2, by="Ryan", db=hub.db)["request"]
     assert req["op"] == "write-test-table"
-    assert req["args"] == {"qc_name": "AF26", "method": METHOD}
+    assert req["args"] == {"qc_name": "AF26", "method": METHOD, "inst_name": "D7096"}
 
 
 @pytest.mark.parametrize("step", [3, 4])
@@ -88,7 +88,7 @@ def test_steps_3_and_4_name_who_is_at_the_gc(hub, step):
     req = run_setup.run_step("gc2", step, by="Ryan", db=hub.db, person="Ana Ruiz",
                              confirm=True)["request"]
     assert req["op"] == ("run-test" if step == 3 else "pause-resume-stop")
-    assert req["args"] == {"qc_name": "AF26"}
+    assert req["args"] == {"qc_name": "AF26", "inst_name": "D7096"}
     _finish(hub, req, detail="ok")
     s = _view(hub)["steps"][step - 1]
     assert s["done"] is True and s["person"] == "Ana Ruiz"
@@ -127,7 +127,7 @@ def test_all_four_from_the_hub_unlock_the_steps_line(hub):
 
 def test_put_the_labs_table_back_on_request(hub):
     req = run_setup.run_step("gc2", "restore", by="Ryan", db=hub.db)["request"]
-    assert (req["op"], req["args"]) == ("restore-table", {})
+    assert (req["op"], req["args"]) == ("restore-table", {"inst_name": "D7096"})
     _finish(hub, req, detail="Put the lab's table back: 3 rows, read back and compared.",
             result={"restored": True, "rows": 3})
     assert _view(hub)["restore"]["state"] == "done"
@@ -136,6 +136,7 @@ def test_put_the_labs_table_back_on_request(hub):
 @pytest.mark.parametrize("op, args", [("write-test-table", {"qc_name": 'A"F', "method": METHOD}),
                                       ("write-test-table", {"qc_name": "AF26", "method": "x"}),
                                       ("run-test", {"qc_name": "AF26", "x": 1}),
+                                      ("run-test", {"qc_name": "AF26", "inst_name": 'D"7'}),
                                       ("read-table", {"cmd": "RunSequence"})])
 def test_control_requests_carry_fields_never_commands(hub, op, args):
     with pytest.raises(BadRequest):

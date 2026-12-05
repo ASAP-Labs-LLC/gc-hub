@@ -44,6 +44,9 @@ class Kit:
                                 clock=clock)
 
     def req(self, op, rid="csr_1", **args):
+        if op in ("write-test-table", "run-test", "pause-resume-stop", "abort-test",
+                  "restore-table") and "inst_name" not in args and args.get("qc_name") != 'A"F':
+            args["inst_name"] = "D7096"            # the hub sends the GC's ChemStation name
         out = self.p0.handle({"id": rid, "op": op, "args": args, "issued_by": "Ryan"},
                              self.rules.state)
         self.deliver()

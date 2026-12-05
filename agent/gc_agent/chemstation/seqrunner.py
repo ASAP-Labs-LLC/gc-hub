@@ -266,9 +266,11 @@ class SeqRunner:
                 run["instrument_name"].strip().casefold():
             return ("ChemStation's instrument is %r, the hub sent %r"
                     % (inst, run["instrument_name"]))
-        if st.sequence_on == 1 or st.acq_status in RUNNING:
-            return ("ChemStation is already running something (a run, or a sequence that is "
-                    "on or paused); stop it at the PC or with Abort first")
+        if not seqtable.idle(st):
+            return ("ChemStation isn't idle by its log (%s%s): a run or a sequence may be "
+                    "going; nothing was written" % (st.acq_status or "no state yet",
+                                                    ", sequence on" if st.sequence_on == 1
+                                                    else ""))
         state, why = self.cmd.status()
         return None if state == "ok" else why
 
@@ -279,6 +281,7 @@ class SeqRunner:
         try:
             seqtable.write_and_check(self.cmd, [run] + table)
             seqtable.check_second_table(self.cmd)
+            seqtable.check_ready(self.cmd, run["instrument_name"])   # again, right before
         except seqtable.TableError as exc:
             return self._report(run, "refused", exc.reason)
         if not self.consent_fn():

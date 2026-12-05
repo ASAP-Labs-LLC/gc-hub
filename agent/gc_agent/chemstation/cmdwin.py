@@ -48,6 +48,10 @@ class Win32:
     def iconic(self, hwnd):
         raise NotImplementedError
 
+    def enabled(self, hwnd):
+        """False while a modal dialog has disabled the window."""
+        raise NotImplementedError
+
     def exe(self, hwnd):
         """The owning process's file name, lower case ('' when unknown)."""
         raise NotImplementedError
@@ -86,6 +90,7 @@ class RealWin32(Win32):
         u.GetWindowRect.argtypes = [w.HWND, ctypes.POINTER(w.RECT)]
         u.IsWindowVisible.argtypes = [w.HWND]
         u.IsIconic.argtypes = [w.HWND]
+        u.IsWindowEnabled.argtypes = [w.HWND]
         u.GetWindowThreadProcessId.argtypes = [w.HWND, ctypes.POINTER(w.DWORD)]
         k.OpenProcess.restype = w.HANDLE
         k.QueryFullProcessImageNameW.argtypes = [w.HANDLE, w.DWORD, w.LPWSTR,
@@ -129,6 +134,9 @@ class RealWin32(Win32):
 
     def iconic(self, hwnd):
         return bool(self.u.IsIconic(hwnd))
+
+    def enabled(self, hwnd):
+        return bool(self.u.IsWindowEnabled(hwnd))
 
     def exe(self, hwnd):
         pid = self.w.DWORD()

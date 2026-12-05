@@ -73,6 +73,7 @@ READ_VARIABLES = {
     "ACQSTATUS$": False, "_SequenceOn": True, "_MethodOn": True, "_InstName$": False,
     "_MethFile$": False, "_MethPath$": False, "_DataPath$": False, "_DataFile$": False,
     "_SeqFile$": False, "_SeqPath$": False,
+    "StartSequenceAllowed()": True,       # help: StartSequenceAllowed.htm (1: a start is possible)
 }
 NONCE_RE = re.compile(r"[0-9a-f]{16}")
 PLAIN_NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,32}")      # a method's name without .M

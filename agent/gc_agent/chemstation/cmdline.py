@@ -71,8 +71,14 @@ class AnswerMissing(CmdError):
 
 
 class Found:
-    def __init__(self, top, box, hidden, title):
+    def __init__(self, top, box, hidden, title, enabled=True):
         self.top, self.box, self.hidden, self.title = top, box, hidden, title
+        self.enabled = enabled            # False: a modal dialog is in front of the window
+
+    @property
+    def inst_name(self):
+        """ChemStation's instrument name, from the title "<InstName> (online): …"."""
+        return self.title.split("(online)", 1)[0].strip()
 
 
 def default_answers_dir():
@@ -129,9 +135,9 @@ class CmdLine:
             raise Unavailable("found %d boxes at the bottom of ChemStation's window; expected one"
                               % len(shown))
         if shown:
-            return Found(top, shown[0], False, win.title(top))
+            return Found(top, shown[0], False, win.title(top), win.enabled(top))
         if len(edits) == 1:
-            return Found(top, edits[0], True, win.title(top))
+            return Found(top, edits[0], True, win.title(top), win.enabled(top))
         raise Unavailable("ChemStation's command line isn't on: turn it on in ChemStation "
                           "(View, Command Line)")
 
@@ -312,7 +318,7 @@ USAGE = """usage: python -m gc_agent.chemstation.cmdline OP [--i-am-at-the-pc] [
                        table back when the test table was running
   --restore-table      put the lab's table back (kept when the test table was written)
 Writing the test table first keeps the lab's table in the agent's folder; nothing ever saves
-a sequence file. options: --qc-name AF26  --method D2887.M  --instrument 1"""
+a sequence file. options: --qc-name AF26  --method D2887.M  --instrument 1  --inst-name D7096"""
 OPS_CLI = ("--check", "--read-table", "--write-test-table", "--run-test", "--pause", "--resume",
            "--stop", "--restore-table")
 CHANGES = OPS_CLI[2:]
@@ -320,7 +326,7 @@ CHANGES = OPS_CLI[2:]
 
 def _args(argv):
     ops = [a for a in argv if a in OPS_CLI]
-    opts = {"--qc-name": "AF26", "--method": None, "--instrument": "1"}
+    opts = {"--qc-name": "AF26", "--method": None, "--instrument": "1", "--inst-name": None}
     rest = [a for a in argv if a not in OPS_CLI and a != AT_PC]
     while rest:
         k = rest.pop(0)
@@ -382,6 +388,15 @@ def main(argv=None, out=None, cmd_for=None, log_path=None, clock=time.time, slee
         say("Nothing was sent to ChemStation.")
         return 0
     qc = opts["--qc-name"]
+
+    def expected_inst():
+        """The GC's ChemStation name: --inst-name, else ChemStation.ini's InstName for
+        --instrument, else what ChemStation itself reports."""
+        if opts["--inst-name"]:
+            return opts["--inst-name"]
+        from . import corelog
+        return corelog.inst_name(int(opts["--instrument"])) or \
+            cl.ask([cb.var("_InstName$")])[0].strip()
     try:
         if op == "--read-table":
             t = phase0.read_table(cl)
@@ -412,7 +427,7 @@ def main(argv=None, out=None, cmd_for=None, log_path=None, clock=time.time, slee
             if not phase0.idle(st):
                 say(phase0.NOT_IDLE + ".")
                 return 1
-            n = phase0.restore(cl)
+            n = phase0.restore(cl, expected_inst())
             say("Put the lab's table back: %d rows, read back and compared." % n)
             return 0
         if op in ("--write-test-table", "--run-test") and not phase0.idle(st):
@@ -420,7 +435,7 @@ def main(argv=None, out=None, cmd_for=None, log_path=None, clock=time.time, slee
             return 1
         if op == "--write-test-table":
             method = opts["--method"] or cl.ask([cb.var("_MethFile$")])[0].strip()
-            _rows, kept = phase0.write_test(cl, qc, method)
+            _rows, kept = phase0.write_test(cl, qc, method, expected_inst())
             say(kept)
             say("Wrote the test table and read it back: row 1 vial 1 Blank, row 2 vial 2 %s "
                 "(method %s). Nothing was run, and no sequence file was saved." % (qc, method))
@@ -432,6 +447,7 @@ def main(argv=None, out=None, cmd_for=None, log_path=None, clock=time.time, slee
             return 1
         if op == "--run-test":
             seqtable.check_second_table(cl)
+            seqtable.check_ready(cl, expected_inst())
             cl.send(cb.run_sequence())
             deadline = clock() + 60
             while True:

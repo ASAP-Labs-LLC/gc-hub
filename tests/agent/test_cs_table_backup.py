@@ -118,14 +118,14 @@ def test_an_interrupted_write_then_a_retry_keeps_the_labs_table(gc2):
                 cs.busy = True          # ChemStation stops taking commands mid-write
     cs.on_command = hook
     with pytest.raises(Exception):
-        phase0.write_test(gc2.cl, "AF26", "SIMDISTB.M")
+        phase0.write_test(gc2.cl, "AF26", "SIMDISTB.M", "D7096")
     cs.busy, cs.on_command = False, None
     with pytest.raises(phase0.Refusal):
-        phase0.write_test(gc2.cl, "AF26", "SIMDISTB.M")
+        phase0.write_test(gc2.cl, "AF26", "SIMDISTB.M", "D7096")
     kept = json.load(open(phase0.backup_path(gc2.cl)))
     assert [(r.get("Vial"), r.get("SampleName")) for r in kept["rows"]] == [
         ("1", "Blank"), ("2", "AF26"), ("7", "42100")]
-    assert phase0.restore(gc2.cl) == 3
+    assert phase0.restore(gc2.cl, "D7096") == 3
     assert [r["SampleName"] for r in cs.table] == ["Blank", "AF26", "42100"]
 
 

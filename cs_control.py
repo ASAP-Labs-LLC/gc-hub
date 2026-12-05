@@ -35,8 +35,9 @@ DEAD = ("cancelled", "expired")
 TEXT_MAX = 500
 PUBLIC = ("id", "op", "args", "issued_by", "issued_at", "expires_at")
 # v9.4 (spec §27): phase 0's steps, from the Setup page (run_setup.run_step)
-STEP_ARGS = {"read-table": (), "write-test-table": ("qc_name", "method"),
-             "run-test": ("qc_name",), "pause-resume-stop": ("qc_name",), "restore-table": ()}
+STEP_ARGS = {"read-table": (), "write-test-table": ("qc_name", "method", "inst_name"),
+             "run-test": ("qc_name", "inst_name"), "pause-resume-stop": ("qc_name", "inst_name"),
+             "restore-table": ("inst_name",)}
 RESULT_MAX = 64 * 1024
 
 _conds_lock = threading.Lock()
@@ -78,8 +79,9 @@ def _clean_args(op: Any, args: Any) -> dict:
         keys = STEP_ARGS[op]
         if set(args) != set(keys):
             raise BadRequest(f"{op} takes {', '.join(keys) or 'no arguments'}")
-        if "qc_name" in args and not cs_rules.valid_sample_name(args["qc_name"]):
-            raise BadRequest("qc_name is not a name ChemStation accepts")
+        for key in ("qc_name", "inst_name"):
+            if key in args and not cs_rules.valid_sample_name(args[key]):
+                raise BadRequest(f"{key} is not a name ChemStation accepts")
         if "method" in args and not cs_rules.valid_method(args["method"]):
             raise BadRequest("method must be <NAME>.M")
         return {k: args[k] for k in keys}

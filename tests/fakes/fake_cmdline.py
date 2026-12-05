@@ -78,6 +78,9 @@ class FakeWin32:
     def iconic(self, hwnd):
         return self.windows[hwnd].get("iconic", False)
 
+    def enabled(self, hwnd):
+        return self.windows[hwnd].get("enabled", True)
+
     def exe(self, hwnd):
         return (self.windows[hwnd].get("exe") or "").lower()
 
@@ -124,6 +127,8 @@ class FakeCmdChemStation:
         self.types = {}              # column -> TabColType code overriding 1 (number) / 0 (text)
         self.table2 = []             # SeqTable2's rows (the second injector's)
         self.broken_compare = False  # (a = b) prints nonsense
+        self.dialog_open = False     # the sequence table/parameters window: no start allowed
+        self.edits_while_running = 0
         self.answers = answers       # (ChemStation's name for the folder, the local folder)
         self.log_path = str(log_path) if log_path else None
         self.inst_name = inst_name
@@ -206,8 +211,13 @@ class FakeCmdChemStation:
         self.cmdline_visible = True
 
     def _editable(self):
+        """Like ChemStation (review fix 10): a running sequence's table takes edits
+        (GC-2's log: "seqcmd_EditSeq ... there was an edit collision"); the
+        AGENT must refuse to make them."""
         if self.seq_on:
-            raise _CsError("the sequence is running")      # the hub never edits a live table
+            self.edits_while_running += 1
+            self.log("SEQ", "seqcmd_EditSeq,  bEditComplete=1, there was an edit collision, "
+                            "sending WMU_SEQ_EDITCOMPLETE")
 
     def _del_rows(self):
         self._editable()
@@ -307,7 +317,8 @@ class FakeCmdChemStation:
             return "%d" % v if isinstance(v, int) else "%.6f" % v
         variables = {"ACQSTATUS$": self.acq, "_SequenceOn": str(self.seq_on),
                      "_MethodOn": "1" if self.phase in ("run", "postrun") else "0",
-                     "_InstName$": self.inst_name, "_MethFile$": self.method}
+                     "_InstName$": self.inst_name, "_MethFile$": self.method,
+                     "StartSequenceAllowed()": "0" if (self.dialog_open or self.seq_on) else "1"}
         if expr in variables:
             return variables[expr]
         raise _CsError("bad expression %s" % expr)
@@ -318,6 +329,8 @@ class FakeCmdChemStation:
             raise _CsError("a sequence is running")
         if not self.table:
             raise _CsError("the sequence table is empty")
+        self.log("SEQ", "seqcmd_StartSequenceAllowed")
+        self.log("SEQ", "seqcmd_StartSequence")
         self.seq_on, self.paused, self.pause_requested = 1, False, False
         self.log("SEQ", "HandleGMStart: sequence valid")
         self.log("ACQ", "Get _SEQUENCEON==1.000000")

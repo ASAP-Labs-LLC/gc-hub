@@ -495,6 +495,12 @@ def run_step(iid: str, step: Any, *, by: str, db=None, person: Any = None, confi
         if not cs_rules.valid_method(method):
             raise Refused("method", "Choose the GC's default method first (Tray and vials).")
         args["method"] = method
+    if step != 1:          # the agent checks ChemStation's window is this GC's (review fix 5)
+        cs_name = cs_status.cs_name(inst)
+        if not cs_rules.valid_sample_name(cs_name):
+            raise Refused("name", "The GC's ChemStation name isn't one ChemStation accepts: set "
+                                  "it in Tray and vials.")
+        args["inst_name"] = cs_name
     req = cs_control.issue(iid, STEP_OPS[step], args, by=by, db=db, now=now)
     runs[str(step)] = {"request_id": req["id"], "op": STEP_OPS[step], "issued_by": by,
                        "issued_at": iso(now), "person": name, "qc_name": args.get("qc_name"),

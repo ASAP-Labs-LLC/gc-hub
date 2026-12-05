@@ -43,8 +43,9 @@ from .cmdline import CONSENT_LOST, AnswerMissing, CmdError, Unavailable
 log = logging.getLogger("gc_agent.chemstation.phase0")
 
 OPS = ("read-table", "write-test-table", "run-test", "pause-resume-stop", "restore-table")
-ARGS = {"read-table": set(), "write-test-table": {"qc_name", "method"},
-        "run-test": {"qc_name"}, "pause-resume-stop": {"qc_name"}, "restore-table": set()}
+ARGS = {"read-table": set(), "write-test-table": {"qc_name", "method", "inst_name"},
+        "run-test": {"qc_name", "inst_name"}, "pause-resume-stop": {"qc_name", "inst_name"},
+        "restore-table": {"inst_name"}}
 BACKUP_DIR = "cs-table-backups"            # lab-table-<YYYYmmdd-HHMMSS>[-n].json, all kept
 NOT_BACK = ("The lab's table kept on %s hasn't been put back yet: press Put the lab's table "
             "back first (CLI: --restore-table); nothing was written")
@@ -63,8 +64,7 @@ class Refusal(Exception):
         self.reason = reason
 
 
-def idle(st):
-    return st.sequence_on != 1 and st.acq_status not in ("RUN", "POSTRUN", "INJECTING")
+idle = seqtable.idle            # the log shows it idle (an unknown state never is)
 
 
 def test_runs(qc_name, method, inst):
@@ -240,11 +240,12 @@ def keep_lab_table(cl, qc_name):
     return "The lab's table (%d rows) was read back and kept in the agent's folder first." % len(rows)
 
 
-def restore(cl):
+def restore(cl, expected_inst):
     """Write the kept table back and read it back to compare: the row count."""
     k = _kept(cl)
     if k is None:
         raise Refusal("there is no kept table to put back")
+    seqtable.check_ready(cl, expected_inst)
     for c in _put_back_cmds(k):
         cl.send(c)
     n = seqtable.row_count(cl)
@@ -268,11 +269,13 @@ def restore(cl):
     return len(k["rows"])
 
 
-def write_test(cl, qc_name, method):
-    """Keep the lab's table, then write and read back the test table."""
+def write_test(cl, qc_name, method, expected_inst):
+    """Keep the lab's table, then write and read back the test table (only on
+    a ready ChemStation whose window is ``expected_inst``'s)."""
+    seqtable.check_ready(cl, expected_inst)
     kept = keep_lab_table(cl, qc_name)
-    inst = cl.ask([cb.var("_InstName$")])[0].strip()
-    rows = seqtable.write_and_check(cl, test_runs(qc_name, method, inst), comment=TEST_COMMENT)
+    rows = seqtable.write_and_check(cl, test_runs(qc_name, method, expected_inst),
+                                    comment=TEST_COMMENT, expected_inst=expected_inst)
     return [{k: str(v) for k, v in r.items()} for r in rows], kept
 
 
@@ -317,7 +320,8 @@ class Phase0:
             return "ignored"
         rid, op, args = req["id"], req.get("op"), req.get("args") or {}
         if op not in OPS or not isinstance(args, dict) or set(args) != ARGS[op] or any(
-                not rules.valid_sample_name(args[k]) for k in args if k == "qc_name") or (
+                not rules.valid_sample_name(args[k]) for k in args if k in ("qc_name",
+                                                                         "inst_name")) or (
                 "method" in args and not rules.valid_method(args["method"])):
             return self._final(rid, "refused", error="bad arguments")
         try:
@@ -329,7 +333,7 @@ class Phase0:
         log.info("phase 0 from the hub: %s (%s)", op, rid)
         try:
             return getattr(self, "_" + op.replace("-", "_"))(rid, args)
-        except Refusal as exc:
+        except (Refusal, seqtable.NotReady) as exc:
             return self._final(rid, "refused", error=exc.reason)
         except (CmdError, seqtable.TableError) as exc:
             return self._final(rid, "failed", error=exc.reason)
@@ -339,13 +343,13 @@ class Phase0:
         return self._final(rid, "done", detail=table_words(t), result=t)
 
     def _write_test_table(self, rid, args):
-        rows, kept = write_test(self.cmd, args["qc_name"], args["method"])
+        rows, kept = write_test(self.cmd, args["qc_name"], args["method"], args["inst_name"])
         return self._final(rid, "done", result={"rows": rows}, detail=(
             "%s Wrote the 2-line test table and read it back: row 1 vial 1 Blank, row 2 vial 2 "
             "%s. Nothing was run, and no sequence file was saved." % (kept, args["qc_name"])))
 
     def _restore_table(self, rid, args):
-        n = restore(self.cmd)
+        n = restore(self.cmd, args["inst_name"])
         return self._final(rid, "done", result={"restored": True, "rows": n}, detail=(
             "Put the lab's table back: %d rows, read back and compared." % n))
 
@@ -354,6 +358,7 @@ class Phase0:
             raise Refusal(NOT_TEST)
         try:
             seqtable.check_second_table(self.cmd)
+            seqtable.check_ready(self.cmd, args["inst_name"])
         except seqtable.TableError as exc:
             raise Refusal(exc.reason)                   # nothing was typed that runs
         self.cmd.send(cb.run_sequence())
@@ -365,7 +370,7 @@ class Phase0:
             raise Refusal("ChemStation's table isn't the test table: nothing was paused")
         self.cmd.send(cb.pause_sequence())
         self.pending = {"rid": rid, "op": "pause-resume-stop", "since": self.clock(),
-                        "stage": "paused"}
+                        "stage": "paused", "inst_name": args["inst_name"]}
         return "sent"
 
     # ── what the log shows afterwards ────────────────────────────────────
@@ -391,7 +396,7 @@ class Phase0:
             elif p["stage"] == "stopped":
                 if st.sequence_on != 1:
                     self.pending = None
-                    words, restored = self._put_back()
+                    words, restored = self._put_back(p["inst_name"])
                     self._final(rid, "done", result={"restored": restored}, detail=(
                         "Typed PauseSequence, ResumeSequence and StopMethod: ChemStation's log "
                         "shows the test sequence stopped. " + words))
@@ -404,11 +409,11 @@ class Phase0:
             self._final(rid, "failed", error="%s was not taken: %s" % (
                 "ResumeSequence" if p["stage"] == "paused" else "StopMethod", exc.reason))
 
-    def _put_back(self):
+    def _put_back(self, inst_name):
         """After the trial's last step: the lab's table back, in words."""
         try:
-            n = restore(self.cmd)
-        except Refusal as exc:
+            n = restore(self.cmd, inst_name)
+        except (Refusal, seqtable.NotReady) as exc:
             return "(%s.)" % exc.reason, False
         except (CmdError, seqtable.TableError) as exc:
             return ("The lab's table could not be put back: %s. Use \"Put the lab's table back\" "
