@@ -245,7 +245,8 @@ def api_admin_run_setup_tick(iid):
     if err:
         return err
     _instrument(iid)
-    return _ok(run_setup.tick_item(iid, body.get("item"), done=body.get("done"), by=_by(), db=_db()))
+    return _ok(run_setup.tick_item(iid, body.get("item"), done=body.get("done"), by=_by(), db=_db(),
+                                   step=body.get("step"), person=body.get("person")))
 
 
 @bp.route("/api/admin/instruments/<iid>/run-setup/trial", methods=["POST"])

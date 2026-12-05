@@ -45,6 +45,7 @@ BAD_BLOCK = {"bridge": "dde-error", "detail": "bad block"}
 TEXT_MAX = 200
 _STR_KEYS = ("service", "cp_status", "acq_status", "acq_status_since", "method", "data_file",
              "sample", "inst_name", "polled_at", "detail")     # detail: v9.1's log bridge
+CMDLINE_STATES = ("ok", "not-found")      # v9.4: the command line (kept only when sent)
 _INT_KEYS = ("method_on", "sequence_on")
 _BOOL_KEYS = ("control_enabled", "abort_supported", "vial_supported")
 _RUN_STATES = ("starting", "running")
@@ -149,6 +150,10 @@ def clean_block(raw: Any) -> Optional[dict]:
     for k in _BOOL_KEYS:
         v = raw.get(k)
         out[k] = v if isinstance(v, bool) else None
+    if "cmdline" in raw or "cmdline_detail" in raw:      # a v9.4 agent's log bridge
+        out["cmdline"] = raw.get("cmdline") if raw.get("cmdline") in CMDLINE_STATES else None
+        v = raw.get("cmdline_detail")
+        out["cmdline_detail"] = v[:TEXT_MAX] if isinstance(v, str) else None
     run = raw.get("run")
     out["run"] = None
     if (isinstance(run, dict) and isinstance(run.get("id"), int)

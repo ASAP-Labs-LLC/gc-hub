@@ -140,7 +140,9 @@ def test_a_gc_ready_before_the_upgrade_is_held_by_the_lock(cshub, monkeypatch):
     one = cl["items"][0]
     # v9.1: item 1 is "Read ChemStation's log" while locked; the reason is on item 9
     assert (one["item"], one["done"], one["detail"]) == (1, False, run_setup_rules.LOG_OFF_TEXT)
-    assert cl["items"][8]["detail"].startswith(TEXT) and cl["items"][8]["done"] is False
+    # v9.4: item 9 says what remote control needs (ChemStation's command line), not DDE
+    assert cl["items"][8]["detail"].startswith("Remote control needs ChemStation's command line")
+    assert cl["items"][8]["done"] is False
     assert cl["bridge_locked"] == TEXT
     assert cl["settings"]["bridge_enabled"] is False and cl["settings"]["dde_service"] is None
 
@@ -163,7 +165,8 @@ def test_the_rules_keep_item_1_open_while_locked():
     assert (one["done"], one["detail"], one["action"]) == (False, run_setup_rules.LOG_OFF_TEXT,
                                                            "log-bridge")
     assert run_setup_rules.items(dict(facts, bridge_locked=TEXT))[1]["detail"] == "Waits for item 1."
-    assert run_setup_rules.items(dict(facts, bridge_locked=TEXT))[8]["detail"].startswith(TEXT)
+    assert run_setup_rules.items(dict(facts, bridge_locked=TEXT))[8]["detail"].startswith(
+        "Remote control needs ChemStation's command line")       # v9.4: not DDE
 
 
 # ── the lock persists: stored rows are rewritten off, so a rolled-back v9.0.0
@@ -256,4 +259,6 @@ def test_starting_a_sequence_gives_the_lock_s_reason(cshub, monkeypatch):
     sequences.save_draft("gc2", runs=rows, method=METHOD, by="Ryan", db=cshub.db)
     with pytest.raises(cs_status.Refused) as exc:
         sequences.start("gc2", by="Ryan", db=cshub.db, now=utcnow())
-    assert (exc.value.reason, exc.value.message) == ("bridge", TEXT)
+    # v9.4: what is left is ChemStation's command line, never DDE
+    assert exc.value.reason == "control-locked"
+    assert "ChemStation's command line" in exc.value.message and "DDE" not in exc.value.message

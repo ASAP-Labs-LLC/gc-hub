@@ -9,6 +9,7 @@ switch route (Contract note 20)."""
 from __future__ import annotations
 
 import logging
+import re
 from datetime import timedelta
 from typing import Any, Optional
 
@@ -43,10 +44,40 @@ def phase0_open(block) -> bool:
                 and block.get("abort_supported") is True)
 
 
-def _refuse_phase0(iid: str, db) -> None:
-    block, _seen = cs_store.agent_cs.get(iid, db=db)
-    if phase0_open(block):
-        raise Refused("phase-0", PHASE0_TEXT)
+STEPS_TEXT = ("Record the four command-line steps first (Setup, part 3), each with the person "
+              "who was at the GC.")
+ITEM9_STEPS_TEXT = ("Record each of the four command-line steps instead, with the person who was "
+                    "at the GC; this line is done when all four are.")
+PERSON_RE = re.compile(r"[A-Za-z][A-Za-z .'\-]{1,59}")
+
+
+def _refuse_phase0(iid: str, db, *, need_steps: bool = False) -> None:
+    """Refuse while remote control is locked on this GC. DDE unlocked (not as
+    shipped): until phase 0 confirmed the vial and abort (master §9). v9.4,
+    DDE locked: until the agent found ChemStation's command line, and (with
+    ``need_steps``) until the four command-line steps are recorded."""
+    if not cs_rules.BRIDGE_LOCKED:
+        block, _seen = cs_store.agent_cs.get(iid, db=db)
+        if phase0_open(block):
+            raise Refused("phase-0", PHASE0_TEXT)
+        return
+    f = _facts(iid, db=db, now=utc_now(), fetch=False)
+    lock = run_setup_rules.control_locked(f)
+    if lock is not None:
+        raise Refused("control-locked", lock)
+    if need_steps and not run_setup_rules.steps_done(f):
+        raise Refused("steps", STEPS_TEXT)
+
+
+def control_lock(iid: str, *, db=None, now=None) -> Optional[str]:
+    """v9.4: why remote control can't run on this GC now (plain words), or None."""
+    if not cs_rules.BRIDGE_LOCKED:
+        return None
+    f = _facts(iid, db=_db(db), now=utc_now(now), fetch=False)
+    lock = run_setup_rules.control_locked(f)
+    if lock is not None:
+        return lock
+    return None if run_setup_rules.steps_done(f) else STEPS_TEXT
 
 
 def _db(db):
@@ -187,6 +218,7 @@ def _checklist(iid: str, *, db, now, fetch) -> dict:
             "trial_allowed": run_setup_rules.trial_allowed(items),
             "control_enabled": f["control_enabled"], "settings": _inst(iid, db)["settings"],
             "bridge_locked": f["bridge_locked"],
+            "control_locked": run_setup_rules.control_locked(f),     # v9.4: part 3's lock
             "view": run_setup_rules.view(f, items)}            # v9.2: the page's plain facts
 
 
@@ -199,7 +231,9 @@ def _brief(iid: str, *, db, now) -> dict:
     f = _facts(iid, db=db, now=now, fetch=False)
     items = run_setup_rules.items(f)
     return {"items": [{"item": i["item"], "done": i["done"]} for i in items],
-            "bridge_locked": f["bridge_locked"], "view": run_setup_rules.view(f, items)}
+            "bridge_locked": f["bridge_locked"],
+            "control_locked": run_setup_rules.control_locked(f),      # v9.4: part 3's lock
+            "view": run_setup_rules.view(f, items)}
 
 
 class BriefCache:
@@ -252,16 +286,42 @@ def control_ok(iid: str, *, db=None, now=None) -> tuple:
     """``(ok, first failing item)`` for the gate's row 2; never fetches."""
     f = _facts(iid, db=_db(db), now=utc_now(now), fetch=False)
     ok, item = run_setup_rules.control_gate(run_setup_rules.items(f), f["control_enabled"])
-    if (phase0_open(f["block"]) or cs_rules.BRIDGE_LOCKED) and (ok or item is None):
-        return False, PHASE0_ITEM            # phase 0 open or locked: nothing runs by remote control
+    if cs_rules.BRIDGE_LOCKED:
+        # v9.4: DDE stays locked; control runs through ChemStation's command line once
+        # the agent found it and the four steps are recorded
+        locked = not (run_setup_rules.cmdline_found(f) and run_setup_rules.steps_done(f))
+    else:
+        locked = phase0_open(f["block"])
+    if locked and (ok or item is None):
+        return False, PHASE0_ITEM            # locked: nothing runs by remote control
     return ok, item
 
 
-def tick_item(iid: str, item: Any, *, done: Any, by: str, db=None) -> dict:
+def _step_args(step: Any, done: bool, person: Any) -> Optional[str]:
+    if isinstance(step, bool) or step not in run_setup_rules.STEP_ITEMS:
+        raise BadRequest("step must be 1, 2, 3 or 4")
+    if not done:
+        return None
+    name = person.strip() if isinstance(person, str) else ""
+    if not PERSON_RE.fullmatch(name):
+        raise BadRequest("person must be the name of who was at the GC (2 to 60 letters)")
+    return name
+
+
+def tick_item(iid: str, item: Any, *, done: Any, by: str, db=None, step: Any = None,
+              person: Any = None) -> dict:
+    """Tick or untick item 7 or 9. v9.4, while DDE is locked: item 9 is the
+    four command-line steps, each recorded (``step`` 1-4) with ``person``,
+    who was at the GC; it is never ticked as a whole."""
     if isinstance(item, bool) or item not in TICKABLE:
         raise BadRequest(f"Only {run_setup_rules.lines_text(TICKABLE)} are ticked by a person.")
     if not isinstance(done, bool):
         raise BadRequest("done must be true or false")
+    steps = item == PHASE0_ITEM and cs_rules.BRIDGE_LOCKED
+    if steps and step is None:
+        raise Refused("steps", ITEM9_STEPS_TEXT)
+    name = _step_args(step, done, person) if steps else None
+    row = run_setup_rules.STEP_ITEMS[step] if steps else item
     db = _db(db)
     now = utc_now()
     with store.connection(db) as conn:
@@ -269,10 +329,12 @@ def tick_item(iid: str, item: Any, *, done: Any, by: str, db=None) -> dict:
             _inst(iid, conn)
             if item == PHASE0_ITEM and done:
                 _refuse_phase0(iid, conn)
-            cs_store.checklist.set(iid, item, done=done, by=by if done else None, at=iso(now),
-                                   db=conn)
-            store.instrument_events.add(conn, iid, "cs_setup_ticked", by=by,
-                                        detail={"item": item, "done": done})
+            cs_store.checklist.set(iid, row, done=done, by=by if done else None, at=iso(now),
+                                   note=name, db=conn)
+            detail = {"item": item, "done": done}
+            if steps:
+                detail.update(step=step, person=name)
+            store.instrument_events.add(conn, iid, "cs_setup_ticked", by=by, detail=detail)
     live.publish("instrument", {"instrument_id": iid})
     return _checklist(iid, db=db, now=now, fetch=False)
 
@@ -340,7 +402,7 @@ def save_settings(iid: str, body: Any, *, by: str, db=None) -> dict:
                     if missing:
                         raise Refused("checklist", "Finish these setup lines first: "
                                                    f"{run_setup_rules.lines_text(missing)}.")
-                    _refuse_phase0(iid, conn)
+                    _refuse_phase0(iid, conn, need_steps=True)
                 if on != bool(inst["control_enabled"]):
                     cs_store.cs_instrument.set_control(iid, on, db=conn)
                     store.instrument_events.add(conn, iid, "cs_control_changed", by=by,

@@ -61,6 +61,22 @@ BRIDGE_WORDS = {
 }
 
 
+# v9.4 (spec §27): while DDE stays locked, remote control goes through
+# ChemStation's command line. Part 3 opens once the GC's agent found the box
+# (the block's ``cmdline`` "ok", fresh); item 9 is then the four phase-0
+# steps, each recorded with the person who was at the GC (cs_checklist items
+# 91-94, ``note`` = that person); it is done when all four are.
+CMDLINE_STEPS = (
+    ("Read the sequence table", "--read-table"),
+    ("Write a 2-line test table and read it back, without running it", "--write-test-table"),
+    ("Run the test table, with someone at the GC and vials loaded", "--run-test"),
+    ("Pause and resume it, then stop it", "--pause, --resume, --stop"),
+)
+STEP_ITEMS = {1: 91, 2: 92, 3: 93, 4: 94}
+CMDLINE_TITLE = "The four command-line steps, with someone at the GC"
+CMDLINE_LOCK = "Remote control needs ChemStation's command line on the GC's PC: {why}."
+
+
 # v9.2 (spec §25): the setup page's line titles (GCUi's), for what the hub says
 # about a run setup item (a refusal, a held gate): never "item <n>"
 LINE_TITLES = {
@@ -126,6 +142,61 @@ def _try_text(op: str, record) -> str:
     when = _text(record.get("finished_at")) or _text(record.get("at")) or _text(
         record.get("issued_at"))
     return f"{op}: {state}" + (f" {when}" if when else "")
+
+
+def _fresh_block(g):
+    block = g("block") if isinstance(g("block"), Mapping) else None
+    age = g("block_age_s")
+    sane = (isinstance(age, (int, float)) and not isinstance(age, bool)
+            and age == age and 0 <= age < 10 ** 9)
+    return block if (block is not None and sane and age <= BLOCK_MAX_AGE_S) else None
+
+
+def cmdline_found(f: Mapping) -> bool:
+    """v9.4: the GC's agent reads ChemStation's log and found its command line (fresh)."""
+    block = _fresh_block(f.get)
+    return bool(block and block.get("bridge") == "ok" and block.get("cmdline") == "ok")
+
+
+def control_locked(f: Mapping) -> str | None:
+    """v9.4: part 3's lock in plain words, or None. Only while DDE is locked
+    (``bridge_locked``); it opens once the command line was found."""
+    g = f.get
+    if _text(g("bridge_locked")) is None or cmdline_found(f):
+        return None
+    block = g("block") if isinstance(g("block"), Mapping) else None
+    fresh = _fresh_block(g)
+    if block is None:
+        why = "the GC PC's agent hasn't reported yet"
+    elif fresh is None:
+        why = "the GC PC hasn't reported for a while"
+    elif block.get("bridge") != "ok":
+        why = "the GC PC isn't reading ChemStation's log"
+    elif block.get("cmdline") is None:
+        why = "the GC PC's agent hasn't looked for it (it needs agent v9.4 or later)"
+    else:
+        why = (_text(block.get("cmdline_detail")) or "it wasn't found").rstrip(".")
+    return CMDLINE_LOCK.format(why=why)
+
+
+def _step_record(ticks, n: int) -> dict | None:
+    rec = _tick(ticks, STEP_ITEMS[n])
+    return rec if rec is not None and _text(rec.get("note")) else None
+
+
+def steps_done(f: Mapping) -> bool:
+    """v9.4: all four command-line steps recorded, each with a person at the GC."""
+    return all(_step_record(f.get("ticks"), n) is not None for n in STEP_ITEMS)
+
+
+def _steps_text(ticks) -> str:
+    parts = []
+    for n, (title, flag) in enumerate(CMDLINE_STEPS, 1):
+        rec = _step_record(ticks, n)
+        state = (f"done ({_text(rec.get('done_by')) or 'someone'}, with {rec['note'].strip()} at "
+                 f"the GC, {rec.get('done_at')})" if rec else "not yet")
+        parts.append(f"{n}. {title} ({flag}): {state}.")
+    return " ".join(parts)
 
 
 def _item(n: int, done: bool, detail: str, blocked_by: int | None, action: str | None,
@@ -314,9 +385,16 @@ def items(f: Mapping) -> list[dict]:
         detail = "The GC PC has not said whether remote control is allowed."
     out.append(_item(8, eight, detail, None if one else 1, None))
 
-    # 9 Each control tried once
+    # 9 Each control tried once; v9.4 while DDE is locked: the four command-line steps
     done_1_8 = [i["done"] for i in out]
     first_open = next((i["item"] for i in out if not i["done"]), None)
+    if locked is not None:
+        lock = control_locked(f)
+        nine = lock is None and steps_done(f)
+        detail = lock if lock is not None else _steps_text(g("ticks"))
+        out.append(_item(9, nine, detail, first_open, None if lock is not None else "steps",
+                         title=CMDLINE_TITLE))
+        return _item_10(g, out)
     tick9 = _tick(g("ticks"), 9)
     missing = []
     if block is None or block.get("vial_supported") is not True:
@@ -342,7 +420,10 @@ def items(f: Mapping) -> list[dict]:
     else:
         action = None
     out.append(_item(9, tick9 is not None, " ".join(parts), first_open, action))
+    return _item_10(g, out)
 
+
+def _item_10(g, out: list) -> list:
     # 10 Remote control on
     first_open_9 = next((i["item"] for i in out if not i["done"]), None)
     control = g("control_enabled") is True
@@ -437,7 +518,21 @@ def view(f: Mapping, item_list: list | None = None) -> dict:
         "alerts_ready": g("alerts_ready") is True,
         "settings_complete": g("settings_complete") is True,
         "consent": g("consent") if isinstance(g("consent"), bool) else None,
+        # v9.4: the command line and the four steps (part 3)
+        "cmdline": "ok" if cmdline_found(f) else (
+            "not-found" if block is not None and block.get("cmdline") else None),
+        "cmdline_why": control_locked(f),
+        "steps": [_step_view(g("ticks"), n) for n in STEP_ITEMS],
     }
+
+
+def _step_view(ticks, n: int) -> dict:
+    rec = _step_record(ticks, n)
+    title, flag = CMDLINE_STEPS[n - 1]
+    return {"n": n, "title": title, "flag": flag, "done": rec is not None,
+            "by": _text(rec.get("done_by")) if rec else None,
+            "person": rec["note"].strip() if rec else None,
+            "at": rec.get("done_at") if rec else None}
 
 
 def _done(item_list) -> dict[int, bool]:
