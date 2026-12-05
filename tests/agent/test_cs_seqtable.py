@@ -34,9 +34,9 @@ def cl(cs, clock, tmp_path):
 
 def test_rows_from_runs():
     rows = seqtable.rows_from_runs(RUNS)
+    # v9.4: SampleType is left at ChemStation's initial value (never written)
     assert rows[1] == {"Vial": 2, "SampleName": "AF26", "Method": "D2887", "Inj": 1,
-                       "SampleType": seqtable.SAMPLE_TYPE, "DataFile": "GC2_R000002",
-                       "Comment": "GC Hub run 2"}
+                       "DataFile": "GC2_R000002", "Comment": "GC Hub run 2"}
 
 
 @pytest.mark.parametrize("bad", [dict(vial=0), dict(name='a"b'), dict(method="D2887"),
@@ -57,7 +57,8 @@ def test_write_and_check(cs, cl):
     seqtable.write_and_check(cl, RUNS)
     assert [r["SampleName"] for r in cs.table] == ["Blank", "AF26", "26-1183"]
     assert [r["DataFile"] for r in cs.table] == ["GC2_R000001", "GC2_R000002", "GC2_R000003"]
-    assert cs.typed[0] == 'DelTabRow _SEQUENCE[1], "SeqTable1", -1'
+    writes = [t for t in cs.typed if not t.startswith(("Open ", "Print #", "Close #"))]
+    assert writes[0] == 'DelTabRow _SEQUENCE[1], "SeqTable1", -1'     # after finding the columns
     assert cs.seq_on == 0 and "RunSequence" not in cs.typed      # written, never run
 
 

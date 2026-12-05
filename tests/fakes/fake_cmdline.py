@@ -19,6 +19,12 @@ FORM = "WindowsForms10.Window.8.app.0.378734a"
 COLUMNS = {"Vial": 1, "SampleName": "", "Method": "D2887", "Inj": 1, "SampleType": 1,
            "DataFile": "", "Comment": ""}
 NUM = ("Vial", "Inj", "SampleType")
+# what GC-2's DEF_GC1.S header suggests (v9.4: the agent finds the names itself)
+GC2_COLUMNS = {"Vial": 1, "SampleName": "", "Method": "SIMDISTB", "InjVial": 1, "SampleType": 1,
+               "DataFilename": "", "InjVolume": -1.0, "Amount": 0.0, "Multiplier": 1.0,
+               "Dilution": 1.0, "CalLevel": 0, "SampleInfo": ""}
+GC2_NUM = ("Vial", "InjVial", "SampleType", "InjVolume", "Amount", "Multiplier", "Dilution",
+           "CalLevel")
 _T = r'_SEQUENCE\[1\], "SeqTable1"'
 
 
@@ -111,8 +117,10 @@ class FakeCmdChemStation:
     PRERUN_S, RUN_S, POSTRUN_S, NOTREADY_S = 6.0, 700.0, 120.0, 300.0
 
     def __init__(self, clock, log_path=None, inst_name="D7096", rows=None, honor_data_file=True,
-                 answers=None):
+                 answers=None, columns=None, numeric=None):
         self.clock = clock
+        self.columns = dict(columns or COLUMNS)
+        self.numeric = tuple(numeric or NUM)
         self.answers = answers       # (ChemStation's name for the folder, the local folder)
         self.log_path = str(log_path) if log_path else None
         self.inst_name = inst_name
@@ -125,7 +133,7 @@ class FakeCmdChemStation:
         self.on_command = None       # a hook: called with each command before it runs
         self.honor_data_file = honor_data_file
         self.bad_columns = set()     # TabVal/TabText$ on these fail (a column name ChemStation lacks)
-        self.table = [dict(COLUMNS, **r) for r in (rows or [])]
+        self.table = [dict(self.columns, **r) for r in (rows or [])]
         self.files = {}              # file number -> [path, lines]
         self.acq = "PRERUN"
         self.method = "D2887.M"
@@ -184,8 +192,8 @@ class FakeCmdChemStation:
             (r"CmdLine ON", self._cmdline_on),
             (r'DelTabRow %s, -1' % _T, self._del_rows),
             (r'InsTabRow %s' % _T, self._ins_row),
-            (r'SetTabVal %s, (\d+), "(\w+)", (\d+)' % _T, self._set_val),
-            (r'SetTabText %s, (\d+), "(\w+)", "([^"]*)"' % _T, self._set_text),
+            (r'SetTabVal %s, (\d+), "(\w+)", (-?[\d.]+)' % _T, self._set_val),
+            (r'SetTabText %s, (\d+), "(\w+)", "((?:[^"]|"")*)"' % _T, self._set_text),
             (r'Open "([^"]+)" For Output As #(\d+)', self._open),
             (r'Print #(\d+), (.*)', self._print),
             (r"Close #(\d+)", self._close),
@@ -204,25 +212,28 @@ class FakeCmdChemStation:
 
     def _ins_row(self):
         self._editable()
-        self.table.append(dict(COLUMNS))
+        self.table.append(dict(self.columns))
 
-    def _cell_row(self, row):
+    def _cell_row(self, row, read=False):
         i = int(row)
+        if read and i == 0:
+            return self.columns                       # row 0: the initial values
         if not 1 <= i <= len(self.table):
             raise _CsError("row %s out of range" % row)
         return self.table[i - 1]
 
     def _set_val(self, row, col, value):
         self._editable()
-        if col not in NUM:
+        if col not in self.numeric or col not in self.columns:
             raise _CsError("no numeric column %s" % col)
-        self._cell_row(row)[col] = int(value)
+        v = float(value)
+        self._cell_row(row)[col] = int(v) if v == int(v) and "." not in value else v
 
     def _set_text(self, row, col, value):
         self._editable()
-        if col in NUM or col not in COLUMNS:
+        if col in self.numeric or col not in self.columns:
             raise _CsError("no text column %s" % col)
-        self._cell_row(row)[col] = value
+        self._cell_row(row)[col] = value.replace('""', '"')
 
     def _open(self, path, n):
         if n in self.files:
@@ -259,10 +270,13 @@ class FakeCmdChemStation:
         m = re.fullmatch(r'Tab(Val|Text\$)\(%s, (\d+), "(\w+)"\)' % _T, expr)
         if m:
             fn, row, col = m.groups()
-            if col in self.bad_columns or col not in COLUMNS or (fn == "Val") != (col in NUM):
+            if col in self.bad_columns or col not in self.columns or (
+                    (fn == "Val") != (col in self.numeric)):
                 raise _CsError("no column %s" % col)
-            v = self._cell_row(row)[col]
-            return "%d" % v if fn == "Val" else str(v)
+            v = self._cell_row(row, read=True)[col]
+            if fn != "Val":
+                return str(v)
+            return "%d" % v if isinstance(v, int) else "%.6f" % v
         variables = {"ACQSTATUS$": self.acq, "_SequenceOn": str(self.seq_on),
                      "_MethodOn": "1" if self.phase in ("run", "postrun") else "0",
                      "_InstName$": self.inst_name, "_MethFile$": self.method}
@@ -287,7 +301,8 @@ class FakeCmdChemStation:
         self.phase, self.phase_at = "prerun", self.clock()
         self.log("SEQ", "SeqStartMethodRun, normal seq found run")
         self.log("TOP", "szVial for LBK entry = Vial %d" % r["Vial"])
-        name = r["DataFile"] if (self.honor_data_file and r["DataFile"]) else "049F49%02d" % (i + 1)
+        df = r.get("DataFile", r.get("DataFilename"))
+        name = df if (self.honor_data_file and df) else "049F49%02d" % (i + 1)
         self.log("MTH", "StartStateMachine, load Data from file C:\\Chem32\\1\\DATA\\%s.D\\RUN.M\\"
                  % name)
         self._data_name = name

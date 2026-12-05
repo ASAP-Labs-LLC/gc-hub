@@ -198,8 +198,11 @@ class CmdLine:
         self._next_file += 1
         return n
 
-    def _lines(self, n, exprs):
-        """Pack ``exprs`` into Print # commands that fit the box: ``[(cmd, exprs)]``."""
+    def _lines(self, n, exprs, per_line=False):
+        """Pack ``exprs`` into Print # commands that fit the box: ``[(cmd, exprs)]``
+        (``per_line``: one each, so one that fails loses only its own line)."""
+        if per_line:
+            return [(cb.print_line(n, i, [e]), [e]) for i, e in enumerate(exprs, 1)]
         out, cur = [], []
         for e in exprs:
             trial = cur + [e]
@@ -215,8 +218,10 @@ class CmdLine:
             out.append((cb.print_line(n, len(out) + 1, cur), cur))
         return out
 
-    def ask(self, exprs):
-        """The values of ``exprs`` (cmdbuild expressions), as text, in order."""
+    def ask(self, exprs, tolerant=False):
+        """The values of ``exprs`` (cmdbuild expressions), as text, in order.
+        ``tolerant``: one Print line each, and None for one ChemStation could
+        not read (a column it lacks) instead of AnswerMissing."""
         exprs = list(exprs)
         if not exprs:
             return []
@@ -228,7 +233,7 @@ class CmdLine:
         path = os.path.join(self.answers_dir, cb.ANSWER_NAME % nonce)
         with self._lock:
             n = self._file_number()
-            lines = self._lines(n, exprs)
+            lines = self._lines(n, exprs, per_line=tolerant)
             os.makedirs(self.answers_dir, exist_ok=True)
             self._deliver(cb.open_file(cs_path, n))
             try:
@@ -246,7 +251,7 @@ class CmdLine:
                 text = self._wait_for(path, nonce)
             finally:
                 _remove(path)
-        return self._parse(text, lines)
+        return self._parse(text, lines, tolerant)
 
     def _wait_for(self, path, nonce):
         deadline = self.clock() + self.answer_timeout_s
@@ -265,7 +270,7 @@ class CmdLine:
             self.sleep(POLL_S)
 
     @staticmethod
-    def _parse(text, lines):
+    def _parse(text, lines, tolerant=False):
         got = {}
         for raw in text.splitlines():
             parts = [p.strip() for p in raw.split("\t")]
@@ -275,7 +280,9 @@ class CmdLine:
         out = []
         for i, (_cmd, exprs) in enumerate(lines, 1):
             vals = got.get(i)
-            if vals is None or len(vals) != len(exprs):
+            if (vals is None or len(vals) != len(exprs)) and tolerant:
+                vals = [None] * len(exprs)
+            elif vals is None or len(vals) != len(exprs):
                 raise AnswerMissing("ChemStation could not read %s"
                                     % ", ".join(e.text for e in exprs))
             out.extend(vals)
@@ -301,10 +308,13 @@ USAGE = """usage: python -m gc_agent.chemstation.cmdline OP [--i-am-at-the-pc] [
   --run-test           RunSequence on the test table (needs --i-am-at-the-pc, an idle GC,
                        vials loaded)
   --pause / --resume   PauseSequence / ResumeSequence on the running test table
-  --stop               StopMethod (stops the run and the sequence)
-options: --qc-name AF26  --method D2887.M  --instrument 1"""
+  --stop               StopMethod (stops the run and the sequence), then puts the lab's
+                       table back when the test table was running
+  --restore-table      put the lab's table back (kept when the test table was written)
+Writing the test table first keeps the lab's table in the agent's folder; nothing ever saves
+a sequence file. options: --qc-name AF26  --method D2887.M  --instrument 1"""
 OPS_CLI = ("--check", "--read-table", "--write-test-table", "--run-test", "--pause", "--resume",
-           "--stop")
+           "--stop", "--restore-table")
 CHANGES = OPS_CLI[2:]
 
 
@@ -382,18 +392,36 @@ def main(argv=None, out=None, cmd_for=None, log_path=None, clock=time.time, slee
         say("ChemStation's log: %s, sequence %s." % (st.acq_status or "no state yet",
                                                      "on" if st.sequence_on == 1 else "off"))
         if op == "--stop":
+            test = st.sequence_on == 1 and phase0.is_test_table(cl, qc)
             cl.send(cb.stop_method())
             say("Typed StopMethod: the run and the sequence stop.")
+            if not test:
+                return 0
+            deadline = clock() + 120
+            while st is None or st.sequence_on == 1:
+                if clock() >= deadline:
+                    say("The log still shows the sequence on: run --restore-table when it is off.")
+                    return 1
+                sleep(2)
+                st, _w = _log_state(log_path, opts["--instrument"])
+            op = "--restore-table"
+        if op == "--restore-table":
+            if not phase0.idle(st):
+                say(phase0.NOT_IDLE + ".")
+                return 1
+            n = phase0.restore(cl)
+            say("Put the lab's table back: %d rows, read back and compared." % n)
             return 0
         if op in ("--write-test-table", "--run-test") and not phase0.idle(st):
             say(phase0.NOT_IDLE + ".")
             return 1
         if op == "--write-test-table":
             method = opts["--method"] or cl.ask([cb.var("_MethFile$")])[0].strip()
-            phase0.write_test(cl, qc, method)
+            _rows, kept = phase0.write_test(cl, qc, method)
+            say(kept)
             say("Wrote the test table and read it back: row 1 vial 1 Blank, row 2 vial 2 %s "
-                "(method %s). Nothing was run." % (qc, method))
-            say(phase0.LEFT_IN_MEMORY)
+                "(method %s). Nothing was run, and no sequence file was saved." % (qc, method))
+            say("--stop puts the lab's table back after the test; --restore-table does it now.")
             return 0
         if not phase0.is_test_table(cl, qc):
             say("ChemStation's table isn't the test table: run --write-test-table first. "
@@ -420,7 +448,7 @@ def main(argv=None, out=None, cmd_for=None, log_path=None, clock=time.time, slee
         say("Typed %s." % ("PauseSequence: ChemStation stops after the run in progress"
                            if op == "--pause" else "ResumeSequence"))
         return 0
-    except (CmdError, seqtable.TableError) as exc:
+    except (CmdError, seqtable.TableError, phase0.Refusal) as exc:
         say("Stopped: %s." % exc.reason)
         return 1
 

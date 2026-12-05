@@ -38,9 +38,24 @@ MAX_COMMAND = 250            # the box takes more; DDE's limit was 255: stay und
 MAX_ROWS = 200               # a hub sequence holds at most 200 runs
 SEQ_REG = "_SEQUENCE[1]"
 SEQ_TABLE = "SeqTable1"
-TEXT_COLUMNS = ("SampleName", "Method", "DataFile", "Comment")
-NUMBER_COLUMNS = ("Vial", "Inj", "SampleType")
+# The sequence table's columns. The names differ by ChemStation revision (GC-2's
+# DEF_GC1.S header lists DataFilename and InjVial; the help's examples use
+# others), so the agent finds which exist (seqtable.discover, read-only, row 0)
+# and writes only those. "number" (TabVal/SetTabVal), "text" (TabText$/
+# SetTabText) or "either" (found by trying both).
+KIND_GUESS = {
+    "Vial": "number", "SampleName": "text", "Method": "text", "InjVial": "number",
+    "Inj": "number", "SampleType": "either", "DataFilename": "text", "DataFile": "text",
+    "Comment": "text", "InjVolume": "number", "CalLevel": "number", "Amount": "number",
+    "Multiplier": "number", "ISTDAmt": "number", "Dilution": "number", "SampleInfo": "text",
+    "UpdateRF": "either", "UpdateRT": "either", "Interval": "either", "CalLine": "either",
+}
+KNOWN_COLUMNS = tuple(KIND_GUESS)
+TEXT_COLUMNS = ("SampleName", "Method", "DataFilename", "DataFile", "Comment")   # the hub writes
+NUMBER_COLUMNS = ("Vial", "InjVial", "Inj", "SampleType")                          # the hub writes
 COLUMNS = ("Vial", "SampleName", "Method", "Inj", "SampleType", "DataFile", "Comment")
+NUM_TEXT_RE = re.compile(r"-?\d{1,7}(?:\.\d{1,6})?")          # a kept number, put back
+KEPT_TEXT_RE = re.compile(r"[A-Za-z0-9 _.,:/()#+%&\-]{0,60}")    # a kept text, put back
 FILE_NUMBERS = range(71, 80)  # high numbers: ChemStation's own macros use #3..#7
 # variable -> True when numeric (help: StringVariables.htm; ACQSTATUS$ and the
 # _...On flags are what the log names)
@@ -117,8 +132,9 @@ def _make(text, kind, changes):
     return cmd
 
 
-def _row(row):
-    if not (_int(row) and 1 <= row <= MAX_ROWS):
+def _row(row, zero=False):
+    """1-200; a read may also take row 0 (the columns' initial values)."""
+    if not (_int(row) and (0 if zero else 1) <= row <= MAX_ROWS):
         raise BadArgument("row must be a whole number from 1 to %d, got %r" % (MAX_ROWS, row))
     return row
 
@@ -170,7 +186,7 @@ def add_row():
 
 
 def _number_value(column, value):
-    top = rules.TRAY_MAX if column == "Vial" else 9
+    top = rules.TRAY_MAX if column == "Vial" else 9           # InjVial/Inj, SampleType
     if not (_int(value) and 1 <= value <= top):
         raise BadArgument("%s must be a whole number from 1 to %d, got %r" % (column, top, value))
     return value
@@ -178,6 +194,7 @@ def _number_value(column, value):
 
 def _text_value(column, value):
     ok = {"SampleName": rules.valid_sample_name, "DataFile": rules.valid_data_file,
+          "DataFilename": rules.valid_data_file,
           "Method": lambda v: isinstance(v, str) and PLAIN_NAME_RE.fullmatch(v) is not None,
           "Comment": lambda v: isinstance(v, str) and COMMENT_RE.fullmatch(v) is not None}[column]
     if not ok(value):
@@ -200,6 +217,26 @@ def set_text(row, column, value):
                  "table", True)
 
 
+def put_back_number(row, column, text):
+    """A kept number (as ChemStation printed it) written back: the lab's table."""
+    _row(row)
+    _column(column, KNOWN_COLUMNS)
+    if not isinstance(text, str) or NUM_TEXT_RE.fullmatch(text.strip()) is None:
+        raise BadArgument("a kept %s the agent can't put back: %r" % (column, text))
+    return _make("SetTabVal %s, %d, %s, %s" % (_table(), row, quote(column), text.strip()),
+                 "table", True)
+
+
+def put_back_text(row, column, text):
+    """A kept text written back (letters, digits and plain punctuation only)."""
+    _row(row)
+    _column(column, KNOWN_COLUMNS)
+    if not isinstance(text, str) or KEPT_TEXT_RE.fullmatch(text) is None:
+        raise BadArgument("a kept %s the agent can't put back: %r" % (column, text))
+    return _make("SetTabText %s, %d, %s, %s" % (_table(), row, quote(column), quote(text)),
+                 "table", True)
+
+
 # ── expressions for a readback ────────────────────────────────────────────
 def var(name):
     if not isinstance(name, str) or name not in READ_VARIABLES:
@@ -211,12 +248,15 @@ def row_count():
     return Expr(_TOKEN, "TabHdrVal(%s, %s)" % (_table(), quote("NumberOfRows")), True)
 
 
-def cell(row, column):
-    _row(row)
-    _column(column, COLUMNS)
-    number = column in NUMBER_COLUMNS
+def cell(row, column, number=None):
+    """A cell read (row 0: the column's initial value). ``number`` None: the
+    column's guessed kind (an "either" column reads as a number)."""
+    _row(row, zero=True)
+    _column(column, KNOWN_COLUMNS)
+    if number is None:
+        number = KIND_GUESS[column] != "text"
     fn = "TabVal" if number else "TabText$"
-    return Expr(_TOKEN, "%s(%s, %d, %s)" % (fn, _table(), row, quote(column)), number)
+    return Expr(_TOKEN, "%s(%s, %d, %s)" % (fn, _table(), row, quote(column)), bool(number))
 
 
 # ── the answer file ───────────────────────────────────────────────────────
@@ -269,11 +309,12 @@ def close_file(n):
 # ── the grammar every command is checked against ──────────────────────────
 _T = re.escape(SEQ_REG) + r', "SeqTable1"'
 _ROW = r"(?:[1-9]|[1-9][0-9]|1[0-9][0-9]|200)"
-_NUM_COL = "|".join(NUMBER_COLUMNS)
-_TXT_COL = "|".join(TEXT_COLUMNS)
+_ROW0 = r"(?:0|[1-9]|[1-9][0-9]|1[0-9][0-9]|200)"          # reads: row 0 too
+_ANY_COL = "|".join(KNOWN_COLUMNS)
 _VARS = "|".join(re.escape(v) for v in READ_VARIABLES)
 _EXPR = (r"(?:%s|TabHdrVal\(%s, \"NumberOfRows\"\)|TabVal\(%s, %s, \"(?:%s)\"\)"
-         r"|TabText\$\(%s, %s, \"(?:%s)\"\))" % (_VARS, _T, _T, _ROW, _NUM_COL, _T, _ROW, _TXT_COL))
+         r"|TabText\$\(%s, %s, \"(?:%s)\"\))" % (_VARS, _T, _T, _ROW0, _ANY_COL, _T, _ROW0,
+                                                   _ANY_COL))
 _FILE_N = r"#7[1-9]"
 _ANSWER_PATH = (r"[A-Za-z]:\\[A-Za-z0-9 _.\-\\()]{1,180}\\gchub-[0-9a-f]{16}\.txt")
 _ANSWER_PATH_RE = re.compile(_ANSWER_PATH)
@@ -282,8 +323,8 @@ _GRAMMAR = re.compile("|".join("(?:%s)" % g for g in (
     r"LoadMethod _MethPath\$, \"[A-Za-z0-9_-]{1,32}\.M\"",
     r"DelTabRow %s, -1" % _T,
     r"InsTabRow %s" % _T,
-    r"SetTabVal %s, %s, \"(?:%s)\", [1-9][0-9]{0,2}" % (_T, _ROW, _NUM_COL),
-    r"SetTabText %s, %s, \"(?:%s)\", \"[A-Za-z0-9 _.\-]{0,40}\"" % (_T, _ROW, _TXT_COL),
+    r"SetTabVal %s, %s, \"(?:%s)\", -?\d{1,7}(?:\.\d{1,6})?" % (_T, _ROW, _ANY_COL),
+    r"SetTabText %s, %s, \"(?:%s)\", \"[A-Za-z0-9 _.,:/()#+%%&\-]{0,60}\"" % (_T, _ROW, _ANY_COL),
     r"Open \"%s\" For Output As %s" % (_ANSWER_PATH, _FILE_N),
     r"Print %s, \"L[1-9][0-9]{0,3}\"(?:, Chr\$\(9\), %s)+" % (_FILE_N, _EXPR),
     r"Print %s, \"END [0-9a-f]{16}\"" % _FILE_N,

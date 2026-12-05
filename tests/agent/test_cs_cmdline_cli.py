@@ -88,7 +88,8 @@ def test_write_test_table_writes_two_rows_and_runs_nothing(env):
     assert [(r["Vial"], r["SampleName"]) for r in cs.table] == [(1, "Blank"), (2, "AF26")]
     assert [r["DataFile"] for r in cs.table] == ["GCHUB_TEST_1", "GCHUB_TEST_2"]
     assert "RunSequence" not in cs.typed and cs.seq_on == 0
-    assert "read it back" in out and "Nothing was run" in out and "load it again" in out
+    assert "read it back" in out and "Nothing was run" in out and "--restore-table" in out
+    assert "kept in the agent's folder" in out and "no sequence file was saved" in out
 
 
 def test_write_refuses_a_busy_gc(env):
@@ -121,7 +122,10 @@ def test_the_whole_phase0_flow(env, clock):
     code, out = run("--resume", "--i-am-at-the-pc")
     assert code == 0 and cs.typed[-1] == "ResumeSequence"
     code, out = run("--stop", "--i-am-at-the-pc")
-    assert code == 0 and cs.typed[-1] == "StopMethod" and cs.seq_on == 0
+    assert code == 0 and "StopMethod" in cs.typed and cs.seq_on == 0
+    assert "Put the lab's table back: 2 rows" in out           # the lab's table is back
+    assert [(r["Vial"], r["SampleName"]) for r in cs.table] == [(1, "Blank"), (2, "AF26")]
+    assert [r["Method"] for r in cs.table] == ["SIMDISTB", "SIMDISTB"]
 
 
 def test_pause_refuses_a_sequence_that_is_not_the_test(env):

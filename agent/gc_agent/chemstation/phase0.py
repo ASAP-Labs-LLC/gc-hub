@@ -9,7 +9,16 @@ sends an op and fields, never command text:
 * ``run-test`` {qc_name}: RunSequence on the test table (someone at the GC,
   vials 1 and 2 loaded); done when the log shows the sequence on;
 * ``pause-resume-stop`` {qc_name}: PauseSequence, ResumeSequence, then
-  StopMethod on the running test table; done when the log shows it off.
+  StopMethod on the running test table; done when the log shows it off, and
+  then the lab's table is put back;
+* ``restore-table``: put the lab's table back (on request).
+
+The lab's table is never lost: before the test table is written, the table
+in ChemStation is read back in full (every column the agent finds) and kept
+in the agent's folder (``cs-table-backup.json``); a value the agent could not
+type back exactly stops the write. It is written back and read back to
+compare after the last step and on request. Nothing saves a sequence file:
+no save command is in the allowlist, so DEF_GC1.S on disk is never touched.
 
 Refusals (the CLI's): the tray's Allow remote control on, the box found, no
 hub sequence on this GC (except a read), an idle GC per the log to write or
@@ -18,9 +27,12 @@ goes back on the request's report: plain words in ``detail``/``error``, the
 table read back in ``result``."""
 from __future__ import annotations
 
+import json
 import logging
+import os
 import re
 import time
+from datetime import datetime
 
 from . import cmdbuild as cb
 from . import rules, seqtable
@@ -28,9 +40,10 @@ from .cmdline import CONSENT_LOST, AnswerMissing, CmdError, Unavailable
 
 log = logging.getLogger("gc_agent.chemstation.phase0")
 
-OPS = ("read-table", "write-test-table", "run-test", "pause-resume-stop")
+OPS = ("read-table", "write-test-table", "run-test", "pause-resume-stop", "restore-table")
 ARGS = {"read-table": set(), "write-test-table": {"qc_name", "method"},
-        "run-test": {"qc_name"}, "pause-resume-stop": {"qc_name"}}
+        "run-test": {"qc_name"}, "pause-resume-stop": {"qc_name"}, "restore-table": set()}
+BACKUP = "cs-table-backup.json"
 TEST_FILES = ("GCHUB_TEST_1", "GCHUB_TEST_2")
 TEST_COMMENT = "GC Hub test %d"
 START_WAIT_S = 120
@@ -39,9 +52,6 @@ GAP_S = 5
 RID_RE = re.compile(r"[A-Za-z0-9_]{1,64}")
 NOT_IDLE = "The GC is not idle (a run or a sequence is on); nothing was sent"
 NOT_TEST = "ChemStation's table isn't the test table: write the test table first; nothing was sent"
-LEFT_IN_MEMORY = ("ChemStation's sequence in memory now holds these 2 rows; the sequence file on "
-                  "disk is unchanged: load it again in ChemStation to get the lab's table back.")
-
 
 class Refusal(Exception):
     def __init__(self, reason):
@@ -60,27 +70,41 @@ def test_runs(qc_name, method, inst):
                                (2, qc_name, "qc", TEST_FILES[1]))]
 
 
+def backup_path(cl):
+    """The kept table: in the agent's folder, beside its answer folder."""
+    return os.path.join(os.path.dirname(cl.answers_dir.rstrip("/\\")), BACKUP)
+
+
+def _missing(cols):
+    out = []
+    for _key, names, kind, needed in seqtable.HUB_COLUMNS:
+        if needed and not any(cols.get(n) == kind for n in names):
+            out.append(" or ".join(names))
+    return out
+
+
 def read_table(cl):
-    """The variables and every column of ChemStation's table: one column at a
-    time, so a column it lacks is named and the others still read."""
+    """The variables and every column of ChemStation's table the agent finds
+    (``missing_columns``: the hub's columns it lacks)."""
     inst, acq, seq_on, method = cl.ask([cb.var("_InstName$"), cb.var("ACQSTATUS$"),
                                         cb.var("_SequenceOn"), cb.var("_MethFile$")])
+    cols = seqtable.discover(cl)
     n = seqtable.row_count(cl)
-    cols, missing = {}, []
-    for c in cb.COLUMNS:
-        try:
-            cols[c] = [r[c] for r in seqtable.read(cl, n, columns=(c,))]
-        except AnswerMissing:
-            missing.append(c)
-    rows = [{c: cols[c][i] for c in cols} for i in range(min(n, cb.MAX_ROWS))]
+    names = tuple(c for c in cb.KNOWN_COLUMNS if c in cols)
+    rows = seqtable.read(cl, n, columns=names, kinds=cols) if names else []
     return {"inst_name": inst, "acq_status": acq, "sequence_on": seq_on, "method": method,
-            "count": n, "rows": rows, "missing_columns": missing}
+            "count": n, "columns": cols, "rows": rows, "missing_columns": _missing(cols)}
 
 
 def is_test_table(cl, qc_name):
-    got = seqtable.read(cl, None, columns=("Vial", "SampleName", "DataFile"))
+    cols = seqtable.discover(cl)
+    try:
+        f = seqtable.hub_columns(cols)["file"]
+    except seqtable.TableError:
+        return False
+    got = seqtable.read(cl, None, columns=("Vial", "SampleName", f), kinds=cols)
     want = [("1", "Blank", TEST_FILES[0]), ("2", qc_name, TEST_FILES[1])]
-    return [(g["Vial"].split(".")[0].strip(), g["SampleName"], g["DataFile"]) for g in got] == want
+    return [(g["Vial"].split(".")[0].strip(), g["SampleName"], g[f]) for g in got] == want
 
 
 def table_words(t):
@@ -92,10 +116,78 @@ def table_words(t):
         t["acq_status"], t["method"])
 
 
+def _kept(cl):
+    try:
+        with open(backup_path(cl), encoding="utf-8") as fh:
+            k = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return k if isinstance(k, dict) and isinstance(k.get("rows"), list) else None
+
+
+def _put_back_cmds(k):
+    """Every command that writes the kept table back (BadArgument: a value
+    the agent can't type back exactly)."""
+    cmds = [cb.clear_rows()] + [cb.add_row() for _ in k["rows"]]
+    for i, row in enumerate(k["rows"], 1):
+        for col, v in row.items():
+            if k["columns"].get(col) == "number":
+                cmds.append(cb.put_back_number(i, col, v))
+            else:
+                cmds.append(cb.put_back_text(i, col, v))
+    return cmds
+
+
+def keep_lab_table(cl, qc_name):
+    """Before the test table: keep the table in ChemStation (unless it already
+    is the test table and a kept one is waiting to go back). Returns words."""
+    k = _kept(cl)
+    if k is not None and not k.get("restored_at") and is_test_table(cl, qc_name):
+        return "The lab's table kept before is still kept."
+    cols = seqtable.discover(cl)
+    n = seqtable.row_count(cl)
+    names = tuple(c for c in cb.KNOWN_COLUMNS if c in cols)
+    rows = seqtable.read(cl, n, columns=names, kinds=cols) if n > 0 and names else []
+    k = {"saved_at": datetime.now().isoformat(timespec="seconds"),
+         "columns": {c: cols[c] for c in names}, "rows": rows}
+    try:
+        _put_back_cmds(k)
+    except cb.BadArgument as exc:
+        raise seqtable.TableError("the lab's table has a value the agent couldn't put back "
+                                  "exactly (%s); nothing was written" % exc)
+    path = backup_path(cl)
+    with open(path + ".tmp", "w", encoding="utf-8") as fh:
+        json.dump(k, fh, indent=1)
+    os.replace(path + ".tmp", path)
+    return "The lab's table (%d rows) was read back and kept in the agent's folder first." % len(rows)
+
+
+def restore(cl):
+    """Write the kept table back and read it back to compare: the row count."""
+    k = _kept(cl)
+    if k is None:
+        raise Refusal("there is no kept table to put back")
+    for c in _put_back_cmds(k):
+        cl.send(c)
+    if k["rows"]:
+        seqtable.check_back(cl, [{c: v for c, v in r.items()} for r in k["rows"]],
+                            k["columns"], what="the lab's table")
+    elif seqtable.row_count(cl) != 0:
+        raise seqtable.Mismatch("the lab's table was empty but ChemStation's isn't")
+    k["restored_at"] = datetime.now().isoformat(timespec="seconds")
+    path = backup_path(cl)
+    with open(path + ".tmp", "w", encoding="utf-8") as fh:
+        json.dump(k, fh, indent=1)
+    os.replace(path + ".tmp", path)
+    return len(k["rows"])
+
+
 def write_test(cl, qc_name, method):
+    """Keep the lab's table, then write and read back the test table."""
+    kept = keep_lab_table(cl, qc_name)
     inst = cl.ask([cb.var("_InstName$")])[0].strip()
     rows = seqtable.write_and_check(cl, test_runs(qc_name, method, inst), comment=TEST_COMMENT)
-    return [{k: str(v) for k, v in r.items()} for r in rows]
+    return [{k: str(v) for k, v in r.items()} for r in rows], kept
 
 
 class Phase0:
@@ -125,6 +217,10 @@ class Phase0:
             raise Refusal(exc.reason)
         if op in ("write-test-table", "run-test") and not idle(st):
             raise Refusal(NOT_IDLE)
+        if op == "restore-table" and not idle(st):
+            raise Refusal(NOT_IDLE)
+        if op == "restore-table" and _kept(self.cmd) is None:
+            raise Refusal("there is no kept table to put back")
         if op == "pause-resume-stop" and st.sequence_on != 1:
             raise Refusal("No sequence is on in ChemStation's log: nothing to pause; nothing was "
                           "sent")
@@ -157,10 +253,15 @@ class Phase0:
         return self._final(rid, "done", detail=table_words(t), result=t)
 
     def _write_test_table(self, rid, args):
-        rows = write_test(self.cmd, args["qc_name"], args["method"])
+        rows, kept = write_test(self.cmd, args["qc_name"], args["method"])
         return self._final(rid, "done", result={"rows": rows}, detail=(
-            "Wrote the 2-line test table and read it back: row 1 vial 1 Blank, row 2 vial 2 %s. "
-            "Nothing was run. %s" % (args["qc_name"], LEFT_IN_MEMORY)))
+            "%s Wrote the 2-line test table and read it back: row 1 vial 1 Blank, row 2 vial 2 "
+            "%s. Nothing was run, and no sequence file was saved." % (kept, args["qc_name"])))
+
+    def _restore_table(self, rid, args):
+        n = restore(self.cmd)
+        return self._final(rid, "done", result={"restored": True, "rows": n}, detail=(
+            "Put the lab's table back: %d rows, read back and compared." % n))
 
     def _run_test(self, rid, args):
         if not is_test_table(self.cmd, args["qc_name"]):
@@ -200,9 +301,10 @@ class Phase0:
             elif p["stage"] == "stopped":
                 if st.sequence_on != 1:
                     self.pending = None
-                    self._final(rid, "done", detail="Typed PauseSequence, ResumeSequence and "
-                                                    "StopMethod: ChemStation's log shows the test "
-                                                    "sequence stopped.")
+                    words, restored = self._put_back()
+                    self._final(rid, "done", result={"restored": restored}, detail=(
+                        "Typed PauseSequence, ResumeSequence and StopMethod: ChemStation's log "
+                        "shows the test sequence stopped. " + words))
                 elif now - p["since"] > STOP_WAIT_S:
                     self.pending = None
                     self._final(rid, "failed", error="ChemStation's sequence was still on %d s "
@@ -211,6 +313,17 @@ class Phase0:
             self.pending = None
             self._final(rid, "failed", error="%s was not taken: %s" % (
                 "ResumeSequence" if p["stage"] == "paused" else "StopMethod", exc.reason))
+
+    def _put_back(self):
+        """After the trial's last step: the lab's table back, in words."""
+        try:
+            n = restore(self.cmd)
+        except Refusal as exc:
+            return "(%s.)" % exc.reason, False
+        except (CmdError, seqtable.TableError) as exc:
+            return ("The lab's table could not be put back: %s. Use \"Put the lab's table back\" "
+                    "on the Setup page." % exc.reason), False
+        return "The lab's table is back (%d rows, read back and compared)." % n, True
 
     # ── the hub ──────────────────────────────────────────────────────────
     def _accept(self, rid):
