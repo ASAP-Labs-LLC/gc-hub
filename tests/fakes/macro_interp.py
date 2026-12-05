@@ -82,10 +82,13 @@ class Macro:
 
 
 def parse_file(text):
-    """{name (lower): Macro} and the order they were defined in; a block that
-    doesn't close is an error (help: Macro.htm, "All macros of file are
+    """{name (lower): Macro}, the order they were defined in, and the file's
+    own statements outside any macro (a pseudo-macro run at load: help
+    ExecutingaMacroDuringLoading.htm; user.mac is all such lines). A block
+    that doesn't close is an error (help: Macro.htm, "All macros of file are
     syntactically checked")."""
     macros, order, cur = {}, [], None
+    top = Macro("(file)")
     for raw in text.replace("\r\n", "\n").split("\n"):
         s = _code(raw)
         if not s:
@@ -101,7 +104,8 @@ def parse_file(text):
             cur = None
             continue
         if cur is None:
-            raise MacroError("a statement outside a macro: %s" % s)
+            top.lines.append(s)
+            continue
         if w == "parameter" and not cur.lines:
             for part in _split_args(s.split(None, 1)[1]):
                 m = re.match(r"(?i)(\w+\$?)(?:\s+default\s+(.*))?$", part.strip())
@@ -113,7 +117,8 @@ def parse_file(text):
         cur.lines.append(s)
     if cur is not None:
         raise MacroError("macro %s has no EndMacro" % cur.name)
-    return macros, order
+    _blocks(top)
+    return macros, order, top
 
 
 def _blocks(m):
@@ -258,6 +263,7 @@ class MacroChemStation:
         self.open_fails = set()  # file numbers ChemStation already uses (Open is an error)
         self.input_strips_cr = False
         self.offline = 0.0       # _Offline: 0 in the online session
+        self.autopath = "C:\\Chem32\\CORE\\"   # _AUTOPATH$: where Macro finds a bare name
         self.deleted_dirs = []   # folders a Delete removed (it removes them, help: Delete.htm)
 
     # ── paths ──
@@ -274,27 +280,31 @@ class MacroChemStation:
 
     # ── the command line ──
     def paste(self, line):
-        """What a person pastes into ChemStation's command line (runs in CP):
-        ``Macro "<file>", go`` loads the file and runs its last macro (help:
-        Macro.htm); anything else is run as a statement."""
-        m = re.fullmatch(r'(?i)\s*macro\s+"([^"]+)"\s*(,\s*go)?\s*', line)
-        cp = self.cps["cp"]
-        if m:
-            with open(self.local(m.group(1)), "rb") as fh:
-                text = fh.read().decode("ascii")
-            macros, order = parse_file(text)
-            self.macros.update(macros)
-            self.order = order
-            if m.group(2):
-                cp.queue.append(order[-1])
-        else:
-            cp.queue.append(line)
+        """What a person pastes into ChemStation's command line (runs in CP)."""
+        self.cps["cp"].queue.append(line)
         self.pump()
 
-    def load(self, text):
-        macros, order = parse_file(text)
+    def _load(self, f, path, go):
+        """``Macro <file>[, go]`` (help: Macro.htm): every macro of the file is
+        checked and loaded, its own statements run (as user.mac's do), then
+        with ``go`` its last macro. A bare name is under _AUTOPATH$."""
+        path = str(path)
+        if not re.match(r"[A-Za-z]:\\", path):
+            path = self.autopath + path
+        try:
+            with open(self.local(path), "rb") as fh:
+                text = fh.read().decode("cp1252")
+        except OSError:
+            raise MacroError("macro file not found: %s" % path)
+        macros, order, top = parse_file(text)
         self.macros.update(macros)
         self.order = order
+        if top.lines:
+            yield from self._block(_Frame(top, f.cp))
+        if go:
+            if not order:
+                raise MacroError("no macro to run in %s" % path)
+            yield from self._call(order[-1], [], f.cp)
 
     def close_app(self):
         """ChemStation closing: its CloseApp hooks run in CP (CORE_top.mac)."""
@@ -504,6 +514,11 @@ class MacroChemStation:
                 raise MacroError("the initial command processor cannot be terminated")
             del self.cps[name]
             return
+        if low == "macro":
+            args = _split_args(rest)
+            go = len(args) > 1 and args[1].strip().lower() == "go"
+            yield from self._load(f, self._eval(f, args[0]), go)
+            return
         if low == "sethook":
             a, b, *_ = _split_args(rest)
             self.hooks.setdefault(str(self._eval(f, a)).lower(), []).append(str(self._eval(f, b)))
@@ -627,6 +642,8 @@ class MacroChemStation:
             return Reg("_SEQUENCE")
         if key == "_offline":
             return float(self.offline)
+        if key == "_autopath$":
+            return self.autopath
         if key in NUMERIC_VARS or key in TEXT_VARS:
             canon = {"acqstatus$": "ACQSTATUS$", "_sequenceon": "_SequenceOn",
                      "_methodon": "_MethodOn", "_instname$": "_InstName$",

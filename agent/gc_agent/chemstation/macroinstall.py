@@ -76,10 +76,38 @@ MACRO_NAME = "gchub.mac"
 PROBE_NAME = "gchub-probe.mac"
 BLOCK_BEGIN = "! --- GC Hub (do not edit) ---"
 BLOCK_END = "! --- end GC Hub ---"
-BLOCK = (BLOCK_BEGIN,
-         "! Starts GC Hub's bridge into ChemStation (gchub.mac); removed by its installer.",
-         'Macro "%s", go' % MACRO_NAME,
-         BLOCK_END)
+START_NAME = "gchub-start.mac"
+# review B1: CORE_top.mac runs macro "user.mac" with no error trap and loads the views and
+# menus after it, so the block loads gchub.mac only when the file is there, under an
+# On Error that only prints, and says in one line what it did. The kit's start file
+# (start_file) is this block pointed at the probe copy: phase 0 proves it on GC-2.
+_BLOCK = (BLOCK_BEGIN,
+          "! Starts GC Hub's bridge into ChemStation (gchub.mac) only when its file is there.",
+          'On Error Print "GC Hub macro not started - " + _ErrMsg$',
+          "If FileStat(MODE, %(test)s) = 1 Then",
+          "  Macro %(load)s, go",
+          "Else",
+          '  Print "GC Hub macro not started - its macro file isn\'t there"',
+          "EndIf",
+          "On Error",
+          BLOCK_END)
+BLOCK = tuple(ln % {"test": '_AUTOPATH$ + "%s"' % MACRO_NAME, "load": '"%s"' % MACRO_NAME}
+              if "%(" in ln else ln for ln in _BLOCK)
+
+
+def user_mac_block(nl=b"\r\n"):
+    """The GC Hub block for user.mac, with ``nl`` line endings."""
+    return nl.join(b.encode("ascii") for b in BLOCK) + nl
+
+
+def start_file(probe_path):
+    """The kit's gchub-start.mac: the user.mac block, line for line, with the
+    probe copy's full path in place of CORE's gchub.mac. Loaded with
+    ``Macro "<it>"`` (no go), as ChemStation loads user.mac."""
+    mailbox_ok(probe_path.rsplit("\\", 1)[0])
+    q = '"%s"' % probe_path
+    lines = [ln % {"test": q, "load": q} if "%(" in ln else ln for ln in _BLOCK]
+    return b"\r\n".join(x.encode("ascii") for x in lines) + b"\r\n"
 MAX_USER_MAC = 256 * 1024
 OURS = b"! gchub.mac - GC Hub's bridge into ChemStation"
 _CP1252_UNDEFINED = {0x81, 0x8D, 0x8F, 0x90, 0x9D}
@@ -353,7 +381,7 @@ def _with_block(data):
     """``data`` with the GC Hub block, every other byte unchanged: replaced
     where it is, else after the last line. Returns (new bytes, where)."""
     nl = _newline(data)
-    block = nl.join(b.encode("ascii") for b in BLOCK) + nl
+    block = user_mac_block(nl)
     lines = _split_keep(data)
     span = _block_span([ln.decode("cp1252").rstrip("\r\n") for ln in lines])
     if span is not None:

@@ -25,8 +25,14 @@ GC2_USER_MAC = (
     b"Macro \"AsapAIA.mac\"\r\n"
     b"Print \"AsapAIA loaded - set method Post-Run Command/Macro to: AsapAIA\"\r\n")
 BLOCK_CRLF = (b"! --- GC Hub (do not edit) ---\r\n"
-              b"! Starts GC Hub's bridge into ChemStation (gchub.mac); removed by its installer.\r\n"
-              b"Macro \"gchub.mac\", go\r\n"
+              b"! Starts GC Hub's bridge into ChemStation (gchub.mac) only when its file is there.\r\n"
+              b"On Error Print \"GC Hub macro not started - \" + _ErrMsg$\r\n"
+              b"If FileStat(MODE, _AUTOPATH$ + \"gchub.mac\") = 1 Then\r\n"
+              b"  Macro \"gchub.mac\", go\r\n"
+              b"Else\r\n"
+              b"  Print \"GC Hub macro not started - its macro file isn't there\"\r\n"
+              b"EndIf\r\n"
+              b"On Error\r\n"
               b"! --- end GC Hub ---\r\n")
 MAILBOX = "C:\\Users\\user\\AppData\\Local\\ASAPLabs\\gc-agent\\cs-mailbox"
 
@@ -295,6 +301,7 @@ def test_the_dry_run_says_exactly_what_install_would_change_and_changes_nothing(
     words = "\n".join(lines)
     assert "Would back up" in words and "user.mac" in words
     assert 'Macro "gchub.mac", go' in words and "after line 7" in words
+    assert 'If FileStat(MODE, _AUTOPATH$ + "gchub.mac") = 1 Then' in words
     assert "gchub.mac" in words and str(gc2.core) in words
     mi.install(gc2.locate(), MAILBOX, version="9.5.0")
     assert "already installed" in "\n".join(mi.dry_run(gc2.locate(), MAILBOX, version="9.5.0"))
