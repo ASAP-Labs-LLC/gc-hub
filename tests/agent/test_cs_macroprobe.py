@@ -126,7 +126,7 @@ def test_stage_absent_proves_the_block_when_the_macro_file_isnt_there(env):
 def test_stage_without_a_clipboard_prints_the_line(env, tmp_path):
     out = io.StringIO()
     mp.main(["--stage"], out=out, mailbox=str(env.box), cs_mailbox=BOX, clipboard=lambda s: False,
-            record=str(tmp_path / "r.txt"))
+            record=str(tmp_path / "r.txt"), log_path=str(env.log), clock=env.clock)
     assert "copy this line" in out.getvalue().lower()
 
 
@@ -332,3 +332,50 @@ def test_ready_says_which_guard_stops_a_start(env):
     env.cs.dialog_open = True                            # the Sequence Table window
     code, out = env.run("--ready")
     assert code == 1 and "StartSequenceAllowed() 0" in out
+
+
+# ── re-review blocker (A2): a stuck loop is not a stopped one ────────────
+def _freeze(env):
+    """GCHUB stuck in a command that never returns (e.g. a RunSequence)."""
+    env.start()
+    env.mac.cps["gchub"].blocked = True
+    env.mac.advance(30)
+
+
+def test_stage_refuses_while_the_loop_is_stuck(env):
+    _freeze(env)
+    code, out = env.run("--status")
+    assert code == 1 and "no heartbeat for" in out
+    env.clip.clear()
+    code, out = env.run("--stage")
+    assert code == 1 and "stuck" in out and "restart ChemStation" in out
+    assert env.clip == []
+    code, out = env.run("--stage", "--absent")
+    assert code == 1 and (env.agent / "gchub-probe.mac").exists()
+
+
+def test_stage_goes_once_chemstation_restarted_after_the_last_heartbeat(env):
+    _freeze(env)
+    env.clock.advance(60)
+    env.cs.log("TOP", "entering application's message loop")    # ChemStation started again,
+    env.cs.log("ACQ", "AcqSetNewAcqCpStatus: PRERUN")            # as GC-2 logs a start
+    env.cs.log("ACQ", "Get _SEQUENCEON==0.000000")
+    code, out = env.run("--stage")
+    assert code == 0, out
+    assert env.clip[-1].endswith('gchub-start.mac"')
+
+
+def test_stage_goes_once_the_macro_said_it_stopped(env):
+    env.start()
+    code, out = env.run("--stop-macro", "--i-am-at-the-pc")
+    assert code == 0
+    (env.box / "heartbeat.txt").write_text("GCHUB-HB\t1\tprobe\r\n")      # an older one left
+    os.utime(str(env.box / "heartbeat.txt"), (env.clock() - 100, env.clock() - 100))
+    code, out = env.run("--stage")
+    assert code == 0, out
+
+
+def test_stage_needs_the_log_to_show_chemstation_idle(env):
+    env.cs.run_sequence()
+    code, out = env.run("--stage")
+    assert code == 1 and "not idle" in out and env.clip == []

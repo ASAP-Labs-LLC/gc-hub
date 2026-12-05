@@ -170,7 +170,7 @@ def _run(op, opts, no_follow, say, box, cs_box, link_for, log_path, clock, sleep
         return _installer(op, say, box, cs_box, locate_fn)
     if op == "--stage":
         return _stage(say, box, cs_box, int(opts["--minutes"]), clipboard, link_for, clock,
-                      opts["absent"])
+                      opts["absent"], log_path, opts["--instrument"])
     consent = True                    # the person runs it at the PC (changes need the flag)
     sent = []
     link = (link_for or (lambda c, m: ml.MacroLink(box, consent_fn=lambda: c, clock=clock,
@@ -260,18 +260,50 @@ def _installer(op, say, box, cs_box, locate_fn):
 
 
 # ── stage, status, ping, stop ────────────────────────────────────────────
-def _stage(say, box, cs_box, minutes, clipboard, link_for, clock, absent=False):
+def _loop_may_live(link, st):
+    """Re-review A2: a loop may still be alive (running, or stuck in a command)
+    while a heartbeat file is there that no newer stopped.txt explains, unless
+    ChemStation's log shows it started again after that heartbeat was written."""
+    hb, stop = link.heartbeat(), link.stopped()
+    if hb is None or (stop is not None and stop[1] >= hb.mtime):
+        return None
+    started = getattr(st, "started_at", None) if st is not None else None
+    if started is not None and time.mktime(started.timetuple()) > hb.mtime:
+        return None
+    return hb
+
+
+def _stage(say, box, cs_box, minutes, clipboard, link_for, clock, absent=False, log_path=None,
+           instrument="1"):
     """The probe copy and the start file beside the mailbox, and the line to
-    paste. Review A2: refused while the macro runs (pasting again reloads every
-    GCHub macro under the running loop). Review B1: what is pasted loads the
-    start file, user.mac's own GC Hub block pointed at the probe, exactly as
-    ChemStation loads user.mac; --absent renames the probe away first."""
+    paste. Review A2: refused while a loop may be alive, running or stuck
+    (pasting again would reload every GCHub macro under it), and unless the
+    log shows ChemStation idle. Review B1: what is pasted loads the start file,
+    user.mac's own GC Hub block pointed at the probe, exactly as ChemStation
+    loads user.mac; --absent renames the probe away first."""
+    from . import phase0
+    from .cmdline import _log_state
     link = (link_for or (lambda c, m: ml.MacroLink(box, clock=clock)))(True, "direct")
-    state, _why = link.status()
-    if state == "ok":
-        say("The GC Hub macro is running in ChemStation: nothing was staged. Loading it again "
-            "now would replace every GC Hub macro under the running loop. Run --stop-macro "
-            "first, then --stage once --status says it isn't running.")
+    st, why = _log_state(log_path, instrument)
+    hb = _loop_may_live(link, st)
+    if hb is not None:
+        state, _why = link.status()
+        if state == "ok":
+            say("The GC Hub macro is running in ChemStation: nothing was staged. Loading it again "
+                "now would replace every GC Hub macro under the running loop. Run --stop-macro "
+                "first, then --stage once --status says \"it stopped: ...\".")
+        else:
+            say("The GC Hub macro's last heartbeat is %d s old and it never said it stopped: it "
+                "may be stuck in a command (a run in progress), or ChemStation closed without "
+                "telling it. Nothing was staged: loading it again under a stuck loop is not safe. "
+                "Let ChemStation's run finish (or Abort it at ChemStation), then close and "
+                "restart ChemStation, then --stage." % max(0, hb.age))
+        return 1
+    if st is None:
+        say(why + ". Nothing was staged.")
+        return 1
+    if not phase0.idle(st):
+        say(phase0.NOT_IDLE.replace("nothing was sent", "nothing was staged") + ".")
         return 1
     parent_cs = cs_box.rstrip("\\").rsplit("\\", 1)[0]
     probe_cs = "%s\\%s" % (parent_cs, mi.PROBE_NAME)
