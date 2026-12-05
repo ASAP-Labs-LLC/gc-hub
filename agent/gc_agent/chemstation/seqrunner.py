@@ -409,9 +409,19 @@ class SeqRunner:
         return SOMEONES
 
     def _clear(self, why):
-        """DelTabRow -1, read back as 0 rows: True when the table is empty."""
+        """DelTabRow -1, read back as 0 rows: True when the table is empty. Right
+        before it, ChemStation's own answers must still say no sequence is on
+        and one may start (the third review: Run pressed at the PC in the
+        seconds since the log said off)."""
         try:
             with self.cmd.same_window():
+                allowed, seq_on = (x.strip() for x in self.cmd.ask(
+                    [cb.var("StartSequenceAllowed()"), cb.var("_SequenceOn")]))
+                if seqtable._num_or_none(allowed) != 1 or seqtable._num_or_none(seq_on) != 0:
+                    log.warning("not emptying ChemStation's table (%s): a sequence is on or about "
+                                "to start (_SequenceOn %s, StartSequenceAllowed() %s)",
+                                why, seq_on, allowed)
+                    return False
                 self.cmd.send(cb.clear_rows())
                 n = seqtable.row_count(self.cmd)
         except (CmdError, seqtable.TableError) as exc:

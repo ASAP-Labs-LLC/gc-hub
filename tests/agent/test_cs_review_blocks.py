@@ -186,3 +186,21 @@ def test_a_run_the_block_does_not_have_is_stopped(kit):
     assert kit.typed("StopMethod") == ["StopMethod"] and at == [4]      # once it injected
     assert kit.run_until(lambda: kit.cs.seq_on == 0 and kit.runner.t is None)
     assert {r for r, _s in kit.reports()} == {2, 3, 4}            # nothing for the extra run
+
+
+def test_a_run_pressed_at_the_pc_just_before_the_clear_keeps_its_table(kit):
+    """The third review: seconds pass between the block's end and DelTabRow; if
+    a person presses Run in them, ChemStation's own answers (_SequenceOn,
+    StartSequenceAllowed()) read right before DelTabRow stop the clear."""
+    _seq(kit, go(S1, [S2, QC]))
+    real = kit.runner._is_last
+
+    def is_last_then_someone_presses_run():
+        ours = real()
+        if ours and kit.cs.seq_on == 0:
+            kit.cs.run_sequence()                      # Run pressed at the PC
+        return ours
+    kit.runner._is_last = is_last_then_someone_presses_run
+    assert kit.run_until(lambda: len(kit.cs.injections) >= 4, limit=3000)
+    assert kit.typed("DelTabRow") == ['DelTabRow _SEQUENCE[1], "SeqTable1", -1']  # the write's
+    assert kit.cs.edits_while_running == 0
