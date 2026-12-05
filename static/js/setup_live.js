@@ -9,7 +9,11 @@
    them plainly. What a person changes here, as on the old page: the "Read
    ChemStation's log" switch, which result column each LEM test is read from,
    "Use '<ChemStation's name>'", tray and vials, the ticks, the 60-minute
-   supervised trial and the remote-control switch. Every change goes through
+   supervised trial and the remote-control switch. v9.4 (spec §27): with
+   ChemStation's command line found, the "tried" line is the four phase-0
+   steps, each a button that sends the step to the GC's PC (3 and 4 name who
+   is at the GC), its answer in plain words and the table read back, plus
+   "Put the lab's table back". Every change goes through
    GCShell.adminPost (the page's one unlock); a refusal shows in its line. A
    line being edited is not redrawn by a live update. Text only. */
 (function () {
@@ -152,7 +156,8 @@
 
         function itemEl(it, part) {
             const state = lineState(it, part);
-            const plain = RS.plainItem(it.key, { gc: NAME, view: view(), done: it.done, locked: !!st.cl.bridgeLocked });
+            const plain = RS.plainItem(it.key, { gc: NAME, view: view(), done: it.done, locked: !!st.cl.bridgeLocked,
+                                                 cmdline: st.cl.cmdline });
             const mean = part.available ? RS.meanwhileText(SM, it.key) : '';
             const primary = state === 'current';
             const badge = badgeText(state, it, part);
@@ -261,6 +266,7 @@
                 return [btn('tick-7', tv.label, primary && !it.done, () => tick(7, !it.done)), timelineDetails()];
             },
             tried: (it, primary) => {
+                if (st.cl.cmdline) return stepEls(it, primary);       // v9.4: the four steps, from here
                 const tv = RS.trialView(st.cl, Date.now(), phase0());
                 const t9 = RS.tickView(it, phase0());
                 const tries = RS.tryRows(st.cl.trial, Date.now());
@@ -283,7 +289,11 @@
                     ev.target.checked = !want;
                     if (want) {
                         const a = await C.ask({ title: 'Turn on remote control for ' + NAME + '?', ok: 'Turn it on',
-                            text: 'The hub may start ' + NAME + "'s vials one at a time, only when its gate says go. Turning it off here, " +
+                            text: st.cl.cmdline
+                                ? 'The hub may run ' + NAME + "'s sequences through ChemStation's command line: ChemStation pauses after " +
+                                  'each QC run and goes on only when the QC passes. Turning it off here, or Allow remote control off at ' +
+                                  'the PC, stops control at once.'
+                                : 'The hub may start ' + NAME + "'s vials one at a time, only when its gate says go. Turning it off here, " +
                                   "or Allow remote control off at the PC, stops control at once." });
                         if (!a) return;
                     }
@@ -291,6 +301,57 @@
                 })];
             },
         };
+
+        // ── v9.4 (spec §27): the four phase-0 steps, sent to the GC's PC from here ──
+        function tableEl(t) {
+            return h('div', { className: 'tablewrap' }, h('table', { className: 'tbl rs-mini', 'data-testid': 'step-table' },
+                h('thead', {}, h('tr', {}, ...t.columns.map(c => h('th', { scope: 'col', text: c })))),
+                h('tbody', {}, ...t.rows.map(r => h('tr', {}, ...r.map(v => h('td', { text: v })))))));
+        }
+
+        function stepEls(it, primary) {
+            const steps = RS.stepsView(view().steps, Date.now());
+            const next = steps.find(x => x.status !== 'done') || null;
+            const rv = RS.restoreView(view().restore);
+            const out = [];
+            for (const x of steps) {
+                if (x.n === 2) out.push(h('p', { className: 'rs-d', 'data-testid': 'before-step-2', text: RS.BEFORE_STEP_2 }));
+                out.push(h('div', { className: 'rs-step', 'data-testid': 'cs-step', 'data-step': String(x.n), 'data-status': x.status },
+                    btn('step-' + x.n, x.n + '. ' + x.label, primary && next === x, () => runStep(x),
+                        { disabled: x.canRun && rv.status !== 'sent' ? null : true }),
+                    h('p', { className: 'rs-d', 'data-testid': 'step-text', text: x.text }),
+                    x.rows ? tableEl(x.rows) : null));
+            }
+            out.push(h('div', { className: 'rs-step', 'data-testid': 'cs-restore', 'data-status': rv.status },
+                btn('restore-table', "Put the lab's table back", false, restoreTable,
+                    { disabled: steps.some(x => x.status === 'sent') || rv.status === 'sent' ? true : null }),
+                rv.text ? h('p', { className: 'rs-d', 'data-testid': 'restore-text', text: rv.text }) : null));
+            return out;
+        }
+
+        async function runStep(x) {
+            const body = { step: x.n };
+            if (x.needsPerson) {
+                const a = await C.ask({ title: x.label + ' on ' + NAME + '?', ok: x.n === 3 ? 'Start the test table' : 'Pause, resume, then stop',
+                    input: 'Who is at the GC?', inputRequired: true,
+                    check: x.n === 3 ? 'Someone is at ' + NAME + ' with vials 1 and 2 loaded (the Blank and the QC sample)'
+                                     : 'Someone is at ' + NAME + ' while the test table runs',
+                    text: x.n === 3 ? NAME + "'s computer types RunSequence into ChemStation: the 2 test rows run, vial 1 then vial 2."
+                                    : NAME + "'s computer types PauseSequence, ResumeSequence and then StopMethod, then puts the lab's table back." });
+                if (!a) return;
+                body.person = a.input;
+                body.confirm = a.checked === true;
+            } else if (x.n === 2) {
+                const a = await C.ask({ title: 'Write the 2-line test table on ' + NAME + '?', ok: 'Write it', text: RS.BEFORE_STEP_2 });
+                if (!a) return;
+            }
+            post(ADMIN + '/run-setup/step', body, 'tried', 'Sent to ' + NAME + "'s computer; the answer shows here.");
+        }
+
+        function restoreTable() {
+            return post(ADMIN + '/run-setup/step', { step: 'restore' }, 'tried',
+                        'Sent to ' + NAME + "'s computer: it puts the lab's table back and reads it back.");
+        }
 
         // the timeline under "A week of runs watched": the last answer is drawn at once when
         // the line is redrawn open (OPEN), then asked again

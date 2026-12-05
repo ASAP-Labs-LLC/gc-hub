@@ -96,7 +96,79 @@
             settings: b.settings && typeof b.settings === 'object' && !Array.isArray(b.settings) ? b.settings : null,
             bridgeLocked: str(b.bridge_locked),       // v9.0.1: the lock's reason, or null
             view: b.view && typeof b.view === 'object' && !Array.isArray(b.view) ? b.view : {},   // v9.2
+            // v9.4 (spec §27): part 3's lock (null: the GC's command line was found), and
+            // whether item 9 is the four command-line steps (a v9.4 hub with DDE locked)
+            controlLocked: str(b.control_locked),
+            cmdline: Object.prototype.hasOwnProperty.call(b, 'control_locked') && !!str(b.bridge_locked),
         };
+    }
+
+    // ── v9.4 (spec §27): the four phase-0 steps, run from Setup part 3 ──────
+    const STEP_BUTTONS = ["Read ChemStation's sequence table", "Write a 2-line test table (doesn't run it)",
+        'Start the test table — someone must be at the GC with vials 1 and 2 loaded', 'Pause, resume, then stop'];
+    const BEFORE_STEP_2 = "Step 2 puts 2 test rows in place of ChemStation's sequence table, in ChemStation's memory only. " +
+        "First the GC's PC reads the lab's table back, and it is kept in the agent's folder; it is put back after step 4, " +
+        "or when you press Put the lab's table back. Nothing is ever saved to a sequence file, so the lab's sequence file " +
+        'on disk is never changed.';
+    const LIVE_STATES = ['pending', 'delivered', 'accepted'];
+
+    // the table's columns in ChemStation's order (the hub's JSON sorts keys): the
+    // agent's cmdbuild.KIND_GUESS order, then any other
+    const COLUMN_ORDER = ['Vial', 'SampleName', 'Method', 'InjVial', 'Inj', 'SampleType', 'DataFilename', 'DataFile',
+        'Comment', 'InjVolume', 'CalLevel', 'Amount', 'Multiplier', 'ISTDAmt', 'Dilution', 'SampleInfo', 'UpdateRF',
+        'UpdateRT', 'Interval', 'CalLine'];
+
+    function tableOf(result) {
+        const rows = result && Array.isArray(result.rows) ? result.rows.filter(r => r && typeof r === 'object') : [];
+        if (!rows.length) return null;
+        const seen = [];
+        for (const r of rows) for (const k of Object.keys(r)) if (!seen.includes(k)) seen.push(k);
+        const columns = COLUMN_ORDER.filter(c => seen.includes(c)).concat(seen.filter(c => !COLUMN_ORDER.includes(c)));
+        return { columns, rows: rows.map(r => columns.map(c => (r[c] === null || r[c] === undefined) ? '' : String(r[c]))) };
+    }
+
+    /** The view's steps -> one card each: {n, label, status (done|sent|refused|failed|todo),
+        text (plain words), rows ({columns, rows} of the table read back, or null), canRun
+        (no step is out at the GC's PC now), needsPerson (3 and 4)}. */
+    function stepsView(steps, nowMs) {
+        const list = Array.isArray(steps) ? steps : [];
+        const out = [1, 2, 3, 4].map(n => {
+            const s = list.find(x => x && x.n === n) || { n };
+            const state = str(s.state);
+            const live = LIVE_STATES.includes(state);
+            let status = s.done === true ? 'done' : 'todo';
+            let text = 'Not done yet.';
+            if (live) {
+                status = 'sent';
+                text = 'Sent' + (s.issued_by ? ' by ' + s.issued_by : '') +
+                       (s.issued_at ? ' ' + U.relTime(s.issued_at, nowMs) : '') + ": waiting for the GC's PC.";
+            } else if (state === 'refused' || state === 'failed') {
+                status = s.done === true ? 'done' : state;
+                text = (state === 'refused' ? 'Refused: ' : 'It failed: ') + String(s.error || 'no reason given').replace(/\.$/, '') + '.';
+            } else if (s.done === true) {
+                const who = s.by ? 'Done by ' + s.by : 'Done';
+                const gcp = s.person ? ', with ' + s.person + ' at the GC' : '';
+                text = who + gcp + (s.at ? ', ' + U.relTime(s.at, nowMs) : '') + '.' + (s.detail ? ' ' + s.detail : '');
+            }
+            const r = s.result && typeof s.result === 'object' ? s.result : null;
+            if (r && Array.isArray(r.missing_columns) && r.missing_columns.length) {
+                text += " ChemStation's table has no column " + r.missing_columns.join(', ') + '.';
+            }
+            return { n, label: STEP_BUTTONS[n - 1], status, text, rows: tableOf(r), needsPerson: n >= 3, canRun: false };
+        });
+        const busy = out.some(s => s.status === 'sent');
+        for (const s of out) s.canRun = !busy;
+        return out;
+    }
+
+    /** The view's restore (the lab's table put back) -> {text, status}. */
+    function restoreView(r) {
+        if (!r || typeof r !== 'object') return { text: '', status: 'none' };
+        const state = str(r.state);
+        if (LIVE_STATES.includes(state)) return { text: "Sent: waiting for the GC's PC.", status: 'sent' };
+        if (state === 'done') return { text: str(r.detail) || "The lab's table is back.", status: 'done' };
+        return { text: (state === 'refused' ? 'Refused: ' : 'It failed: ') + String(r.error || 'no reason given').replace(/\.$/, '') + '.',
+                 status: state || 'failed' };
     }
 
     /** Item 1's switch {on, disabled, label}: while the bridge is locked (v9.0.1) it is off
@@ -391,6 +463,12 @@
             return { title, text: 'Someone at ' + pc + " turns on Allow remote control in the agent's tray icon." +
                                   (v.consent === false ? '' : ' ' + pc + " hasn't said yet.") };
         case 'tried':
+            if (c.cmdline === true) {              // v9.4: the four command-line steps, from here
+                const t9 = 'The four command-line steps, with someone at the GC';
+                if (done) return { title: t9, text: 'Done: all four steps worked on ' + gc + '.' };
+                return { title: t9, text: 'Run these four steps from here, in order. Steps 3 and 4 need someone at ' + gc +
+                                          ' with vials 1 and 2 loaded (the Blank and the QC sample), named when you press them.' };
+            }
             if (done) return { title, text: 'Done: each control was tried once.' };
             return { title, text: 'With someone at ' + pc + ', try each control once in a 60-minute trial, then tick it.' };
         case 'on':
@@ -405,7 +483,7 @@
         acqWord, plainItem, meanwhileText, CONTROL_LOCKED, RUN_MINUTES, lineTitle, linesText,
         TITLES, CONTROL_ITEMS, TRIAL_NEEDS, SWITCH_NEEDS, TRY_OPS, CS_NAME_LABEL, PHASE0_WHY, phase0Ok, tickView,
         itemTitle, listText, lowerFirst, typedMatches, fromChecklist, bridgeSwitchView, logSwitchView, LOG_EXPLAIN,
-        itemStates,
+        itemStates, STEP_BUTTONS, BEFORE_STEP_2, stepsView, restoreView,
         whoText, trialCountdown, trialView, controlView, tryRows, pairingRows, csNameView,
     };
     root.GCRunSetupLogic = api;
