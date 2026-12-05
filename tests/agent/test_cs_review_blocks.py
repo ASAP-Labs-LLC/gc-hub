@@ -86,3 +86,63 @@ def test_a_block_edited_at_the_pc_is_left_for_the_person(kit):
     assert [r["SampleName"] for r in kit.cs.table] == ["26-1183", "26-9999", "AF26"]
     assert kit.typed("DelTabRow") == ['DelTabRow _SEQUENCE[1], "SeqTable1", -1']   # the write's
 
+
+# ── round 3, B3: only an empty table, or the hub's own last block, is written over ──
+LAB = [{"Vial": 7, "SampleName": "42100", "Method": "SIMDISTB", "Inj": 1, "SampleType": 1,
+        "DataFile": "LAB_1", "Comment": ""}]
+
+
+def _refusal(kit, rid):
+    return [b for r, b in kit.hub.cs_run_reports if r == rid and b["state"] == "refused"]
+
+
+def test_someones_sequence_in_the_table_is_never_written_over(kit):
+    kit.cs.table = [dict(r) for r in LAB]                    # the lab's own sequence, loaded
+    _seq(kit, go(S1, [S2, QC]))
+    kit.step(2)
+    got = _refusal(kit, 3)
+    assert got and "someone's sequence is in ChemStation's table" in got[0]["error"]
+    assert not any(t.startswith(("DelTabRow", "InsTabRow", "SetTab", "RunSequence"))
+                   for t in kit.cs.typed)
+    assert kit.cs.table == LAB
+
+
+def test_a_sequence_loaded_after_the_hubs_block_is_never_written_over(kit):
+    _seq(kit, go(S1, [S2, QC]))
+    _block_done(kit)
+    kit.cs.table = [dict(r) for r in LAB]                    # someone loads a sequence
+    kit.hub.cs_next_script = [(200, go(run(5, 5, "26-1185"), [QC5]), 0)]   # the QC passed
+    assert kit.run_until(lambda: _refusal(kit, 5), limit=200)
+    assert kit.cs.table == LAB and kit.typed("RunSequence") == ["RunSequence"]
+
+
+def test_the_hubs_own_last_block_may_be_written_over(kit):
+    _seq(kit, go(S1, [S2, QC]))
+    real = kit.cs._del_rows
+    calls = {"n": 0}
+
+    def del_rows():                                      # the clear after the block fails
+        calls["n"] += 1
+        if calls["n"] == 2:
+            from fakes.fake_cmdline import _CsError
+            raise _CsError("not now")
+        real()
+    kit.cs._del_rows = del_rows
+    _block_done(kit)
+    assert [r["SampleName"] for r in kit.cs.table] == ["26-1183", "26-1184", "AF26"]
+    kit.hub.cs_next_script = [(200, go(run(5, 5, "26-1185"), [QC5]), 0)]   # the QC passed
+    assert kit.run_until(lambda: kit.typed("RunSequence") == ["RunSequence"] * 2, limit=200)
+    assert [r["SampleName"] for r in kit.cs.table] == ["26-1185", "AF26"]
+
+
+def test_a_write_that_fails_part_way_is_cleared(kit):
+    real = kit.cs.enter
+
+    def enter():
+        kit.cs.box_text = kit.cs.box_text.replace('"AF26"', '"AF2"')
+        real()
+    kit.cs.enter = enter
+    _seq(kit, go(S1, [S2, QC]))
+    kit.step(2)
+    assert _refusal(kit, 3) and kit.typed("RunSequence") == []
+    assert kit.cs.table == []                                # nothing half-written is left

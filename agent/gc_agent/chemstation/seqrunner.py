@@ -66,6 +66,9 @@ EDITED = ("someone edited ChemStation's sequence table while the hub's block ran
           "an edit collision): the block was stopped after the run in progress; nothing more ran")
 NOT_HUBS = ("ChemStation isn't running the hub's sequence: a run started at the PC is stopped "
             "at the PC, never from the hub; nothing was sent")
+SOMEONES = ("someone's sequence is in ChemStation's table (it isn't empty and isn't the hub's "
+            "last block): the agent never writes over it; empty ChemStation's sequence table "
+            "at the PC, then resume the hub's sequence; nothing was written")
 OPS = ("wake", "abort", "load-method")
 RID_RE = re.compile(r"[A-Za-z0-9_]{1,64}")
 
@@ -297,12 +300,21 @@ class SeqRunner:
         why = self._refusal(st, run)
         if why:
             return self._report(run, "refused", why)
+        written = False
         try:
-            rows, kinds = seqtable.write_block(self.cmd, [run] + table)
-            self._set_last(rows, kinds)
-            seqtable.check_second_table(self.cmd)
-            seqtable.check_ready(self.cmd, run["instrument_name"])   # again, right before
-        except seqtable.TableError as exc:
+            with self.cmd.same_window():
+                seqtable.check_ready(self.cmd, run["instrument_name"])  # nothing read before
+                why = self._not_ours()               # round 3, B3: never over someone's table
+                if why:
+                    return self._report(run, "refused", why)
+                rows, kinds = seqtable.write_block(self.cmd, [run] + table)
+                written = True
+                self._set_last(rows, kinds)
+                seqtable.check_second_table(self.cmd)
+                seqtable.check_ready(self.cmd, run["instrument_name"])   # again, right before
+        except (seqtable.TableError, CmdError) as exc:
+            if written or getattr(exc, "wrote", False):
+                self._clear("the block was not started")   # nothing half-written is left
             return self._report(run, "refused", exc.reason)
         if not self.consent_fn():
             return self._report(run, "refused", CONSENT_LOST)
@@ -342,6 +354,15 @@ class SeqRunner:
     def _is_last(self):
         last = self._last()
         return last is not None and seqtable.holds(self.cmd, last["rows"], last["kinds"])
+
+    def _not_ours(self):
+        """None when ChemStation's table is empty or reads back as the last block
+        the agent wrote; else why it isn't written over (CmdError/TableError:
+        it couldn't be read)."""
+        if seqtable.row_count(self.cmd) == 0 or self._is_last():
+            return None
+        log.warning("ChemStation's table holds someone's sequence: not writing over it")
+        return SOMEONES
 
     def _clear(self, why):
         """DelTabRow -1, read back as 0 rows: True when the table is empty."""
