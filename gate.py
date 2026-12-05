@@ -222,3 +222,44 @@ def lease(f: GateFacts, go_run_id: int) -> tuple[int, ...]:
         if r.kind == "qc" or len(out) == MAX_LEASE:
             break
     return tuple(out)
+
+
+MAX_TABLE = 199          # with the go run, ChemStation's table holds at most 200 rows
+
+
+def table(f: GateFacts, go_run_id: int) -> tuple[int, ...]:
+    """v9.4 (spec §27): the runs after the ``go`` for ``go_run_id`` that the
+    agent writes into ChemStation's sequence table with it, in position order.
+
+    Like ``lease`` (only ``waiting`` runs, none before the go run, every other
+    run settled or waiting, ``running`` with control ok, none in a trial),
+    but it runs on past a ``qc`` run: the agent pauses ChemStation when a QC
+    row's run starts, and resumes only on the hub's next go. A ``sample``
+    stops the table when QC only is on, or when no ``qc`` run in the table
+    comes before it and ``_coverage`` would hold it now; a run of an unknown
+    kind stops it too. At most ``MAX_TABLE`` runs."""
+    if f.trial_open or f.seq_state != "running" or not f.control_ok:
+        return ()
+    runs = _in_order(f.runs)
+    if any(r.id != go_run_id and r.state != "waiting" and not settled(r) for r in runs):
+        return ()
+    go = next((r for r in runs if r.id == go_run_id), None)
+    if go is None or go.kind not in RUN_KINDS:
+        return ()
+    if any(r.state == "waiting" and (r.position, r.id) < (go.position, go.id) for r in runs):
+        return ()
+    out: list[int] = []
+    qc_in_table = go.kind == "qc"
+    for r in runs:
+        if (r.position, r.id) <= (go.position, go.id) or r.state != "waiting":
+            continue
+        if r.kind not in RUN_KINDS:
+            break
+        if r.kind == "sample" and (f.qc_only or (not qc_in_table
+                                                 and _coverage(f, runs, r) is not None)):
+            break
+        out.append(r.id)
+        qc_in_table = qc_in_table or r.kind == "qc"
+        if len(out) == MAX_TABLE:
+            break
+    return tuple(out)

@@ -293,7 +293,9 @@ def heartbeat_answer(iid: str, *, db=None) -> dict:
         cfg = {"enabled": False, "instrument": d["cs_instrument"], "dde_service": None,
                "stuck_minutes": d["stuck_minutes"], "log_enabled": False}
     seq = cs_store.sequences.active_for(iid, db=db) if row.get("enabled", 1) else None
-    return {"cs_config": cfg, "cs_sequence": {"id": seq["id"]} if seq else None}
+    # v9.4: the state too (paused pauses ChemStation's own sequence; older agents read the id)
+    return {"cs_config": cfg,
+            "cs_sequence": {"id": seq["id"], "state": seq["state"]} if seq else None}
 
 
 # ── live (memory only) ──────────────────────────────────────────────────────

@@ -488,10 +488,21 @@ def _payload_problem(p: dict, settings: dict) -> Optional[str]:
     return None
 
 
-def _assignment(inst: dict, seq: dict, r: dict, now: datetime) -> tuple:
+def _unstarted_in_table(r: dict) -> bool:
+    """v9.4: a waiting run that was written into ChemStation's table and never
+    started (a hold unleased it; its row is still there): it keeps its name,
+    so the agent can resume ChemStation's paused sequence. A retried run
+    always gets a new name."""
+    return (r["state"] == "waiting" and bool(r.get("data_file")) and not r.get("started_at")
+            and r.get("note") != "retried")
+
+
+def _assignment(inst: dict, seq: dict, r: dict, now: datetime, keep: bool = False) -> tuple:
     """``(payload, fields)``: a waiting run that is leased keeps its attempt and
-    data file (D17); any other gets attempt + 1 and a new name."""
-    if r["state"] == "waiting" and r.get("leased_at") and r.get("data_file"):
+    data file (D17); with ``keep`` (v9.4 table mode) so does one that never
+    started; any other gets attempt + 1 and a new name."""
+    if (r["state"] == "waiting" and r.get("leased_at") and r.get("data_file")) or (
+            keep and _unstarted_in_table(r)):
         data_file, fields = r["data_file"], {}
     else:
         attempt = int(r.get("attempt") or 0) + 1
@@ -528,6 +539,34 @@ def _with_lease(conn, inst: dict, seq: dict, go_run_id: int, facts, now: datetim
     return answer
 
 
+def _with_table(conn, inst: dict, seq: dict, go_run_id: int, facts, now: datetime,
+                answer: dict) -> dict:
+    """v9.4: ``gate.table`` after the go, each run given its data file and
+    leased (so its reports are accepted without a go of its own; kept while
+    it stays in the table and unstarted); runs that dropped out lose
+    ``leased_at``; ``lease_expires_at`` = now + 12 h. ``lease`` stays empty:
+    the agent drives ChemStation's own sequence (paused at each QC)."""
+    rows = []
+    for rid in gate.table(facts, go_run_id):
+        r = cs_store.runs.get(rid, db=conn)
+        if r is None or r["state"] != "waiting":
+            break
+        p, fields = _assignment(inst, seq, r, now, keep=True)
+        if _payload_problem(p, inst["settings"]):
+            break
+        fields["leased_at"] = iso(now)
+        cs_store.runs.update(rid, db=conn, **fields)
+        rows.append(p)
+    keep = {p["id"] for p in rows}
+    for r in cs_store.runs.list_for(seq["id"], db=conn):
+        if r["state"] == "waiting" and r.get("leased_at") and r["id"] not in keep:
+            cs_store.runs.update(r["id"], leased_at=None, db=conn)
+    expires = iso(now + timedelta(hours=LEASE_HOURS)) if rows else None
+    cs_store.sequences.update(seq["id"], lease_expires_at=expires, db=conn)
+    answer["table"], answer["lease"], answer["lease_expires_at"] = rows, [], expires
+    return answer
+
+
 def _void_lease(conn, seq_id: int) -> None:
     """Any answer but a go voids the agent's lease; the hub mirrors it."""
     for r in cs_store.runs.list_for(seq_id, db=conn):
@@ -554,9 +593,10 @@ def lease_view(seq: dict, run_rows: list, *, agent_live: bool, now: datetime) ->
             "run_ids": [r["id"] for r in leased], "expires_at": seq["lease_expires_at"]}
 
 
-def _go(conn, inst: dict, seq: dict, run_id: int, facts, now: datetime, after: list) -> dict:
+def _go(conn, inst: dict, seq: dict, run_id: int, facts, now: datetime, after: list,
+        table: bool = False) -> dict:
     run = cs_store.runs.get(run_id, db=conn)
-    payload, fields = _assignment(inst, seq, run, now)
+    payload, fields = _assignment(inst, seq, run, now, keep=table)
     problem = _payload_problem(payload, inst["settings"])
     if problem:
         cs_store.runs.update(run["id"], state="refused", ended_at=iso(now),
@@ -568,7 +608,8 @@ def _go(conn, inst: dict, seq: dict, run_id: int, facts, now: datetime, after: l
     fields.update(state="starting", started_at=iso(now), ended_at=None, state_detail=None,
                   method=payload["method"])
     cs_store.runs.update(run["id"], db=conn, **fields)
-    return _with_lease(conn, inst, seq, run["id"], facts, now, _answer("go", "go", run=payload))
+    follow = _with_table if table else _with_lease
+    return follow(conn, inst, seq, run["id"], facts, now, _answer("go", "go", run=payload))
 
 
 def _lost_go(run_rows: list, block: Optional[dict], now: datetime) -> Optional[dict]:
@@ -585,16 +626,18 @@ def _lost_go(run_rows: list, block: Optional[dict], now: datetime) -> Optional[d
     return starting[0]
 
 
-def _go_again(conn, inst: dict, seq: dict, run: dict, facts, now: datetime) -> dict:
+def _go_again(conn, inst: dict, seq: dict, run: dict, facts, now: datetime,
+              table: bool = False) -> dict:
     log.warning("sequences: re-sending the go for run %s of %s (the first answer was lost)",
                 run["id"], inst["id"])
     method = run.get("method") or seq.get("method") or inst["settings"].get("default_method")
-    return _with_lease(conn, inst, seq, run["id"], facts, now,
-                       _answer("go", "go", run=_payload(inst, run, method, run["data_file"])))
+    follow = _with_table if table else _with_lease
+    return follow(conn, inst, seq, run["id"], facts, now,
+                  _answer("go", "go", run=_payload(inst, run, method, run["data_file"])))
 
 
 def _next_in(conn, inst: dict, seq: dict, restarted: bool, block: Optional[dict],
-             now: datetime, after: list) -> dict:
+             now: datetime, after: list, table: bool = False) -> dict:
     if seq["state"] == "draft":
         return _answer("stop", "stopped")
     if seq["state"] in cs_store.ACTIVE:
@@ -615,11 +658,11 @@ def _next_in(conn, inst: dict, seq: dict, restarted: bool, block: Optional[dict]
     facts = gate_facts(inst["id"], seq, run_rows, db=conn, now=now)
     d = gate.decide(facts)
     if d.decision == "go":
-        return _go(conn, inst, seq, d.run_id, facts, now, after)
+        return _go(conn, inst, seq, d.run_id, facts, now, after, table=table)
     if d.reason == "run-in-progress" and not restarted:
         lost = _lost_go(run_rows, block, now)
         if lost is not None:
-            return _go_again(conn, inst, seq, lost, facts, now)
+            return _go_again(conn, inst, seq, lost, facts, now, table=table)
     if d.reason == "nothing-to-run" and _maybe_finish(conn, seq, now):
         after.append(("sequence-finished", {"instrument": _name(inst),
                                             "runs": _ran_count(run_rows)}, None))
@@ -628,10 +671,12 @@ def _next_in(conn, inst: dict, seq: dict, restarted: bool, block: Optional[dict]
 
 
 def next_for_agent(iid: str, seq_id: int, *, restarted: bool, status: Optional[dict], db=None,
-                   now=None) -> tuple:
+                   now=None, table: bool = False) -> tuple:
     """``POST /api/agent/chemstation/sequences/<id>/next`` (contract §5):
     ``(status, answer)``. The facts, the decision and the go's marks are one
-    transaction (BEGIN IMMEDIATE: two asks never both get a go)."""
+    transaction (BEGIN IMMEDIATE: two asks never both get a go). v9.4: with
+    ``table`` (an agent driving ChemStation's own sequence) every answer
+    carries ``table`` (a go's following runs, ``_with_table``; else [])."""
     db = _db(db)
     now = utc_now(now)
     block = cs_status.clean_block(status) if status is not None else None
@@ -645,9 +690,11 @@ def next_for_agent(iid: str, seq_id: int, *, restarted: bool, status: Optional[d
             if block is not None:      # the ask's own status counts for the gate (control_ok)
                 cs_store.agent_cs.record(iid, block, iso(now), db=conn)
             _offline_note(conn, inst, seq, after)
-            answer = _next_in(conn, inst, seq, bool(restarted), block, now, after)
+            answer = _next_in(conn, inst, seq, bool(restarted), block, now, after, table=table)
             if answer["decision"] != "go":
                 _void_lease(conn, seq_id)
+            if table:
+                answer.setdefault("table", [])
     if block is not None:
         cs_status.block_recorded(iid, block)
     for event, facts, key in after:
@@ -815,6 +862,8 @@ def _offline_note(conn, inst: dict, seq: dict, after: list) -> None:
 # ── pause, resume, cancel ───────────────────────────────────────────────────
 
 LEASED_TEXT = "The GC may already be running it; wait until it checks in."
+TABLE_TEXT = ("ChemStation is running this from its own sequence table: pause the sequence first "
+              "(ChemStation stops after the run in progress), then change it.")
 RESOLVE_ACTIONS = ("retry", "skip", "ran", "rerun-qc", "treat-as-failed")
 
 
@@ -1027,6 +1076,19 @@ def check_qc_first(before: list, after: list) -> None:
         raise Refused("qc-first", QC_FIRST_TEXT)
 
 
+def _in_table(conn, iid: str, seq: dict, rows: list) -> set:
+    """v9.4: the waiting runs ChemStation holds in its own sequence table and
+    may start without asking (the GC reads its command line, the sequence
+    runs): leased by a table go. Paused, they may change (the agent compares
+    the hub's runs with its table before it resumes)."""
+    if seq["state"] not in IN_FLIGHT:
+        return set()
+    block, _seen = cs_store.agent_cs.get(iid, db=conn)
+    if not block or block.get("cmdline") != "ok":
+        return set()
+    return {r["id"] for r in rows if r["state"] == "waiting" and r.get("leased_at")}
+
+
 def edit_runs(seq_id: int, op: Any, *, by: str, db=None) -> dict:
     """``{"insert": {...}}`` | ``{"remove": [ids]}`` | ``{"move": [ids]}`` on
     a starting/running/paused sequence; vials never move (spec §7)."""
@@ -1045,12 +1107,17 @@ def edit_runs(seq_id: int, op: Any, *, by: str, db=None) -> dict:
             rows = cs_store.runs.list_for(seq_id, db=conn)
             lv = lease_view(seq, rows, agent_live=_agent_live(conn, inst["id"], now), now=now)
             leased = set(lv["run_ids"]) if lv else set()
+            in_table = _in_table(conn, inst["id"], seq, rows)      # v9.4
             if kind == "insert":
                 detail = _insert(conn, seq, inst, rows, arg)
-            elif kind == "remove":
-                detail = _remove(conn, rows, arg, leased)
             else:
-                detail = _move(conn, seq_id, rows, arg, leased)
+                try:
+                    detail = (_remove(conn, rows, arg, leased | in_table) if kind == "remove"
+                              else _move(conn, seq_id, rows, arg, leased | in_table))
+                except Refused as exc:
+                    if exc.reason == "leased" and in_table:
+                        raise Refused("in-table", TABLE_TEXT)
+                    raise
             check_qc_first(rows, cs_store.runs.list_for(seq_id, db=conn))   # rolls back
             store.instrument_events.add(conn, inst["id"], "sequence_edited", by=by,
                                         detail=dict(detail, sequence_id=seq_id))

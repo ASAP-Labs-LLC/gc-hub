@@ -134,7 +134,11 @@ def api_cs_next(seq_id):
         return _err("restarted must be true or false", 400)
     if status is not None and not isinstance(status, dict):
         return _err("status must be an object or null", 400)
-    code, out = sequences.next_for_agent(inst["id"], seq_id, restarted=restarted, status=status)
+    table = body.get("table", False)              # v9.4: ChemStation's own sequence table
+    if not isinstance(table, bool):
+        return _err("table must be true or false", 400)
+    code, out = sequences.next_for_agent(inst["id"], seq_id, restarted=restarted, status=status,
+                                         table=table)
     return _answer(out, code)
 
 

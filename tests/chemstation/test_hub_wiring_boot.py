@@ -45,7 +45,7 @@ def test_the_real_app_wires_lane_h(tmp_path):
         # never saved: None, or (v9.0.1, while the bridge is locked) an explicit off
         off = {"enabled": False, "instrument": 1, "dde_service": None, "stuck_minutes": 10,
                "log_enabled": False}                            # v9.1
-        assert code == 200 and body["cs_sequence"] == {"id": seq_id}
+        assert code == 200 and body["cs_sequence"]["id"] == seq_id       # v9.4: + state
         assert body["cs_config"] == (off if cs_rules.BRIDGE_LOCKED else None)
         assert cs_store.agent_cs.get("gc2", db=db)[0]["bridge"] == "ok"
 
