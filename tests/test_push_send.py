@@ -403,3 +403,68 @@ def test_a_huge_answer_is_read_only_up_to_the_cap(tmp_path):
     finally:
         stub.close()
     assert time.monotonic() - t0 < 2.0
+
+
+# ── v9.3.1: Apple's push service on Windows (real failure on ASAPSV1, 2026-12-04) ──
+# web.push.apple.com chains to "COMODO ECC Certification Authority", a root Windows
+# only downloads on demand: Python's ssl, reading the Windows store, failed with
+# "unable to get local issuer certificate" (proved on the GC-2 PC), so every iPhone
+# alert failed while Google/Microsoft/Mozilla worked. The push context must trust
+# the system's roots plus certifi's (Mozilla's) list, pinned in requirements.txt.
+
+def test_the_push_tls_context_trusts_certifis_roots_too():
+    import push
+    ctx = push.tls_context()
+    subjects = [dict(x[0] for x in c.get("subject", ())).get("commonName", "")
+                for c in ctx.get_ca_certs()]
+    assert "COMODO ECC Certification Authority" in subjects
+    assert ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname is True
+
+
+def test_a_request_without_a_context_uses_the_push_context(monkeypatch):
+    import push
+    made = []
+    real = push.tls_context
+
+    def spy():
+        made.append(1)
+        return real()
+
+    monkeypatch.setattr(push, "tls_context", spy)
+
+    class Boom(Exception):
+        pass
+
+    def no_connect(self):
+        raise OSError("stop before the network")
+
+    monkeypatch.setattr(push._Pinned, "connect", no_connect)
+    try:
+        push._request("web.push.apple.com", "17.188.143.78", 443, "/x", b"", {}, 1.0, None,
+                      push._Sockets())
+    except OSError:
+        pass
+    assert made == [1]
+
+
+def test_a_certificate_failure_is_named_as_one():
+    import push
+    try:
+        try:
+            raise ssl.SSLCertVerificationError(1, "certificate verify failed: unable to get local issuer certificate")
+        except ssl.SSLError as cause:
+            raise push.PushFailed("no answer") from cause
+    except push.PushFailed as exc:
+        text = push.failure_text(exc)
+    assert "certificate" in text and "could not be reached" not in text
+    assert "http" not in text.lower()      # never the endpoint
+
+
+def test_without_certifi_the_push_context_still_works(monkeypatch):
+    import sys
+    import push
+    monkeypatch.setitem(sys.modules, "certifi", None)      # import certifi -> ImportError
+    monkeypatch.setattr(push, "_TLS", None)
+    ctx = push.tls_context()
+    assert ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname is True
+    monkeypatch.setattr(push, "_TLS", None)                  # the next test builds it afresh

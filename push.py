@@ -23,6 +23,7 @@ import base64
 import http.client
 import ipaddress
 import json
+import logging
 import os
 import re
 import socket
@@ -33,6 +34,8 @@ from typing import Any, NamedTuple, Optional
 
 import admin_auth
 import store
+
+log = logging.getLogger("push")
 
 VAPID_KEY = "push_vapid_private_key"
 MAX_RECORD = 4096
@@ -349,10 +352,35 @@ class _Pinned(http.client.HTTPSConnection):
         self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
 
 
+_TLS_LOCK = threading.Lock()
+_TLS = None
+
+
+def tls_context() -> ssl.SSLContext:
+    """The TLS context for push services: the system's roots plus certifi's
+    (Mozilla's) list. On Windows, Python reads only the roots already in the
+    Windows store, and Windows downloads some roots on demand: Apple's push
+    service (web.push.apple.com) chains to "COMODO ECC Certification Authority",
+    which a server may not have yet, so every iPhone alert failed on ASAPSV1
+    with "unable to get local issuer certificate" (v9.3.1). Verification stays
+    full: CERT_REQUIRED and the host name checked. Made once, then shared."""
+    global _TLS
+    with _TLS_LOCK:
+        if _TLS is None:
+            ctx = ssl.create_default_context()
+            try:
+                import certifi
+                ctx.load_verify_locations(cafile=certifi.where())
+            except (ImportError, OSError, ssl.SSLError):
+                log.warning("push: certifi's roots could not be loaded; only the system's are used")
+            _TLS = ctx
+        return _TLS
+
+
 def _request(host: str, ip: str, port: int, target: str, body: bytes, headers: dict,
              timeout: float, context, holder: _Sockets) -> tuple:
     """One POST; ``(status, Retry-After or None)``. Raises on no answer."""
-    conn = _Pinned(host, ip, port, timeout, context or ssl.create_default_context(), holder)
+    conn = _Pinned(host, ip, port, timeout, context or tls_context(), holder)
     try:
         conn.request("POST", target, body=body, headers=headers)
         resp = conn.getresponse()
@@ -417,6 +445,11 @@ def failure_text(exc: BaseException) -> str:
         return f"sending is off on this hub ({OFF_ENV} is set)"
     if isinstance(exc, PushRefused):
         return "the device's push address is not a public https push service"
+    cause, seen = exc.__cause__ or exc.__context__, 0
+    while cause is not None and seen < 5:
+        if isinstance(cause, ssl.SSLCertVerificationError):
+            return "the push service's certificate could not be checked on this server"
+        cause, seen = cause.__cause__ or cause.__context__, seen + 1
     return "the push service could not be reached"
 
 
