@@ -104,12 +104,17 @@ def test_method_and_data_file_refuse_hostile_text(value):
 @pytest.mark.parametrize("column", ["Vial ", "vial2", "SampleName\"", "Macro", "Bogus",
                                     "SeqTable1", "", None, 1])
 def test_columns_outside_the_allowlist_are_refused(column):
+    """The hub's fields go only into its own columns; a read or a put-back may
+    name any column ChemStation has, if the name is a plain identifier."""
     with pytest.raises(cb.BadArgument):
         cb.set_text(1, column, "x")
     with pytest.raises(cb.BadArgument):
         cb.set_number(1, column, 1)
-    with pytest.raises(cb.BadArgument):
-        cb.cell(1, column)
+    if isinstance(column, str) and cb.COLNAME_RE.fullmatch(column):
+        assert cb.cell(1, column).text.endswith('"%s")' % column)
+    else:
+        with pytest.raises(cb.BadArgument):
+            cb.cell(1, column)
 
 
 def test_text_and_number_columns_do_not_mix():
@@ -236,13 +241,16 @@ def test_commands_cannot_be_made_outside_the_builder():
     "RunSequence; Macro x", "RunSequence ", "runsequence;", "Macro \"x.mac\", go", "Evaluate a$",
     'SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", "a""b"',
     'SetTabText _SEQUENCE[1], "SeqTable1", 0, "SampleName", "a"',
-    'SetTabVal _SEQUENCE[1], "SeqTable1", 1, "Bogus", 5',
+    'SetTabVal _SEQUENCE[1], "SeqTable1", 1, "Bad Name", 5',
+    'SetTabVal _SEQUENCE[1], "SeqTable2", 1, "Vial", 5',
     'SetTabVal _SEQUENCE[1], "SeqTable1", 1, "Amount", 1e5',
     'SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleInfo", "a;b"',
     'DelTabRow _SEQUENCE[1], "SeqTable2", -1', "CmdLine OFF", "Close #3", "Print \"x\"",
     'Open "C:\\Chem32\\1\\x.txt" For Output As #71', "StopMethod\r\nRunSequence", "",
     "A" * 300, "RunSequence\x00",
-    'Print #71, "L1", Chr$(9), TabText$(_SEQUENCE[1], "SeqTable1", 1, "Bogus")',
+    'Print #71, "L1", Chr$(9), TabText$(_SEQUENCE[1], "SeqTable1", 1, "a;b")',
+    'Print #71, "L1", Chr$(9), (TabVal(_SEQUENCE[1], "SeqTable1", 1, "Vial") = 1e5)',
+    'Print #71, "L1", Chr$(9), TabColType(_SEQUENCE[1], "SeqTable1", "a b")',
     'Print #71, "L1", Chr$(9), _ERRMSG$', 'Print #71, "L1"',
 ])
 def test_the_grammar_refuses_anything_else(text):

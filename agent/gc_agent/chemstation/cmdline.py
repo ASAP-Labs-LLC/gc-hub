@@ -350,8 +350,11 @@ def _say_table(say, t):
     say("ChemStation's sequence table (_SEQUENCE[1] SeqTable1): %d rows" % t["count"])
     for i, row in enumerate(t["rows"], 1):
         say("  row %d: %s" % (i, ", ".join("%s=%s" % kv for kv in row.items())))
+    say("Columns (TabColType): %s" % ", ".join("%s %s" % kv for kv in t["columns"].items()))
     for c in t["missing_columns"]:
-        say("ChemStation couldn't read column %s (a name it doesn't have?)" % c)
+        say("ChemStation's table has no %s column (the hub needs one)" % c)
+    for c in t.get("uncopyable", []):
+        say("Not read, and the lab's table can't be kept while it is there: %s" % c)
 
 
 def main(argv=None, out=None, cmd_for=None, log_path=None, clock=time.time, sleep=time.sleep):
@@ -384,7 +387,7 @@ def main(argv=None, out=None, cmd_for=None, log_path=None, clock=time.time, slee
             t = phase0.read_table(cl)
             _say_table(say, t)
             say("Only read: nothing in ChemStation was changed.")
-            return 1 if t["missing_columns"] else 0
+            return 1 if t["missing_columns"] or t.get("uncopyable") else 0
         st, why = _log_state(log_path, opts["--instrument"])
         if st is None:
             say(why + ". Nothing was sent.")
@@ -428,6 +431,7 @@ def main(argv=None, out=None, cmd_for=None, log_path=None, clock=time.time, slee
                 "Nothing was sent.")
             return 1
         if op == "--run-test":
+            seqtable.check_second_table(cl)
             cl.send(cb.run_sequence())
             deadline = clock() + 60
             while True:

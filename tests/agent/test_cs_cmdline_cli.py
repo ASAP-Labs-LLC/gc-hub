@@ -65,10 +65,10 @@ def test_read_table_only_reads(env):
 
 def test_read_table_names_a_column_chemstation_lacks(env):
     cs, win, run = env
-    cs.bad_columns = {"DataFile"}
+    del cs.columns["DataFile"]
     code, out = run("--read-table")
     assert code == 1
-    assert "DataFile" in out and "couldn't read" in out
+    assert "has no DataFilename or DataFile column" in out
     assert "Blank" in out                               # the other columns still shown
 
 

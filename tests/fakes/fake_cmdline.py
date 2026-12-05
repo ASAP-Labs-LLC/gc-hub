@@ -121,6 +121,9 @@ class FakeCmdChemStation:
         self.clock = clock
         self.columns = dict(columns or COLUMNS)
         self.numeric = tuple(numeric or NUM)
+        self.types = {}              # column -> TabColType code overriding 1 (number) / 0 (text)
+        self.table2 = []             # SeqTable2's rows (the second injector's)
+        self.broken_compare = False  # (a = b) prints nonsense
         self.answers = answers       # (ChemStation's name for the folder, the local folder)
         self.log_path = str(log_path) if log_path else None
         self.inst_name = inst_name
@@ -214,6 +217,11 @@ class FakeCmdChemStation:
         self._editable()
         self.table.append(dict(self.columns))
 
+    def _type(self, col):
+        if col not in self.columns:
+            return 99
+        return self.types.get(col, 1 if col in self.numeric else 0)
+
     def _cell_row(self, row, read=False):
         i = int(row)
         if read and i == 0:
@@ -264,9 +272,29 @@ class FakeCmdChemStation:
             return m.group(1)
         if expr == "Chr$(9)":
             return "\t"
-        m = re.fullmatch(r'TabHdrVal\(%s, "NumberOfRows"\)' % _T, expr)
+        m = re.fullmatch(r'TabHdrVal\(_SEQUENCE\[1\], "SeqTable([12])", "(NumberOfRows|NumberOfCol)"\)',
+                         expr)
         if m:
-            return str(len(self.table))
+            rows = self.table if m.group(1) == "1" else self.table2
+            return str(len(rows) if m.group(2) == "NumberOfRows" else len(self.columns))
+        m = re.fullmatch(r'TabColName\$\(%s, (\d+)\)' % _T, expr)
+        if m:
+            names = list(self.columns)
+            i = int(m.group(1))
+            return names[i - 1] if 1 <= i <= len(names) else ""
+        m = re.fullmatch(r'TabColType\(%s, "([^"]+)"\)' % _T, expr)
+        if m:
+            return str(self._type(m.group(1)))
+        m = re.fullmatch(r'\(1 = ([12])\)', expr)
+        if m:
+            return "maybe" if self.broken_compare else ("1" if m.group(1) == "1" else "0")
+        m = re.fullmatch(r'\(TabVal\(%s, (\d+), "(\w+)"\) = (-?[\d.]+)\)' % _T, expr)
+        if m:
+            row, col, lit = m.groups()
+            if col not in self.columns or self._type(col) not in (1, 2, 3):
+                raise _CsError("no numeric column %s" % col)
+            v = self._cell_row(row)[col]
+            return "maybe" if self.broken_compare else ("1" if float(v) == float(lit) else "0")
         m = re.fullmatch(r'Tab(Val|Text\$)\(%s, (\d+), "(\w+)"\)' % _T, expr)
         if m:
             fn, row, col = m.groups()

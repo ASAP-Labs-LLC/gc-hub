@@ -45,28 +45,49 @@ DEFAULT_MAP = {"vial": "Vial", "name": "SampleName", "method": "Method", "file":
 WORDS = {"vial": "vial", "name": "sample name", "method": "method", "file": "data file"}
 
 
+def kind(code):
+    """"number" | "text" for a TabColType code, None for one the agent never
+    touches (5 a link, 6 internal, 99 none, anything else)."""
+    if isinstance(code, str):                       # a copy kept before codes were kept
+        return code if code in ("number", "text") else None
+    if code in cb.NUMBER_TYPES:
+        return "number"
+    if isinstance(code, int) and code <= 0:
+        return "text"
+    return None
+
+
+def _int_answer(raw, what):
+    try:
+        return int(float(raw))
+    except (TypeError, ValueError):
+        raise TableError("ChemStation's %s reads %r" % (what, str(raw)[:40]))
+
+
 def discover(cl):
-    """``{column: "number" | "text"}`` for the columns ChemStation's table has
-    (cmdbuild.KNOWN_COLUMNS), read-only from row 0 (the initial values, so an
-    empty table works too); an "either" column is a number if TabVal reads it."""
-    exprs, keys = [], []
-    for c, kind in cb.KIND_GUESS.items():
-        for number in ((True, False) if kind == "either" else (kind == "number",)):
-            exprs.append(cb.cell(0, c, number=number))
-            keys.append((c, "number" if number else "text"))
-    out = {}
-    for (c, kind), v in zip(keys, cl.ask(exprs, tolerant=True)):
-        if v is not None and c not in out:
-            out[c] = kind
-    return out
+    """``{column: TabColType code}`` for every column of SeqTable1, in
+    ChemStation's order, by enumeration only (review fix 4: NumberOfCol,
+    TabColName$, TabColType; nothing is asked that could fail on a column
+    ChemStation lacks). A name outside cmdbuild.COLNAME_RE stops here, before
+    any command uses it."""
+    n = _int_answer(cl.ask([cb.table_dim("SeqTable1", "NumberOfCol")])[0], "column count")
+    if not 1 <= n <= 99:
+        raise TableError("ChemStation's sequence table has %d columns" % n)
+    names = [x.strip() for x in cl.ask([cb.col_name(i) for i in range(1, n + 1)])]
+    for nm in names:
+        if not cb.COLNAME_RE.fullmatch(nm):
+            raise TableError("ChemStation's sequence table has a column the agent won't name in a "
+                             "command (%r); nothing was written" % nm[:40])
+    codes = cl.ask([cb.col_type(nm) for nm in names])
+    return {nm: _int_answer(c, "type of column %s" % nm) for nm, c in zip(names, codes)}
 
 
 def hub_columns(cols):
     """Where the hub's fields go: ``{field: column}`` among ``cols``
     (discover's); TableError naming what ChemStation's table lacks."""
     out, lacking = {}, []
-    for key, names, kind, needed in HUB_COLUMNS:
-        name = next((n for n in names if cols.get(n) == kind), None)
+    for key, names, want, needed in HUB_COLUMNS:
+        name = next((n for n in names if kind(cols.get(n, cb.NO_COLUMN)) == want), None)
         if name is not None:
             out[key] = name
         elif needed:
@@ -75,6 +96,12 @@ def hub_columns(cols):
         raise TableError("ChemStation's sequence table has no %s column the agent knows; nothing "
                          "was written" % " or ".join(lacking))
     return out
+
+
+def second_table_rows(cl):
+    """SeqTable2's rows (the second injector's): 0 before any RunSequence."""
+    return _int_answer(cl.ask([cb.table_dim("SeqTable2", "NumberOfRows")])[0],
+                       "second table's row count")
 
 
 def rows_from_runs(runs, comment=COMMENT, cmap=None):
@@ -118,13 +145,13 @@ def row_count(cl):
 
 def read(cl, n=None, columns=cb.COLUMNS, kinds=None):
     """Every row of ChemStation's table as ``{column: text}`` (``kinds``:
-    ``{column: "number"|"text"}``, else each column's guess)."""
+    ``{column: TabColType code or "number"/"text"}``, else each column's guess)."""
     n = row_count(cl) if n is None else n
     if n <= 0:
         return []
     n = min(n, cb.MAX_ROWS)
     kinds = kinds or {}
-    exprs = [cb.cell(i, c, number=(kinds[c] == "number") if c in kinds else None)
+    exprs = [cb.cell(i, c, number=(kind(kinds[c]) == "number") if c in kinds else None)
              for i in range(1, n + 1) for c in columns]
     vals = cl.ask(exprs)
     k = len(columns)
@@ -152,8 +179,8 @@ def compare(rows, got, kinds=None):
         out.append("ChemStation's table has %d rows; the hub wrote %d" % (len(got), len(rows)))
     for i, (row, g) in enumerate(zip(rows, got), 1):
         for col, wrote in row.items():
-            number = (kinds or {}).get(col, "number" if isinstance(wrote, int) else "text") == \
-                "number"
+            number = kind((kinds or {}).get(col, "number" if isinstance(wrote, int)
+                                            else "text")) == "number"
             reads = (g.get(col) or "").strip() if number else g.get(col, "")
             if not _same(number, col, wrote, reads):
                 out.append("row %d %s: wrote %s, reads %s" % (i, col, wrote, reads or "nothing"))
@@ -180,8 +207,25 @@ def write_and_check(cl, runs, comment=COMMENT):
     try:
         cols = discover(cl)
         rows = rows_from_runs(runs, comment, hub_columns(cols))
+        for col in rows[0]:
+            code = cols[col]
+            longest = max(len(str(r[col])) for r in rows)
+            if isinstance(code, int) and code < 0 and longest > -code:
+                raise TableError("ChemStation's %s column holds at most %d characters; the hub's "
+                                 "list needs %d; nothing was written" % (col, -code, longest))
         write(cl, rows)
         check_back(cl, rows, {c: cols[c] for c in rows[0]})
     except CmdError as exc:
         raise TableError("writing the sequence table failed: %s" % exc.reason)
     return rows
+
+
+TABLE2_TEXT = ("ChemStation's second injector table (SeqTable2) has %d row%s; the hub runs only "
+               "the first: empty it at the PC first; nothing was run")
+
+
+def check_second_table(cl):
+    """TableError unless SeqTable2 is empty (review fix 3: before any RunSequence)."""
+    n = second_table_rows(cl)
+    if n != 0:
+        raise TableError(TABLE2_TEXT % (n, "" if n == 1 else "s"))

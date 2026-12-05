@@ -278,6 +278,7 @@ class SeqRunner:
             return self._report(run, "refused", why)
         try:
             seqtable.write_and_check(self.cmd, [run] + table)
+            seqtable.check_second_table(self.cmd)
         except seqtable.TableError as exc:
             return self._report(run, "refused", exc.reason)
         if not self.consent_fn():

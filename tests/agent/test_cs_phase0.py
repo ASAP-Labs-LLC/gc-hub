@@ -82,7 +82,7 @@ def test_read_table_reports_the_rows(kit):
 
 
 def test_a_column_chemstation_lacks_is_named(kit):
-    kit.cs.bad_columns = {"DataFile"}
+    del kit.cs.columns["DataFile"]
     kit.req("read-table")
     f = kit.final()
     assert f["state"] == "done" and f["result"]["missing_columns"] == ["DataFilename or DataFile"]

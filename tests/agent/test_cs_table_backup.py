@@ -47,11 +47,11 @@ def _lab_rows(cs):
 
 
 # ── the column names, found read-only ───────────────────────────────────────
-def test_discover_finds_gc2s_names_from_row_0(gc2):
+def test_discover_finds_gc2s_names_by_enumeration(gc2):
     cols = seqtable.discover(gc2.cl)
-    assert cols["DataFilename"] == "text" and cols["InjVial"] == "number"
+    assert cols["DataFilename"] == 0 and cols["InjVial"] == 1      # TabColType codes
     assert "DataFile" not in cols and "Inj" not in cols and "Comment" not in cols
-    assert cols["Dilution"] == "number" and cols["SampleInfo"] == "text"
+    assert cols["Dilution"] == 1 and cols["SampleInfo"] == 0
     assert all(t.startswith(("Open ", "Print #", "Close #")) for t in gc2.cs.typed)
 
 

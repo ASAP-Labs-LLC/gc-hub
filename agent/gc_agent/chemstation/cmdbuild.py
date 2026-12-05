@@ -51,6 +51,16 @@ KIND_GUESS = {
     "UpdateRF": "either", "UpdateRT": "either", "Interval": "either", "CalLine": "either",
 }
 KNOWN_COLUMNS = tuple(KIND_GUESS)
+# v9.4 review fixes 3-4: any column ChemStation's table has, found by
+# enumeration (NumberOfCol, TabColName$, TabColType), is used only when its
+# name matches this; the hub's own fields still go only into the columns above
+COLNAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,31}")
+TABLES = ("SeqTable1", "SeqTable2")
+DIMENSIONS = ("NumberOfRows", "NumberOfCol")
+# TabColType's codes (help: TabColType.htm): 1 double, 2 float, 3 integer,
+# 0 / -n text, 5 a link to another table, 6 internal, 99 no such column
+NUMBER_TYPES = (1, 2, 3)
+NO_COLUMN = 99
 TEXT_COLUMNS = ("SampleName", "Method", "DataFilename", "DataFile", "Comment")   # the hub writes
 NUMBER_COLUMNS = ("Vial", "InjVial", "Inj", "SampleType")                          # the hub writes
 COLUMNS = ("Vial", "SampleName", "Method", "Inj", "SampleType", "DataFile", "Comment")
@@ -145,6 +155,13 @@ def _column(column, kinds):
     return column
 
 
+def _any_column(column):
+    """A column ChemStation's table has: any name matching COLNAME_RE."""
+    if not isinstance(column, str) or COLNAME_RE.fullmatch(column) is None:
+        raise BadArgument("column name %r is not one the agent uses" % (column,))
+    return column
+
+
 def _table():
     return "%s, %s" % (SEQ_REG, quote(SEQ_TABLE))
 
@@ -220,7 +237,7 @@ def set_text(row, column, value):
 def put_back_number(row, column, text):
     """A kept number (as ChemStation printed it) written back: the lab's table."""
     _row(row)
-    _column(column, KNOWN_COLUMNS)
+    _any_column(column)
     if not isinstance(text, str) or NUM_TEXT_RE.fullmatch(text.strip()) is None:
         raise BadArgument("a kept %s the agent can't put back: %r" % (column, text))
     return _make("SetTabVal %s, %d, %s, %s" % (_table(), row, quote(column), text.strip()),
@@ -230,7 +247,7 @@ def put_back_number(row, column, text):
 def put_back_text(row, column, text):
     """A kept text written back (letters, digits and plain punctuation only)."""
     _row(row)
-    _column(column, KNOWN_COLUMNS)
+    _any_column(column)
     if not isinstance(text, str) or KEPT_TEXT_RE.fullmatch(text) is None:
         raise BadArgument("a kept %s the agent can't put back: %r" % (column, text))
     return _make("SetTabText %s, %d, %s, %s" % (_table(), row, quote(column), quote(text)),
@@ -250,13 +267,51 @@ def row_count():
 
 def cell(row, column, number=None):
     """A cell read (row 0: the column's initial value). ``number`` None: the
-    column's guessed kind (an "either" column reads as a number)."""
+    column's guessed kind (KIND_GUESS; any other column reads as text)."""
     _row(row, zero=True)
-    _column(column, KNOWN_COLUMNS)
+    _any_column(column)
     if number is None:
-        number = KIND_GUESS[column] != "text"
+        number = KIND_GUESS.get(column, "text") != "text"
     fn = "TabVal" if number else "TabText$"
     return Expr(_TOKEN, "%s(%s, %d, %s)" % (fn, _table(), row, quote(column)), bool(number))
+
+
+def table_dim(table, item):
+    """``TabHdrVal(_SEQUENCE[1], <SeqTable1|SeqTable2>, <NumberOfRows|NumberOfCol>)``."""
+    if table not in TABLES or item not in DIMENSIONS:
+        raise BadArgument("not a table dimension the agent reads: %r %r" % (table, item))
+    return Expr(_TOKEN, "TabHdrVal(%s, %s, %s)" % (SEQ_REG, quote(table), quote(item)), True)
+
+
+def col_name(index):
+    """The name of SeqTable1's column ``index`` (1-99; "" past the last)."""
+    if not (_int(index) and 1 <= index <= 99):
+        raise BadArgument("column index must be 1-99, got %r" % (index,))
+    return Expr(_TOKEN, "TabColName$(%s, %d)" % (_table(), index), False)
+
+
+def col_type(column):
+    """TabColType of a SeqTable1 column (99: there is none; never an error)."""
+    return Expr(_TOKEN, "TabColType(%s, %s)" % (_table(), quote(_any_column(column))), True)
+
+
+def same_number(row, column, text):
+    """``(TabVal(...) = <text>)``: ChemStation prints 1 when the cell equals the
+    number exactly, else 0 (the kept copy's check)."""
+    _row(row)
+    _any_column(column)
+    if not isinstance(text, str) or NUM_TEXT_RE.fullmatch(text.strip()) is None:
+        raise BadArgument("not a number the agent compares: %r" % (text,))
+    return Expr(_TOKEN, "(TabVal(%s, %d, %s) = %s)" % (_table(), row, quote(column),
+                                                       text.strip()), True)
+
+
+def compare_probe(b):
+    """``(1 = 1)`` or ``(1 = 2)``: ChemStation must print 1 then 0 before its
+    comparison is trusted."""
+    if b not in (1, 2):
+        raise BadArgument("probe is (1 = 1) or (1 = 2)")
+    return Expr(_TOKEN, "(1 = %d)" % b, True)
 
 
 # ── the answer file ───────────────────────────────────────────────────────
@@ -310,11 +365,16 @@ def close_file(n):
 _T = re.escape(SEQ_REG) + r', "SeqTable1"'
 _ROW = r"(?:[1-9]|[1-9][0-9]|1[0-9][0-9]|200)"
 _ROW0 = r"(?:0|[1-9]|[1-9][0-9]|1[0-9][0-9]|200)"          # reads: row 0 too
-_ANY_COL = "|".join(KNOWN_COLUMNS)
+_ANY_COL = r"[A-Za-z][A-Za-z0-9_]{0,31}"
+_NUM = r"-?\d{1,7}(?:\.\d{1,6})?"
 _VARS = "|".join(re.escape(v) for v in READ_VARIABLES)
 _EXPR = (r"(?:%s|TabHdrVal\(%s, \"NumberOfRows\"\)|TabVal\(%s, %s, \"(?:%s)\"\)"
-         r"|TabText\$\(%s, %s, \"(?:%s)\"\))" % (_VARS, _T, _T, _ROW0, _ANY_COL, _T, _ROW0,
-                                                   _ANY_COL))
+         r"|TabText\$\(%s, %s, \"(?:%s)\"\)"
+         r"|TabHdrVal\(_SEQUENCE\[1\], \"SeqTable[12]\", \"Number(?:OfRows|OfCol)\"\)"
+         r"|TabColName\$\(%s, [1-9][0-9]?\)|TabColType\(%s, \"%s\"\)"
+         r"|\(TabVal\(%s, %s, \"%s\"\) = %s\)|\(1 = [12]\))"
+         % (_VARS, _T, _T, _ROW0, _ANY_COL, _T, _ROW0, _ANY_COL, _T, _T, _ANY_COL, _T, _ROW,
+            _ANY_COL, _NUM))
 _FILE_N = r"#7[1-9]"
 _ANSWER_PATH = (r"[A-Za-z]:\\[A-Za-z0-9 _.\-\\()]{1,180}\\gchub-[0-9a-f]{16}\.txt")
 _ANSWER_PATH_RE = re.compile(_ANSWER_PATH)

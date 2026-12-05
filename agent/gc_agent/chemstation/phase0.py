@@ -106,25 +106,35 @@ def _write_json(path, k):
     os.replace(path + ".tmp", path)
 
 
+TYPE_WORDS = {5: "a link to another table", 6: "internal information", 99: "no column"}
+
+
 def _missing(cols):
     out = []
-    for _key, names, kind, needed in seqtable.HUB_COLUMNS:
-        if needed and not any(cols.get(n) == kind for n in names):
+    for _key, names, want, needed in seqtable.HUB_COLUMNS:
+        if needed and not any(seqtable.kind(cols.get(n, cb.NO_COLUMN)) == want for n in names):
             out.append(" or ".join(names))
     return out
 
 
+def _uncopyable(cols):
+    return ["%s (%s)" % (n, TYPE_WORDS.get(c, "type %s" % c)) for n, c in cols.items()
+            if seqtable.kind(c) is None]
+
+
 def read_table(cl):
-    """The variables and every column of ChemStation's table the agent finds
-    (``missing_columns``: the hub's columns it lacks)."""
+    """The variables and every column of ChemStation's table (enumerated:
+    ``columns`` maps each to its TabColType code; ``uncopyable``: link or
+    internal ones, not read; ``missing_columns``: the hub's columns it lacks)."""
     inst, acq, seq_on, method = cl.ask([cb.var("_InstName$"), cb.var("ACQSTATUS$"),
                                         cb.var("_SequenceOn"), cb.var("_MethFile$")])
     cols = seqtable.discover(cl)
     n = seqtable.row_count(cl)
-    names = tuple(c for c in cb.KNOWN_COLUMNS if c in cols)
+    names = tuple(c for c, code in cols.items() if seqtable.kind(code) is not None)
     rows = seqtable.read(cl, n, columns=names, kinds=cols) if names else []
     return {"inst_name": inst, "acq_status": acq, "sequence_on": seq_on, "method": method,
-            "count": n, "columns": cols, "rows": rows, "missing_columns": _missing(cols)}
+            "count": n, "columns": cols, "rows": rows, "missing_columns": _missing(cols),
+            "uncopyable": _uncopyable(cols)}
 
 
 def is_test_table(cl, qc_name):
@@ -165,15 +175,41 @@ def _kept(cl):
 
 def _put_back_cmds(k):
     """Every command that writes the kept table back (BadArgument: a value
-    the agent can't type back exactly)."""
+    the agent can't type back exactly, or a fixed-length text too long)."""
     cmds = [cb.clear_rows()] + [cb.add_row() for _ in k["rows"]]
     for i, row in enumerate(k["rows"], 1):
         for col, v in row.items():
-            if k["columns"].get(col) == "number":
+            code = k["columns"].get(col)
+            if seqtable.kind(code) == "number":
                 cmds.append(cb.put_back_number(i, col, v))
             else:
+                if isinstance(code, int) and code < 0 and len(v) > -code:
+                    raise cb.BadArgument("%s %r is longer than its column" % (col, v))
                 cmds.append(cb.put_back_text(i, col, v))
     return cmds
+
+
+def _trust_compare(cl):
+    """ChemStation must print 1 for (1 = 1) and 0 for (1 = 2) before its
+    comparison of a kept number is trusted."""
+    if [x.strip() for x in cl.ask([cb.compare_probe(1), cb.compare_probe(2)])] != ["1", "0"]:
+        raise seqtable.TableError("ChemStation didn't compare two numbers as expected, so the "
+                                  "lab's table can't be checked exactly; nothing was written")
+
+
+def _exact(cl, k, what):
+    """Every kept number reads back equal in ChemStation (it compares them);
+    TableError naming the first that doesn't."""
+    checks = [(i, col, v) for i, row in enumerate(k["rows"], 1) for col, v in row.items()
+              if seqtable.kind(k["columns"].get(col)) == "number"]
+    if not checks:
+        return
+    _trust_compare(cl)
+    got = cl.ask([cb.same_number(i, col, v) for i, col, v in checks])
+    for (i, col, v), g in zip(checks, got):
+        if g.strip() != "1":
+            raise seqtable.TableError("%s: row %d %s isn't exactly %s in ChemStation; nothing "
+                                      "was written" % (what, i, col, v))
 
 
 def keep_lab_table(cl, qc_name):
@@ -185,16 +221,21 @@ def keep_lab_table(cl, qc_name):
     if k is not None and not k.get("restored_at"):
         raise Refusal(NOT_BACK % k.get("saved_at", "an earlier day"))
     cols = seqtable.discover(cl)
+    bad = _uncopyable(cols)
+    if bad:
+        raise seqtable.TableError("the lab's table has a column the agent can't copy: %s; "
+                                  "nothing was written" % ", ".join(bad))
     n = seqtable.row_count(cl)
-    names = tuple(c for c in cb.KNOWN_COLUMNS if c in cols)
-    rows = seqtable.read(cl, n, columns=names, kinds=cols) if n > 0 and names else []
-    k = {"saved_at": datetime.now().isoformat(timespec="seconds"),
-         "columns": {c: cols[c] for c in names}, "rows": rows}
+    names = tuple(cols)
+    rows = seqtable.read(cl, n, columns=names, kinds=cols) if n > 0 else []
+    k = {"saved_at": datetime.now().isoformat(timespec="seconds"), "columns": dict(cols),
+         "rows": rows}
     try:
         _put_back_cmds(k)
     except cb.BadArgument as exc:
         raise seqtable.TableError("the lab's table has a value the agent couldn't put back "
                                   "exactly (%s); nothing was written" % exc)
+    _exact(cl, k, "the lab's table")
     _write_json(_new_backup_path(cl), k)
     return "The lab's table (%d rows) was read back and kept in the agent's folder first." % len(rows)
 
@@ -206,11 +247,22 @@ def restore(cl):
         raise Refusal("there is no kept table to put back")
     for c in _put_back_cmds(k):
         cl.send(c)
-    if k["rows"]:
-        seqtable.check_back(cl, [{c: v for c, v in r.items()} for r in k["rows"]],
-                            k["columns"], what="the lab's table")
-    elif seqtable.row_count(cl) != 0:
-        raise seqtable.Mismatch("the lab's table was empty but ChemStation's isn't")
+    n = seqtable.row_count(cl)
+    if n != len(k["rows"]):
+        raise seqtable.Mismatch("ChemStation's table has %d rows after putting back the lab's %d"
+                                % (n, len(k["rows"])))
+    texts = [c for c, code in k["columns"].items() if seqtable.kind(code) == "text"]
+    if k["rows"] and texts:
+        got = seqtable.read(cl, n, columns=tuple(texts), kinds=k["columns"])
+        for i, (row, g) in enumerate(zip(k["rows"], got), 1):
+            for c in texts:
+                if g[c] != row[c]:
+                    raise seqtable.Mismatch("the lab's table did not read back as kept (row %d "
+                                            "%s: kept %r, reads %r)" % (i, c, row[c], g[c]))
+    try:
+        _exact(cl, k, "the lab's table put back")
+    except seqtable.TableError as exc:
+        raise seqtable.Mismatch(exc.reason)
     k["restored_at"] = datetime.now().isoformat(timespec="seconds")
     _write_json(k.pop("path"), k)
     return len(k["rows"])
@@ -300,6 +352,10 @@ class Phase0:
     def _run_test(self, rid, args):
         if not is_test_table(self.cmd, args["qc_name"]):
             raise Refusal(NOT_TEST)
+        try:
+            seqtable.check_second_table(self.cmd)
+        except seqtable.TableError as exc:
+            raise Refusal(exc.reason)                   # nothing was typed that runs
         self.cmd.send(cb.run_sequence())
         self.pending = {"rid": rid, "op": "run-test", "since": self.clock(), "stage": "run"}
         return "sent"
