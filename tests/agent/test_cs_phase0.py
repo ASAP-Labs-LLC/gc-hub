@@ -1,0 +1,177 @@
+"""v9.4 (spec §27, Ryan 2026-12-04: the four steps run FROM THE HUB): the
+phase-0 steps arrive as allowlisted control requests (``read-table``,
+``write-test-table``, ``run-test``, ``pause-resume-stop``; fields only, never
+command text) and the agent runs them with the CLI's refusals: the tray's
+Allow remote control on, the box found, an idle GC per the log to write or
+run, the test table running to pause; no hub sequence on this GC. The
+outcome goes back on the request's report in plain words, the table read
+back as ``result.rows``."""
+from __future__ import annotations
+
+from datetime import datetime
+
+import pytest
+
+from fakes import fake_cmdline as fk
+from gc_agent.chemstation import cmdline, corelog, logrules, phase0
+from gc_agent.chemstation.outbox import Outbox
+from gc_agent.client import HubClient
+from gc_agent.ledger import Ledger
+
+
+class Kit:
+    def __init__(self, tmp_path, hub, clock):
+        self.hub, self.clock = hub, clock
+        self.consent = True
+        self.busy = False
+        log = tmp_path / "HPCORELOG-ONLINE.TXT"
+        self.cs = fk.FakeCmdChemStation(clock, log_path=log, rows=[
+            {"Vial": 1, "SampleName": "Blank", "Method": "SIMDISTB"},
+            {"Vial": 7, "SampleName": "42100", "Method": "SIMDISTB"}],
+            answers=(fk.CS_ANSWERS, str(tmp_path / "a")))
+        self.win = fk.FakeWin32(self.cs)
+        self.cl = cmdline.CmdLine(self.win, answers_dir=str(tmp_path / "a"), clock=clock,
+                                  sleep=lambda s: None, consent_fn=lambda: self.consent,
+                                  cs_answers_dir=fk.CS_ANSWERS)
+        self.outbox = Outbox(Ledger(tmp_path / "ledger.db"), clock=clock)
+        self.client = HubClient(hub.url, hub.token, timeout=5)
+        self.tail = corelog.LogTail(str(log))
+        self.rules = logrules.Rules()
+        self.rules.warm(self.tail.start(), now=datetime.fromtimestamp(clock()), t=clock())
+        self.p0 = phase0.Phase0(self.cl, self.outbox, client_fn=lambda: self.client,
+                                consent_fn=lambda: self.consent, block_fn=lambda: {},
+                                busy_fn=lambda: self.busy, inst_name_fn=lambda: "D7096",
+                                clock=clock)
+
+    def req(self, op, rid="csr_1", **args):
+        out = self.p0.handle({"id": rid, "op": op, "args": args, "issued_by": "Ryan"},
+                             self.rules.state)
+        self.deliver()
+        return out
+
+    def step(self, n=1, dt=2.0):
+        for _ in range(n):
+            self.clock.advance(dt)
+            self.cs.tick()
+            self.rules.feed(self.tail.poll(), t=self.clock())
+            self.p0.step(self.rules.state)
+            self.deliver()
+
+    def deliver(self):
+        if self.outbox.pending():
+            self.outbox.deliver(self.client)
+
+    def final(self, rid="csr_1"):
+        bodies = [b for r, b in self.hub.cs_control_reports if r == rid and b["state"] != "accepted"]
+        return bodies[-1] if bodies else None
+
+
+@pytest.fixture
+def kit(tmp_path, hub, clock):
+    return Kit(tmp_path, hub, clock)
+
+
+def test_read_table_reports_the_rows(kit):
+    assert kit.req("read-table") == "done"
+    f = kit.final()
+    assert f["state"] == "done" and "2 rows" in f["detail"]
+    rows = f["result"]["rows"]
+    assert [(r["Vial"], r["SampleName"]) for r in rows] == [("1", "Blank"), ("7", "42100")]
+    assert f["result"]["acq_status"] == "PRERUN" and f["result"]["inst_name"] == "D7096"
+    assert all(t.startswith(("Open ", "Print #", "Close #")) for t in kit.cs.typed)
+
+
+def test_a_column_chemstation_lacks_is_named(kit):
+    kit.cs.bad_columns = {"DataFile"}
+    kit.req("read-table")
+    f = kit.final()
+    assert f["state"] == "done" and f["result"]["missing_columns"] == ["DataFile"]
+    assert "DataFile" in f["detail"]
+
+
+def test_write_test_table(kit):
+    assert kit.req("write-test-table", qc_name="AF26", method="SIMDISTB.M") == "done"
+    f = kit.final()
+    assert f["state"] == "done" and "Nothing was run" in f["detail"]
+    assert [(r["Vial"], r["SampleName"], r["DataFile"]) for r in kit.cs.table] == [
+        (1, "Blank", "GCHUB_TEST_1"), (2, "AF26", "GCHUB_TEST_2")]
+    assert [r["SampleName"] for r in f["result"]["rows"]] == ["Blank", "AF26"]
+    assert "RunSequence" not in kit.cs.typed
+
+
+def test_run_test_then_pause_resume_stop(kit):
+    kit.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
+    assert kit.req("run-test", rid="csr_2", qc_name="AF26") == "sent"
+    assert "RunSequence" in kit.cs.typed
+    kit.step(3)
+    assert kit.final("csr_2")["state"] == "done"
+    assert "started" in kit.final("csr_2")["detail"]
+    assert kit.req("pause-resume-stop", rid="csr_3", qc_name="AF26") == "sent"
+    kit.step(20)
+    assert [t for t in kit.cs.typed if t in ("PauseSequence", "ResumeSequence", "StopMethod")] == [
+        "PauseSequence", "ResumeSequence", "StopMethod"]
+    f = kit.final("csr_3")
+    assert f["state"] == "done" and "stopped" in f["detail"] and kit.cs.seq_on == 0
+
+
+@pytest.mark.parametrize("op, args", [("read-table", {}),
+                                      ("write-test-table", {"qc_name": "AF26",
+                                                            "method": "SIMDISTB.M"}),
+                                      ("run-test", {"qc_name": "AF26"}),
+                                      ("pause-resume-stop", {"qc_name": "AF26"})])
+def test_every_step_needs_consent_at_the_pc(kit, op, args):
+    kit.consent = False
+    assert kit.req(op, **args) == "refused"
+    assert "Allow remote control" in kit.final()["error"]
+    assert kit.cs.typed == []
+
+
+def test_no_box_refuses(kit):
+    kit.win.windows.pop(fk.TOP)
+    assert kit.req("read-table") == "refused"
+    assert "isn't open" in kit.final()["error"]
+
+
+def test_writing_and_running_need_an_idle_gc(kit):
+    kit.cs.run_sequence()
+    kit.step()
+    assert kit.req("write-test-table", qc_name="AF26", method="SIMDISTB.M") == "refused"
+    assert "not idle" in kit.final()["error"]
+    assert not any(t.startswith("DelTabRow") for t in kit.cs.typed)
+
+
+def test_run_test_needs_the_test_table(kit):
+    assert kit.req("run-test", qc_name="AF26") == "refused"
+    assert "test table" in kit.final()["error"]
+    assert "RunSequence" not in kit.cs.typed
+
+
+def test_pause_needs_the_test_table_running(kit):
+    kit.cs.run_sequence()                          # the lab's own sequence
+    kit.step()
+    assert kit.req("pause-resume-stop", qc_name="AF26") == "refused"
+    assert "PauseSequence" not in kit.cs.typed
+
+
+def test_never_while_the_hubs_sequence_runs(kit):
+    kit.busy = True
+    for op, args in (("write-test-table", {"qc_name": "AF26", "method": "SIMDISTB.M"}),
+                     ("run-test", {"qc_name": "AF26"}), ("pause-resume-stop", {"qc_name": "AF26"})):
+        assert kit.req(op, **args) == "refused"
+    assert kit.cs.typed == []
+
+
+@pytest.mark.parametrize("op, args", [("write-test-table", {"qc_name": 'A"F', "method": "X.M"}),
+                                      ("write-test-table", {"qc_name": "AF26"}),
+                                      ("write-test-table", {"qc_name": "AF26", "method": "X;Y.M"}),
+                                      ("read-table", {"x": 1}),
+                                      ("run-test", {}), ("format-c", {})])
+def test_bad_requests_type_nothing(kit, op, args):
+    assert kit.req(op, **args) in ("refused", "ignored")
+    assert kit.cs.typed == []
+
+
+def test_the_hub_not_confirming_runs_nothing(kit):
+    kit.hub.cs_control_script["csr_1"] = [(409, {"error": "expired"})]
+    assert kit.req("read-table") == "not-accepted"
+    assert kit.cs.typed == []

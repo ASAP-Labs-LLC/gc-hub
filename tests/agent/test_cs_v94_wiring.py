@@ -212,3 +212,24 @@ def test_the_self_update_waits_for_a_table(tmp_path, hub, clock, parts):
     a.logbridge.runner.t = None
     a._try_update(clock())
     assert len(called) == 1
+
+
+def test_phase0_requests_reach_phase0_through_the_bridge(tmp_path, hub, clock, parts):
+    lb = _bridge(tmp_path, hub, clock, parts)
+    lb.step()
+    lb.submit({"id": "csr_7", "op": "read-table", "args": {}, "issued_by": "Ryan"})
+    lb.step()
+    final = [b for r, b in hub.cs_control_reports if r == "csr_7" and b["state"] != "accepted"]
+    assert final and final[-1]["state"] == "done" and "rows" in final[-1]["result"]
+
+
+def test_phase0_waits_while_the_hub_names_a_sequence(tmp_path, hub, clock, parts):
+    lb = _bridge(tmp_path, hub, clock, parts)
+    lb.step()
+    lb.set_sequence(7, "paused")
+    lb.submit({"id": "csr_8", "op": "write-test-table", "issued_by": "Ryan",
+               "args": {"qc_name": "AF26", "method": "D2887.M"}})
+    lb.step()
+    final = [b for r, b in hub.cs_control_reports if r == "csr_8"]
+    assert final[-1]["state"] == "refused" and "hub's sequence" in final[-1]["error"]
+    assert not any(t.startswith("DelTabRow") for t in parts.cs.typed)

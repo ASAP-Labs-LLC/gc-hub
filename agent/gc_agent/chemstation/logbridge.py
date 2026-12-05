@@ -32,9 +32,11 @@ being found (abort is StopMethod), ``vial_supported`` stays false (no
 run-vial without DDE). The table runner (``seqrunner.SeqRunner``) runs on
 this thread: ``set_sequence`` passes the hub's sequence and state,
 ``submit`` the control requests (an abort first), and the block names the
-row in progress. A command reaches ChemStation only with the tray's Allow
-remote control on AND the box found (``cmd_consent``), asked again right
-before each command. DDE stays locked."""
+row in progress. The four phase-0 steps (``phase0``: read-table,
+write-test-table, run-test, pause-resume-stop) arrive the same way, from
+the hub's Setup page. A command reaches ChemStation only with the tray's
+Allow remote control on AND the box found (``cmd_consent``), asked again
+right before each command. DDE stays locked."""
 from __future__ import annotations
 
 import logging
@@ -44,7 +46,7 @@ from datetime import datetime
 
 import queue
 
-from . import cmdline, corelog, logrules, poller
+from . import cmdline, corelog, logrules, phase0, poller
 from .bridge import INVENTORY_EVERY_S, INVENTORY_RETRY_S
 from .outbox import Outbox
 from .seqrunner import SeqRunner
@@ -93,6 +95,12 @@ class LogBridge:
                                 inst_name_fn=lambda: self.inst_name, clock=clock,
                                 request_heartbeat=request_heartbeat)
         self.outbox.on_try = self.runner.note_try
+        # v9.4: the four phase-0 steps, as control requests from the hub's Setup page
+        self.phase0 = phase0.Phase0(self.cmd, self.outbox, client_fn=client_fn,
+                                    consent_fn=self.cmd_consent, block_fn=lambda: self._block,
+                                    busy_fn=lambda: (self.runner.busy()
+                                                     or self.runner.seq_id is not None),
+                                    inst_name_fn=lambda: self.inst_name, clock=clock)
 
     def cmd_ok(self):
         return self.cmdline_state == "ok"
@@ -155,8 +163,8 @@ class LogBridge:
             self._pending_cfg = (dict(cs_cfg), path)
 
     def busy(self):
-        """ChemStation runs the hub's table (the self-update waits)."""
-        return self.runner.busy()
+        """ChemStation runs the hub's table or a phase-0 step (the self-update waits)."""
+        return self.runner.busy() or self.phase0.busy()
 
     def hold_starts(self, on):
         self.runner.hold_starts(on)
@@ -257,11 +265,15 @@ class LogBridge:
             except queue.Empty:
                 break
             try:
-                self.runner.handle_request(req)
+                if isinstance(req, dict) and req.get("op") in phase0.OPS:
+                    self.phase0.handle(req, self.rules.state)
+                else:
+                    self.runner.handle_request(req)
             except Exception:
                 log.exception("a control request failed")
         if self.started:
             self.runner.step(self.rules.state, events)
+            self.phase0.step(self.rules.state)
 
     def _send_inventory(self, now):
         """The method folders in ChemStation's method folder (the DDE bridge's

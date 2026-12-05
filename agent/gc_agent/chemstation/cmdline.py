@@ -290,8 +290,8 @@ def _remove(path):
 
 
 # ── phase 0 on a GC PC (spec §27): python -m gc_agent.chemstation.cmdline ────
-TEST_FILES = ("GCHUB_TEST_1", "GCHUB_TEST_2")
-TEST_COMMENT = "GC Hub test %d"
+# The same steps the hub's Setup page sends as control requests (phase0.py,
+# which holds the refusals both share); kept for diagnosis at the PC.
 AT_PC = "--i-am-at-the-pc"
 USAGE = """usage: python -m gc_agent.chemstation.cmdline OP [--i-am-at-the-pc] [options]
   --check              find ChemStation's window and its command line; sends nothing
@@ -334,44 +334,19 @@ def _log_state(log_path, instrument):
     return st, None
 
 
-def _idle(st):
-    return st.sequence_on != 1 and st.acq_status not in ("RUN", "POSTRUN", "INJECTING")
-
-
-def _test_runs(qc_name, method, inst):
-    return [{"id": i, "vial": i, "name": n, "kind": k, "method": method, "data_file": f,
-             "instrument_name": inst}
-            for i, n, k, f in ((1, "Blank", "blank", TEST_FILES[0]),
-                               (2, qc_name, "qc", TEST_FILES[1]))]
-
-
-def _print_table(say, cl):
-    from . import seqtable
-    n = seqtable.row_count(cl)
-    say("ChemStation's sequence table (_SEQUENCE[1] SeqTable1): %d rows" % n)
-    cols, bad = {}, []
-    for c in cb.COLUMNS:
-        try:
-            cols[c] = [r[c] for r in seqtable.read(cl, n, columns=(c,))]
-        except AnswerMissing:
-            bad.append(c)
-    for i in range(min(n, cb.MAX_ROWS)):
-        say("  row %d: %s" % (i + 1, ", ".join("%s=%s" % (c, cols[c][i]) for c in cols)))
-    for c in bad:
+def _say_table(say, t):
+    say("ChemStation: %s, ACQSTATUS$ %s, sequence on %s, method %s"
+        % (t["inst_name"], t["acq_status"], t["sequence_on"], t["method"]))
+    say("ChemStation's sequence table (_SEQUENCE[1] SeqTable1): %d rows" % t["count"])
+    for i, row in enumerate(t["rows"], 1):
+        say("  row %d: %s" % (i, ", ".join("%s=%s" % kv for kv in row.items())))
+    for c in t["missing_columns"]:
         say("ChemStation couldn't read column %s (a name it doesn't have?)" % c)
-    return n, cols, bad
-
-
-def _is_test_table(cl, qc_name):
-    from . import seqtable
-    got = seqtable.read(cl, None, columns=("Vial", "SampleName", "DataFile"))
-    want = [("1", "Blank", TEST_FILES[0]), ("2", qc_name, TEST_FILES[1])]
-    return [(g["Vial"].split(".")[0].strip(), g["SampleName"], g["DataFile"]) for g in got] == want
 
 
 def main(argv=None, out=None, cmd_for=None, log_path=None, clock=time.time, sleep=time.sleep):
     import sys
-    from . import seqtable
+    from . import phase0, seqtable
     out = out or sys.stdout
     say = lambda s: out.write(s + "\n")   # noqa: E731
     parsed = _args(list(sys.argv[1:] if argv is None else argv))
@@ -393,14 +368,13 @@ def main(argv=None, out=None, cmd_for=None, log_path=None, clock=time.time, slee
         say("Found ChemStation's command line in %r; it is %s." % (found.title.strip(), state))
         say("Nothing was sent to ChemStation.")
         return 0
+    qc = opts["--qc-name"]
     try:
         if op == "--read-table":
-            vals = cl.ask([cb.var("_InstName$"), cb.var("ACQSTATUS$"), cb.var("_SequenceOn"),
-                           cb.var("_MethFile$")])
-            say("ChemStation: %s, ACQSTATUS$ %s, sequence on %s, method %s" % tuple(vals))
-            _n, _cols, bad = _print_table(say, cl)
+            t = phase0.read_table(cl)
+            _say_table(say, t)
             say("Only read: nothing in ChemStation was changed.")
-            return 1 if bad else 0
+            return 1 if t["missing_columns"] else 0
         st, why = _log_state(log_path, opts["--instrument"])
         if st is None:
             say(why + ". Nothing was sent.")
@@ -411,20 +385,17 @@ def main(argv=None, out=None, cmd_for=None, log_path=None, clock=time.time, slee
             cl.send(cb.stop_method())
             say("Typed StopMethod: the run and the sequence stop.")
             return 0
-        if op in ("--write-test-table", "--run-test") and not _idle(st):
-            say("The GC is not idle (a run or a sequence is on). Nothing was sent.")
+        if op in ("--write-test-table", "--run-test") and not phase0.idle(st):
+            say(phase0.NOT_IDLE + ".")
             return 1
         if op == "--write-test-table":
             method = opts["--method"] or cl.ask([cb.var("_MethFile$")])[0].strip()
-            inst = cl.ask([cb.var("_InstName$")])[0].strip()
-            runs = _test_runs(opts["--qc-name"], method, inst)
-            seqtable.write_and_check(cl, runs, comment=TEST_COMMENT)
+            phase0.write_test(cl, qc, method)
             say("Wrote the test table and read it back: row 1 vial 1 Blank, row 2 vial 2 %s "
-                "(method %s). Nothing was run." % (opts["--qc-name"], method))
-            say("ChemStation's sequence in memory now holds these 2 rows; the sequence file on "
-                "disk is unchanged: load it again in ChemStation to get the lab's table back.")
+                "(method %s). Nothing was run." % (qc, method))
+            say(phase0.LEFT_IN_MEMORY)
             return 0
-        if not _is_test_table(cl, opts["--qc-name"]):
+        if not phase0.is_test_table(cl, qc):
             say("ChemStation's table isn't the test table: run --write-test-table first. "
                 "Nothing was sent.")
             return 1
