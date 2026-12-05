@@ -258,6 +258,19 @@ def _put_back_cmds(k):
     return cmds
 
 
+def _carried(cl, cmds):
+    """v9.5 (spec §28): a transport that can't carry a command says so before
+    any is sent (the GC Hub macro never runs a line with ':'); BadArgument
+    names it. v9.4's command line has no ``carries``: it carries them all."""
+    carries = getattr(cl, "carries", None)
+    if carries is not None:
+        for c in cmds:
+            why = carries(c)
+            if why:
+                raise cb.BadArgument("%s: %s" % (why, c.text))
+    return cmds
+
+
 def _trust_compare(cl):
     """ChemStation must print 1 for (1 = 1) and 0 for (1 = 2) before its
     comparison of a kept number is trusted."""
@@ -301,7 +314,7 @@ def keep_lab_table(cl, qc_name, inst_name=None, test_rows=None):
          "rows": rows, "qc_name": qc_name, "inst_name": inst_name, "test_written": False,
          "test_rows": test_rows}
     try:
-        _put_back_cmds(k)
+        _carried(cl, _put_back_cmds(k))
     except cb.BadArgument as exc:
         raise seqtable.TableError("the lab's table has a value the agent couldn't put back "
                                   "exactly (%s); nothing was written" % exc)
@@ -373,7 +386,12 @@ def _restore(cl, expected_inst):
     seqtable.check_ready(cl, expected_inst)
     if not _still_ours(cl, k):
         raise Refusal(NOT_TEST_NOW)
-    for c in _put_back_cmds(k):
+    try:
+        cmds = _carried(cl, _put_back_cmds(k))     # v9.5: all of it, before the first DelTabRow
+    except cb.BadArgument as exc:
+        raise seqtable.TableError("the lab's table has a value the agent couldn't put back "
+                                  "exactly (%s); nothing was written" % exc)
+    for c in cmds:
         cl.send(c)
     n = seqtable.row_count(cl)
     if n != len(k["rows"]):
