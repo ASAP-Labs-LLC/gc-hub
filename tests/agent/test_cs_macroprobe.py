@@ -383,3 +383,21 @@ def test_stage_needs_the_log_to_show_chemstation_idle(env):
     env.cs.run_sequence()
     code, out = env.run("--stage")
     assert code == 1 and "not idle" in out and env.clip == []
+
+
+def test_stage_broken_proves_the_blocks_on_error_on_gc2(env):
+    """Re-review, optional step: a deliberately broken probe copy must make the
+    start block print only its trap line, and nothing starts."""
+    code, out = env.run("--stage", "--broken")
+    assert code == 0, out
+    assert b"Name GCHubBrokenProbe" in (env.agent / "gchub-probe.mac").read_bytes()
+    assert "GC Hub macro not started - " in out
+    env.mac.paste(env.clip[-1])
+    env.mac.advance(2)
+    said = [t for _cp, t in env.mac.messages]
+    assert len(said) == 1 and said[0].startswith("GC Hub macro not started - ")
+    assert "isn't there" not in said[0]
+    assert not env.mac.busy("GCHUB") and not any(cp.errors for cp in env.mac.cps.values())
+    code, out = env.run("--stage")                       # a good copy again
+    assert code == 0 and b"GCHubBrokenProbe" not in (env.agent / "gchub-probe.mac").read_bytes()
+    assert env.run("--stage", "--broken", "--absent")[0] == 2

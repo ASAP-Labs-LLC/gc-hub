@@ -26,7 +26,13 @@ CHANGES = ("--write-test-table", "--run-test", "--stop-test", "--restore-table",
 INSTALLS = ("--install", "--uninstall")
 OPS = READS + CHANGES + INSTALLS
 NEEDS_QC = ("--write-test-table", "--run-test", "--stop-test")
-FLAGS = (AT_PC, INSTALL_FLAG, "--no-follow", "--absent")
+FLAGS = (AT_PC, INSTALL_FLAG, "--no-follow", "--absent", "--broken")
+# --stage --broken: one macro the load check must refuse (an If with no EndIf), first in the file,
+# so ChemStation rejects the whole file and the start block's On Error prints its one line
+BROKEN = ("Name GCHubBrokenProbe\r\n"
+          "  ! deliberately broken (phase 0's --stage --broken): an If with no EndIf\r\n"
+          "  If 1 = 1 Then\r\n"
+          "EndMacro\r\n\r\n").encode("ascii")
 OPTS = {"--mode": "direct", "--minutes": "60", "--qc-name": None, "--method": None,
         "--instrument": "1", "--inst-name": None, "--mailbox": None}
 CLOSE_WINDOWS = ("First close every ChemStation window you opened (Sequence Table, Method "
@@ -48,10 +54,11 @@ PING_EVERY_S = 300           # ... and pings the macro this often (renews the pr
 USAGE = """usage: python -m gc_agent.chemstation.macroprobe OP [flag] [options]
 Read-only (no flag):
   --locate            where ChemStation is, user.mac as it is, and what --install would change
-  --stage             only while the macro isn't running: the probe copy of gchub.mac and the
-                      start file (user.mac's GC Hub block, pointed at the probe) beside the
-                      mailbox (not in CORE, user.mac untouched), and the line to paste on the
-                      clipboard; --absent: the same with the probe renamed away
+  --stage             only while no loop may be alive and the log shows ChemStation idle: the
+                      probe copy of gchub.mac and the start file (user.mac's GC Hub block,
+                      pointed at the probe) beside the mailbox (not in CORE, user.mac
+                      untouched), and the line to paste on the clipboard; --absent: the same
+                      with the probe renamed away; --broken: with a deliberately broken probe
   --status            the macro's heartbeat: age, count, processor, mode, time limit
   --ping              three round trips: an empty file, (1 = 1), and a read that must fail
   --ready             whether ChemStation may start a sequence now, guard by guard
@@ -108,7 +115,9 @@ def _args(argv):
     if len(ops) != 1 or opts["--mode"] not in ml.MODES or not opts["--instrument"].isdigit() \
             or not opts["--minutes"].isdigit():
         return None
-    opts["absent"] = "--absent" in argv
+    opts["absent"], opts["broken"] = "--absent" in argv, "--broken" in argv
+    if opts["absent"] and opts["broken"]:
+        return None
     return ops[0], AT_PC in argv, INSTALL_FLAG in argv, "--no-follow" in argv, opts
 
 
@@ -170,7 +179,7 @@ def _run(op, opts, no_follow, say, box, cs_box, link_for, log_path, clock, sleep
         return _installer(op, say, box, cs_box, locate_fn)
     if op == "--stage":
         return _stage(say, box, cs_box, int(opts["--minutes"]), clipboard, link_for, clock,
-                      opts["absent"], log_path, opts["--instrument"])
+                      opts["absent"], log_path, opts["--instrument"], opts["broken"])
     consent = True                    # the person runs it at the PC (changes need the flag)
     sent = []
     link = (link_for or (lambda c, m: ml.MacroLink(box, consent_fn=lambda: c, clock=clock,
@@ -274,7 +283,7 @@ def _loop_may_live(link, st):
 
 
 def _stage(say, box, cs_box, minutes, clipboard, link_for, clock, absent=False, log_path=None,
-           instrument="1"):
+           instrument="1", broken=False):
     """The probe copy and the start file beside the mailbox, and the line to
     paste. Review A2: refused while a loop may be alive, running or stuck
     (pasting again would reload every GCHub macro under it), and unless the
@@ -324,6 +333,14 @@ def _stage(say, box, cs_box, minutes, clipboard, link_for, clock, absent=False, 
         say("Renamed the probe copy away (%s): the start file must find it isn't there."
             % mi.PROBE_NAME)
         expect = "GC Hub macro not started - its macro file isn't there"
+    elif broken:
+        first = data.index(b"\r\nName ") + 2
+        with open(probe, "wb") as fh:
+            fh.write(data[:first] + BROKEN + data[first:])
+        say("Wrote a deliberately BROKEN probe copy (%s): ChemStation must refuse the whole file "
+            "when it loads it, and the start block must only print. Run --stage again afterwards "
+            "for a good copy." % mi.PROBE_NAME)
+        expect = "GC Hub macro not started - <ChemStation's own words about the error>"
     else:
         with open(probe, "wb") as fh:
             fh.write(data)

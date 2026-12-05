@@ -111,6 +111,8 @@ def start_file(probe_path):
 MAX_USER_MAC = 256 * 1024
 OURS = b"! gchub.mac - GC Hub's bridge into ChemStation"
 _CP1252_UNDEFINED = {0x81, 0x8D, 0x8F, 0x90, 0x9D}
+NO_WRITE = ("the CORE folder %s can't be written by this Windows user: it needs an administrator "
+            "(an administrator runs the install, or gives this user write access to the folder)")
 
 
 def _strip(p):
@@ -340,7 +342,7 @@ def locate(env=None, ini_path=None, win_ini=None, image_fn=None, fallback_core=N
                      "won't overwrite it" % core)
         return f
     if not os.access(core, os.W_OK):
-        f.problem = "the CORE folder %s can't be written (run as the Windows user ChemStation runs as)" % core
+        f.problem = NO_WRITE % core
     return f
 
 
@@ -493,8 +495,7 @@ def install(found, mailbox, version="dev", now=None, local_mailbox=None):
         r.lines.append("GC Hub's macro is already installed in %s: nothing changed." % found.core)
         return r
     if not _can_write(found.core):
-        raise InstallError("the CORE folder %s can't be written (run as the Windows user "
-                           "ChemStation runs as); nothing was changed" % found.core)
+        raise InstallError(NO_WRITE % found.core + "; nothing was changed")
     if box:
         os.makedirs(box, exist_ok=True)
     if user_changes and found.user_mac_exists:
@@ -536,7 +537,7 @@ def uninstall(found, now=None):
         r.lines.append("Nothing to remove: no GC Hub block in user.mac and no GC Hub gchub.mac.")
         return r
     if not _can_write(found.core):
-        raise InstallError("the CORE folder %s can't be written; nothing was changed" % found.core)
+        raise InstallError(NO_WRITE % found.core + "; nothing was changed")
     if new_user != found.user_mac_bytes:
         r.backup = _backup_path(found.user_mac, (now or _stamp)())
         with open(r.backup, "xb") as fh:

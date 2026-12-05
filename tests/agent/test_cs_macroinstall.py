@@ -249,7 +249,7 @@ def test_a_core_folder_it_cant_write_is_refused(gc2):
     os.chmod(str(gc2.core), 0o555)
     try:
         f = gc2.locate()
-        assert "can't be written" in f.problem
+        assert "can't be written" in f.problem and "needs an administrator" in f.problem
         with pytest.raises(mi.InstallError):
             mi.install(f, MAILBOX, version="9.5.0")
     finally:
@@ -262,7 +262,8 @@ def test_the_write_check_refuses_before_anything_changes(gc2, monkeypatch):
     monkeypatch.setattr(mi, "_can_write", lambda folder: False)
     with pytest.raises(mi.InstallError) as e:
         mi.install(gc2.locate(), MAILBOX, version="9.5.0")
-    assert "can't be written" in e.value.reason
+    assert "can't be written" in e.value.reason and "needs an administrator" in e.value.reason
+    assert "ChemStation runs as" not in e.value.reason
     assert gc2.snapshot() == before
 
 
