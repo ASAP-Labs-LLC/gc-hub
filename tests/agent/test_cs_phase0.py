@@ -228,3 +228,26 @@ def test_reading_the_table_on_an_unknown_state_is_refused(kit):
     kit.deliver()
     assert out == "refused" and "not idle" in kit.final("csr_9")["error"]
     assert kit.cs.typed == []
+
+
+# ── round 3, B1: step 3 says whether an edit-collision line followed RunSequence ──
+def _run_step_3(kit):
+    kit.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
+    assert kit.req("run-test", rid="csr_2", qc_name="AF26") == "sent"
+    for _ in range(1000):
+        kit.step(dt=5.0)
+        if _done(kit, "csr_2"):
+            break
+    return kit.final("csr_2")
+
+
+@pytest.mark.parametrize("logged", [True, False])
+def test_step_3_says_whether_a_collision_line_followed_runsequence(kit, logged):
+    kit.cs.start_collision = logged
+    f = _run_step_3(kit)
+    assert f["state"] == "done", f
+    assert f["result"]["edit_collision_at_start"] is logged
+    words = "logged an edit-collision line as it started"
+    assert (words in f["detail"]) is logged
+    if not logged:
+        assert "no edit-collision line" in f["detail"]

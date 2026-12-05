@@ -132,6 +132,8 @@ class FakeCmdChemStation:
         self.broken_compare = False  # (a = b) prints nonsense
         self.dialog_open = False     # the sequence table/parameters window: no start allowed
         self.edits_while_running = 0
+        # GC-2's log: 67 of 75 sequence starts begin with this edit-collision line
+        self.start_collision = True
         self.answers = answers       # (ChemStation's name for the folder, the local folder)
         self.log_path = str(log_path) if log_path else None
         self.inst_name = inst_name
@@ -345,6 +347,10 @@ class FakeCmdChemStation:
             raise _CsError("a sequence is running")
         if not self.table:
             raise _CsError("the sequence table is empty")
+        if self.start_collision:
+            self.log("SEQ", "seqcmd_EditSeq,  bEditComplete=1, there was an edit collision, "
+                            "sending WMU_SEQ_EDITCOMPLETE")
+            self.log("SEQ", "ResumeSequence,  bStopped=0 wPaused=0 wPauseState=2")
         self.log("SEQ", "seqcmd_StartSequenceAllowed")
         self.log("SEQ", "seqcmd_StartSequence")
         self.seq_on, self.paused, self.pause_requested = 1, False, False

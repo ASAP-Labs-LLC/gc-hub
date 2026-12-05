@@ -297,6 +297,13 @@ def write_test(cl, qc_name, method, expected_inst):
     return [{k: str(v) for k, v in r.items()} for r in rows], kept
 
 
+def _collision_words(p):
+    if p.get("start_collision"):
+        return ("ChemStation logged an edit-collision line as it started (GC-2 logs one at most "
+                "starts; the hub's blocks count only later ones as a person's edit).")
+    return "Its log showed no edit-collision line after RunSequence."
+
+
 class Phase0:
     """The four steps as control requests, on the log bridge's thread."""
 
@@ -388,7 +395,9 @@ class Phase0:
             before.last_injection is not None else None
         self.pending = {"rid": rid, "op": op, "since": self.clock(), "stage": "start",
                         "unsure": unsure, "injected": [], "last_inj": last,
-                        "inst_name": args["inst_name"]}
+                        "inst_name": args["inst_name"],
+                        "collisions": getattr(before, "edit_collisions", 0),
+                        "start_collision": None}
         return "sent"
 
     def _run_test(self, rid, args):
@@ -410,6 +419,9 @@ class Phase0:
         if p["stage"] == "start":
             if st.sequence_on == 1:
                 p["stage"], p["since"] = "running", now
+                # round 3, B1: did ChemStation log an edit collision as it started (as
+                # GC-2 does at most starts)? The hub's blocks take their baseline here
+                p["start_collision"] = getattr(st, "edit_collisions", 0) > p["collisions"]
             elif now - p["since"] > START_WAIT_S:
                 self.pending = None
                 why = "ChemStation did not start the test table within %d s" % START_WAIT_S
@@ -433,9 +445,10 @@ class Phase0:
         vials = [v for v in p["injected"] if v is not None]
         if p["op"] == "run-test":
             if p["injected"] and len(p["injected"]) == 2 and vials in ([1, 2], []):
-                self._final(rid, "done", detail=(
+                self._final(rid, "done", result={"edit_collision_at_start": bool(
+                    p["start_collision"])}, detail=(
                     "ChemStation ran the 2-line test table (vial 1, then vial 2) and stopped by "
-                    "itself after it, as it does after every block."))
+                    "itself after it, as it does after every block. " + _collision_words(p)))
             else:
                 self._final(rid, "failed", error="ChemStation's test sequence ended after %d "
                                                  "run(s) instead of 2" % len(p["injected"]))

@@ -217,7 +217,8 @@ class SeqRunner:
             self.t = {"seq": t.get("seq"), "rows": [], "injected": 0, "in_run": False,
                       "seq_seen": True, "since": now, "pause_sent": False, "stopping": False,
                       "last_inj": _iso(st.last_injection), "expect": None, "aborted_by": None,
-                      "broken": False, "drain": True}
+                      "broken": False, "drain": True,
+                      "collisions": getattr(st, "edit_collisions", 0)}
             self._save()
 
     # ── asking the hub ───────────────────────────────────────────────────
@@ -316,7 +317,8 @@ class SeqRunner:
                   "last_inj": _iso(st.last_injection), "expect": run["id"], "aborted_by": None,
                   "broken": False, "drain": False, "start_unsure": unsure,
                   "pause_unsure_at": None, "stop_at": None, "edited": False,
-                  "collisions": getattr(st, "edit_collisions", 0)}
+                  "collisions_before": getattr(st, "edit_collisions", 0),
+                  "collisions": None}           # the baseline: when the sequence shows on
         self._save()
         if not unsure:
             self._report(run, "started")
@@ -364,6 +366,10 @@ class SeqRunner:
         if not t["seq_seen"]:
             if st.sequence_on == 1:
                 t["seq_seen"] = True
+                # round 3, B1: the edit-collision baseline is taken now, not before
+                # RunSequence: GC-2 logs that line at the start of most sequences
+                t["collisions"] = getattr(st, "edit_collisions", 0)
+                t["start_collisions"] = t["collisions"] - t.get("collisions_before", 0)
                 self._save()
                 if t.get("start_unsure"):
                     self._report(self._row(0), "started")
@@ -406,7 +412,8 @@ class SeqRunner:
                 t["pause_unsure_at"] = None
             elif now - t["pause_unsure_at"] > PAUSE_RECHECK_S:
                 t["pause_sent"], t["pause_unsure_at"] = False, None
-        if getattr(st, "edit_collisions", 0) > t.get("collisions", 0) and not t.get("edited"):
+        if t.get("collisions") is not None and not t.get("edited") and \
+                getattr(st, "edit_collisions", 0) > t["collisions"]:
             t["edited"] = True                  # review fix 10: a person edited the table
             self._save()
             log.warning("sequence %s: ChemStation's table was edited during the block", t["seq"])
