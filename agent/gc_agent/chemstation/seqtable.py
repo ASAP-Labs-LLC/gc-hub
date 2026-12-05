@@ -34,8 +34,9 @@ class Mismatch(TableError):
     """ChemStation's table does not read back as written: nothing ran."""
 
 
-def rows_from_runs(runs):
-    """The table rows for the hub's runs (``TableError`` for a bad one)."""
+def rows_from_runs(runs, comment=COMMENT):
+    """The table rows for the hub's runs (``TableError`` for a bad one);
+    ``comment`` is the Comment column's format (the run id goes in)."""
     runs = list(runs)
     if not runs or len(runs) > cb.MAX_ROWS:
         raise TableError("a sequence table holds 1 to %d rows, not %d" % (cb.MAX_ROWS, len(runs)))
@@ -46,7 +47,7 @@ def rows_from_runs(runs):
             raise TableError("run %d of the hub's list: %s" % (i, why))
         rows.append({"Vial": r["vial"], "SampleName": r["name"], "Method": r["method"][:-2],
                      "Inj": INJ, "SampleType": SAMPLE_TYPE, "DataFile": r["data_file"],
-                     "Comment": COMMENT % r["id"]})
+                     "Comment": comment % r["id"]})
     return rows
 
 
@@ -110,9 +111,9 @@ def compare(rows, got):
     return out
 
 
-def write_and_check(cl, runs):
+def write_and_check(cl, runs, comment=COMMENT):
     """Write the hub's ``runs`` and read them back; ``Mismatch`` on any difference."""
-    rows = rows_from_runs(runs)
+    rows = rows_from_runs(runs, comment)
     try:
         write(cl, rows)
         n = row_count(cl)

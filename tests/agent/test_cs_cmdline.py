@@ -233,9 +233,12 @@ def test_the_answer_folder_must_be_plain(win, clock):
 
 
 def test_off_windows_the_transport_is_unavailable(tmp_path, monkeypatch):
+    from gc_agent.chemstation import cmdwin
     monkeypatch.setattr("sys.platform", "linux")
-    t = cmdline.CmdLine(answers_dir=str(tmp_path))
-    assert t.status() == ("not-found", "this PC isn't Windows")
+    with pytest.raises(cmdwin.NotWindows, match="isn't Windows"):
+        cmdwin.RealWin32()
+    state, why = cmdline.CmdLine(answers_dir=str(tmp_path)).status()
+    assert state == "not-found" and why        # (tests never make the real one: conftest)
 
 
 def test_only_the_transport_messages_a_window():

@@ -52,6 +52,13 @@ def _never_the_real_chemstation(monkeypatch, tmp_path_factory):
         {"ProgramData": str(windows / "ProgramData")} if env is None else env))
     if real_pc.SKIP_REAL_DDE:
         real_pc.guard_dde(monkeypatch)
+    # v9.4: no test looks for (or types into) the real ChemStation window: the
+    # command line's real Win32 side is never made; tests use fakes/fake_cmdline
+    from gc_agent.chemstation import cmdline, cmdwin
+
+    def no_real_windows():
+        raise cmdwin.NotWindows("tests never look for the real ChemStation window")
+    monkeypatch.setattr(cmdline, "RealWin32", no_real_windows)
 
 
 @pytest.fixture
