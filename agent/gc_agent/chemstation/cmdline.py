@@ -1,0 +1,289 @@
+"""ChemStation's command line as the agent's transport (v9.4, spec §27). No
+DDE (it stays locked for good, ``rules.BRIDGE_LOCKED``).
+
+``find()`` locates ChemStation's online window (owned by ChemMain.exe, title
+``<InstName> (online): ...``, exactly one) and its command-line box: the one
+``WindowsForms10.EDIT`` child in the window's bottom 60 px that is wide
+(over 800 px, or most of the window). Never coordinates; anything other than
+exactly one is refused with a plain reason, and finding sends no message.
+
+``send(cmd)`` types one ``cmdbuild`` command: the box must be empty (nobody
+typing), WM_SETTEXT (abort-if-hung), the text read back, Enter posted to the
+box (no focus, no mouse), then the box must clear (ChemStation took it)
+within ``take_timeout_s``; else the box is cleared and ``NotTaken`` raised.
+One command at a time (a lock). A command that changes ChemStation asks
+``consent_fn`` right before it is typed. A hidden box (the command line
+off) is turned on first with ``CmdLine ON`` typed into that same box.
+
+``ask(exprs)`` reads values back through a file: ``Open`` an answer file in
+the agent's folder, ``Print #`` the expressions (tab-separated, tagged per
+line), an END line, ``Close``; the agent reads the file (``answer_timeout_s``)
+and deletes it. The message line can't be read (WinForms draws it)."""
+from __future__ import annotations
+
+import logging
+import os
+import secrets
+import threading
+import time
+
+from . import cmdbuild as cb
+from .cmdwin import NotWindows, RealWin32
+
+log = logging.getLogger("gc_agent.chemstation.cmdline")
+
+EXE = "chemmain.exe"
+EDIT_PREFIX = "WindowsForms10.EDIT"
+STRIP_PX = 60
+WIDE_PX = 800
+WIDE_SHARE = 0.7
+TAKE_TIMEOUT_S = 10.0
+ANSWER_TIMEOUT_S = 20.0
+POLL_S = 0.05
+MSG_TIMEOUT_MS = 2000
+CONSENT_LOST = "remote control is off at this PC (tray: Allow remote control)"
+
+
+class CmdError(Exception):
+    def __init__(self, reason):
+        super().__init__(reason)
+        self.reason = reason
+
+
+class Unavailable(CmdError):
+    """The window or the box isn't there (exactly one); nothing was sent."""
+
+
+class Refused(CmdError):
+    """Not a built, allowlisted command, or consent is off; nothing was sent."""
+
+
+class Busy(CmdError):
+    """Someone is typing in ChemStation's command line; nothing was sent."""
+
+
+class NotTaken(CmdError):
+    """ChemStation did not take the command in time; the box was cleared."""
+
+
+class AnswerMissing(CmdError):
+    """A readback did not come back (complete) in time."""
+
+
+class Found:
+    def __init__(self, top, box, hidden, title):
+        self.top, self.box, self.hidden, self.title = top, box, hidden, title
+
+
+def default_answers_dir():
+    base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.join(base, "ASAPLabs", "gc-agent", "cs-answers")
+
+
+class CmdLine:
+    def __init__(self, win=None, answers_dir=None, clock=time.time, sleep=time.sleep,
+                 consent_fn=None, take_timeout_s=TAKE_TIMEOUT_S,
+                 answer_timeout_s=ANSWER_TIMEOUT_S, cs_answers_dir=None):
+        self._win = win
+        self.answers_dir = answers_dir or default_answers_dir()
+        # the same folder as ChemStation names it (tests on another OS map it)
+        self.cs_answers_dir = cs_answers_dir or self.answers_dir
+        self.clock, self.sleep = clock, sleep
+        self.consent_fn = consent_fn
+        self.take_timeout_s, self.answer_timeout_s = take_timeout_s, answer_timeout_s
+        self._lock = threading.Lock()
+        self._next_file = 0
+
+    @property
+    def win(self):
+        if self._win is None:
+            self._win = RealWin32()
+        return self._win
+
+    # ── finding ───────────────────────────────────────────────────────────
+    def find(self):
+        try:
+            win = self.win
+        except NotWindows as exc:
+            raise Unavailable(str(exc))
+        tops = [h for h in win.top_windows() if win.visible(h) and win.exe(h) == EXE
+                and "(online)" in win.title(h)]
+        if not tops:
+            raise Unavailable("ChemStation's online window isn't open")
+        if len(tops) > 1:
+            raise Unavailable("%d ChemStation online windows are open; expected one" % len(tops))
+        top = tops[0]
+        if win.iconic(top):
+            raise Unavailable("ChemStation's window is minimized; restore it")
+        _l, _t, right, bottom = win.rect(top)
+        width = right - _l
+
+        def in_strip(h):
+            l, t, r, b = win.rect(h)
+            return t > bottom - STRIP_PX and b <= bottom and (r - l) > min(WIDE_PX,
+                                                                           WIDE_SHARE * width)
+        edits = [h for h in win.children(top) if win.class_name(h).startswith(EDIT_PREFIX)
+                 and in_strip(h)]
+        shown = [h for h in edits if win.visible(h)]
+        if len(shown) > 1:
+            raise Unavailable("found %d boxes at the bottom of ChemStation's window; expected one"
+                              % len(shown))
+        if shown:
+            return Found(top, shown[0], False, win.title(top))
+        if len(edits) == 1:
+            return Found(top, edits[0], True, win.title(top))
+        raise Unavailable("ChemStation's command line isn't on: turn it on in ChemStation "
+                          "(View, Command Line)")
+
+    def status(self):
+        """``("ok", None)`` or ``("not-found", why)``: the heartbeat's words."""
+        try:
+            self.find()
+        except Unavailable as exc:
+            return "not-found", exc.reason
+        return "ok", None
+
+    # ── sending ───────────────────────────────────────────────────────────
+    def send(self, cmd):
+        with self._lock:
+            self._send(cmd)
+
+    def _check(self, cmd):
+        if not cb.is_command(cmd) or not cb.allowed(cmd.text):
+            raise Refused("not an allowlisted command")
+        if cmd.changes and not (self.consent_fn is not None and self.consent_fn()):
+            log.warning("not typing %s: %s", cmd.text, CONSENT_LOST)
+            raise Refused(CONSENT_LOST)
+
+    def _send(self, cmd):
+        self._check(cmd)
+        found = self.find()
+        if found.hidden:
+            self._type(found.box, cb.cmdline_on())
+            found = self.find()
+            if found.hidden:
+                raise Unavailable("ChemStation's command line stayed off after CmdLine ON; turn "
+                                  "it on in ChemStation (View, Command Line)")
+        self._check(cmd)                     # consent again, right before it is typed
+        self._type(found.box, cmd)
+
+    def _type(self, box, cmd):
+        win = self.win
+        now = win.get_text(box, MSG_TIMEOUT_MS)
+        if now is None:
+            raise CmdError("ChemStation's command line did not answer")
+        if now != "":
+            raise Busy("someone is typing in ChemStation's command line")
+        if not win.set_text(box, cmd.text, MSG_TIMEOUT_MS) or \
+                win.get_text(box, MSG_TIMEOUT_MS) != cmd.text:
+            win.set_text(box, "", MSG_TIMEOUT_MS)
+            raise CmdError("ChemStation's command line did not take the text")
+        log.info("command line: %s", cmd.text)
+        win.post_enter(box)
+        deadline = self.clock() + self.take_timeout_s
+        while True:
+            if win.get_text(box, MSG_TIMEOUT_MS) == "":
+                return
+            if self.clock() >= deadline:
+                win.set_text(box, "", MSG_TIMEOUT_MS)
+                log.warning("command line: ChemStation did not take %s within %d s; cleared it",
+                            cmd.text, self.take_timeout_s)
+                raise NotTaken("ChemStation did not take the command within %d s"
+                               % self.take_timeout_s)
+            self.sleep(POLL_S)
+
+    # ── reading back through a file ───────────────────────────────────────
+    def _file_number(self):
+        n = cb.FILE_NUMBERS[self._next_file % len(cb.FILE_NUMBERS)]
+        self._next_file += 1
+        return n
+
+    def _lines(self, n, exprs):
+        """Pack ``exprs`` into Print # commands that fit the box: ``[(cmd, exprs)]``."""
+        out, cur = [], []
+        for e in exprs:
+            trial = cur + [e]
+            try:
+                cb.print_line(n, len(out) + 1, trial)
+            except cb.BadArgument:
+                if not cur:
+                    raise
+                out.append((cb.print_line(n, len(out) + 1, cur), cur))
+                trial = [e]
+            cur = trial
+        if cur:
+            out.append((cb.print_line(n, len(out) + 1, cur), cur))
+        return out
+
+    def ask(self, exprs):
+        """The values of ``exprs`` (cmdbuild expressions), as text, in order."""
+        exprs = list(exprs)
+        if not exprs:
+            return []
+        nonce = secrets.token_hex(8)
+        try:
+            cs_path = cb.answer_file(self.cs_answers_dir, nonce)
+        except cb.BadArgument as exc:
+            raise Refused(str(exc))
+        path = os.path.join(self.answers_dir, cb.ANSWER_NAME % nonce)
+        with self._lock:
+            n = self._file_number()
+            lines = self._lines(n, exprs)
+            os.makedirs(self.answers_dir, exist_ok=True)
+            self._send(cb.open_file(cs_path, n))
+            try:
+                for cmd, _e in lines:
+                    try:
+                        self._send(cmd)
+                    except (NotTaken, Busy):
+                        raise
+                    except CmdError:
+                        pass                     # a line that fails is named below
+                self._send(cb.print_end(n, nonce))
+            finally:
+                self._send(cb.close_file(n))
+            try:
+                text = self._wait_for(path, nonce)
+            finally:
+                _remove(path)
+        return self._parse(text, lines)
+
+    def _wait_for(self, path, nonce):
+        deadline = self.clock() + self.answer_timeout_s
+        end = "END %s" % nonce
+        while True:
+            try:
+                with open(path, "rb") as fh:
+                    text = fh.read().decode("cp1252", "replace")
+            except OSError:
+                text = ""
+            if any(line.strip() == end for line in text.splitlines()):
+                return text
+            if self.clock() >= deadline:
+                raise AnswerMissing("ChemStation did not write the answer within %d s"
+                                    % self.answer_timeout_s)
+            self.sleep(POLL_S)
+
+    @staticmethod
+    def _parse(text, lines):
+        got = {}
+        for raw in text.splitlines():
+            parts = [p.strip() for p in raw.split("\t")]
+            tag = parts[0]
+            if tag.startswith("L") and tag[1:].isdigit():
+                got[int(tag[1:])] = parts[1:]
+        out = []
+        for i, (_cmd, exprs) in enumerate(lines, 1):
+            vals = got.get(i)
+            if vals is None or len(vals) != len(exprs):
+                raise AnswerMissing("ChemStation could not read %s"
+                                    % ", ".join(e.text for e in exprs))
+            out.extend(vals)
+        return out
+
+
+def _remove(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
