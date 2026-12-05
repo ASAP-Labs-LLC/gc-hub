@@ -189,3 +189,104 @@ def test_nothing_saves_a_sequence_file():
                  "SaveSequenceAs", 'Macro "x.mac", go'):
         assert not cb.allowed(text)
     assert not [n for n in dir(cb) if "save" in n.lower()]
+
+
+# ── round 3, B7: the lab's table goes back on every safe way out, and only over the test table ──
+def _steps_until(k, rid, n=800, dt=5.0):
+    for _ in range(n):
+        k.step(dt=dt)
+        f = k.final(rid)
+        if f is not None:
+            return f
+    return k.final(rid)
+
+
+def _restart(k):
+    k.p0 = phase0.Phase0(k.cl, k.outbox, client_fn=lambda: k.client,
+                         consent_fn=lambda: k.consent, block_fn=lambda: {},
+                         busy_fn=lambda: k.busy, inst_name_fn=lambda: "D7096", clock=k.clock)
+
+
+def test_restore_refuses_when_chemstation_no_longer_holds_the_test_table(gc2):
+    gc2.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
+    gc2.cs.table = [dict(gc2.cs.columns, Vial=9, SampleName="someone's")] * 3   # loaded at the PC
+    assert gc2.req("restore-table", rid="csr_2") == "refused"
+    assert "no longer holds the test table" in gc2.final("csr_2")["error"]
+    assert [r["SampleName"] for r in gc2.cs.table] == ["someone's"] * 3
+
+
+def test_restore_refuses_a_copy_already_put_back(gc2):
+    gc2.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
+    assert gc2.req("restore-table", rid="csr_2") == "done"
+    gc2.cs.table[0]["SampleName"] = "edited since"            # someone's work since then
+    assert gc2.req("restore-table", rid="csr_3") == "refused"
+    assert "already put back" in gc2.final("csr_3")["error"]
+    assert gc2.cs.table[0]["SampleName"] == "edited since"
+
+
+def test_a_failed_start_puts_the_labs_table_back(gc2):
+    before = _lab_rows(gc2.cs)
+    gc2.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
+    gc2.cs.run_sequence = lambda: None                        # ChemStation never starts it
+    gc2.req("run-test", rid="csr_2", qc_name="AF26")
+    f = _steps_until(gc2, "csr_2")
+    assert f["state"] == "failed" and "did not start" in f["error"]
+    gc2.step(3)
+    assert _lab_rows(gc2.cs) == before
+
+
+def test_a_timeout_puts_it_back_once_idle(gc2, monkeypatch):
+    monkeypatch.setattr(phase0, "BLOCK_WAIT_S", 600)
+    before = _lab_rows(gc2.cs)
+    gc2.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
+    gc2.cs.RUN_S = 10 ** 6                                    # the blank's run goes on and on
+    gc2.req("run-test", rid="csr_2", qc_name="AF26")
+    f = _steps_until(gc2, "csr_2")
+    assert f["state"] == "failed" and "still on" in f["error"]
+    gc2.step(20)
+    assert _lab_rows(gc2.cs) != before                        # not while it runs
+    gc2.cs.stop_method()                                      # someone stops it at the PC
+    gc2.step(3)
+    assert _lab_rows(gc2.cs) == before
+
+
+def test_consent_turned_off_puts_it_back_when_consent_returns(gc2):
+    before = _lab_rows(gc2.cs)
+    gc2.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
+    gc2.req("abort-test", rid="csr_3", qc_name="AF26")
+    for _ in range(200):
+        gc2.step(dt=1.0)
+        if gc2.cs.phase == "prerun" and gc2.cs.row == 0:
+            break
+    gc2.consent = False                                       # turned off at the PC
+    f = _steps_until(gc2, "csr_3")
+    assert f["state"] == "failed"
+    assert _steps_until(gc2, "never", n=600) is None and gc2.cs.seq_on == 0
+    assert _lab_rows(gc2.cs) != before                        # can't type: consent is off
+    gc2.consent = True
+    gc2.step(3)
+    assert _lab_rows(gc2.cs) == before
+
+
+def test_an_agent_restart_puts_it_back_when_idle(gc2):
+    before = _lab_rows(gc2.cs)
+    gc2.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
+    _restart(gc2)
+    gc2.step(3)
+    assert _lab_rows(gc2.cs) == before
+
+
+def test_an_agent_restart_never_writes_over_someones_sequence(gc2):
+    gc2.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
+    gc2.cs.table = [dict(gc2.cs.columns, Vial=9, SampleName="someone's")] * 3
+    _restart(gc2)
+    gc2.step(3)
+    assert [r["SampleName"] for r in gc2.cs.table] == ["someone's"] * 3
+
+
+def test_step_3_done_keeps_the_test_table_for_step_4(gc2):
+    gc2.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
+    gc2.req("run-test", rid="csr_2", qc_name="AF26")
+    assert _steps_until(gc2, "csr_2")["state"] == "done"
+    gc2.step(10)
+    assert phase0.is_test_table(gc2.cl, "AF26")

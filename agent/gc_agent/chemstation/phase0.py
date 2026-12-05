@@ -68,6 +68,15 @@ NOT_IDLE = ("The GC is not idle per ChemStation's log (a run or a sequence is on
             "shows no state yet); nothing was sent")
 NOT_TEST = "ChemStation's table isn't the test table: write the test table first; nothing was sent"
 KV_PENDING = "cs_phase0_pending"         # the step in hand, so a restart can say so
+ALREADY_BACK = ("the lab's table kept on %s was already put back (%s); nothing was written, so "
+                "nothing done in ChemStation since is lost")
+NOT_TEST_NOW = ("ChemStation no longer holds the test table (a sequence was loaded or changed at "
+                "the PC): the lab's table was not written over it; the kept copy stays in the "
+                "agent's folder")
+OWED_RETRY_S = 600           # an owed put-back that failed is tried again after this
+PUT_BACK_SOON = (". The lab's table goes back by itself once ChemStation is idle (and remote "
+                 "control is on), if ChemStation still holds the test table")
+OWED_TRIES = 3
 RESTARTED = ("unknown: the agent restarted during this step (%s); it may or may not have "
              "finished: check ChemStation at the PC")
 
@@ -273,7 +282,7 @@ def _exact(cl, k, what):
                                       "was written" % (what, i, col, v))
 
 
-def keep_lab_table(cl, qc_name):
+def keep_lab_table(cl, qc_name, inst_name=None):
     """Before the test table: keep the table in ChemStation in a new
     timestamped file. Refused while the newest kept one hasn't been put back
     (review fix 2: what is in ChemStation then may be a half-written test
@@ -290,7 +299,7 @@ def keep_lab_table(cl, qc_name):
     names = tuple(cols)
     rows = seqtable.read(cl, n, columns=names, kinds=cols) if n > 0 else []
     k = {"saved_at": datetime.now().isoformat(timespec="seconds"), "columns": dict(cols),
-         "rows": rows}
+         "rows": rows, "qc_name": qc_name, "inst_name": inst_name, "test_written": False}
     try:
         _put_back_cmds(k)
     except cb.BadArgument as exc:
@@ -307,11 +316,24 @@ def restore(cl, expected_inst):
         return _restore(cl, expected_inst)
 
 
+def _still_ours(cl, k):
+    """Round 3, B7: ChemStation still holds what the agent put there: the test
+    table (once written and read back), or what a write that stopped part-way
+    can leave (DelTabRow, then at most two InsTabRow)."""
+    if k.get("test_written"):
+        return bool(k.get("qc_name")) and is_test_table(cl, k["qc_name"])
+    return seqtable.row_count(cl) <= 2
+
+
 def _restore(cl, expected_inst):
     k = _kept(cl)
     if k is None:
         raise Refusal("there is no kept table to put back")
+    if k.get("restored_at"):
+        raise Refusal(ALREADY_BACK % (k.get("saved_at", "an earlier day"), k["restored_at"]))
     seqtable.check_ready(cl, expected_inst)
+    if not _still_ours(cl, k):
+        raise Refusal(NOT_TEST_NOW)
     for c in _put_back_cmds(k):
         cl.send(c)
     n = seqtable.row_count(cl)
@@ -341,9 +363,13 @@ def write_test(cl, qc_name, method, expected_inst, stamp=None):
     files = test_files(stamp or datetime.now())
     with cl.same_window():                       # round 3, A2: one window throughout
         seqtable.check_ready(cl, expected_inst)
-        kept = keep_lab_table(cl, qc_name)
+        kept = keep_lab_table(cl, qc_name, expected_inst)
         rows = seqtable.write_and_check(cl, test_runs(qc_name, method, expected_inst, files),
                                         comment=TEST_COMMENT, expected_inst=expected_inst)
+    k = _kept(cl)
+    if k is not None and not k.get("restored_at"):
+        k["test_written"] = True                 # B7: from now on, only over the test table
+        _write_json(k.pop("path"), k)
     return [{k: str(v) for k, v in r.items()} for r in rows], kept
 
 
@@ -365,6 +391,7 @@ class Phase0:
         self.ledger = ledger if ledger is not None else getattr(outbox, "ledger", None)
         self._pending = None
         self._recovered = False
+        self.owed = None          # B7: the lab's table to put back once it is safe
 
     # round 3, B5: the step in hand is kept in the ledger; a restarted agent
     # reports it ("unknown") instead of leaving the hub's request open
@@ -380,6 +407,9 @@ class Phase0:
 
     def _recover(self):
         self._recovered = True
+        k = _kept(self.cmd)
+        if k is not None and not k.get("restored_at"):
+            self._owe("the agent restarted with the lab's table kept and not put back")
         raw = self.ledger.get_kv(KV_PENDING) if self.ledger is not None else None
         if not raw:
             return
@@ -395,6 +425,46 @@ class Phase0:
 
     def busy(self):
         return self.pending is not None
+
+    # ── round 3, B7: the lab's table back on every safe way out ──────────
+    def _owe(self, why):
+        if self.owed is None:
+            self.owed = {"why": why, "next": 0.0, "tries": 0}
+            log.info("phase 0: the lab's table goes back once ChemStation is idle (%s)", why)
+
+    def _pay(self, st, now):
+        """Put the owed lab's table back when it is safe: no step in hand, the
+        log idle, consent on, no hub sequence; only over the test table (or a
+        write of the agent's that stopped part-way), and never twice."""
+        o = self.owed
+        if o is None or self.pending is not None or now < o["next"]:
+            return
+        if not (idle(st) and self.consent_fn() and not self.busy_fn()):
+            return
+        k = _kept(self.cmd)
+        if k is None or k.get("restored_at"):
+            self.owed = None
+            return
+        try:
+            n = restore(self.cmd, k.get("inst_name") or self.inst_name_fn())
+        except Refusal as exc:
+            self.owed = None
+            log.warning("phase 0: the lab's table was not put back: %s", exc.reason)
+            return
+        except (CmdError, seqtable.TableError) as exc:
+            o["tries"] += 1
+            if o["tries"] >= OWED_TRIES:
+                self.owed = None
+                log.warning("phase 0: putting the lab's table back failed %d times (%s); use "
+                            "Put the lab's table back on the Setup page", o["tries"], exc.reason)
+            else:
+                o["next"] = now + OWED_RETRY_S
+                log.warning("phase 0: putting the lab's table back failed (%s); trying again "
+                            "in %d min", exc.reason, OWED_RETRY_S // 60)
+            return
+        self.owed = None
+        log.warning("phase 0: put the lab's table back (%s): %d rows, read back and compared",
+                    o["why"], n)
 
     # ── a request ────────────────────────────────────────────────────────
     def _checks(self, op, args, st):
@@ -487,15 +557,17 @@ class Phase0:
             seqtable.check_ready(self.cmd, p["inst_name"])
         except (seqtable.TableError, CmdError) as exc:
             self.pending = None
-            return self._final(p["rid"], "refused", error=exc.reason)
+            self._owe("the test run did not start")
+            return self._final(p["rid"], "refused", error=exc.reason + PUT_BACK_SOON)
         try:
             self.cmd.send(cb.run_sequence())
         except NotTaken:
             p["unsure"] = True         # review fix 6: it may have run; the log decides below
         except CmdError as exc:
             self.pending = None
+            self._owe("RunSequence was not typed")
             return self._final(p["rid"], "failed",
-                               error="RunSequence was not typed: %s" % exc.reason)
+                               error="RunSequence was not typed: %s" % exc.reason + PUT_BACK_SOON)
         p["stage"], p["since"] = "start", now
 
     def _run_test(self, rid, args):
@@ -510,7 +582,7 @@ class Phase0:
             self._recover()
         p = self.pending
         if p is None:
-            return
+            return self._pay(st, self.clock())
         now, rid = self.clock(), p["rid"]
         if p["stage"] == "settle":
             if now >= p["go_at"]:
@@ -532,7 +604,8 @@ class Phase0:
                 why = "ChemStation did not start the test table within %d s" % START_WAIT_S
                 if p["unsure"]:
                     why += " (the command line's box didn't clear after RunSequence)"
-                self._final(rid, "failed", error=why)
+                self._owe("the test run did not start")
+                self._final(rid, "failed", error=why + PUT_BACK_SOON)
             if p["stage"] == "start":
                 return
         if p["stage"] == "running" and p["op"] == "abort-test" and p["injected"]:
@@ -543,8 +616,9 @@ class Phase0:
                      else STOP_WAIT_S if p["stage"] == "stopping" else BLOCK_WAIT_S)
             if now - p["since"] > limit:
                 self.pending = None
+                self._owe("the test run timed out")
                 self._final(rid, "failed", error="ChemStation's test sequence was still on after "
-                                                 "%d min" % (limit // 60))
+                                                 "%d min" % (limit // 60) + PUT_BACK_SOON)
             return
         self.pending = None
         vials = [v for v in p["injected"] if v is not None]
@@ -559,10 +633,14 @@ class Phase0:
                     "itself after it, as it does after every block. " + _collision_words(p)
                     + " " + files))
             else:
+                self._owe("the test run failed")
                 self._final(rid, "failed", error="ChemStation's test sequence ended after %d "
-                                                 "run(s) instead of 2" % len(p["injected"]))
+                                                 "run(s) instead of 2" % len(p["injected"])
+                            + PUT_BACK_SOON)
             return
         words, restored = self._put_back(p["inst_name"])
+        if not restored and words.startswith("The lab's table could not"):
+            self._owe("putting it back after step 4 failed")            # tried again later
         if p["stage"] == "stopping" and len(p["injected"]) == 1:
             files, mismatch = _file_words(p)
             self._final(rid, "done", result={
@@ -584,7 +662,9 @@ class Phase0:
             pass
         except CmdError as exc:
             self.pending = None
-            self._final(p["rid"], "failed", error="StopMethod was not typed: %s" % exc.reason)
+            self._owe("StopMethod was not typed")
+            self._final(p["rid"], "failed", error="StopMethod was not typed: %s" % exc.reason
+                        + PUT_BACK_SOON)
             return
         p["stage"], p["since"] = "stopping", now
 
