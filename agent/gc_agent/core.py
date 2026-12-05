@@ -16,8 +16,15 @@ control item shows greyed out), and a tray allow-remote-control is ignored.
 
 v9.1 (spec §24): when agent.json chemstation.log_enabled is on (the hub's
 cs_config.log_enabled), a log bridge thread reads ChemStation's own log
-(``chemstation.logbridge``; nothing is ever sent to ChemStation) and the
-heartbeat carries its block. It needs no DDE, so the lock leaves it be.
+(``chemstation.logbridge``) and the heartbeat carries its block. It needs
+no DDE, so the lock leaves it be.
+
+v9.4 (spec §27): the log bridge also carries ChemStation's command line and
+the table runner; a control long-poll runs beside it (wake, abort), the
+heartbeat answer's ``cs_sequence`` (id and state) reaches it, and the
+self-update waits while ChemStation runs the hub's table. The tray's Allow
+remote control is available once the command-line box is found (the
+snapshot's ``remote_control_locked`` is false then); DDE stays locked.
 """
 from __future__ import annotations
 
@@ -239,7 +246,7 @@ class Agent:
                 "log": str(self.log_path), "paused": self.paused,
                 "chemstation_enabled": self.bridge is not None, "control_enabled": consent,
                 "log_enabled": self.logbridge is not None,
-                "remote_control_locked": bool(cs_rules.BRIDGE_LOCKED),     # v9.3: the tray
+                "remote_control_locked": self._remote_locked(),     # v9.3/v9.4: the tray
                 "chemstation": self._cs_block(consent)}
 
     # ── actions from the tray / commands from the hub ────────────────────
@@ -268,8 +275,9 @@ class Agent:
                     self.mirror_error = None
                 except (MirrorError, OSError) as exc:
                     self.mirror_error = str(exc)
-        elif action == "allow-remote-control" and cs_rules.BRIDGE_LOCKED:
-            log.warning("remote control stays off: it is locked (%s)", cs_rules.BRIDGE_LOCKED_TEXT)
+        elif action == "allow-remote-control" and self._remote_locked():
+            log.warning("remote control stays off: it is locked until ChemStation's command "
+                        "line is found (%s)", cs_rules.BRIDGE_LOCKED_TEXT)
             return
         elif action in ("allow-remote-control", "deny-remote-control"):     # tray only
             on = action == "allow-remote-control"
@@ -399,6 +407,12 @@ class Agent:
             return False
         return bool(cs["enabled"]) and bool(cs["control_enabled"])
 
+    def _remote_locked(self):
+        """v9.4: remote control is locked unless the log bridge found
+        ChemStation's command-line box (DDE stays locked)."""
+        lb = self.logbridge
+        return bool(cs_rules.BRIDGE_LOCKED) and not (lb is not None and lb.cmd_ok())
+
     def _control_enabled(self):
         """The tray's Allow remote control as written (shown, not a gate)."""
         try:
@@ -484,7 +498,8 @@ class Agent:
         if self.cs_log_factory is not None:
             return self.cs_log_factory(self, cs)
         return LogBridge(self.ledger, client_fn=lambda: self.client, cs_cfg=cs, clock=self.clock,
-                         consent_fn=self._control_enabled)
+                         consent_fn=self._control_enabled, answers_dir=self.root / "cs-answers",
+                         request_heartbeat=self.request_heartbeat)
 
     def _sync_logbridge(self, cs):
         want = bool(cs and cs.get("log_enabled"))
@@ -493,6 +508,12 @@ class Agent:
             if self.cs_threads:
                 self.logbridge.start()
             log.info("reading ChemStation's log (instrument %d)", cs["instrument"])
+            if self.bridge is None and self.control is None:
+                # v9.4: wake and abort reach the table runner
+                self.control = ControlPoller(lambda: self.client, self.logbridge.submit)
+                if self.cs_threads:
+                    self._control_stop = threading.Event()
+                    self.control.start(self._control_stop)
         elif not want and self.logbridge is not None:
             self._stop_logbridge()
         elif want:
@@ -502,6 +523,10 @@ class Agent:
         lb, self.logbridge = self.logbridge, None
         if lb is None:
             return
+        if self.bridge is None and self.control is not None:
+            if self._control_stop is not None:
+                self._control_stop.set()
+            self.control, self._control_stop = None, None
         lb.stop()                    # safe without a thread (step-driven tests)
         log.info("stopped reading ChemStation's log")
 
@@ -532,6 +557,8 @@ class Agent:
         sid = seq.get("id") if isinstance(seq, dict) else None
         if not (isinstance(sid, int) and not isinstance(sid, bool) and sid > 0):
             sid = None
+        state = seq.get("state") if isinstance(seq, dict) and sid is not None else None
+        state = state if state in ("starting", "running", "paused") else None
         stuck = cs_config.get("stuck_minutes") if isinstance(cs_config, dict) else None
         self._sync_bridge()
         if self.bridge is not None:
@@ -539,13 +566,14 @@ class Agent:
             self.bridge.set_stuck_minutes(stuck)
         if self.logbridge is not None:
             self.logbridge.set_stuck_minutes(stuck)
+            self.logbridge.set_sequence(sid, state)
 
     def _try_update(self, now):
         """The hourly or sha-mismatch self-update, never while a ChemStation
         run is held or in flight: the bridge stops starting new runs first,
         then the busy check and the download run; starts are allowed again
         unless the agent is switching (spec §18)."""
-        bridge = self.bridge
+        bridge = self.bridge or self.logbridge          # v9.4: ChemStation runs the hub's table
         if bridge is not None:
             bridge.hold_starts(True)
         try:

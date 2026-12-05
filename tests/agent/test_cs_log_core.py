@@ -1,6 +1,7 @@
 """v9.1 (spec §24): core starts the log bridge when the hub's cs_config says
-log_enabled, never the DDE Bridge or the ControlPoller (v9.0.1's lock holds),
-and the heartbeat and the tray carry its block."""
+log_enabled, never the DDE Bridge (v9.0.1's lock holds), and the heartbeat
+and the tray carry its block. v9.4: a ControlPoller runs beside the log
+bridge, feeding its table runner (wake, abort)."""
 from __future__ import annotations
 
 import json
@@ -59,7 +60,8 @@ def test_the_hub_turns_log_reading_on_and_off(tmp_path, hub, clock, logfile):
     a = _agent(root, clock, logfile, made)
     a.tick()
     assert _raw(root)["chemstation"]["log_enabled"] is True
-    assert a.logbridge is made[0] and a.bridge is None and a.control is None
+    assert a.logbridge is made[0] and a.bridge is None
+    assert a.control is not None and a.control.submit == a.logbridge.submit   # v9.4: the table runner
     a.logbridge.step()
     clock.advance(31)
     a.tick()
@@ -87,7 +89,8 @@ def test_the_dde_lock_holds_beside_the_log(tmp_path, hub, clock, logfile):
     a.tick()
     cs = _raw(root)["chemstation"]
     assert (cs["enabled"], cs["dde_service"], cs["log_enabled"]) == (False, None, True)
-    assert a.bridge is None and a.control is None and a.logbridge is not None
+    assert a.bridge is None and a.logbridge is not None
+    assert a.control.submit == a.logbridge.submit        # v9.4: only the log bridge's long-poll
 
 
 def test_stuck_minutes_reach_the_log_rules(tmp_path, hub, clock, logfile):

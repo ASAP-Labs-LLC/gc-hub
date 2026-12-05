@@ -87,8 +87,10 @@ def remote_control_label(snap):
 
 
 def remote_control_visible(snap):
-    """Always while locked (greyed out); else only while the bridge is on."""
-    return remote_control_locked(snap) or bool(snap.get("chemstation_enabled"))
+    """Always while locked (greyed out); else while the bridge or (v9.4) the
+    log bridge with ChemStation's command line is on."""
+    return (remote_control_locked(snap) or bool(snap.get("chemstation_enabled"))
+            or bool(snap.get("log_enabled")))
 
 
 def remote_control_enabled(snap):

@@ -146,7 +146,7 @@ class CmdLine:
     # ── sending ───────────────────────────────────────────────────────────
     def send(self, cmd):
         with self._lock:
-            self._send(cmd)
+            self._deliver(cmd)
 
     def _check(self, cmd):
         if not cb.is_command(cmd) or not cb.allowed(cmd.text):
@@ -155,7 +155,7 @@ class CmdLine:
             log.warning("not typing %s: %s", cmd.text, CONSENT_LOST)
             raise Refused(CONSENT_LOST)
 
-    def _send(self, cmd):
+    def _deliver(self, cmd):
         self._check(cmd)
         found = self.find()
         if found.hidden:
@@ -230,18 +230,18 @@ class CmdLine:
             n = self._file_number()
             lines = self._lines(n, exprs)
             os.makedirs(self.answers_dir, exist_ok=True)
-            self._send(cb.open_file(cs_path, n))
+            self._deliver(cb.open_file(cs_path, n))
             try:
                 for cmd, _e in lines:
                     try:
-                        self._send(cmd)
+                        self._deliver(cmd)
                     except (NotTaken, Busy):
                         raise
                     except CmdError:
                         pass                     # a line that fails is named below
-                self._send(cb.print_end(n, nonce))
+                self._deliver(cb.print_end(n, nonce))
             finally:
-                self._send(cb.close_file(n))
+                self._deliver(cb.close_file(n))
             try:
                 text = self._wait_for(path, nonce)
             finally:
