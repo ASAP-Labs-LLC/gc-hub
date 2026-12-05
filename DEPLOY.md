@@ -1222,7 +1222,8 @@ ChemStation's table"): the hub pauses the sequence and alerts. **So before
 the hub's first block on a GC, empty ChemStation's sequence table at the PC**
 (after the four steps it holds the lab's table again). When a block ends
 (its QC, a pause, an abort) the agent empties the table (`DelTabRow`, read
-back as 0 rows), so pressing Run at the PC can't run it again; a table
+back as 0 rows; only if ChemStation still says no sequence is on, right
+before), so pressing Run at the PC can't run it again; a table
 edited at the PC is left for the person. `StopMethod` that the log doesn't
 show taking is typed again after 2 minutes, 3 times at most; then the run
 is reported unknown (the hub pauses and alerts), nothing more is typed, and
@@ -1276,7 +1277,9 @@ agent also reports it at once.
 
 **Put the lab's table back** does that at any time, but only over the test
 table (never over a sequence loaded at the PC since) and only once per kept
-copy. The GC PC also puts it back by itself, once ChemStation is idle and
+copy; otherwise it says "the lab's table wasn't put back: ChemStation's
+table has changed since the test table was written", the GC PC shows the
+same on Setup part 3, and the kept copy stays in its folder. The GC PC also puts it back by itself, once ChemStation is idle and
 remote control is on, after a test run that didn't start, timed out or
 failed, or couldn't type `StopMethod`, and when its agent restarts with a
 kept copy not put back (then do step 2 again before step 3). The test table replaces
