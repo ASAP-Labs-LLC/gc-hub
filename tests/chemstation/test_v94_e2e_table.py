@@ -2,9 +2,10 @@
 on a Flask test client) and gate, the agent's table runner on the fake
 ChemStation (its log read back by the real reader). DDE stays locked; the
 GC is unlocked by the command line and the four recorded steps. A sequence
-of Blank, AF26 and two samples starts: ChemStation's table holds all four,
-it pauses after the AF26, waits for the hub's verdict, then a pass resumes
-it and a fail keeps it paused (nothing after the AF26 is injected)."""
+of Blank, AF26 and two samples starts as blocks: ChemStation's table holds
+the Blank and the AF26 and stops by itself after the AF26; the hub's
+verdict decides: a pass writes the two samples as the next block, a fail
+starts nothing (nothing after the AF26 is injected)."""
 from __future__ import annotations
 
 import sys
@@ -161,30 +162,34 @@ def _verdict(w, seq_id, outcome):
                           db=w.h.db)
 
 
-def test_the_table_runs_pauses_at_the_qc_and_a_pass_resumes(world):
+def _runseqs(w):
+    return [t for t in w.cs.typed if t == "RunSequence"]
+
+
+def test_blocks_end_at_the_qc_and_a_pass_starts_the_next(world):
     w = world
     seq_id = _start(w)
     w.step(3)
-    assert [r["SampleName"] for r in w.cs.table] == ["Blank", "AF26", "26-1183", "26-1184"]
-    assert "RunSequence" in w.cs.typed
-    assert w.until(lambda: w.cs.paused)
-    assert len(w.cs.injections) == 2 and "PauseSequence" in w.cs.typed
-    assert w.runs(seq_id)["AF26"] == "ended" and w.runs(seq_id)["26-1183"] == "waiting"
+    assert [r["SampleName"] for r in w.cs.table] == ["Blank", "AF26"]
+    assert _runseqs(w) == ["RunSequence"]
+    assert w.until(lambda: w.runs(seq_id)["AF26"] == "ended" and w.cs.seq_on == 0)
+    assert len(w.cs.injections) == 2 and w.runs(seq_id)["26-1183"] == "waiting"
     w.step(30)
-    assert w.cs.paused                                       # no verdict yet: held
+    assert _runseqs(w) == ["RunSequence"]                    # no verdict yet: held
     _verdict(w, seq_id, "pass")
-    assert w.until(lambda: "ResumeSequence" in w.cs.typed)
+    assert w.until(lambda: len(_runseqs(w)) == 2)
+    assert [r["SampleName"] for r in w.cs.table] == ["26-1183", "26-1184"]
     assert w.until(lambda: cs_store.sequences.get(seq_id, db=w.h.db)["state"] == "finished")
     assert len(w.cs.injections) == 4
     assert set(w.runs(seq_id).values()) == {"ended"}
+    assert not any(t in ("PauseSequence", "ResumeSequence") for t in w.cs.typed)
 
 
-def test_a_failed_qc_keeps_chemstation_paused(world):
+def test_a_failed_qc_starts_nothing_more(world):
     w = world
     seq_id = _start(w)
-    assert w.until(lambda: w.cs.paused)
+    assert w.until(lambda: w.runs(seq_id)["AF26"] == "ended" and w.cs.seq_on == 0)
     _verdict(w, seq_id, "fail")
     w.step(200)
-    assert w.cs.paused and len(w.cs.injections) == 2
-    assert "ResumeSequence" not in w.cs.typed
+    assert len(w.cs.injections) == 2 and _runseqs(w) == ["RunSequence"]
     assert w.runs(seq_id)["26-1183"] == "waiting"

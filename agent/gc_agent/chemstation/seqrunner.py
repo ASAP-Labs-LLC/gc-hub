@@ -1,35 +1,36 @@
-"""The table runner (v9.4, spec §27 "How the hub's sequences run"): the hub's
-sequence runs as ChemStation's own sequence, driven through the command line
-(``cmdline``) and watched through ChemStation's log (``logrules``). No DDE.
+"""The table runner (v9.4, spec §27; the coordinator's ruling: blocks, as
+D17's lease): the hub's sequence runs as ChemStation's own sequence, one
+block at a time, driven through the command line (``cmdline``) and watched
+through ChemStation's log (``logrules``). No DDE.
 
-* **Start.** With an active hub sequence and no table of its own in
-  ChemStation, it asks ``/next`` (``table: true``). Only a well-formed go
-  starts anything: its run plus the hub's ``table`` (the runs after it the
-  hub approved) are written into ``_SEQUENCE[1]`` "SeqTable1" and read back
-  (``seqtable``; any difference: the go run is refused, nothing runs), then
-  ``RunSequence``. Refused first: consent off at the PC, ChemStation's name
-  not the hub's, a sequence or run already going in ChemStation, no box.
-* **Rows.** Each injection in the log is the table's next row (its vial must
-  match, else the row is ``unknown`` and ChemStation is paused): ``running``,
+* **A block** is the hub's go run and the runs after it up to and including
+  the next QC (``table``, cut there here too; a QC go runs alone). With no
+  table of its own in ChemStation, an active hub sequence, and ChemStation's
+  sequence off, the runner asks ``/next`` (``table: true``). Only a
+  well-formed go writes anything: the block goes into ``_SEQUENCE[1]``
+  "SeqTable1" and is read back (``seqtable``; any difference: the go run is
+  refused, nothing runs), then ``RunSequence``. Refused first: consent off
+  at the PC, ChemStation's name not the hub's, a sequence or run already
+  going in ChemStation, no box.
+* **Rows.** Each injection in the log is the block's next row (its vial must
+  match, else the row is ``unknown`` and the block is stopped): ``running``,
   then ``ended`` when the log leaves RUN/POSTRUN; an abort in the log is
   ``failed``. Reports go through the outbox.
-* **QC hold.** When a QC row's run starts and rows follow it,
-  ``PauseSequence`` (ChemStation stops after that run; no hub needed). Once
-  it ended and ChemStation has sat ready for ``SETTLE_S`` with no next run
-  (paused: the log has no line of its own for it), the runner asks ``/next``: a go for exactly the next row with the
-  same rest is ``ResumeSequence``; another go ends the paused sequence
-  (``StopMethod``) and writes the new table; hold stays paused (a failed QC:
-  QC only); stop is ``StopMethod``.
-* **The hub's pause** (the heartbeat's ``cs_sequence`` state paused, or no
-  sequence) is ``PauseSequence`` at once; then as after a QC.
-* **Abort** (a control request) is ``StopMethod``; the row in progress is
-  then ``failed``. ``wake`` asks at once; ``load-method`` is refused (each
-  row carries its method).
+* **After the QC** ChemStation stops by itself: the table ends there, so
+  nothing runs past an unjudged QC even with the agent or the hub gone. Once
+  the log shows the sequence off the runner asks ``/next`` again: a go (the
+  QC passed) writes the next block into the idle table; hold starts nothing.
+* **The hub's pause** (or no active sequence): ``PauseSequence`` while a run
+  is in progress, then ``StopMethod`` once it ended (between runs at once):
+  the rest of the block is dropped from ChemStation and comes back as the
+  next block when the hub resumes. **Abort** (a control request) is
+  ``StopMethod``; the row in progress is then ``failed``. ``wake`` asks at
+  once; ``load-method`` is refused (each row carries its method).
 * **ChemStation's sequence ending early** (stopped at the PC) refuses the
   next row and stops asking: the runner never restarts it by itself.
-* **Restart.** The table is kept in the ledger; a restarted agent reports
-  the row in progress ``unknown``, pauses ChemStation's sequence and asks
-  with ``restarted`` (the hub pauses for a person)."""
+* **Restart.** The block is kept in the ledger; a restarted agent reports
+  the row in progress ``unknown``, stops ChemStation's block after the run
+  in progress, and asks with ``restarted`` (the hub pauses for a person)."""
 from __future__ import annotations
 
 import json
@@ -53,8 +54,6 @@ BACKOFF_START = 5
 BACKOFF_MAX = 60
 NEXT_TIMEOUT = 10
 START_WAIT_S = 120
-SETTLE_S = 30            # ready this long after the held run, with no next run: paused
-READY = ("PRERUN", "STANDBY")
 RUNNING = ("RUN", "POSTRUN", "INJECTING")
 CONSENT_OFF = "remote control is off at this PC (tray: Allow remote control)"
 STOPPED_AT_PC = "ChemStation's sequence was stopped at the PC before this run"
@@ -63,8 +62,9 @@ RID_RE = re.compile(r"[A-Za-z0-9_]{1,64}")
 
 
 def parse_table(j, go_run):
-    """The hub's ``table`` after ``go_run``: a list of well-formed runs with
-    no repeated id or data file ([] when absent), else None (start nothing)."""
+    """The hub's ``table`` after ``go_run``: well-formed runs with no repeated
+    id or data file, cut after the first QC ([] when absent, and for a QC
+    go: a QC runs alone), else None (start nothing)."""
     raw = j.get("table") if isinstance(j, dict) else None
     if raw is None:
         return []
@@ -77,12 +77,10 @@ def parse_table(j, go_run):
         ids.add(r["id"])
         files.add(r["data_file"].casefold())
         out.append(dict(r))
-    return out
-
-
-def _same_rows(a, b):
-    keys = ("id", "vial", "name", "kind", "method", "data_file")
-    return len(a) == len(b) and all(all(x[k] == y[k] for k in keys) for x, y in zip(a, b))
+    if go_run["kind"] == "qc":
+        return []
+    qc = next((i for i, r in enumerate(out) if r["kind"] == "qc"), None)
+    return out if qc is None else out[:qc + 1]
 
 
 def _iso(dt):
@@ -105,7 +103,6 @@ class SeqRunner:
         self.backoff = 0
         self.hub_unreachable = False
         self.starts_held = False
-        self.pending = None              # a go waiting for ChemStation's paused sequence to end
         self.last_answer = None
         self._recovered = False
         raw = ledger.get_kv(KV)
@@ -169,31 +166,42 @@ class SeqRunner:
         events this pass raised."""
         now = self.clock()
         if not self._recovered:
-            self._recover(st)
+            self._recover(st, now)
         if self.t is None:
-            if self.pending is not None:
-                self._start_pending(st, now)
-            else:
-                self._maybe_ask(st, now)
+            self._maybe_ask(st, now)
             return
         self._watch(st, events, now)
 
-    def _recover(self, st):
+    def _recover(self, st, now):
+        """Spec §5 Restart: the row in progress is unknown; a block still on in
+        ChemStation is stopped after the run in progress (a drain)."""
         self._recovered = True
         t, self.t = self.t, None
         self._save()
         if t is None:
             return
-        if t["in_run"] and t["injected"]:
+        if t.get("in_run") and t.get("injected"):
             self._report(t["rows"][t["injected"] - 1], "unknown",
                          "the agent restarted while this run was in progress")
         elif t.get("expect") is not None:
             row = next((r for r in t["rows"] if r["id"] == t["expect"]), None)
             if row is not None:
                 self._report(row, "unknown", "the agent restarted before this run started")
+        later = _iso(st.last_injection)
+        if later is not None and (t.get("last_inj") is None or later > t["last_inj"]):
+            # ChemStation injected while the agent was down: the block's later rows may have run
+            for row in t["rows"][t.get("injected", 0):]:
+                if row["id"] != t.get("expect"):
+                    self._report(row, "unknown", "ChemStation may have run it while the agent "
+                                                 "was down")
         if st.sequence_on == 1:
-            log.warning("the agent restarted while ChemStation ran the hub's table: pausing it")
-            self._type(cb.pause_sequence())
+            log.warning("the agent restarted while ChemStation ran the hub's block: stopping it "
+                        "after the run in progress")
+            self.t = {"seq": t.get("seq"), "rows": [], "injected": 0, "in_run": False,
+                      "seq_seen": True, "since": now, "pause_sent": False, "stopping": False,
+                      "last_inj": _iso(st.last_injection), "expect": None, "aborted_by": None,
+                      "broken": False, "drain": True}
+            self._save()
 
     # ── asking the hub ───────────────────────────────────────────────────
     def _back_off(self, now, why):
@@ -281,31 +289,35 @@ class SeqRunner:
         self.t = {"seq": seq, "rows": [run] + table, "injected": 0, "in_run": False,
                   "seq_seen": False, "since": now, "pause_sent": False, "stopping": False,
                   "last_inj": _iso(st.last_injection), "expect": run["id"], "aborted_by": None,
-                  "broken": False}
+                  "broken": False, "drain": False}
         self._save()
         self._report(run, "started")
-        log.info("sequence %s: ChemStation runs the hub's table of %d row(s)", seq,
+        log.info("sequence %s: ChemStation runs the hub's block of %d row(s)", seq,
                  len(self.t["rows"]))
 
-    def _start_pending(self, st, now):
-        seq, run, table, since = self.pending
-        if st.sequence_on == 1 and now - since < START_WAIT_S:
-            return                                   # the paused sequence is still ending
-        self.pending = None
-        self._start(st, seq, run, table, now)
-
-    # ── watching ChemStation run the table ───────────────────────────────
+    # ── watching ChemStation run the block ───────────────────────────────
     def _row(self, i):
         return self.t["rows"][i]
 
     def _pause(self, why):
+        """PauseSequence once (retried each pass until it is typed)."""
         t = self.t
         if t["pause_sent"]:
             return
         if self._type(cb.pause_sequence()):
             t["pause_sent"] = True
             self._save()
-            log.info("sequence %s: ChemStation pauses after this run (%s)", t["seq"], why)
+            log.info("sequence %s: ChemStation stops after the run in progress (%s)", t["seq"], why)
+
+    def _stop(self, why):
+        """StopMethod once: the rest of the block leaves ChemStation."""
+        t = self.t
+        if t["stopping"]:
+            return
+        if self._type(cb.stop_method()):
+            t["stopping"] = True
+            self._save()
+            log.info("sequence %s: StopMethod (%s)", t["seq"], why)
 
     def _end_row(self, state, error=None):
         t = self.t
@@ -348,31 +360,27 @@ class SeqRunner:
         if t["in_run"] and st.acq_status not in RUNNING and st.acq_since is not None \
                 and _iso(st.acq_since) >= t["last_inj"]:
             self._end_row("ended")
-        if (self.seq_id != t["seq"] or self.seq_state == "paused") and not t["stopping"]:
-            self._pause("the hub paused the sequence" if self.seq_state == "paused"
-                        else "the hub's sequence is no longer active")
         if st.sequence_on != 1:
             return self._ended(st)
-        if t["pause_sent"] and not t["in_run"] and 0 < t["injected"] < len(t["rows"]) \
-                and not t["stopping"] and self._settled(st, now):
-            self._paused(st, now)
-
-    @staticmethod
-    def _settled(st, now):
-        """Ready for SETTLE_S with no next run: ChemStation took the pause (the
-        log has no line of its own for a paused sequence)."""
-        if st.acq_status not in READY or st.acq_since is None:
-            return False
-        return (datetime.fromtimestamp(now) - st.acq_since).total_seconds() >= SETTLE_S
+        if t.get("drain") or self.seq_id != t["seq"] or self.seq_state == "paused":
+            # stop after the run in progress: Pause while a run is on, then StopMethod
+            if st.acq_status in RUNNING or t["in_run"]:
+                self._pause("the agent restarted" if t.get("drain")
+                            else "the hub paused the sequence" if self.seq_state == "paused"
+                            else "the hub's sequence is no longer active")
+            else:
+                self._stop("the run in progress ended")
 
     def _injected(self, st):
         t = self.t
         if t["in_run"]:
             self._end_row("ended")                      # its end was missed between polls
         k = t["injected"]
+        if t.get("drain"):
+            return
         if k >= len(t["rows"]) or t["broken"]:
-            log.warning("ChemStation started a run the hub's table does not have")
-            return self._pause("a run the table does not have")
+            log.warning("ChemStation started a run the hub's block does not have")
+            return self._stop("a run the block does not have")
         row = self._row(k)
         t["injected"], t["in_run"], t["expect"] = k + 1, True, None
         self._save()
@@ -381,13 +389,12 @@ class SeqRunner:
             self._save()
             self._report(row, "unknown", "ChemStation injected vial %d; this row is vial %d"
                          % (st.vial, row["vial"]))
-            return self._pause("the vial was not the table's")
+            return self._stop("the vial was not the block's")
         self._report(row, "running")
-        if row["kind"] == "qc" and k + 1 < len(t["rows"]):
-            self._pause("a QC run started; the hub judges it before the next run")
 
     def _ended(self, st):
-        """ChemStation's sequence is off: done, stopped by us, or stopped at the PC."""
+        """ChemStation's sequence is off: the block is done, stopped by us, or
+        stopped at the PC."""
         t = self.t
         if t["in_run"]:
             if t.get("aborted_by"):
@@ -396,41 +403,14 @@ class SeqRunner:
                 self._end_row("failed", "ChemStation's sequence stopped during the run")
             else:
                 self._end_row("ended")
-        if t["injected"] < len(t["rows"]) and not t["stopping"] and not t["broken"]:
+        if (t["injected"] < len(t["rows"]) and not t["stopping"] and not t["broken"]
+                and not t.get("drain")):
             self._report(self._row(t["injected"]), "refused", STOPPED_AT_PC)
             self.stopped_seq = t["seq"]
         log.info("sequence %s: ChemStation's sequence is off", t["seq"])
         self.t = None
         self._save()
         self.next_ask = 0.0
-
-    def _paused(self, st, now):
-        """ChemStation stopped after a QC (or the hub's pause): ask the hub."""
-        t = self.t
-        if self.starts_held:
-            return
-        got = self._ask(t["seq"], now)
-        if got is None:
-            return
-        decision, run, table = got
-        if decision == "hold":
-            return
-        rest = t["rows"][t["injected"]:]
-        if decision == "go" and _same_rows([run] + table, rest):
-            if not self.consent_fn():
-                return self._report(run, "refused", CONSENT_OFF)
-            if self._type(cb.resume_sequence()):
-                t["pause_sent"], t["expect"] = False, run["id"]
-                self._save()
-                log.info("sequence %s: the hub said go; ChemStation resumes", t["seq"])
-            return
-        if decision == "go":
-            self.pending = (t["seq"], run, table, now)
-        else:
-            self.stopped_seq = t["seq"]
-        if self._type(cb.stop_method()):
-            t["stopping"] = True
-            self._save()
 
     # ── control requests (the control long-poll) ─────────────────────────
     def handle_request(self, req):
@@ -453,7 +433,6 @@ class SeqRunner:
             if self.request_heartbeat is not None:
                 self.request_heartbeat()
             return self._final(rid, "done", detail="asking the hub for the next run")
-        self.pending = None
         if not self.consent_fn():
             return self._final(rid, "refused", error=CONSENT_OFF)
         if not self._accept(rid):

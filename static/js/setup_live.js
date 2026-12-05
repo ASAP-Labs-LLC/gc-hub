@@ -290,9 +290,9 @@
                     if (want) {
                         const a = await C.ask({ title: 'Turn on remote control for ' + NAME + '?', ok: 'Turn it on',
                             text: st.cl.cmdline
-                                ? 'The hub may run ' + NAME + "'s sequences through ChemStation's command line: ChemStation pauses after " +
-                                  'each QC run and goes on only when the QC passes. Turning it off here, or Allow remote control off at ' +
-                                  'the PC, stops control at once.'
+                                ? 'The hub may start ' + NAME + "'s runs through ChemStation's command line, a block at a time: " +
+                                  "each block ends with a QC, ChemStation stops after it, and the next block starts only when the hub's " +
+                                  'QC check passes. Turning it off here, or Allow remote control off at the PC, starts nothing more.'
                                 : 'The hub may start ' + NAME + "'s vials one at a time, only when its gate says go. Turning it off here, " +
                                   "or Allow remote control off at the PC, stops control at once." });
                         if (!a) return;

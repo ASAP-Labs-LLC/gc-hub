@@ -1,9 +1,9 @@
-"""v9.4 (spec §27 "How the hub's sequences run"): an agent driving
+"""v9.4 (spec §27 "How the hub's sequences run", blocks): an agent driving
 ChemStation's own sequence asks ``/next`` with ``table: true``; a go then
-carries ``table``: the waiting runs after it the gate would let through if
-every QC in it passes (the agent pauses ChemStation at each QC's start), each
-with its data file assigned and leased, so their reports are accepted; it
-stops before a sample QC only would hold. The heartbeat answer's
+carries ``table``: the waiting runs after it up to and including the next
+QC (a block; ChemStation stops by itself after it), each with its data file
+assigned and leased, so their reports are accepted; it stops before a
+sample QC only would hold. The heartbeat answer's
 ``cs_sequence`` carries the state (paused pauses ChemStation), and a table's
 runs can't be removed or moved while ChemStation runs them."""
 from __future__ import annotations
@@ -48,14 +48,26 @@ def facts(runs, **over):
     return gate.GateFacts(**f)
 
 
-def test_the_table_runs_past_a_waiting_qc():
+def test_a_block_ends_at_the_next_qc():
+    """Blocks (the coordinator's ruling, D17's lease): ChemStation's table holds the
+    runs up to and including the next QC, so nothing runs past an unjudged QC."""
     runs = [fact(1, "blank"), fact(2, "qc"), fact(3, "sample"), fact(4, "qc"), fact(5, "sample")]
-    assert gate.table(facts(runs), 1) == (2, 3, 4, 5)
+    assert gate.table(facts(runs), 1) == (2,)
+    runs = [fact(1, "qc", "ended", verdict="pass"), fact(2, "sample"), fact(3, "sample"),
+            fact(4, "qc"), fact(5, "sample")]
+    assert gate.table(facts(runs), 2) == (3, 4)
+
+
+def test_a_qc_go_runs_alone():
+    runs = [fact(1, "qc"), fact(2, "sample"), fact(3, "sample")]
+    assert gate.table(facts(runs), 1) == ()
 
 
 def test_qc_only_stops_before_a_sample():
     runs = [fact(1, "cal"), fact(2, "qc"), fact(3, "sample")]
     assert gate.table(facts(runs, qc_only=True), 1) == (2,)
+    runs = [fact(1, "cal"), fact(2, "sample"), fact(3, "qc")]
+    assert gate.table(facts(runs, qc_only=True), 1) == ()
 
 
 def test_a_sample_with_no_qc_before_it_follows_the_gate():
@@ -88,12 +100,12 @@ def test_a_go_carries_the_table_assigned_and_leased(cshub):
     seq_id, ids = make_sequence(cshub.db, ROWS)
     body = _ask(cshub, seq_id)
     assert body["decision"] == "go" and body["run"]["id"] == ids[0]
-    assert [r["id"] for r in body["table"]] == ids[1:]
-    assert [r["data_file"] for r in body["table"]] == ["GC2_R%06d" % i for i in ids[1:]]
+    assert [r["id"] for r in body["table"]] == ids[1:2]               # up to the first QC
+    assert [r["data_file"] for r in body["table"]] == ["GC2_R%06d" % ids[1]]
     assert body["lease"] == [] and body["lease_expires_at"]
-    for rid in ids[1:]:
-        r = cs_store.runs.get(rid, db=cshub.db)
-        assert r["state"] == "waiting" and r["leased_at"] and r["attempt"] == 1
+    r = cs_store.runs.get(ids[1], db=cshub.db)
+    assert r["state"] == "waiting" and r["leased_at"] and r["attempt"] == 1
+    assert all(cs_store.runs.get(i, db=cshub.db)["leased_at"] is None for i in ids[2:])
 
 
 def test_without_table_the_answer_is_v9_0s(cshub):
@@ -144,14 +156,19 @@ def test_the_heartbeat_names_the_sequence_and_its_state(cshub):
 def test_a_tables_runs_cannot_be_removed_or_moved_while_running(cshub):
     cshub.ready()
     cshub.heartbeat("gc2", block=TABLE_BLOCK)
-    seq_id, ids = make_sequence(cshub.db, ROWS)
-    _ask(cshub, seq_id, status=TABLE_BLOCK)
+    seq_id, ids = make_sequence(cshub.db, [{"name": "26-1183", "kind": "sample", "vial": 3},
+                                           {"name": "26-1184", "kind": "sample", "vial": 4},
+                                           {"name": "AF26", "kind": "qc", "vial": 2},
+                                           {"name": "26-1185", "kind": "sample", "vial": 5}])
+    body = _ask(cshub, seq_id, status=TABLE_BLOCK)
+    assert [r["id"] for r in body["table"]] == ids[1:3]
     with pytest.raises(Refused) as exc:
-        sequences.edit_runs(seq_id, {"remove": [ids[3]]}, by="Ryan", db=cshub.db)
+        sequences.edit_runs(seq_id, {"remove": [ids[1]]}, by="Ryan", db=cshub.db)
     assert "sequence table" in exc.value.message
+    sequences.edit_runs(seq_id, {"remove": [ids[3]]}, by="Ryan", db=cshub.db)   # not in the block
     sequences.pause(seq_id, by="Ryan", reason="change the runs", db=cshub.db)
-    sequences.edit_runs(seq_id, {"remove": [ids[3]]}, by="Ryan", db=cshub.db)
-    assert cs_store.runs.get(ids[3], db=cshub.db)["state"] == "removed"
+    sequences.edit_runs(seq_id, {"remove": [ids[1]]}, by="Ryan", db=cshub.db)
+    assert cs_store.runs.get(ids[1], db=cshub.db)["state"] == "removed"
 
 
 def test_a_hold_keeps_the_names_of_runs_that_never_started(cshub):
