@@ -6,7 +6,10 @@ that GC's long-poll; an ``abort`` cancels every undelivered request first.
 ``threading.Condition`` per instrument, so a request issued mid-wait comes
 back at once). ``report`` takes the agent's outcome; a cancelled or expired
 request answers 409 ("do not run it"). A request not accepted within 2 minutes
-expires (``expire_due``, called by the ticker, and at report time)."""
+expires (``expire_due``, called by the ticker, and at report time); one
+accepted but not finished within its op's time (``ACCEPTED_FOR``: an agent
+that restarted, a step that never came back) ends as failed, "unknown: ...",
+so the Setup page's steps never stay greyed out (v9.4 round 3)."""
 from __future__ import annotations
 
 import logging
@@ -39,6 +42,14 @@ STEP_ARGS = {"read-table": (), "write-test-table": ("qc_name", "method", "inst_n
              "run-test": ("qc_name", "inst_name"), "abort-test": ("qc_name", "inst_name"),
              "restore-table": ("inst_name",)}
 RESULT_MAX = 64 * 1024
+# v9.4 round 3: how long an accepted request may run before the hub gives up on
+# it (the agent's own limits plus margin: run-test 3 h, abort-test 1 h)
+ACCEPTED_FOR = {"run-test": timedelta(hours=4), "abort-test": timedelta(hours=2),
+                "read-table": timedelta(minutes=30), "write-test-table": timedelta(minutes=30),
+                "restore-table": timedelta(minutes=30)}
+ACCEPTED_DEFAULT = timedelta(minutes=15)
+GAVE_UP = ("unknown: no word from the GC PC %s after it took this request (its agent may have "
+           "restarted); check ChemStation at the PC")
 
 _conds_lock = threading.Lock()
 _conds: dict = {}          # iid -> Condition
@@ -218,8 +229,45 @@ def _result(raw: Any) -> Optional[dict]:
 
 
 def expire_due(*, db=None, now=None) -> int:
-    """Pending/delivered requests past their 2 minutes become ``expired``."""
-    rows = cs_store.requests.expire(now=iso(utc_now(now)), db=_db(db))
-    for iid in {r["instrument_id"] for r in rows}:
+    """Pending/delivered requests past their 2 minutes become ``expired``; an
+    accepted one past its op's ``ACCEPTED_FOR`` ends as failed ("unknown")."""
+    db = _db(db)
+    now = utc_now(now)
+    rows = cs_store.requests.expire(now=iso(now), db=db)
+    gave_up = _give_up_on_accepted(db, now)
+    for iid in {r["instrument_id"] for r in rows + gave_up}:
         live.publish("instrument", {"instrument_id": iid})
-    return len(rows)
+    return len(rows) + len(gave_up)
+
+
+def _words(td: timedelta) -> str:
+    mins = int(td.total_seconds() // 60)
+    return f"{mins // 60} h" if mins % 60 == 0 and mins >= 60 else f"{mins} min"
+
+
+def _give_up_on_accepted(db, now) -> list:
+    out = []
+    for req in cs_store.requests.accepted(db=db):
+        limit = ACCEPTED_FOR.get(req["op"], ACCEPTED_DEFAULT)
+        since = parse_iso(req.get("accepted_at"))
+        if since is None or now - since < limit:
+            continue
+        error = GAVE_UP % _words(limit)
+        with store.connection(db) as conn:
+            with store.write_txn(conn):
+                cur = cs_store.requests.get(req["id"], db=conn)
+                if cur is None or cur["state"] != "accepted":
+                    continue
+                cs_store.requests.update(req["id"], state="failed", error=error,
+                                         finished_at=iso(now), db=conn)
+                store.instrument_events.add(conn, req["instrument_id"], "cs_request", by="hub",
+                                            detail={"id": req["id"], "op": req["op"],
+                                                    "state": "failed", "error": error})
+        log.warning("control request %s (%s) on %s: accepted %s ago and never finished; "
+                    "ended as unknown", req["id"], req["op"], req["instrument_id"], _words(limit))
+        if req["op"] in STEP_ARGS:
+            import run_setup
+            run_setup.step_reported(req["instrument_id"], req["id"], "failed", error=error,
+                                    db=db, now=now)
+        out.append(req)
+    return out

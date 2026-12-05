@@ -163,3 +163,43 @@ def test_the_route(hub, monkeypatch):
     r = c.post(path, json={"password": pw, "step": 2})
     assert r.status_code == 409 and r.get_json()["reason"] == "busy"
     assert c.post(path, json={"password": pw, "step": 9}).status_code == 400
+
+
+# ── round 3, B5: a step the GC PC took but never finished doesn't grey the page out ──
+@pytest.mark.parametrize("step, hours", [(1, 1), (3, 5), (4, 3)])
+def test_a_step_accepted_but_never_finished_ends_as_unknown(hub, step, hours):
+    from datetime import timedelta
+    kw = {"person": "Ana", "confirm": True} if step >= 3 else {}
+    t0 = utcnow()
+    req = run_setup.run_step("gc2", step, by="Ryan", db=hub.db, now=t0, **kw)["request"]
+    assert cs_control.report("gc2", req["id"], {"state": "accepted"}, db=hub.db,
+                             now=t0)[0] == 200
+    assert cs_control.expire_due(db=hub.db, now=t0 + timedelta(minutes=10)) == 0   # still on
+    with pytest.raises(Refused):
+        run_setup.run_step("gc2", "restore", by="Ryan", db=hub.db, now=t0)
+    assert cs_control.expire_due(db=hub.db, now=t0 + timedelta(hours=hours)) == 1
+    r = _req(hub, req["id"])
+    assert r["state"] == "failed" and r["error"].startswith("unknown:")
+    assert _view(hub)["steps"][step - 1]["state"] == "failed"
+    run_setup.run_step("gc2", "restore", by="Ryan", db=hub.db)        # no longer greyed out
+
+
+def test_a_late_report_after_the_hub_gave_up_is_refused(hub):
+    from datetime import timedelta
+    t0 = utcnow()
+    req = run_setup.run_step("gc2", 1, by="Ryan", db=hub.db, now=t0)["request"]
+    cs_control.report("gc2", req["id"], {"state": "accepted"}, db=hub.db, now=t0)
+    cs_control.expire_due(db=hub.db, now=t0 + timedelta(hours=2))
+    code, _ = cs_control.report("gc2", req["id"], {"state": "done"}, db=hub.db,
+                                now=t0 + timedelta(hours=2, minutes=1))
+    assert code == 409 and _req(hub, req["id"])["state"] == "failed"
+
+
+def test_an_accepted_abort_that_never_finishes_ends_too(hub):
+    from datetime import timedelta
+    t0 = utcnow()
+    req = cs_control.issue("gc2", "abort", {}, by="Ryan", db=hub.db, now=t0)
+    cs_control.report("gc2", req["id"], {"state": "accepted"}, db=hub.db, now=t0)
+    assert cs_control.expire_due(db=hub.db, now=t0 + timedelta(minutes=5)) == 0
+    assert cs_control.expire_due(db=hub.db, now=t0 + timedelta(minutes=16)) == 1
+    assert _req(hub, req["id"])["state"] == "failed"

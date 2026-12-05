@@ -50,6 +50,9 @@ log = logging.getLogger("gc_agent.chemstation.seqrunner")
 
 KV = "cs_table"
 KV_LAST = "cs_table_last"      # the last block the agent wrote: its rows and column kinds
+KV_ABORT = "cs_abort_watch"    # an abort being watched, so a restart can say so
+ABORT_RESTARTED = ("unknown: the agent restarted while it watched this abort (StopMethod was "
+                   "typed): check ChemStation at the PC")
 HOLD_ASK_S = 5
 BACKOFF_START = 5
 BACKOFF_MAX = 60
@@ -119,9 +122,18 @@ class SeqRunner:
         self.starts_held = False
         self.last_answer = None
         self._recovered = False
-        self.abort_watch = None           # an abort waiting for the log to show it stopped
+        self._abort_watch = None          # an abort waiting for the log to show it stopped
         raw = ledger.get_kv(KV)
         self.t = json.loads(raw) if raw else None
+
+    @property
+    def abort_watch(self):
+        return self._abort_watch
+
+    @abort_watch.setter
+    def abort_watch(self, w):                  # round 3, B5: kept in the ledger
+        self._abort_watch = w
+        self.ledger.set_kv(KV_ABORT, json.dumps(w) if w is not None else "")
 
     # ── from the heartbeat and the bridge ────────────────────────────────
     def set_sequence(self, seq_id, state=None):
@@ -199,6 +211,7 @@ class SeqRunner:
         """Spec §5 Restart: the row in progress is unknown; a block still on in
         ChemStation is stopped after the run in progress (a drain)."""
         self._recovered = True
+        self._recover_abort()
         t, self.t = self.t, None
         self._save()
         if t is None:
@@ -226,6 +239,24 @@ class SeqRunner:
                       "broken": False, "drain": True,
                       "collisions": getattr(st, "edit_collisions", 0)}
             self._save()
+
+    def _recover_abort(self):
+        """An abort watched when the agent stopped: reported unknown (once, before
+        any new request can set a watch)."""
+        if getattr(self, "_abort_recovered", False):
+            return
+        self._abort_recovered = True
+        raw = self.ledger.get_kv(KV_ABORT)
+        if not raw:
+            return
+        try:
+            w = json.loads(raw)
+        except ValueError:
+            w = None
+        self.abort_watch = None
+        if isinstance(w, dict) and isinstance(w.get("rid"), str):
+            log.warning("the agent restarted while it watched abort %s", w["rid"])
+            self._final(w["rid"], "failed", error=ABORT_RESTARTED)
 
     # ── asking the hub ───────────────────────────────────────────────────
     def _back_off(self, now, why):
@@ -558,6 +589,7 @@ class SeqRunner:
     # ── control requests (the control long-poll) ─────────────────────────
     def handle_request(self, req):
         """wake, abort or load-method: ignored, not-accepted, refused, done or sent."""
+        self._recover_abort()
         if not isinstance(req, dict) or not isinstance(req.get("id"), str) \
                 or not RID_RE.fullmatch(req["id"]):
             return "ignored"

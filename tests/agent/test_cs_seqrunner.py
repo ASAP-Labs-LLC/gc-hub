@@ -271,3 +271,34 @@ def test_a_table_edited_at_the_pc_during_the_block_stops_it(kit):
     assert kit.cs.seq_on == 0 and len(kit.cs.injections) == 1
     err = [b for r, b in kit.hub.cs_run_reports if r == 4][-1]["error"]
     assert "edited" in err
+
+
+def test_an_abort_watched_when_the_agent_restarted_is_reported(tmp_path, hub, clock):
+    """Round 3, B5: the abort's watch survives a restart as a report, never silence."""
+    k = TableKit(tmp_path, hub, clock)
+    k.runner.set_sequence(7)
+    _seq(k, go(BLANK, [QC]))
+    assert k.run_until(lambda: (1, "running") in k.reports())
+    k.cs.stop_method = lambda: None                         # ChemStation doesn't stop (yet)
+    assert k.runner.handle_request({"id": "csr_1", "op": "abort", "args": {},
+                                    "issued_by": "Ryan"}) == "sent"
+    k.step()
+    k.runner = k.make_runner()                              # the agent restarts
+    k.runner.set_sequence(7)
+    k.step(2)
+    got = [b for r, b in k.hub.cs_control_reports if r == "csr_1" and b["state"] != "accepted"]
+    assert got and got[0]["state"] == "failed" and got[0]["error"].startswith("unknown:")
+
+
+def test_an_abort_right_after_a_restart_is_not_mistaken_for_an_old_one(tmp_path, hub, clock):
+    k = TableKit(tmp_path, hub, clock)
+    k.runner.set_sequence(7)
+    _seq(k, go(BLANK, [QC]))
+    assert k.run_until(lambda: (1, "running") in k.reports())
+    k.runner = k.make_runner()                              # restarted; no pass yet
+    k.runner.set_sequence(7)
+    assert k.runner.handle_request({"id": "csr_5", "op": "abort", "args": {},
+                                    "issued_by": "Ryan"}) == "sent"
+    k.step(3)
+    got = [b for r, b in k.hub.cs_control_reports if r == "csr_5" and b["state"] != "accepted"]
+    assert not got or not (got[0].get("error") or "").startswith("unknown: the agent restarted")

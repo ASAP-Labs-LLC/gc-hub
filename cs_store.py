@@ -745,6 +745,15 @@ class requests:  # noqa: N801
             return [_request(conn, rid) for rid in ids]
 
     @staticmethod
+    def accepted(*, db: store.Db = None) -> list[dict]:
+        """Every ``accepted`` request (any instrument), oldest first (v9.4 round 3:
+        the hub ends one the agent took but never finished)."""
+        with store.connection(db) as conn:
+            ids = [r[0] for r in conn.execute(
+                "SELECT id FROM cs_requests WHERE state='accepted' ORDER BY accepted_at, rowid")]
+            return [_request(conn, rid) for rid in ids]
+
+    @staticmethod
     def cancel_undelivered(iid: str, *, except_id: str, db: store.Db = None) -> int:
         """An abort supersedes: the instrument's other ``pending`` requests
         become ``cancelled`` (``finished_at`` = now). Returns how many."""

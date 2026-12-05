@@ -251,3 +251,34 @@ def test_step_3_says_whether_a_collision_line_followed_runsequence(kit, logged):
     assert (words in f["detail"]) is logged
     if not logged:
         assert "no edit-collision line" in f["detail"]
+
+
+# ── round 3, B5: a step the agent held when it stopped is reported when it starts ──
+def _restart(kit):
+    kit.p0 = phase0.Phase0(kit.cl, kit.outbox, client_fn=lambda: kit.client,
+                           consent_fn=lambda: kit.consent, block_fn=lambda: {},
+                           busy_fn=lambda: kit.busy, inst_name_fn=lambda: "D7096",
+                           clock=kit.clock)
+
+
+def test_a_step_held_when_the_agent_stopped_is_reported_as_unknown(kit):
+    kit.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
+    assert kit.req("run-test", rid="csr_2", qc_name="AF26") == "sent"
+    kit.step(3)
+    assert kit.final("csr_2") is None                       # still running
+    _restart(kit)                                           # the agent restarts mid-step
+    assert kit.p0.busy() is False
+    kit.step()
+    f = kit.final("csr_2")
+    assert f["state"] == "failed" and f["error"].startswith("unknown: the agent restarted")
+    kit.step(5)
+    assert len([b for r, b in kit.hub.cs_control_reports if r == "csr_2"
+                and b["state"] != "accepted"]) == 1         # said once
+
+
+def test_a_finished_step_is_not_reported_again_after_a_restart(kit):
+    assert kit.req("read-table", rid="csr_1") == "done"
+    _restart(kit)
+    kit.step(2)
+    assert len([b for r, b in kit.hub.cs_control_reports if r == "csr_1"
+                and b["state"] != "accepted"]) == 1

@@ -64,6 +64,9 @@ RID_RE = re.compile(r"[A-Za-z0-9_]{1,64}")
 NOT_IDLE = ("The GC is not idle per ChemStation's log (a run or a sequence is on, or the log "
             "shows no state yet); nothing was sent")
 NOT_TEST = "ChemStation's table isn't the test table: write the test table first; nothing was sent"
+KV_PENDING = "cs_phase0_pending"         # the step in hand, so a restart can say so
+RESTARTED = ("unknown: the agent restarted during this step (%s); it may or may not have "
+             "finished: check ChemStation at the PC")
 
 class Refusal(Exception):
     def __init__(self, reason):
@@ -308,11 +311,40 @@ class Phase0:
     """The four steps as control requests, on the log bridge's thread."""
 
     def __init__(self, cmd, outbox, client_fn, consent_fn, block_fn, busy_fn, inst_name_fn,
-                 clock=time.time):
+                 clock=time.time, ledger=None):
         self.cmd, self.outbox, self.client_fn = cmd, outbox, client_fn
         self.consent_fn, self.block_fn, self.busy_fn = consent_fn, block_fn, busy_fn
         self.inst_name_fn, self.clock = inst_name_fn, clock
+        self.ledger = ledger if ledger is not None else getattr(outbox, "ledger", None)
+        self._pending = None
+        self._recovered = False
+
+    # round 3, B5: the step in hand is kept in the ledger; a restarted agent
+    # reports it ("unknown") instead of leaving the hub's request open
+    @property
+    def pending(self):
+        return self._pending
+
+    @pending.setter
+    def pending(self, p):
+        self._pending = p
+        if self.ledger is not None:
+            self.ledger.set_kv(KV_PENDING, json.dumps(p) if p is not None else "")
+
+    def _recover(self):
+        self._recovered = True
+        raw = self.ledger.get_kv(KV_PENDING) if self.ledger is not None else None
+        if not raw:
+            return
+        try:
+            p = json.loads(raw)
+        except ValueError:
+            p = None
         self.pending = None
+        if isinstance(p, dict) and isinstance(p.get("rid"), str):
+            log.warning("phase 0: the agent restarted during %s (%s): reporting it unknown",
+                        p.get("op"), p["rid"])
+            self._final(p["rid"], "failed", error=RESTARTED % p.get("op"))
 
     def busy(self):
         return self.pending is not None
@@ -337,6 +369,8 @@ class Phase0:
             raise Refusal("there is no kept table to put back")
 
     def handle(self, req, st):
+        if not self._recovered:
+            self._recover()                  # before this request can be the step in hand
         if not isinstance(req, dict) or not isinstance(req.get("id"), str) \
                 or not RID_RE.fullmatch(req["id"]):
             return "ignored"
@@ -408,6 +442,8 @@ class Phase0:
 
     # ── what the log shows afterwards ────────────────────────────────────
     def step(self, st):
+        if not self._recovered:
+            self._recover()
         p = self.pending
         if p is None:
             return
