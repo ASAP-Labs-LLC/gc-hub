@@ -11,6 +11,12 @@ probe and a supervised try on GC-2 confirm them; until then run-vial and
 abort refuse with PHASE0 and the heartbeat says vial_supported /
 abort_supported false.
 
+v9.4 (spec §27): this DDE path stays disabled for good. It is never built
+(DDE is locked, rules.BRIDGE_LOCKED), and the hub's runs go through
+ChemStation's own sequence and its command line instead (cmdbuild,
+cmdline, seqtable, seqrunner); the run-vial/vial-variable path that phase
+0 never confirmed is kept only so a rollback reads the same code.
+
 Consent (chemstation.enabled and control_enabled, the tray's Allow remote
 control) is a callable checked again right before every command, so turning
 it off during a 60 s LoadMethod stops the vial before anything else is sent."""
