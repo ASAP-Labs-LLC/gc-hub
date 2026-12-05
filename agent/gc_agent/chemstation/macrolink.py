@@ -120,7 +120,7 @@ class Heartbeat:
     """The macro's heartbeat file: its age (s, from the file's time) and fields."""
 
     FIELDS = ("tag", "protocol", "kind", "counter", "cs_time", "cp", "inst_name", "deadline",
-              "cps", "mode", "version")
+              "cps", "mode", "version", "offline")
 
     def __init__(self, age, text, mtime):
         self.age, self.mtime = age, mtime
@@ -137,6 +137,7 @@ class Heartbeat:
         self.cps = [c for c in vals.get("cps", "").split(",") if c]
         self.mode = vals.get("mode", "")
         self.version = vals.get("version", "")
+        self.offline = _num(vals.get("offline"))    # _Offline: 0 is the online session
 
 
 def _num(raw):
@@ -268,6 +269,12 @@ class MacroLink:
         if not hb.ok or hb.protocol != str(PROTOCOL):
             return "not-running", ("its heartbeat isn't protocol %d (install the GC Hub macro "
                                    "again and restart ChemStation)" % PROTOCOL)
+        if hb.offline is None:
+            return "not-running", ("its heartbeat doesn't say it runs in ChemStation's online "
+                                   "session (install the GC Hub macro again)")
+        if hb.offline != 0:
+            return "not-running", ("it runs in an offline ChemStation session, which has no "
+                                   "instrument")
         if hb.age > self.fresh_s:
             return "not-running", ("no heartbeat for %d s: ChemStation may be busy or closed, or "
                                    "the macro stopped" % hb.age)

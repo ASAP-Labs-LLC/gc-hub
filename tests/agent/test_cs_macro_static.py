@@ -315,3 +315,19 @@ def test_the_trap_is_the_one_gc2s_own_macros_use():
 def test_every_macro_that_touches_files_or_processors_traps_errors(name):
     body = _macro(name)
     assert any(s.startswith("On Error ") for s in body[:6]), name
+
+
+def test_every_delete_is_right_after_a_check_that_it_is_a_file():
+    """Delete removes a folder with everything in it (help: Delete.htm), so the
+    line before every Delete checks FileStat(MODE, <the same path>) = 1."""
+    stmts = [s for _m, s in _statements()]
+    deletes = 0
+    for i, s in enumerate(stmts):
+        m = re.match(r"Delete (.+), DONTASK$", s)
+        if s.lower().startswith("delete"):
+            assert m, s
+            deletes += 1
+            assert stmts[i - 1] == "If FileStat(MODE, %s) = 1 Then" % m.group(1), (stmts[i - 1], s)
+    assert deletes >= 8
+    assert not any("<> -1 Then" in s and i + 1 < len(stmts) and stmts[i + 1].startswith("Delete")
+                   for i, s in enumerate(stmts))

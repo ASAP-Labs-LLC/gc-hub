@@ -25,6 +25,7 @@ import fnmatch
 import ntpath
 import os
 import re
+import shutil
 
 from .fake_cmdline import _CsError
 
@@ -255,6 +256,8 @@ class MacroChemStation:
         self.findfile_reverse = False
         self.open_fails = set()  # file numbers ChemStation already uses (Open is an error)
         self.input_strips_cr = False
+        self.offline = 0.0       # _Offline: 0 in the online session
+        self.deleted_dirs = []   # folders a Delete removed (it removes them, help: Delete.htm)
 
     # ── paths ──
     def local(self, path):
@@ -456,6 +459,10 @@ class MacroChemStation:
             if len(args) != 2 or args[1].upper() != "DONTASK":
                 raise AssertionError("Delete without DONTASK asks the person: %s" % s)
             path = self.local(self._eval(f, args[0]))
+            if os.path.isdir(path):                 # help: Delete.htm removes a folder too
+                self.deleted_dirs.append(path)
+                shutil.rmtree(path)
+                return
             if not os.path.isfile(path):
                 raise MacroError("cannot delete %s" % path)
             os.remove(path)
@@ -615,6 +622,8 @@ class MacroChemStation:
             return f.cp.err_msg
         if key == "_sequence":
             return Reg("_SEQUENCE")
+        if key == "_offline":
+            return float(self.offline)
         if key in NUMERIC_VARS or key in TEXT_VARS:
             canon = {"acqstatus$": "ACQSTATUS$", "_sequenceon": "_SequenceOn",
                      "_methodon": "_MethodOn", "_instname$": "_InstName$",
@@ -829,7 +838,8 @@ class _Parser:
                         name = self.take("id")[1].lower()
                         self.take("op", ")")
                         if sel == "variable":
-                            return 1.0 if (name in self.f.vars or name in self.cs.globals) else 0.0
+                            return 1.0 if (name in self.f.vars or name in self.cs.globals
+                                           or name in ("_offline", "_autopath$")) else 0.0
                         if sel == "macro":
                             return 1.0 if name in self.cs.macros else 0.0
                         raise MacroError("Check selector %s" % sel)

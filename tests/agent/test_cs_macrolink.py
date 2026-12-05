@@ -350,3 +350,21 @@ def test_a_file_the_macros_start_sweep_set_aside_never_ran(kit):
     with pytest.raises(cmdline.Unavailable) as e:
         kit.link.send(cb.run_sequence())
     assert "set the command aside" in e.value.reason and "never ran" in e.value.reason
+
+
+def _heartbeat(kit, offline_field):
+    hb = kit.box / "heartbeat.txt"
+    parts = hb.read_text().rstrip("\r\n").split("\t")
+    parts = parts[:11] + ([offline_field] if offline_field is not None else [])
+    hb.write_text("\t".join(parts) + "\r\n")
+    os.utime(str(hb), (kit.clock(), kit.clock()))
+
+
+@pytest.mark.parametrize("field,why", [("1", "offline"), (None, "online"), ("x", "online")])
+def test_an_offline_or_unstated_session_is_refused(kit, field, why):
+    kit.mac.cps["gchub"].blocked = True
+    _heartbeat(kit, field)
+    state, reason = kit.link.status()
+    assert state == "not-running" and why in reason
+    with pytest.raises(cmdline.Unavailable):
+        kit.link.send(cb.run_sequence())

@@ -444,7 +444,7 @@ Name GCHubRunFile
   ans$ = GCHubBox$ + "ans-" + sq$ + ".txt"
   opened = 0
   GCHubE = 0
-  If FileStat(MODE, tmp$) <> -1 Then
+  If FileStat(MODE, tmp$) = 1 Then
     Delete tmp$, DONTASK
   EndIf
   If FileStat(MODE, tmp$) <> -1 Then
@@ -530,7 +530,7 @@ Name GCHubRunFile
   Close #93
   GCHubLastMode$ = GCHubMode$
   GCHubE = 0
-  If FileStat(MODE, ans$) <> -1 Then
+  If FileStat(MODE, ans$) = 1 Then
     Delete ans$, DONTASK
   EndIf
   Rename tmp$, ans$
@@ -550,7 +550,7 @@ Name GCHubDoFile
   cf$ = GCHubBox$ + fl$
   rf$ = GCHubBox$ + "cmd-" + sq$ + ".run"
   GCHubE = 0
-  If FileStat(MODE, rf$) <> -1 Then
+  If FileStat(MODE, rf$) = 1 Then
     Delete rf$, DONTASK
   EndIf
   GCHubE = 0
@@ -564,7 +564,9 @@ Name GCHubDoFile
   GCHubCheck rf$, sq$
   GCHubRunFile rf$, sq$
   GCHubE = 0
-  Delete rf$, DONTASK
+  If FileStat(MODE, rf$) = 1 Then
+    Delete rf$, DONTASK
+  EndIf
 EndMacro
 
 Name GCHubOldest$
@@ -681,9 +683,9 @@ Name GCHubBeat
   s$ = "GCHUB-HB" + Chr$(9) + "1" + Chr$(9) + GCHubKind$ + Chr$(9) + Val$(GCHubBeats)
   s$ = s$ + Chr$(9) + Val$(Time()) + Chr$(9) + CpName$(0) + Chr$(9) + _InstName$
   s$ = s$ + Chr$(9) + Val$(GCHubDl) + Chr$(9) + GCHubCps$ + Chr$(9) + GCHubLastMode$
-  s$ = s$ + Chr$(9) + GCHubVer$
+  s$ = s$ + Chr$(9) + GCHubVer$ + Chr$(9) + Val$(GCHubOff)
   GCHubE = 0
-  If FileStat(MODE, tmp$) <> -1 Then
+  If FileStat(MODE, tmp$) = 1 Then
     Delete tmp$, DONTASK
   EndIf
   If FileStat(MODE, tmp$) <> -1 Then
@@ -714,7 +716,7 @@ Name GCHubEnd
   hb$ = GCHubBox$ + "heartbeat.txt"
   s$ = "GCHUB-STOPPED" + Chr$(9) + "1" + Chr$(9) + wy$ + Chr$(9) + Val$(Time())
   GCHubE = 0
-  If FileStat(MODE, tmp$) <> -1 Then
+  If FileStat(MODE, tmp$) = 1 Then
     Delete tmp$, DONTASK
   EndIf
   If FileStat(MODE, tmp$) = -1 Then
@@ -748,6 +750,13 @@ Name GCHubLoop
   GCHubFatal$ = ""
   GCHubCpBusy = 0
   GCHubCps$ = GCHubCpList$(1)
+  GCHubOff = 1
+  If Check(Variable, _Offline) = 1 Then
+    GCHubOff = _Offline
+  EndIf
+  If GCHubOff <> 0 Then
+    GCHubFatal$ = "this is an offline ChemStation session"
+  EndIf
   GCHubSweep "txt", "gone"
   GCHubSweep "run", "lost"
   GCHubBeats = 0
@@ -764,10 +773,10 @@ Name GCHubLoop
       wy$ = GCHubFatal$
     EndIf
     If wy$ = "" Then
+      GCHubE = 0
       If FileStat(MODE, GCHubBox$ + "stop.txt") = 1 Then
-        wy$ = "the stop file"
-        GCHubE = 0
         Delete GCHubBox$ + "stop.txt", DONTASK
+        wy$ = "the stop file"
       EndIf
     EndIf
     If (wy$ = "") And (GCHubRun <> 1) Then
@@ -826,6 +835,14 @@ Name GCHubStart
   GCHubSettings
   If Check(Variable, GCHubRun) = 0 Then
     GCHubRun = 0
+  EndIf
+  GCHubOff = 1
+  If Check(Variable, _Offline) = 1 Then
+    GCHubOff = _Offline
+  EndIf
+  If GCHubOff <> 0 Then
+    Print "GC Hub macro not started - this is an offline ChemStation session"
+    Return
   EndIf
   hb$ = GCHubBox$ + "heartbeat.txt"
   If FileStat(MODE, GCHubDir$) <> 2 Then

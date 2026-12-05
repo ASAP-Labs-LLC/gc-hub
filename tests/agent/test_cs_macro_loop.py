@@ -400,3 +400,29 @@ def test_more_than_500_lines_in_one_file_is_refused(env):
     env.write(24, ["Q ACQSTATUS$"] * 500)
     ans = env.answer(24, wait=60)
     assert ans[1][0].strip() == "L0001"                  # 500 is still taken
+
+
+# ── review B3: never in an offline session; cheap: Delete never a folder ─
+def test_an_offline_chemstation_session_never_starts_the_loop(env):
+    env.mac.offline = 1.0
+    env.start()
+    env.mac.advance(3)
+    assert "gchub" not in env.mac.cps and not (env.box / "heartbeat.txt").exists()
+    assert any("offline" in t for _cp, t in env.mac.messages)
+
+
+def test_the_heartbeat_says_online(env):
+    env.start()
+    assert env.heartbeat()[11] == "0"
+
+
+@pytest.mark.parametrize("name", ["heartbeat.tmp", "ans-000025.tmp", "stopped.tmp"])
+def test_a_folder_where_the_macro_expects_a_file_is_never_deleted(env, name):
+    (env.box / name).mkdir()
+    (env.box / name / "keep.txt").write_text("a person's file")
+    env.start()
+    env.write(25, ["Q ACQSTATUS$"])
+    env.mac.advance(6)
+    (env.box / "stop.txt").write_text("x")
+    env.mac.advance(4)
+    assert (env.box / name / "keep.txt").exists() and env.mac.deleted_dirs == []
