@@ -59,7 +59,8 @@ BLOCK_WAIT_S = 3 * 3600      # the 2-row test block, start to its end
 BLANK_WAIT_S = 3600          # the blank's injection (ChemStation may wait to be ready)
 STOP_WAIT_S = 120
 RID_RE = re.compile(r"[A-Za-z0-9_]{1,64}")
-NOT_IDLE = "The GC is not idle (a run or a sequence is on); nothing was sent"
+NOT_IDLE = ("The GC is not idle per ChemStation's log (a run or a sequence is on, or the log "
+            "shows no state yet); nothing was sent")
 NOT_TEST = "ChemStation's table isn't the test table: write the test table first; nothing was sent"
 
 class Refusal(Exception):
@@ -315,18 +316,16 @@ class Phase0:
             raise Refusal("another phase-0 step is still running")
         if self.busy_fn():                 # review fix 8: not even a read
             raise Refusal("the hub's sequence is running on this GC; nothing was sent")
+        # round 3, A3: every step, the read too (it types tens to hundreds of readback
+        # commands), only while the log shows ChemStation idle; unknown is not idle
+        if not idle(st):
+            raise Refusal(NOT_IDLE)
         try:
             self.cmd.find()
         except Unavailable as exc:
             raise Refusal(exc.reason)
-        if op in ("write-test-table", "run-test") and not idle(st):
-            raise Refusal(NOT_IDLE)
-        if op == "restore-table" and not idle(st):
-            raise Refusal(NOT_IDLE)
         if op == "restore-table" and _kept(self.cmd) is None:
             raise Refusal("there is no kept table to put back")
-        if op == "abort-test" and not idle(st):
-            raise Refusal(NOT_IDLE)
 
     def handle(self, req, st):
         if not isinstance(req, dict) or not isinstance(req.get("id"), str) \

@@ -211,3 +211,20 @@ def test_the_hub_not_confirming_runs_nothing(kit):
     kit.hub.cs_control_script["csr_1"] = [(409, {"error": "expired"})]
     assert kit.req("read-table") == "not-accepted"
     assert kit.cs.typed == []
+
+
+# ── round 3, A3: step 1 reads only on an idle GC (it types many readback commands) ──
+def test_reading_the_table_needs_an_idle_gc(kit):
+    kit.cs.run_sequence()                              # the lab's own sequence
+    kit.step()
+    assert kit.req("read-table") == "refused"
+    assert "not idle" in kit.final()["error"]
+    assert kit.cs.typed == []
+
+
+def test_reading_the_table_on_an_unknown_state_is_refused(kit):
+    st = corelog.LogState()                            # the log said nothing yet
+    out = kit.p0.handle({"id": "csr_9", "op": "read-table", "args": {}, "issued_by": "Ryan"}, st)
+    kit.deliver()
+    assert out == "refused" and "not idle" in kit.final("csr_9")["error"]
+    assert kit.cs.typed == []

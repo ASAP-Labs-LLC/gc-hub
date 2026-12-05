@@ -496,17 +496,23 @@ def main(argv=None, out=None, cmd_for=None, log_path=None, clock=time.time, slee
         return corelog.inst_name(int(opts["--instrument"])) or \
             cl.ask([cb.var("_InstName$")])[0].strip()
     try:
-        if op == "--read-table":
-            t = phase0.read_table(cl)
-            _say_table(say, t)
-            say("Only read: nothing in ChemStation was changed.")
-            return 1 if t["missing_columns"] or t.get("uncopyable") else 0
         st, why = _log_state(log_path, opts["--instrument"])
         if st is None:
             say(why + ". Nothing was sent.")
             return 1
-        say("ChemStation's log: %s, sequence %s." % (st.acq_status or "no state yet",
-                                                     "on" if st.sequence_on == 1 else "off"))
+        say("ChemStation's log: %s, sequence %s." % (
+            st.acq_status or "no state yet",
+            {1: "on", 0: "off"}.get(st.sequence_on, "not shown yet")))
+        if op == "--read-table":
+            # round 3, A3: a read types tens to hundreds of readback commands (Open,
+            # Print #, Close): only while the log shows ChemStation idle
+            if not phase0.idle(st):
+                say(phase0.NOT_IDLE + ".")
+                return 1
+            t = phase0.read_table(cl)
+            _say_table(say, t)
+            say("Only read: nothing in ChemStation was changed.")
+            return 1 if t["missing_columns"] or t.get("uncopyable") else 0
         if op == "--stop":
             test = st.sequence_on == 1 and phase0.is_test_table(cl, qc)
             cl.send(cb.stop_method())

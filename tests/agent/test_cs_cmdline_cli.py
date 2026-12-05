@@ -147,3 +147,28 @@ def test_one_op_at_a_time(env):
     cs, win, run = env
     code, out = run("--check", "--read-table")
     assert code == 2
+
+
+# ── round 3, A3: --read-table types many readback commands: only on an idle GC ──
+def test_read_table_needs_an_idle_gc(env, tmp_path):
+    cs, win, run = env
+    cs.run_sequence()                                  # the log shows a sequence on
+    code, out = run("--read-table")
+    assert code == 1 and "not idle" in out and "nothing was sent" in out
+    assert cs.typed == []
+
+
+def test_read_table_refuses_when_the_log_says_nothing(env, tmp_path):
+    cs, win, run = env
+    log = tmp_path / "HPCORELOG-ONLINE.TXT"
+    log.write_bytes("﻿".encode("utf-16-le"))      # no state lines yet: unknown
+    code, out = run("--read-table")
+    assert code == 1 and "not idle" in out
+    assert cs.typed == []
+
+
+def test_read_table_refuses_without_the_log(env, tmp_path):
+    cs, win, run = env
+    (tmp_path / "HPCORELOG-ONLINE.TXT").rename(tmp_path / "moved.txt")
+    code, out = run("--read-table")
+    assert code == 1 and "can't be read" in out and cs.typed == []
