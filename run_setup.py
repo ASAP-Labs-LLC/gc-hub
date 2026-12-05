@@ -15,6 +15,7 @@ from typing import Any, Optional
 
 import admin_auth
 import alerts
+import cs_control
 import cs_rules
 import cs_settings
 import cs_status
@@ -207,6 +208,7 @@ def _facts(iid: str, *, db, now, fetch) -> dict:
                   if trial_until is not None and trial_until > now else None),
         "tries": _tries(iid, db),
         "control_enabled": bool(inst.get("control_enabled")),
+        "step_runs": _step_runs(iid, db),            # v9.4: the steps sent from Setup part 3
     }
 
 
@@ -230,10 +232,15 @@ def checklist(iid: str, *, db=None, now=None) -> dict:
 def _brief(iid: str, *, db, now) -> dict:
     f = _facts(iid, db=db, now=now, fetch=False)
     items = run_setup_rules.items(f)
+    view = run_setup_rules.view(f, items)
+    for s in view["steps"]:
+        s["result"] = None                         # the table read back: the setup page's only
+    if view.get("restore"):
+        view["restore"] = dict(view["restore"], result=None)
     return {"items": [{"item": i["item"], "done": i["done"]} for i in items],
             "bridge_locked": f["bridge_locked"],
             "control_locked": run_setup_rules.control_locked(f),      # v9.4: part 3's lock
-            "view": run_setup_rules.view(f, items)}
+            "view": view}
 
 
 class BriefCache:
@@ -297,15 +304,20 @@ def control_ok(iid: str, *, db=None, now=None) -> tuple:
     return ok, item
 
 
-def _step_args(step: Any, done: bool, person: Any) -> Optional[str]:
-    if isinstance(step, bool) or step not in run_setup_rules.STEP_ITEMS:
-        raise BadRequest("step must be 1, 2, 3 or 4")
-    if not done:
+def _person(step: Any, person: Any) -> Optional[str]:
+    """Who was at the GC: required for steps 3 and 4, checked when given."""
+    if person is None and step not in run_setup_rules.PERSON_STEPS:
         return None
     name = person.strip() if isinstance(person, str) else ""
     if not PERSON_RE.fullmatch(name):
         raise BadRequest("person must be the name of who was at the GC (2 to 60 letters)")
     return name
+
+
+def _step_args(step: Any, done: bool, person: Any) -> Optional[str]:
+    if isinstance(step, bool) or step not in run_setup_rules.STEP_ITEMS:
+        raise BadRequest("step must be 1, 2, 3 or 4")
+    return _person(step, person) if done else None
 
 
 def tick_item(iid: str, item: Any, *, done: Any, by: str, db=None, step: Any = None,
@@ -412,3 +424,115 @@ def save_settings(iid: str, body: Any, *, by: str, db=None) -> dict:
     out = _checklist(iid, db=db, now=now, fetch=False)
     return {"settings": out["settings"], "control_enabled": out["control_enabled"],
             "checklist": out}
+
+
+# ── v9.4 (spec §27): phase 0's steps sent from Setup part 3 ────────────────────
+STEP_OPS = {1: "read-table", 2: "write-test-table", 3: "run-test", 4: "pause-resume-stop",
+            "restore": "restore-table"}
+STEPS_KEY = "cs_steps:{iid}"
+STEP_LIVE = ("pending", "delivered", "accepted")
+STEP_WORDS = {"1": "reading the sequence table", "2": "writing the test table",
+              "3": "running the test table", "4": "pausing, resuming and stopping it",
+              "restore": "putting the lab's table back"}
+CONFIRM_TEXT = ("Confirm that someone is at the GC with vials 1 and 2 loaded (Blank and the QC "
+                "sample).")
+
+
+def _step_runs(iid: str, db) -> dict:
+    import json
+    try:
+        data = json.loads(store.settings_kv.get(STEPS_KEY.format(iid=iid), db=db) or "{}")
+    except ValueError:
+        data = {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_step_runs(iid: str, data: dict, db) -> None:
+    import json
+    store.settings_kv.set(STEPS_KEY.format(iid=iid), json.dumps(data, sort_keys=True), db=db)
+
+
+def run_step(iid: str, step: Any, *, by: str, db=None, person: Any = None, confirm: Any = None,
+             qc_name: Any = None, now=None) -> dict:
+    """Send one phase-0 step (1-4, or "restore": put the lab's table back) to
+    the GC's agent as a control request (fields only). Steps 3 and 4 name
+    who is at the GC and confirm the vials; one step at a time; no step that
+    changes ChemStation while a hub sequence is on this GC. The agent's
+    report finishes it (``step_reported``)."""
+    if isinstance(step, bool) or step not in STEP_OPS:
+        raise BadRequest('step must be 1, 2, 3, 4 or "restore"')
+    db = _db(db)
+    now = utc_now(now)
+    inst = _inst(iid, db)
+    if not cs_rules.BRIDGE_LOCKED:
+        raise Refused("not-cmdline", "These steps are for ChemStation's command line.")
+    f = _facts(iid, db=db, now=now, fetch=False)
+    lock = run_setup_rules.control_locked(f)
+    if lock is not None:
+        raise Refused("control-locked", lock)
+    name = None
+    if step in run_setup_rules.PERSON_STEPS:
+        name = _person(step, person)
+        if confirm is not True:
+            raise BadRequest(CONFIRM_TEXT)
+    runs = f["step_runs"]
+    for key, rec in runs.items():
+        req = cs_store.requests.get(rec.get("request_id"), db=db) if rec.get("request_id") else None
+        if req is not None and req["state"] in STEP_LIVE:
+            raise Refused("busy", f"The GC PC is still {STEP_WORDS.get(key, 'on a step')}.")
+    if step != 1 and cs_store.sequences.active_for(iid, db=db) is not None:
+        raise Refused("sequence-active", "A sequence is on for this GC in the hub: finish or "
+                                         "cancel it first.")
+    qc = qc_name if qc_name is not None else ((runs.get("2") or {}).get("qc_name")
+                                              if step in (3, 4) else None) or f["qc_name"]
+    args: dict = {}
+    if step in (2, 3, 4):
+        if not cs_rules.valid_sample_name(qc):
+            raise BadRequest("Name the QC sample (LEM names none for this GC yet).")
+        args["qc_name"] = qc
+    if step == 2:
+        method = inst["settings"].get("default_method")
+        if not cs_rules.valid_method(method):
+            raise Refused("method", "Choose the GC's default method first (Tray and vials).")
+        args["method"] = method
+    req = cs_control.issue(iid, STEP_OPS[step], args, by=by, db=db, now=now)
+    runs[str(step)] = {"request_id": req["id"], "op": STEP_OPS[step], "issued_by": by,
+                       "issued_at": iso(now), "person": name, "qc_name": args.get("qc_name"),
+                       "state": "pending", "detail": None, "error": None, "result": None,
+                       "finished_at": None}
+    _save_step_runs(iid, runs, db)
+    log.warning("phase-0 step %s (%s) sent to %s by %s", step, STEP_OPS[step], iid, by)
+    live.publish("instrument", {"instrument_id": iid})
+    return {"request": cs_control.public(req), "checklist": _checklist(iid, db=db, now=now,
+                                                                        fetch=False)}
+
+
+def step_reported(iid: str, rid: str, state: str, *, detail=None, error=None, result=None,
+                  db=None, now=None) -> None:
+    """The agent's report for a step sent from Setup part 3: kept for the
+    page; a step done is recorded (by who sent it, when; steps 3 and 4 with
+    who was at the GC)."""
+    db = _db(db)
+    now = utc_now(now)
+    runs = _step_runs(iid, db)
+    key = next((k for k, r in runs.items() if r.get("request_id") == rid), None)
+    if key is None:
+        return
+    rec = runs[key]
+    rec["state"] = state
+    if state != "accepted":
+        rec.update(detail=detail, error=error, result=result, finished_at=iso(now))
+    _save_step_runs(iid, runs, db)
+    if state == "done" and key != "restore":
+        step = int(key)
+        with store.connection(db) as conn:
+            with store.write_txn(conn):
+                cs_store.checklist.set(iid, run_setup_rules.STEP_ITEMS[step], done=True,
+                                       by=rec.get("issued_by"), at=iso(now),
+                                       note=rec.get("person"), db=conn)
+                store.instrument_events.add(conn, iid, "cs_setup_ticked",
+                                            by=rec.get("issued_by") or "agent",
+                                            detail={"item": PHASE0_ITEM, "step": step,
+                                                    "person": rec.get("person"),
+                                                    "request_id": rid})
+    live.publish("instrument", {"instrument_id": iid})

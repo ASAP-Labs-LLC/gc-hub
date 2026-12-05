@@ -16,6 +16,7 @@ import sequences_api  # noqa: E402
 
 ADMIN = ["/api/admin/instruments/gc2/chemstation/settings", "/api/admin/instruments/gc2/run-setup/tick",
          "/api/admin/instruments/gc2/run-setup/trial", "/api/admin/instruments/gc2/draft",
+         "/api/admin/instruments/gc2/run-setup/step",
          "/api/admin/instruments/gc2/draft/discard", "/api/admin/instruments/gc2/draft/start",
          "/api/admin/instruments/gc2/chemstation/abort", "/api/admin/instruments/gc2/qc-only/start",
          "/api/admin/instruments/gc2/qc-only/end", "/api/admin/instruments/gc2/qc-only/run-calibration",

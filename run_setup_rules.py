@@ -179,13 +179,18 @@ def control_locked(f: Mapping) -> str | None:
     return CMDLINE_LOCK.format(why=why)
 
 
+PERSON_STEPS = (3, 4)          # run and pause/resume/stop: someone at the GC, named
+
+
 def _step_record(ticks, n: int) -> dict | None:
     rec = _tick(ticks, STEP_ITEMS[n])
-    return rec if rec is not None and _text(rec.get("note")) else None
+    if rec is None or (n in PERSON_STEPS and not _text(rec.get("note"))):
+        return None
+    return rec
 
 
 def steps_done(f: Mapping) -> bool:
-    """v9.4: all four command-line steps recorded, each with a person at the GC."""
+    """v9.4: all four command-line steps recorded; 3 and 4 with who was at the GC."""
     return all(_step_record(f.get("ticks"), n) is not None for n in STEP_ITEMS)
 
 
@@ -193,8 +198,9 @@ def _steps_text(ticks) -> str:
     parts = []
     for n, (title, flag) in enumerate(CMDLINE_STEPS, 1):
         rec = _step_record(ticks, n)
-        state = (f"done ({_text(rec.get('done_by')) or 'someone'}, with {rec['note'].strip()} at "
-                 f"the GC, {rec.get('done_at')})" if rec else "not yet")
+        who = _text(rec.get("done_by")) or "someone" if rec else None
+        at_gc = f", with {rec['note'].strip()} at the GC" if rec and _text(rec.get("note")) else ""
+        state = f"done ({who}{at_gc}, {rec.get('done_at')})" if rec else "not yet"
         parts.append(f"{n}. {title} ({flag}): {state}.")
     return " ".join(parts)
 
@@ -522,17 +528,30 @@ def view(f: Mapping, item_list: list | None = None) -> dict:
         "cmdline": "ok" if cmdline_found(f) else (
             "not-found" if block is not None and block.get("cmdline") else None),
         "cmdline_why": control_locked(f),
-        "steps": [_step_view(g("ticks"), n) for n in STEP_ITEMS],
+        "steps": [_step_view(g("ticks"), n, g("step_runs")) for n in STEP_ITEMS],
+        "restore": _run_view((g("step_runs") or {}).get("restore")),
     }
 
 
-def _step_view(ticks, n: int) -> dict:
+def _run_view(run) -> dict | None:
+    """The last request for a step from the Setup page, as the page shows it."""
+    if not isinstance(run, Mapping):
+        return None
+    return {k: run.get(k) for k in ("request_id", "state", "detail", "error", "result",
+                                    "issued_by", "issued_at", "finished_at", "person")}
+
+
+def _step_view(ticks, n: int, runs=None) -> dict:
     rec = _step_record(ticks, n)
     title, flag = CMDLINE_STEPS[n - 1]
+    run = _run_view((runs or {}).get(str(n)) if isinstance(runs, Mapping) else None) or {}
     return {"n": n, "title": title, "flag": flag, "done": rec is not None,
             "by": _text(rec.get("done_by")) if rec else None,
-            "person": rec["note"].strip() if rec else None,
-            "at": rec.get("done_at") if rec else None}
+            "person": _text(rec.get("note")) if rec else run.get("person"),
+            "at": rec.get("done_at") if rec else None,
+            "state": run.get("state"), "detail": run.get("detail"), "error": run.get("error"),
+            "result": run.get("result"), "issued_by": run.get("issued_by"),
+            "issued_at": run.get("issued_at")}
 
 
 def _done(item_list) -> dict[int, bool]:

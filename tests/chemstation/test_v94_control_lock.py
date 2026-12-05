@@ -150,10 +150,11 @@ def test_recording_the_steps(locked_hub):
 
 
 @pytest.mark.parametrize("kw", [dict(step=0, person="Ana"), dict(step=5, person="Ana"),
-                                dict(step=True, person="Ana"), dict(step=1, person=""),
-                                dict(step=1, person="A"), dict(step=1, person="<b>x</b>"),
-                                dict(step=1, person="x" * 61), dict(step=1)])
+                                dict(step=True, person="Ana"), dict(step=3, person=""),
+                                dict(step=3, person="A"), dict(step=1, person="<b>x</b>"),
+                                dict(step=4, person="x" * 61), dict(step=3), dict(step=4)])
 def test_a_step_needs_a_step_number_and_a_person(locked_hub, kw):
+    """Steps 3 and 4 name who was at the GC (1 and 2 may, checked when given)."""
     h = locked_hub
     _log_ready(h)
     h.heartbeat("gc2", block=LOG_BLOCK)

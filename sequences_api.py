@@ -249,6 +249,18 @@ def api_admin_run_setup_tick(iid):
                                    step=body.get("step"), person=body.get("person")))
 
 
+@bp.route("/api/admin/instruments/<iid>/run-setup/step", methods=["POST"])
+def api_admin_run_setup_step(iid):
+    """v9.4 (spec §27): one phase-0 step sent to the GC's agent."""
+    body, err = _admin()
+    if err:
+        return err
+    _instrument(iid)
+    return _ok(run_setup.run_step(iid, body.get("step"), by=_by(), db=_db(),
+                                  person=body.get("person"), confirm=body.get("confirm"),
+                                  qc_name=body.get("qc_name")))
+
+
 @bp.route("/api/admin/instruments/<iid>/run-setup/trial", methods=["POST"])
 def api_admin_run_setup_trial(iid):
     body, err = _admin()

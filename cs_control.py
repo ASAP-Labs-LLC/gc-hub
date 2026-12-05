@@ -34,6 +34,10 @@ ENDED = ("done", "refused", "failed")
 DEAD = ("cancelled", "expired")
 TEXT_MAX = 500
 PUBLIC = ("id", "op", "args", "issued_by", "issued_at", "expires_at")
+# v9.4 (spec §27): phase 0's steps, from the Setup page (run_setup.run_step)
+STEP_ARGS = {"read-table": (), "write-test-table": ("qc_name", "method"),
+             "run-test": ("qc_name",), "pause-resume-stop": ("qc_name",), "restore-table": ()}
+RESULT_MAX = 64 * 1024
 
 _conds_lock = threading.Lock()
 _conds: dict = {}          # iid -> Condition
@@ -70,6 +74,15 @@ def _clean_args(op: Any, args: Any) -> dict:
         if set(args) != {"method"} or not cs_rules.valid_method(args.get("method")):
             raise BadRequest('load-method needs {"method": "<NAME>.M"}')
         return {"method": args["method"]}
+    if op in STEP_ARGS:                      # v9.4: fields only, checked like a run's
+        keys = STEP_ARGS[op]
+        if set(args) != set(keys):
+            raise BadRequest(f"{op} takes {', '.join(keys) or 'no arguments'}")
+        if "qc_name" in args and not cs_rules.valid_sample_name(args["qc_name"]):
+            raise BadRequest("qc_name is not a name ChemStation accepts")
+        if "method" in args and not cs_rules.valid_method(args["method"]):
+            raise BadRequest("method must be <NAME>.M")
+        return {k: args[k] for k in keys}
     if args:
         raise BadRequest(f"{op} takes no arguments")
     return {}
@@ -149,6 +162,7 @@ def report(iid: str, rid: Any, body: Any, *, db=None, now=None) -> tuple:
         return 400, {"error": "state must be accepted, done, refused or failed"}
     raw_after = body.get("status_after")
     after = cs_status.clean_block(raw_after) if raw_after is not None else None
+    result = _result(body.get("result"))
     db = _db(db)
     now = utc_now(now)
     with store.connection(db) as conn:
@@ -181,8 +195,24 @@ def report(iid: str, rid: Any, body: Any, *, db=None, now=None) -> tuple:
                     "id": rid, "op": req["op"], "state": state, "error": fields.get("error")})
     if after is not None:
         cs_status.record_block(iid, after, db=db, now=now)
+    if req["op"] in STEP_ARGS:
+        import run_setup                     # v9.4: the Setup page's step records
+        run_setup.step_reported(iid, rid, state, detail=fields.get("detail"),
+                                error=fields.get("error"), result=result, db=db, now=now)
     live.publish("instrument", {"instrument_id": iid})
     return 200, {"ok": True}
+
+
+def _result(raw: Any) -> Optional[dict]:
+    """A phase-0 step's result (the table read back): an object of at most
+    ``RESULT_MAX`` bytes as JSON, else nothing."""
+    import json
+    if not isinstance(raw, dict):
+        return None
+    try:
+        return raw if len(json.dumps(raw)) <= RESULT_MAX else None
+    except (TypeError, ValueError):
+        return None
 
 
 def expire_due(*, db=None, now=None) -> int:

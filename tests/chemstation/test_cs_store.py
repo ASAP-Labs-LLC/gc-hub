@@ -159,7 +159,9 @@ def test_the_contract_constants():
     assert cs_store.ACTIVE == ("starting", "running", "paused")
     assert cs_store.RUN_STATES == ("waiting", "starting", "running", "ended", "failed",
                                    "refused", "unknown", "removed", "skipped")
-    assert cs_store.REQUEST_OPS == ("wake", "load-method", "abort")
+    assert cs_store.REQUEST_OPS == ("wake", "load-method", "abort", "read-table",
+                                    "write-test-table", "run-test", "pause-resume-stop",
+                                    "restore-table")           # v9.4: phase 0 from the hub
     assert cs_store.REQUEST_STATES == ("pending", "delivered", "accepted", "done", "refused",
                                        "failed", "expired", "cancelled")
     assert cs_store.OUTBOX_STATES == ("pending", "sent", "failed")

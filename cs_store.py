@@ -103,7 +103,10 @@ SEQ_STATES: tuple[str, ...] = ("draft", "starting", "running", "paused", "finish
 ACTIVE: tuple[str, ...] = ("starting", "running", "paused")
 RUN_STATES: tuple[str, ...] = ("waiting", "starting", "running", "ended", "failed", "refused",
                                "unknown", "removed", "skipped")
-REQUEST_OPS: tuple[str, ...] = ("wake", "load-method", "abort")
+REQUEST_OPS: tuple[str, ...] = ("wake", "load-method", "abort",
+                                # v9.4 (spec §27): phase 0's steps from the Setup page
+                                "read-table", "write-test-table", "run-test", "pause-resume-stop",
+                                "restore-table")
 REQUEST_STATES: tuple[str, ...] = ("pending", "delivered", "accepted", "done", "refused",
                                    "failed", "expired", "cancelled")
 OUTBOX_STATES: tuple[str, ...] = ("pending", "sent", "failed")
