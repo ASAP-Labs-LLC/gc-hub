@@ -63,6 +63,24 @@ def test_a_qc_go_runs_alone():
     assert gate.table(facts(runs), 1) == ()
 
 
+@pytest.mark.parametrize("after", ["blank", "cal", "test"])
+def test_nothing_after_the_qc_even_what_no_qc_holds(after):
+    """Round 3, B9: a blank, a calibration or a test after the QC is never held by
+    _coverage, so only the cut after the QC keeps it out (mutant: gate.py's
+    ``r.kind == "qc"`` break)."""
+    runs = [fact(1, "blank"), fact(2, "qc"), fact(3, after), fact(4, after)]
+    assert gate.table(facts(runs), 1) == (2,)
+
+
+@pytest.mark.parametrize("after", ["blank", "cal", "test"])
+def test_a_qc_go_runs_alone_even_before_a_blank_or_a_cal(after):
+    """Round 3, B9: after a QC go nothing waits on a QC verdict but samples, so
+    only the QC-go-alone rule keeps a blank or cal out (mutant: gate.py's
+    ``go.kind == "qc"``)."""
+    runs = [fact(1, "qc"), fact(2, after), fact(3, after)]
+    assert gate.table(facts(runs), 1) == ()
+
+
 def test_qc_only_stops_before_a_sample():
     runs = [fact(1, "cal"), fact(2, "qc"), fact(3, "sample")]
     assert gate.table(facts(runs, qc_only=True), 1) == (2,)

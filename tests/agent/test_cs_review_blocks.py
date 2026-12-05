@@ -163,3 +163,26 @@ def test_abort_between_rows_stops_the_block_and_pauses_the_hub(kit):
     assert err and "aborted from the hub (Ryan)" in err[0]["error"]   # the hub pauses, alerts
     assert kit.hub.cs_control_reports[-1][1]["state"] == "done"
     assert kit.runner.stopped_seq == 7 and kit.typed("RunSequence") == ["RunSequence"]
+
+
+# ── round 3, B9: a run the block doesn't have is stopped (seqrunner._injected) ──
+def test_a_run_the_block_does_not_have_is_stopped(kit):
+    """ChemStation's table ends up with a row the agent didn't write (here added
+    as RunSequence is typed, so no edit collision is logged): once ChemStation
+    injects it, the agent types StopMethod and reports nothing for it."""
+    extra = dict(kit.cs.columns, Vial=9, SampleName="not the hub's", DataFile="X_9")
+    real = kit.cs.run_sequence
+
+    def run_with_an_extra_row():
+        kit.cs.table.append(dict(extra))
+        return real()
+    kit.cs.run_sequence = run_with_an_extra_row
+    at = []
+    kit.cs.on_command = lambda text: at.append(len(kit.cs.injections)) \
+        if text == "StopMethod" else None
+    _seq(kit, go(S1, [S2, QC]))
+    assert kit.run_until(lambda: len(kit.cs.injections) == 4, limit=2000)
+    kit.step()
+    assert kit.typed("StopMethod") == ["StopMethod"] and at == [4]      # once it injected
+    assert kit.run_until(lambda: kit.cs.seq_on == 0 and kit.runner.t is None)
+    assert {r for r, _s in kit.reports()} == {2, 3, 4}            # nothing for the extra run
