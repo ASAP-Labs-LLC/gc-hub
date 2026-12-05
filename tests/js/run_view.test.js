@@ -564,4 +564,12 @@ module.exports = (t) => {
     t.eq(RV.gateSentence({ reason: 'needs-a-person', run_id: 31 }, { gcName: 'GC-2', runs: [run(31, 31, 'qc', 'unknown', 2)] }).text.endsWith('Retry it, or say it ran.'), true);
     t.eq(RV.refusalText({ error: 'x', reason: 'qc-first' }), 'Keep a QC before the samples: this would leave a sample with no QC before it.');
     // J6 and J7 add their blocks above this line
+
+    // v9.4 round 3 (B4): Abort also between a block's runs (post-run, cool-down):
+    // a waiting run leased into ChemStation's table is still the hub's block
+    t.eq(RV.abortable([run(1, 1, 'blank', 'running', 1)]), 'running');
+    t.eq(RV.abortable([run(1, 1, 'blank', 'ended', 1), run(2, 2, 'qc', 'waiting', 2, { leased_at: iso(NOW) })]), 'between');
+    t.eq(RV.abortable([run(1, 1, 'blank', 'ended', 1), run(2, 2, 'qc', 'waiting', 2)]), null);
+    t.eq(RV.abortable([run(1, 1, 'blank', 'ended', 1), run(2, 2, 'qc', 'ended', 2, { leased_at: iso(NOW) })]), null);
+    t.eq(RV.abortable([]), null);
 };

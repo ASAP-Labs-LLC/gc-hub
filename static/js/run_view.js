@@ -53,6 +53,13 @@
     }
     function verdictOf(r) { return r && r.verdict && typeof r.verdict.outcome === 'string' ? r.verdict.outcome : null; }
     function inFlight(runs) { return (runs || []).find(r => IN_FLIGHT.includes(r.state)) || null; }
+    /** v9.4 round 3: may the hub's Abort go now? 'running' (a run in flight),
+        'between' (between a block's runs: a waiting run is leased into
+        ChemStation's table) or null. The hub checks again (409 otherwise). */
+    function abortable(runs) {
+        if (inFlight(runs)) return 'running';
+        return (runs || []).some(r => r.state === 'waiting' && r.leased_at) ? 'between' : null;
+    }
     function visible(runs) { return (runs || []).filter(r => r.state !== 'removed'); }
 
     function _lease(l) {
@@ -829,7 +836,7 @@
 
     const api = {
         ACTIVE, IN_FLIGHT, NEEDS_PERSON, LEGEND, STATE_WORDS, MARK_WORDS, HOLD_WORDS, REASONS,
-        clock12, kindLabel, isActive, verdictOf, fromSequenceView, beforeFailIds, vialStates,
+        clock12, kindLabel, isActive, abortable, verdictOf, fromSequenceView, beforeFailIds, vialStates,
         plannedStarts, isLeased, timelineBlocks, timelineCaption, progress, progressText, etaText,
         statePill, runningPill, qcPill, heldText, onHold, leaseText, cycleFromEta,
         pauseReasonText, gateSentence, runMarks, runStatus, runActions, canMove, refusalText, shortCut, cutRows,

@@ -146,3 +146,20 @@ def test_a_write_that_fails_part_way_is_cleared(kit):
     kit.step(2)
     assert _refusal(kit, 3) and kit.typed("RunSequence") == []
     assert kit.cs.table == []                                # nothing half-written is left
+
+
+# ── round 3, B4: Abort in the gap between a block's runs ───────────────────
+def test_abort_between_rows_stops_the_block_and_pauses_the_hub(kit):
+    _seq(kit, go(S1, [S2, QC]))
+    assert kit.run_until(lambda: (3, "ended") in kit.reports())       # row 1 done: cool-down
+    assert kit.cs.seq_on == 1 and len(kit.cs.injections) == 1
+    out = kit.runner.handle_request({"id": "csr_1", "op": "abort", "args": {},
+                                     "issued_by": "Ryan"})
+    assert out == "sent" and kit.typed("StopMethod") == ["StopMethod"]
+    assert kit.run_until(lambda: kit.runner.t is None)
+    kit.step(20)
+    assert len(kit.cs.injections) == 1                                 # nothing more ran
+    err = [b for r, b in kit.hub.cs_run_reports if r == 4 and b["state"] == "refused"]
+    assert err and "aborted from the hub (Ryan)" in err[0]["error"]   # the hub pauses, alerts
+    assert kit.hub.cs_control_reports[-1][1]["state"] == "done"
+    assert kit.runner.stopped_seq == 7 and kit.typed("RunSequence") == ["RunSequence"]

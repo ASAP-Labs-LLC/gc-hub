@@ -62,6 +62,8 @@ UNSURE = ("the command line's box didn't clear, so ChemStation may or may not ha
 RUNNING = ("RUN", "POSTRUN", "INJECTING")
 CONSENT_OFF = "remote control is off at this PC (tray: Allow remote control)"
 STOPPED_AT_PC = "ChemStation's sequence was stopped at the PC before this run"
+ABORTED_GAP = ("aborted from the hub (%s) between the block's runs: ChemStation's sequence "
+               "stopped before this run; nothing more ran")
 EDITED = ("someone edited ChemStation's sequence table while the hub's block ran (its log: "
           "an edit collision): the block was stopped after the run in progress; nothing more ran")
 NOT_HUBS = ("ChemStation isn't running the hub's sequence: a run started at the PC is stopped "
@@ -537,6 +539,12 @@ class SeqRunner:
         if t.get("edited") and t["injected"] < len(t["rows"]):
             self._report(self._row(t["injected"]), "refused", EDITED)
             self.stopped_seq = t["seq"]
+        elif t.get("aborted_by") and t.get("abort_gap") == t["injected"] \
+                and t["injected"] < len(t["rows"]) and not t.get("drain"):
+            # round 3, B4: an abort between rows (no run on, none since): the next row
+            # says so, so the hub pauses the sequence and says why
+            self._report(self._row(t["injected"]), "refused", ABORTED_GAP % t["aborted_by"])
+            self.stopped_seq = t["seq"]
         elif (t["injected"] < len(t["rows"]) and not t["stopping"] and not t["broken"]
                 and not t.get("drain")):
             self._report(self._row(t["injected"]), "refused", STOPPED_AT_PC)
@@ -584,6 +592,8 @@ class SeqRunner:
             return self._final(rid, "failed", error="StopMethod was not typed: %s" % exc.reason)
         if self.t is not None:
             self.t["aborted_by"], self.t["stopping"], self.t["stop_at"] = by, True, self.clock()
+            # between rows: no run to fail, so the next row reports the abort (B4)
+            self.t["abort_gap"] = None if self.t["in_run"] else self.t["injected"]
             self._save()
         self.abort_watch = {"rid": rid, "since": self.clock(), "unsure": unsure}
         return "sent"

@@ -361,8 +361,10 @@ ABORT_NOT_HUBS = ("{name} isn't running the hub's sequence now: the hub stops on
 def abort_refusal(iid: str, *, db=None, now=None) -> None:
     """Review fix 7: raise ``Refused`` unless an Abort may go to the GC now:
     remote control unlocked on it, allowed at its PC (the agent's last
-    report), and a run of its active hub sequence starting or running (so
-    ChemStation is running the hub's own block, never a person's run)."""
+    report), and a run of its active hub sequence starting or running, or
+    (round 3) leased into ChemStation's table by a block go: between a
+    block's runs (post-run, cool-down) ChemStation still runs the hub's own
+    block. Never a person's run."""
     db = _db(db)
     now = utc_now(now)
     inst = _inst(iid, db)
@@ -376,7 +378,8 @@ def abort_refusal(iid: str, *, db=None, now=None) -> None:
                                  "remote control).")
     seq = cs_store.sequences.active_for(iid, db=db)
     rows = cs_store.runs.list_for(seq["id"], db=db) if seq else []
-    if not any(r["state"] in IN_FLIGHT for r in rows):
+    if not any(r["state"] in IN_FLIGHT for r in rows) and not (
+            seq and _in_table(db, iid, seq, rows)):
         raise Refused("not-hub-run", ABORT_NOT_HUBS.format(name=name))
     return None
 

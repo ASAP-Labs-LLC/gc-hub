@@ -163,11 +163,12 @@
         }
         if (st.view && RV.isActive(s)) {
             out.push(h('button', { type: 'button', className: 'btn btn-sm', 'data-testid': 'cancel', text: 'Cancel…', onclick: cancelSeq }));
-            const flying = st.view.runs.some(r => RV.IN_FLIGHT.includes(r.state));
-            const can = flying && !!(st.cs && st.cs.abortSupported);
+            const when = RV.abortable(st.view.runs);           // v9.4: between a block's runs too
+            const can = !!when && !!(st.cs && st.cs.abortSupported);
             out.push(h('button', { type: 'button', className: 'btn btn-sm btn-danger', 'data-testid': 'abort', text: 'Abort…', disabled: !can,
-                                   title: !flying ? 'Nothing is injecting.' : (can ? 'Stop the run injecting now'
-                                       : "Abort waits for the supervised test at the GC's computer."), onclick: abortRun }));
+                                   title: !when ? 'Nothing is injecting.' : !can ? "Abort waits for the supervised test at the GC's computer."
+                                       : when === 'running' ? 'Stop the run injecting now'
+                                       : "Stop ChemStation's block now, between its runs", onclick: abortRun }));
         }
         if (!qcOnly()) {
             out.push(h('button', { type: 'button', className: 'btn btn-ghost btn-sm', 'data-testid': 'start-qc-only', text: 'QC only…', onclick: startQcOnly }));
@@ -462,8 +463,12 @@
     }
 
     async function abortRun() {
-        const a = await C.ask({ title: 'Abort the run in progress?', danger: true, typed: NAME, ok: 'Abort the run',
-                                text: 'ChemStation stops the run injecting now on ' + NAME + '; its result is lost. Pause first if you only want the next vial to wait.' });
+        const between = RV.abortable(st.view ? st.view.runs : []) === 'between';
+        const a = await C.ask(between
+            ? { title: "Stop ChemStation's block now?", danger: true, typed: NAME, ok: 'Stop the block',
+                text: 'No run is injecting on ' + NAME + ": ChemStation's sequence stops before its next run, and the hub's sequence pauses for a person. Pause first if you only want the next vial to wait." }
+            : { title: 'Abort the run in progress?', danger: true, typed: NAME, ok: 'Abort the run',
+                text: 'ChemStation stops the run injecting now on ' + NAME + '; its result is lost. Pause first if you only want the next vial to wait.' });
         if (a) await post(ADMIN + '/chemstation/abort', { confirm: a.typed }, 'Abort sent to the GC PC.', barMsg);
     }
 
