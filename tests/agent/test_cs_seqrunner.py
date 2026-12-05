@@ -349,3 +349,25 @@ def test_a_stuck_stop_is_not_retried_after_a_restart(tmp_path, hub, clock):
     for _ in range(100):
         k.step(dt=5.0)
     assert k.typed()[typed:] == [] and k.runner.busy() is False
+
+
+def test_a_data_file_name_chemstation_did_not_use_is_logged(tmp_path, hub, clock, caplog):
+    """Round 3, B8: the log's data-file name is compared with the row's."""
+    import logging
+    k = TableKit(tmp_path, hub, clock)
+    k.cs.honor_data_file = False
+    k.runner.set_sequence(7)
+    _seq(k, go(BLANK, [QC]))
+    with caplog.at_level(logging.WARNING, logger="gc_agent.chemstation.seqrunner"):
+        assert k.run_until(lambda: (1, "running") in k.reports())
+        k.step()
+    assert any("names data file 049F4901.D, not GC2_R000001" in r.getMessage()
+               for r in caplog.records)
+
+
+def test_the_data_file_name_chemstation_used_is_not_flagged(kit, caplog):
+    import logging
+    _seq(kit, go(BLANK, [QC]))
+    with caplog.at_level(logging.WARNING, logger="gc_agent.chemstation.seqrunner"):
+        assert kit.run_until(lambda: (1, "running") in kit.reports())
+    assert not any("names data file" in r.getMessage() for r in caplog.records)

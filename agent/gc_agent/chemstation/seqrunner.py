@@ -585,7 +585,18 @@ class SeqRunner:
             self._report(row, "unknown", "ChemStation injected vial %d; this row is vial %d"
                          % (st.vial, row["vial"]))
             return self._stop("the vial was not the block's", self.clock())
+        self._check_data_file(st, row)
         self._report(row, "running")
+
+    @staticmethod
+    def _check_data_file(st, row):
+        """Round 3, B8: the log's data-file name against the row's DataFilename
+        (if ChemStation ignores it, the hub links results by name and time)."""
+        got = (getattr(st, "data_file", None) or "").strip()
+        base = got[:-2] if got.upper().endswith(".D") else got
+        if base.casefold() != row["data_file"].casefold():
+            log.warning("run %d: ChemStation's log names data file %s, not %s (the row's "
+                        "DataFilename)", row["id"], got or "nothing", row["data_file"])
 
     def _ended(self, st):
         """ChemStation's sequence is off: the block is done, stopped by us, or

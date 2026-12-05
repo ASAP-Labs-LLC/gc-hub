@@ -96,8 +96,9 @@ def test_write_test_table(kit):
     assert kit.req("write-test-table", qc_name="AF26", method="SIMDISTB.M") == "done"
     f = kit.final()
     assert f["state"] == "done" and "Nothing was run" in f["detail"]
-    assert [(r["Vial"], r["SampleName"], r["DataFile"]) for r in kit.cs.table] == [
-        (1, "Blank", "GCHUB_TEST_1"), (2, "AF26", "GCHUB_TEST_2")]
+    assert [(r["Vial"], r["SampleName"]) for r in kit.cs.table] == [(1, "Blank"), (2, "AF26")]
+    files = [r["DataFile"] for r in kit.cs.table]
+    assert files[0].startswith("GCHUB_") and files[0].endswith("_1") and files[1].endswith("_2")
     assert [r["SampleName"] for r in f["result"]["rows"]] == ["Blank", "AF26"]
     assert "RunSequence" not in kit.cs.typed
 
@@ -112,6 +113,7 @@ def test_step_3_runs_the_test_block_and_sees_it_stop_by_itself(kit):
     stops by itself after its last row (vial 2, the QC sample)."""
     kit.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
     assert kit.req("run-test", rid="csr_2", qc_name="AF26") == "sent"
+    kit.step(3)                                 # (round 3: new data-file names settle first)
     assert "RunSequence" in kit.cs.typed
     for _ in range(1000):
         kit.step(dt=5.0)
@@ -143,6 +145,10 @@ def test_step_4_starts_it_again_and_aborts_during_the_blank(kit):
 def test_step_4_aborts_only_once_the_blank_is_injected(kit):
     kit.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
     kit.req("abort-test", rid="csr_3", qc_name="AF26")
+    for _ in range(10):
+        if "RunSequence" in kit.cs.typed:
+            break
+        kit.step(dt=1.0)
     kit.step(dt=1.0)
     assert "StopMethod" not in kit.cs.typed and kit.cs.phase == "prerun"
 
@@ -282,3 +288,39 @@ def test_a_finished_step_is_not_reported_again_after_a_restart(kit):
     kit.step(2)
     assert len([b for r, b in kit.hub.cs_control_reports if r == "csr_1"
                 and b["state"] != "accepted"]) == 1
+
+
+# ── round 3, B8: every trial run gets its own data-file names; the log's are compared ──
+def _run(kit, op, rid):
+    assert kit.req(op, rid=rid, qc_name="AF26") == "sent"
+    for _ in range(1000):
+        kit.step(dt=5.0)
+        if _done(kit, rid):
+            break
+    return kit.final(rid)
+
+
+def test_step_4_never_reuses_step_3s_data_file_names(kit):
+    kit.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
+    assert _run(kit, "run-test", "csr_2")["state"] == "done"
+    kit.step(30)
+    assert _run(kit, "abort-test", "csr_3")["state"] == "done"
+    names = [f for _r, _v, f in kit.cs.injections]
+    assert len(names) == 3 and len(set(names)) == 3              # step 3's two, step 4's blank
+    assert all(n.startswith("GCHUB_") for n in names)
+
+
+def test_the_log_naming_the_tables_data_files_is_said(kit):
+    kit.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
+    f = _run(kit, "run-test", "csr_2")
+    assert f["state"] == "done" and f["result"]["data_file_mismatch"] is False
+    assert "named the data files the table gave" in f["detail"]
+    assert f["result"]["data_files"]["log"] == [n + ".D" for n in f["result"]["data_files"]["table"]]
+
+
+def test_a_data_file_chemstation_did_not_use_is_reported(kit):
+    kit.cs.honor_data_file = False                 # RunSequence ignores DataFilename
+    kit.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
+    f = _run(kit, "run-test", "csr_2")
+    assert f["state"] == "done" and f["result"]["data_file_mismatch"] is True
+    assert "didn't use the table's data-file names" in f["detail"] and "049F4901" in f["detail"]

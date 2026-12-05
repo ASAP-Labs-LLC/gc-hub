@@ -464,6 +464,7 @@ def _say_table(say, t):
 
 def main(argv=None, out=None, cmd_for=None, log_path=None, clock=time.time, sleep=time.sleep):
     import sys
+    from datetime import datetime
     from . import phase0, seqtable
     out = out or sys.stdout
     say = lambda s: out.write(s + "\n")   # noqa: E731
@@ -541,7 +542,8 @@ def main(argv=None, out=None, cmd_for=None, log_path=None, clock=time.time, slee
             return 1
         if op == "--write-test-table":
             method = opts["--method"] or cl.ask([cb.var("_MethFile$")])[0].strip()
-            _rows, kept = phase0.write_test(cl, qc, method, expected_inst())
+            _rows, kept = phase0.write_test(cl, qc, method, expected_inst(),
+                                            stamp=datetime.fromtimestamp(clock()))
             say(kept)
             say("Wrote the test table and read it back: row 1 vial 1 Blank, row 2 vial 2 %s "
                 "(method %s). Nothing was run, and no sequence file was saved." % (qc, method))
@@ -554,6 +556,9 @@ def main(argv=None, out=None, cmd_for=None, log_path=None, clock=time.time, slee
         if op == "--run-test":
             seqtable.check_second_table(cl)
             seqtable.check_ready(cl, expected_inst())
+            names = phase0.fresh_test_files(cl, datetime.fromtimestamp(clock()))   # B8
+            say("New data-file names for this run: %s." % ", ".join(names))
+            seqtable.check_ready(cl, expected_inst())                # again, right before
             cl.send(cb.run_sequence())
             deadline = clock() + 60
             while True:

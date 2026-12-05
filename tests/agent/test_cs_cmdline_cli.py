@@ -86,7 +86,8 @@ def test_write_test_table_writes_two_rows_and_runs_nothing(env):
     code, out = run("--write-test-table", "--i-am-at-the-pc")
     assert code == 0, out
     assert [(r["Vial"], r["SampleName"]) for r in cs.table] == [(1, "Blank"), (2, "AF26")]
-    assert [r["DataFile"] for r in cs.table] == ["GCHUB_TEST_1", "GCHUB_TEST_2"]
+    files = [r["DataFile"] for r in cs.table]
+    assert files[0].startswith("GCHUB_") and files[0].endswith("_1") and files[1].endswith("_2")
     assert "RunSequence" not in cs.typed and cs.seq_on == 0
     assert "read it back" in out and "Nothing was run" in out and "--restore-table" in out
     assert "kept in the agent's folder" in out and "no sequence file was saved" in out
@@ -172,3 +173,17 @@ def test_read_table_refuses_without_the_log(env, tmp_path):
     (tmp_path / "HPCORELOG-ONLINE.TXT").rename(tmp_path / "moved.txt")
     code, out = run("--read-table")
     assert code == 1 and "can't be read" in out and cs.typed == []
+
+
+def test_each_run_test_gets_new_data_file_names(env, clock):
+    """Round 3, B8: a second --run-test never reuses the first one's names."""
+    cs, win, run = env
+    assert run("--write-test-table", "--i-am-at-the-pc")[0] == 0
+    assert run("--run-test", "--i-am-at-the-pc")[0] == 0
+    first = [r["DataFile"] for r in cs.table]
+    assert run("--stop", "--i-am-at-the-pc")[0] == 0           # (puts the lab's table back)
+    assert run("--write-test-table", "--i-am-at-the-pc")[0] == 0
+    clock.advance(60)
+    assert run("--run-test", "--i-am-at-the-pc")[0] == 0
+    second = [r["DataFile"] for r in cs.table]
+    assert not set(first) & set(second)

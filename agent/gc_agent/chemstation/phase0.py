@@ -6,11 +6,13 @@ sends an op and fields, never command text:
   back through the answer file: only Open/Print #/Close are typed, but tens
   to hundreds of them (several readbacks), so only on an idle GC;
 * ``write-test-table`` {qc_name, method}: write and read back vial 1 Blank,
-  vial 2 the QC sample (data files GCHUB_TEST_1/2), run nothing;
-* ``run-test`` {qc_name}: RunSequence on the test block (someone at the GC,
+  vial 2 the QC sample (data files GCHUB_<time>_1/_2), run nothing;
+* ``run-test`` {qc_name}: new data-file names for this run (step 4 never
+  reuses step 3's), then RunSequence on the test block (someone at the GC,
   vials 1 and 2 loaded); done when the log shows both rows injected and the
   sequence off: ChemStation stopped by itself after the block, as every
-  production block relies on;
+  production block relies on. The report says whether an edit-collision line
+  followed RunSequence and whether the log named the table's data files;
 * ``abort-test`` {qc_name}: RunSequence on the test block again and, once
   the log shows the blank (vial 1) injected, StopMethod; done when the log
   shows the sequence off with vial 2 never injected; then the lab's table is
@@ -54,7 +56,8 @@ ARGS = {"read-table": set(), "write-test-table": {"qc_name", "method", "inst_nam
 BACKUP_DIR = "cs-table-backups"            # lab-table-<YYYYmmdd-HHMMSS>[-n].json, all kept
 NOT_BACK = ("The lab's table kept on %s hasn't been put back yet: press Put the lab's table "
             "back first (CLI: --restore-table); nothing was written")
-TEST_FILES = ("GCHUB_TEST_1", "GCHUB_TEST_2")
+TEST_PREFIX = "GCHUB_"       # the test table's data files: GCHUB_<yymmddHHMMSS>_1 and _2
+SETTLE_S = 5                 # after new data-file names: the log catches up before RunSequence
 TEST_COMMENT = "GC Hub test %d"
 START_WAIT_S = 120
 BLOCK_WAIT_S = 3 * 3600      # the 2-row test block, start to its end
@@ -77,11 +80,19 @@ class Refusal(Exception):
 idle = seqtable.idle            # the log shows it idle (an unknown state never is)
 
 
-def test_runs(qc_name, method, inst):
+def test_files(stamp):
+    """Round 3, B8: the test table's two data-file names for one run (``stamp``:
+    a datetime), so step 4 never reuses step 3's."""
+    s = stamp.strftime("%y%m%d%H%M%S")
+    return ("%s%s_1" % (TEST_PREFIX, s), "%s%s_2" % (TEST_PREFIX, s))
+
+
+def test_runs(qc_name, method, inst, files=None):
+    files = files or test_files(datetime.now())
     return [{"id": i, "vial": i, "name": n, "kind": k, "method": method, "data_file": f,
              "instrument_name": inst}
-            for i, n, k, f in ((1, "Blank", "blank", TEST_FILES[0]),
-                               (2, qc_name, "qc", TEST_FILES[1]))]
+            for i, n, k, f in ((1, "Blank", "blank", files[0]),
+                               (2, qc_name, "qc", files[1]))]
 
 
 def backup_dir(cl):
@@ -159,8 +170,43 @@ def is_test_table(cl, qc_name):
     except seqtable.TableError:
         return False
     got = seqtable.read(cl, None, columns=("Vial", "SampleName", f), kinds=cols)
-    want = [("1", "Blank", TEST_FILES[0]), ("2", qc_name, TEST_FILES[1])]
-    return [(g["Vial"].split(".")[0].strip(), g["SampleName"], g[f]) for g in got] == want
+    want = [("1", "Blank"), ("2", qc_name)]
+    return [(g["Vial"].split(".")[0].strip(), g["SampleName"]) for g in got] == want and all(
+        g[f].startswith(TEST_PREFIX) for g in got)
+
+
+def fresh_test_files(cl, stamp):
+    """Round 3, B8: before each trial run, new data-file names in the test
+    table's two rows (typed on an idle GC, read back): step 4 never reuses
+    step 3's, so ChemStation never asks about, or writes over, a data file."""
+    with cl.same_window():
+        cols = seqtable.discover(cl)
+        f = seqtable.hub_columns(cols)["file"]
+        names = test_files(stamp)
+        for i, n in enumerate(names, 1):
+            cl.send(cb.set_text(i, f, n))
+        got = [g[f] for g in seqtable.read(cl, 2, columns=(f,), kinds=cols)]
+    if got != list(names):
+        raise seqtable.Mismatch("the test table's new data-file names read back as %s; nothing "
+                                "was run" % ", ".join(got))
+    return names
+
+
+def _base(name):
+    name = (name or "").strip()
+    return name[:-2] if name.upper().endswith(".D") else name
+
+
+def _file_words(p):
+    """B8: the data files ChemStation's log named against the table's."""
+    got, want = p.get("files") or [], list(p.get("names") or [])[:len(p.get("files") or [])]
+    bad = [(w, g) for w, g in zip(want, got) if _base(g).casefold() != w.casefold()]
+    if not bad:
+        return ("Its log named the data files the table gave (%s)." % ", ".join(want)), False
+    w, g = bad[0]
+    return ("ChemStation's log named data file %s, not %s: RunSequence didn't use the table's "
+            "data-file names, so the hub's runs would be linked by name and time (spec §8)."
+            % (g or "nothing", w)), True
 
 
 def table_words(t):
@@ -289,13 +335,14 @@ def _restore(cl, expected_inst):
     return len(k["rows"])
 
 
-def write_test(cl, qc_name, method, expected_inst):
+def write_test(cl, qc_name, method, expected_inst, stamp=None):
     """Keep the lab's table, then write and read back the test table (only on
     a ready ChemStation whose window is ``expected_inst``'s)."""
+    files = test_files(stamp or datetime.now())
     with cl.same_window():                       # round 3, A2: one window throughout
         seqtable.check_ready(cl, expected_inst)
         kept = keep_lab_table(cl, qc_name)
-        rows = seqtable.write_and_check(cl, test_runs(qc_name, method, expected_inst),
+        rows = seqtable.write_and_check(cl, test_runs(qc_name, method, expected_inst, files),
                                         comment=TEST_COMMENT, expected_inst=expected_inst)
     return [{k: str(v) for k, v in r.items()} for r in rows], kept
 
@@ -400,7 +447,8 @@ class Phase0:
         return self._final(rid, "done", detail=table_words(t), result=t)
 
     def _write_test_table(self, rid, args):
-        rows, kept = write_test(self.cmd, args["qc_name"], args["method"], args["inst_name"])
+        rows, kept = write_test(self.cmd, args["qc_name"], args["method"], args["inst_name"],
+                                stamp=datetime.fromtimestamp(self.clock()))
         return self._final(rid, "done", result={"rows": rows}, detail=(
             "%s Wrote the 2-line test table and read it back: row 1 vial 1 Blank, row 2 vial 2 "
             "%s. Nothing was run, and no sequence file was saved." % (kept, args["qc_name"])))
@@ -411,7 +459,9 @@ class Phase0:
             "Put the lab's table back: %d rows, read back and compared." % n))
 
     def _start_test(self, rid, op, args):
-        """RunSequence on the test block, after the same checks as a hub block."""
+        """The test block, after the same checks as a hub block: new data-file
+        names for this run (B8), then, once the log has caught up (SETTLE_S),
+        ``step`` takes the log's baselines and types RunSequence."""
         if not is_test_table(self.cmd, args["qc_name"]):
             raise Refusal(NOT_TEST)
         try:
@@ -419,20 +469,34 @@ class Phase0:
             seqtable.check_ready(self.cmd, args["inst_name"])
         except seqtable.TableError as exc:
             raise Refusal(exc.reason)                   # nothing was typed that runs
-        unsure = False
+        names = fresh_test_files(self.cmd, datetime.fromtimestamp(self.clock()))
+        self.pending = {"rid": rid, "op": op, "since": self.clock(), "stage": "settle",
+                        "go_at": self.clock() + SETTLE_S, "unsure": False, "injected": [],
+                        "files": [], "names": list(names), "last_inj": None,
+                        "inst_name": args["inst_name"], "qc_name": args["qc_name"],
+                        "collisions": 0, "start_collision": None}
+        return "sent"
+
+    def _go(self, p, st, now):
+        """RunSequence, right after the readiness checks again; the log's
+        baselines (injections, edit collisions) are taken now (B1)."""
+        p["last_inj"] = st.last_injection.isoformat() if st.last_injection is not None else None
+        p["collisions"] = getattr(st, "edit_collisions", 0)
+        try:
+            seqtable.check_second_table(self.cmd)
+            seqtable.check_ready(self.cmd, p["inst_name"])
+        except (seqtable.TableError, CmdError) as exc:
+            self.pending = None
+            return self._final(p["rid"], "refused", error=exc.reason)
         try:
             self.cmd.send(cb.run_sequence())
         except NotTaken:
-            unsure = True              # review fix 6: it may have run; the log decides below
-        before = getattr(self, "_st", None)
-        last = before.last_injection.isoformat() if before is not None and \
-            before.last_injection is not None else None
-        self.pending = {"rid": rid, "op": op, "since": self.clock(), "stage": "start",
-                        "unsure": unsure, "injected": [], "last_inj": last,
-                        "inst_name": args["inst_name"],
-                        "collisions": getattr(before, "edit_collisions", 0),
-                        "start_collision": None}
-        return "sent"
+            p["unsure"] = True         # review fix 6: it may have run; the log decides below
+        except CmdError as exc:
+            self.pending = None
+            return self._final(p["rid"], "failed",
+                               error="RunSequence was not typed: %s" % exc.reason)
+        p["stage"], p["since"] = "start", now
 
     def _run_test(self, rid, args):
         return self._start_test(rid, "run-test", args)
@@ -448,10 +512,15 @@ class Phase0:
         if p is None:
             return
         now, rid = self.clock(), p["rid"]
+        if p["stage"] == "settle":
+            if now >= p["go_at"]:
+                self._go(p, st, now)
+            return
         inj = st.last_injection.isoformat() if st.last_injection is not None else None
         if inj is not None and inj != p["last_inj"]:
             p["last_inj"] = inj
             p["injected"].append(st.vial)
+            p["files"].append(getattr(st, "data_file", None))      # B8: the log's name
         if p["stage"] == "start":
             if st.sequence_on == 1:
                 p["stage"], p["since"] = "running", now
@@ -481,19 +550,27 @@ class Phase0:
         vials = [v for v in p["injected"] if v is not None]
         if p["op"] == "run-test":
             if p["injected"] and len(p["injected"]) == 2 and vials in ([1, 2], []):
-                self._final(rid, "done", result={"edit_collision_at_start": bool(
-                    p["start_collision"])}, detail=(
+                files, mismatch = _file_words(p)
+                self._final(rid, "done", result={
+                    "edit_collision_at_start": bool(p["start_collision"]),
+                    "data_files": {"table": p["names"], "log": p["files"]},
+                    "data_file_mismatch": mismatch}, detail=(
                     "ChemStation ran the 2-line test table (vial 1, then vial 2) and stopped by "
-                    "itself after it, as it does after every block. " + _collision_words(p)))
+                    "itself after it, as it does after every block. " + _collision_words(p)
+                    + " " + files))
             else:
                 self._final(rid, "failed", error="ChemStation's test sequence ended after %d "
                                                  "run(s) instead of 2" % len(p["injected"]))
             return
         words, restored = self._put_back(p["inst_name"])
         if p["stage"] == "stopping" and len(p["injected"]) == 1:
-            self._final(rid, "done", result={"restored": restored}, detail=(
-                "Started the test table again and typed StopMethod during the blank (vial 1): "
-                "ChemStation stopped, and vial 2 never ran. " + words))
+            files, mismatch = _file_words(p)
+            self._final(rid, "done", result={
+                "restored": restored, "data_files": {"table": p["names"], "log": p["files"]},
+                "data_file_mismatch": mismatch}, detail=(
+                "Started the test table again (new data-file names) and typed StopMethod "
+                "during the blank (vial 1): ChemStation stopped, and vial 2 never ran. "
+                + files + " " + words))
         else:
             self._final(rid, "failed", result={"restored": restored}, error=(
                 "the test sequence ended after %d run(s) before the abort could be checked. %s"
