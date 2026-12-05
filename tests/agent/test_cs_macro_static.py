@@ -1,0 +1,290 @@
+"""v9.5 (spec §28): a static check of ``gchub.mac`` itself, the macro that
+runs inside ChemStation. It can't be run on a Mac, so its text is held to
+the rules here (``fakes/macro_interp.py`` then runs it):
+
+* every command and readback it lets through is one ``cmdbuild`` would
+  build (its allowlist is a subset of the agent's), and it never saves;
+* every ``Close`` names its number (a bare Close closes ChemStation's own
+  files), and it uses only #91-#93 (GC-2's macros use #3-#10, #20, #33, #42;
+  v9.4 used #71-#79);
+* ``Evaluate`` runs only a line ``GCHubLineWhy$`` has just passed;
+* every ``Open`` is preceded by a ``FileStat`` of the same file;
+* no ``;``, ``:`` or ``!`` inside its own string literals, CRLF, ASCII,
+  short lines, and only statements GC-2's own macros or the help use."""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+from gc_agent.chemstation import cmdbuild as cb
+
+REPO = Path(__file__).resolve().parents[2]
+MAC = REPO / "agent" / "gc_agent" / "chemstation" / "macro" / "gchub.mac"
+
+
+def _raw():
+    return MAC.read_bytes()
+
+
+def _text():
+    return _raw().decode("ascii")
+
+
+def _code(line):
+    """The line without its comment (a ``!`` outside quotes)."""
+    out, q = [], False
+    for ch in line:
+        if ch == '"':
+            q = not q
+        if ch == "!" and not q:
+            break
+        out.append(ch)
+    return "".join(out).rstrip()
+
+
+def _statements():
+    """``[(macro name, statement)]`` in order, comments and blank lines dropped."""
+    out, cur = [], None
+    for raw in _text().split("\r\n"):
+        s = _code(raw).strip()
+        if not s:
+            continue
+        m = re.match(r"(?i)name\s+(\w+\$?)$", s)
+        if m:
+            cur = m.group(1)
+        out.append((cur, s))
+        if re.match(r"(?i)endmacro$", s):
+            cur = None
+    return out
+
+
+def _macro(name):
+    return [s for m, s in _statements() if m == name]
+
+
+def _literals(stmt):
+    """The string literals in a statement, ``""`` read as one quote."""
+    return [m.replace('""', '"') for m in re.findall(r'"((?:[^"]|"")*)"', stmt)]
+
+
+# ── the file ─────────────────────────────────────────────────────────────
+def test_the_macro_is_ascii_with_crlf_and_short_lines():
+    raw = _raw()
+    raw.decode("ascii")
+    assert b"\r\n" in raw and b"\n" not in raw.replace(b"\r\n", b"")
+    assert b"\t" not in raw
+    for line in _text().split("\r\n"):
+        assert len(line) <= 120, line
+
+
+def test_the_header_names_the_protocol_and_the_settings_block_is_marked():
+    t = _text()
+    assert "! gchub.mac protocol 1\r\n" in t
+    assert "! --- settings: written by the GC Hub installer, never edited by hand ---" in t
+    assert "! --- end settings ---" in t
+    settings = _macro("GCHubSettings")
+    assert any(s.startswith("GCHubDir$ = ") for s in settings)
+
+
+def test_gchubstart_is_the_last_macro_so_macro_go_runs_it():
+    names = [m.group(1) for m in re.finditer(r"(?im)^name\s+(\w+\$?)\s*$", _text())]
+    assert names[-1] == "GCHubStart"
+    assert len(names) == len(set(n.lower() for n in names))
+
+
+def test_blocks_are_balanced_in_every_macro():
+    depth = {"if": 0, "while": 0}
+    current = None
+    for m, s in _statements():
+        w = s.split()[0].lower()
+        if w == "name":
+            assert current is None, "Name inside %s" % current
+            current = m
+        elif w == "endmacro":
+            assert depth == {"if": 0, "while": 0}, current
+            current = None
+        elif w == "if":
+            assert re.search(r"(?i)\bthen$", s), s          # always the block form
+            depth["if"] += 1
+        elif w == "endif":
+            depth["if"] -= 1
+        elif w == "while":
+            depth["while"] += 1
+        elif w == "endwhile":
+            depth["while"] -= 1
+        assert min(depth.values()) >= 0, s
+    assert current is None
+
+
+# ── files ────────────────────────────────────────────────────────────────
+def test_every_close_names_its_number_and_only_91_to_93_are_used():
+    closes = [s for _m, s in _statements() if re.match(r"(?i)close\b", s)]
+    assert closes
+    for s in closes:
+        assert re.fullmatch(r"Close #9[1-3]", s), s
+    nums = set()
+    for _m, s in _statements():
+        for lit in _literals(s):
+            s = s.replace(lit, "")
+        nums.update(int(n) for n in re.findall(r"#\s*(\d+)", s))
+    # the evaluated readback names #93 inside a literal: counted too
+    for _m, s in _statements():
+        for lit in _literals(s):
+            nums.update(int(n) for n in re.findall(r"#\s*(\d+)", lit))
+    assert nums == {91, 92, 93}
+    assert not nums & ({3, 4, 5, 6, 7, 8, 9, 10, 20, 33, 42} | set(cb.FILE_NUMBERS))
+
+
+def test_every_open_follows_a_filestat_of_the_same_file():
+    for name in {m for m, _s in _statements() if m}:
+        body = _macro(name)
+        for i, s in enumerate(body):
+            m = re.match(r"(?i)open\s+(\w+\$)\s+for\s+(output|input)\s+as\s+#9[1-3]$", s)
+            if re.match(r"(?i)open\b", s):
+                assert m, s
+                var = m.group(1)
+                assert any("FileStat(MODE, %s)" % var in b for b in body[:i]), (name, s)
+
+
+def test_nothing_saves_and_no_file_is_written_outside_the_mailbox():
+    for _m, s in _statements():
+        code = s
+        for lit in _literals(s):
+            code = code.replace('"%s"' % lit.replace('"', '""'), '""')
+        assert not re.search(r"(?i)\bsave\w*", code), s
+        assert not re.search(r"(?i)\b(copy|mkdir|setprivateprofilestring|writetologbook)\b", code), s
+    # every file the macro opens, renames or deletes is under GCHubBox$
+    for _m, s in _statements():
+        m = re.match(r"(?i)(open|delete|rename)\s+(.*)$", s)
+        if m:
+            args = m.group(2)
+            for v in re.findall(r"\b(\w+\$)", args):
+                assert v in ("tmp$", "hb$", "rf$", "cf$", "ans$", "GCHubBox$"), s
+    for name in {m for m, _s in _statements() if m}:
+        for s in _macro(name):
+            m = re.match(r"(\w+\$) = (.*)$", s)
+            if m and m.group(1) in ("tmp$", "hb$", "rf$", "cf$", "ans$"):
+                assert m.group(2).startswith("GCHubBox$ + "), s
+
+
+def test_no_statement_separator_or_comment_mark_inside_its_own_literals():
+    for _m, s in _statements():
+        for lit in _literals(s):
+            if s.startswith("GCHubDir$ = "):           # the mailbox: only its drive's colon
+                assert re.fullmatch(r"[A-Za-z]:\\[^;:!\"]+", lit), s
+                continue
+            assert not set(lit) & set(";:!"), s
+
+
+# ── what it lets through ─────────────────────────────────────────────────
+def _allowlist(name):
+    """The exact texts and the fixed starts a ...Why$ macro accepts."""
+    body = _macro(name)
+    exact = [lit for s in body if re.match(r'If bd\$ = "', s) for lit in _literals(s)]
+    starts = [lit for s in body if re.match(r'pf\$ = "', s) for lit in _literals(s)]
+    sets = [lit for s in body if re.match(r'os\$ = "', s) for lit in _literals(s)]
+    return exact, starts, sets
+
+
+def test_its_commands_are_a_subset_of_cmdbuilds_and_never_a_save():
+    exact, starts, sets = _allowlist("GCHubCWhy$")
+    assert sorted(exact) == sorted([
+        "RunSequence", "PauseSequence", "ResumeSequence", "StopMethod",
+        'DelTabRow _SEQUENCE[1], "SeqTable1", -1', 'InsTabRow _SEQUENCE[1], "SeqTable1"'])
+    for c in exact:
+        assert cb.allowed(c), c
+    assert starts == ['SetTabVal _SEQUENCE[1], "SeqTable1", ',
+                      'SetTabText _SEQUENCE[1], "SeqTable1", ']
+    assert cb.allowed(starts[0] + '2, "Vial", 7')
+    assert cb.allowed(starts[1] + '1, "SampleName", "AF26"')
+    assert sets == ["0123456789 ,-."]
+    verbs = {c.split()[0] for c in exact + starts}
+    assert not any(v.lower().startswith("save") for v in verbs)
+    assert verbs <= {"RunSequence", "PauseSequence", "ResumeSequence", "StopMethod", "DelTabRow",
+                     "InsTabRow", "SetTabVal", "SetTabText"}
+
+
+def test_its_readbacks_are_a_subset_of_cmdbuilds():
+    exact, starts, sets = _allowlist("GCHubQWhy$")
+    assert sorted(exact) == sorted(list(cb.READ_VARIABLES) + ["(1 = 1)", "(1 = 2)"])
+    assert sets == ["0123456789 ,-.)="]
+    samples = {
+        "TabHdrVal(_SEQUENCE[1], ": '"SeqTable2", "NumberOfRows")',
+        'TabVal(_SEQUENCE[1], "SeqTable1", ': '3, "Vial")',
+        'TabText$(_SEQUENCE[1], "SeqTable1", ': '0, "SampleName")',
+        'TabColName$(_SEQUENCE[1], "SeqTable1", ': "12)",
+        'TabColType(_SEQUENCE[1], "SeqTable1", ': '"DataFilename")',
+        '(TabVal(_SEQUENCE[1], "SeqTable1", ': '2, "Vial") = 7)',
+    }
+    assert sorted(starts) == sorted(samples)
+    for start, rest in samples.items():
+        assert cb.allowed('Print #71, "L1", Chr$(9), %s%s' % (start, rest)), start
+
+
+def test_inside_quotes_only_what_cmdbuilds_values_hold():
+    inq = [lit for s in _macro("GCHubRest") if s.startswith("iq$ = ") for lit in _literals(s)]
+    assert len(inq) == 1
+    assert set(inq[0]) == set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+                              " _.,/()#+%&-")
+
+
+def test_a_line_with_a_separator_or_comment_mark_is_refused_first():
+    body = "\n".join(_macro("GCHubLineWhy$"))
+    for code in (59, 58, 33):                     # ; : !
+        assert "Instr(ln$, Chr$(%d)) > 0" % code in body
+
+
+# ── Evaluate only after the check ────────────────────────────────────────
+def test_evaluate_runs_only_a_line_gchublinewhy_just_passed():
+    evals = [(m, s) for m, s in _statements() if re.match(r"(?i)evaluate\b", s)]
+    assert {m for m, _s in evals} == {"GCHubRunFile", "GCHubCpRun"}
+    run = _macro("GCHubRunFile")
+    check = next(i for i, s in enumerate(run) if s == 'wy$ = GCHubLineWhy$(ln$)')
+    for i, s in enumerate(run):
+        if re.match(r"(?i)evaluate\b", s) or s.startswith("GCHubViaCp "):
+            assert i > check, s
+            # inside the branch taken only when the check passed
+            assert any(t == 'If wy$ <> "" Then' for t in run[check:i]), s
+            assert run[check + 1] == 'If wy$ <> "" Then'
+    assert _macro("GCHubCpRun").count("Evaluate GCHubCpLine$") == 1
+    sets = [(m, s) for m, s in _statements() if s.startswith("GCHubCpLine$ = ")]
+    assert sets == [("GCHubViaCp", "GCHubCpLine$ = bd$")]
+    calls = [(m, s) for m, s in _statements() if s.startswith("GCHubViaCp ")]
+    assert calls == [("GCHubRunFile", "GCHubViaCp bd$")]
+    q = next(s for s in run if s.startswith("Evaluate "))
+    assert q == 'Evaluate "Print #93, ""L" + tg$ + """, Chr$(9), " + bd$'
+
+
+# ── only statements ChemStation knows ────────────────────────────────────
+KNOWN = {
+    # macro control (help: MacroControl.htm; all used in GC-2's own macros)
+    "name", "endmacro", "parameter", "local", "if", "else", "endif", "while", "endwhile",
+    "return", "on", "evaluate", "sleep", "print", "cpstart", "cprequest", "cpterminate",
+    "sethook",
+    # files (help: File Manipulation commands; CORE_AsapAIA.mac, CORE_startcht.mac)
+    "open", "close", "input", "delete", "rename",
+}
+
+
+def test_only_statements_chemstation_knows():
+    macros = {m.lower() for m, _s in _statements() if m}
+    for _m, s in _statements():
+        w = re.match(r"[A-Za-z_]\w*\$?", s).group(0).lower()
+        if re.match(r"[A-Za-z_]\w*\$? = ", s):
+            continue                               # an assignment
+        assert w in KNOWN or w in macros, s
+
+
+def test_the_trap_is_the_one_gc2s_own_macros_use():
+    traps = {s for _m, s in _statements() if s.lower().startswith("on error")}
+    assert traps == {"On Error GCHubE = _Error", "On Error GCHubCpErr = _Error"}
+
+
+@pytest.mark.parametrize("name", ["GCHubLoop", "GCHubBeat", "GCHubCheck", "GCHubRunFile",
+                                  "GCHubDoFile", "GCHubEnd", "GCHubStart", "GCHubOldest$",
+                                  "GCHubViaCp", "GCHubOnClose"])
+def test_every_macro_that_touches_files_or_processors_traps_errors(name):
+    body = _macro(name)
+    assert any(s.startswith("On Error ") for s in body[:6]), name
