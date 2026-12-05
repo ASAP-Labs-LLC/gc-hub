@@ -59,6 +59,10 @@ BACKOFF_MAX = 60
 NEXT_TIMEOUT = 10
 START_WAIT_S = 120
 STOP_WAIT_S = 120        # StopMethod: the log must show it stopped by then
+STOP_TRIES = 3           # round 3, B6: then a person is asked and nothing more is typed
+ABORT_WAIT_S = STOP_WAIT_S * STOP_TRIES + 30     # an abort's report waits for every try
+STOP_STUCK = ("StopMethod was typed %d times and ChemStation's log still shows its sequence on: "
+              "stop it at the PC; the agent types nothing more for this block")
 PAUSE_RECHECK_S = 30     # PauseSequence not seen taken: tried again after this
 UNSURE = ("the command line's box didn't clear, so ChemStation may or may not have taken "
           "%s")
@@ -150,7 +154,10 @@ class SeqRunner:
         self.hub_unreachable = cls == "unreachable"
 
     def busy(self):
-        return self.t is not None
+        """ChemStation runs the hub's block and the agent is following it (round 3,
+        B6: not once it has given up on a stop: that waits for a person, never
+        for the self-update)."""
+        return self.t is not None and not self.t.get("stop_stuck")
 
     def hold_starts(self, on):
         self.starts_held = bool(on)
@@ -238,6 +245,10 @@ class SeqRunner:
                       "last_inj": _iso(st.last_injection), "expect": None, "aborted_by": None,
                       "broken": False, "drain": True,
                       "collisions": getattr(st, "edit_collisions", 0)}
+            if t.get("stop_stuck"):
+                # a stop already given up on: still nothing typed (B6), a person decides
+                self.t.update(stop_stuck=True, stopping=True, pause_sent=True,
+                              stop_tries=t.get("stop_tries"))
             self._save()
 
     def _recover_abort(self):
@@ -453,12 +464,26 @@ class SeqRunner:
         """StopMethod once: the rest of the block leaves ChemStation (tried
         again when the log doesn't show it stopped within STOP_WAIT_S)."""
         t = self.t
-        if t["stopping"]:
+        if t["stopping"] or t.get("stop_stuck"):
             return
         if self._type(cb.stop_method()):
             t["stopping"], t["stop_at"] = True, now
+            t["stop_tries"] = t.get("stop_tries", 0) + 1
             self._save()
             log.info("sequence %s: StopMethod (%s)", t["seq"], why)
+
+    def _stop_stuck(self, t):
+        """StopMethod typed STOP_TRIES times and the sequence is still on: say so on
+        the row in progress, else the next one (the hub pauses and alerts), and
+        type nothing more for this block."""
+        t["stop_stuck"], t["pause_sent"] = True, True
+        self._save()
+        why = STOP_STUCK % t.get("stop_tries", STOP_TRIES)
+        log.warning("sequence %s: %s", t["seq"], why)
+        if t["in_run"] and t["injected"]:
+            self._end_row("unknown", why)
+        elif t["injected"] < len(t["rows"]):
+            self._report(self._row(t["injected"]), "unknown", why)
 
     def _end_row(self, state, error=None):
         t = self.t
@@ -512,8 +537,12 @@ class SeqRunner:
             self._end_row("ended")
         if st.sequence_on != 1:
             return self._ended(st)
-        if t["stopping"] and t.get("stop_at") is not None and now - t["stop_at"] > STOP_WAIT_S:
-            t["stopping"] = False                       # the log never showed it stopped: again
+        if t["stopping"] and t.get("stop_at") is not None and now - t["stop_at"] > STOP_WAIT_S \
+                and not t.get("stop_stuck"):
+            if t.get("stop_tries", 1) >= STOP_TRIES:
+                self._stop_stuck(t)                     # round 3, B6: no retry storm
+            else:
+                t["stopping"] = False                   # the log never showed it stopped: again
         if t.get("pause_unsure_at") is not None:
             if getattr(st, "pausing", False):          # the log: "HandleGMPause PAUSESTATE1"
                 t["pause_unsure_at"] = None
@@ -524,7 +553,9 @@ class SeqRunner:
             t["edited"] = True                  # review fix 10: a person edited the table
             self._save()
             log.warning("sequence %s: ChemStation's table was edited during the block", t["seq"])
-        if (t.get("drain") or t.get("edited") or self.seq_id != t["seq"]
+        if t.get("aborted_by") and not t["stopping"]:
+            self._stop("the hub's abort, again", now)    # B6: at most STOP_TRIES in all
+        elif (t.get("drain") or t.get("edited") or self.seq_id != t["seq"]
                 or self.seq_state == "paused"):
             # stop after the run in progress: Pause while a run is on, then StopMethod
             if (st.acq_status in RUNNING or t["in_run"]) and not getattr(st, "paused", False):
@@ -624,6 +655,7 @@ class SeqRunner:
             return self._final(rid, "failed", error="StopMethod was not typed: %s" % exc.reason)
         if self.t is not None:
             self.t["aborted_by"], self.t["stopping"], self.t["stop_at"] = by, True, self.clock()
+            self.t["stop_tries"] = self.t.get("stop_tries", 0) + 1
             # between rows: no run to fail, so the next row reports the abort (B4)
             self.t["abort_gap"] = None if self.t["in_run"] else self.t["injected"]
             self._save()
@@ -640,10 +672,10 @@ class SeqRunner:
             self.abort_watch = None
             self._final(w["rid"], "done", detail="StopMethod: ChemStation's log shows the run and "
                                                  "the sequence stopped" + note)
-        elif now - w["since"] > STOP_WAIT_S:
+        elif now - w["since"] > ABORT_WAIT_S:
             self.abort_watch = None
             why = "ChemStation's log still shows %s %d s after StopMethod" % (
-                st.acq_status or "it running", STOP_WAIT_S)
+                st.acq_status or "it running", ABORT_WAIT_S)
             if w["unsure"]:
                 why += "; " + UNSURE % "StopMethod"
             self._final(w["rid"], "failed", error=why)

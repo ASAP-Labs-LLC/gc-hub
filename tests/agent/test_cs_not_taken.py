@@ -86,16 +86,19 @@ def test_an_abort_not_seen_taken_is_reported_from_the_log(kit):
     assert (1, "failed") in kit.reports()
 
 
-def test_an_abort_chemstation_never_took_fails_after_the_wait(kit):
+def test_an_abort_chemstation_never_took_is_typed_again(kit):
+    """(Round 3, B6: an abort's StopMethod is tried again, at most 3 times in all,
+    and its report waits for every try.)"""
     kit.hub.cs_next_script = [(200, go(BLANK, [QC]), 0)]
     assert kit.run_until(lambda: (1, "running") in kit.reports())
     kit.cs.busy = True
     kit.runner.handle_request({"id": "csr_1", "op": "abort", "args": {}, "issued_by": "Ryan"})
     kit.cs.busy = False
     kit.cs.box_text = ""
-    assert kit.run_until(lambda: any(r == "csr_1" and b["state"] == "failed"
-                                     for r, b in kit.hub.cs_control_reports), limit=100)
-    assert "still" in [b for r, b in kit.hub.cs_control_reports if r == "csr_1"][-1]["error"]
+    assert kit.run_until(lambda: any(r == "csr_1" and b["state"] in ("done", "failed")
+                                     for r, b in kit.hub.cs_control_reports), limit=200)
+    assert [b for r, b in kit.hub.cs_control_reports if r == "csr_1"][-1]["state"] == "done"
+    assert kit.typed("StopMethod") == ["StopMethod"] and kit.cs.seq_on == 0
 
 
 def test_a_pause_not_seen_taken_is_tried_again_only_if_the_log_says_so(kit):

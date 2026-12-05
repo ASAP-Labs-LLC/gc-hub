@@ -302,3 +302,50 @@ def test_an_abort_right_after_a_restart_is_not_mistaken_for_an_old_one(tmp_path,
     k.step(3)
     got = [b for r, b in k.hub.cs_control_reports if r == "csr_5" and b["state"] != "accepted"]
     assert not got or not (got[0].get("error") or "").startswith("unknown: the agent restarted")
+
+
+# ── round 3, B6: StopMethod is retried at most 3 times, then a person is asked ──
+def test_a_stop_that_never_takes_is_typed_3_times_then_alerts(kit):
+    _seq(kit, go(S1, [S2, QC]))
+    assert kit.run_until(lambda: (3, "ended") in kit.reports())     # between rows
+    kit.cs.stop_method = lambda: None                               # ChemStation ignores it
+    kit.runner.set_sequence(7, state="paused")
+    kit.cs.PRERUN_S = 10 ** 6                                       # row 2 waits in PRERUN
+    for _ in range(400):                                            # over half an hour
+        kit.step(dt=5.0)
+    assert kit.typed("StopMethod") == ["StopMethod"] * seqrunner.STOP_TRIES
+    err = [b for r, b in kit.hub.cs_run_reports if r == 4 and b["state"] == "unknown"]
+    assert err and "StopMethod was typed 3 times" in err[0]["error"]
+    assert kit.runner.t is not None and kit.runner.busy() is False  # never blocks the update
+
+
+def test_an_abort_counts_as_the_first_try(kit):
+    _seq(kit, go(BLANK, [QC]))
+    assert kit.run_until(lambda: (1, "running") in kit.reports())
+    kit.cs.stop_method = lambda: None
+    kit.runner.handle_request({"id": "csr_1", "op": "abort", "args": {}, "issued_by": "Ryan"})
+    for _ in range(400):
+        kit.step(dt=5.0)
+    assert kit.typed("StopMethod") == ["StopMethod"] * seqrunner.STOP_TRIES
+    assert kit.runner.busy() is False
+    got = [b for r, b in kit.hub.cs_control_reports if r == "csr_1" and b["state"] != "accepted"]
+    assert len(got) == 1 and got[0]["state"] == "failed" and "still" in got[0]["error"]
+
+
+def test_a_stuck_stop_is_not_retried_after_a_restart(tmp_path, hub, clock):
+    k = TableKit(tmp_path, hub, clock)
+    k.runner.set_sequence(7)
+    _seq(k, go(BLANK, [QC]))
+    assert k.run_until(lambda: (1, "running") in k.reports())
+    k.cs.stop_method = lambda: None
+    k.cs.RUN_S = 10 ** 6                                          # the blank's run goes on
+    k.runner.handle_request({"id": "csr_1", "op": "abort", "args": {}, "issued_by": "Ryan"})
+    for _ in range(400):
+        k.step(dt=5.0)
+    assert k.typed("StopMethod") == ["StopMethod"] * seqrunner.STOP_TRIES
+    typed = len(k.typed())
+    k.runner = k.make_runner()                                    # the agent restarts
+    k.runner.set_sequence(7)
+    for _ in range(100):
+        k.step(dt=5.0)
+    assert k.typed()[typed:] == [] and k.runner.busy() is False
