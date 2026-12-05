@@ -59,6 +59,23 @@ def _never_the_real_chemstation(monkeypatch, tmp_path_factory):
     def no_real_windows():
         raise cmdwin.NotWindows("tests never look for the real ChemStation window")
     monkeypatch.setattr(cmdline, "RealWin32", no_real_windows)
+    # v9.5: the macro installer never finds the real ChemStation (no process query, no
+    # C:\Chem32\CORE) nor writes under C:\Chem32; the phase-0 kit never sets the real
+    # clipboard; MacroLink's default mailbox is a temp folder, never the live agent's
+    from gc_agent.chemstation import macroinstall, macrolink, macroprobe
+    monkeypatch.setattr(macroinstall, "running_image", lambda: None)
+    monkeypatch.setattr(macroinstall, "FALLBACK_CORE", str(windows / "no-Chem32" / "CORE"))
+    for name in ("_write", "_can_write"):
+        real_fn = getattr(macroinstall, name)
+
+        def copies_only(path, *a, _real=real_fn):
+            if real_pc.is_chemstation_path(path):
+                raise AssertionError("%s: %s" % (path, real_pc.REAL_LOG_TEXT))
+            return _real(path, *a)
+        monkeypatch.setattr(macroinstall, name, copies_only)
+    monkeypatch.setattr(macroprobe, "set_clipboard", lambda text: False)
+    monkeypatch.setattr(macrolink, "default_mailbox", lambda env=None: str(
+        windows / "LocalAppData" / "ASAPLabs" / "gc-agent" / "cs-mailbox"))
 
 
 @pytest.fixture

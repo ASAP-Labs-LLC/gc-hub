@@ -111,3 +111,22 @@ def test_the_dde_guard_refuses_before_user32(monkeypatch):
 def test_the_skip_reason_says_why():
     assert "broadcast" in real_pc.DDE_SKIP_REASON and "GC_ALLOW_DDE_TESTS=1" in \
         real_pc.DDE_SKIP_REASON
+
+
+def test_the_macro_installer_never_finds_or_writes_the_real_chemstation():
+    """v9.5: locate() with its defaults finds nothing (the ini files are temp,
+    no process query, no C:\\Chem32\\CORE), and a write under C:\\Chem32 fails."""
+    from gc_agent.chemstation import macroinstall
+    f = macroinstall.locate()
+    assert f.core is None and "wasn't found" in f.problem
+    assert macroinstall.running_image() is None
+    for fn in (lambda: macroinstall._write("C:\\Chem32\\CORE\\user.mac", b"x"),
+               lambda: macroinstall._can_write("C:\\Chem32\\CORE")):
+        with pytest.raises(AssertionError):
+            fn()
+
+
+def test_the_phase0_kit_never_touches_the_clipboard_or_the_live_mailbox():
+    from gc_agent.chemstation import macrolink, macroprobe
+    assert macroprobe.set_clipboard("Macro \"x\", go") is False
+    assert _in_temp(macrolink.default_mailbox())

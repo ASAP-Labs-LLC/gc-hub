@@ -55,3 +55,24 @@ def test_the_update_smoke_test_imports_the_bridge(tmp_path):
                         + "; import gc_agent.chemstation.bridge, gc_agent.chemstation.probe"],
                        cwd=str(dest), capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
+
+
+def test_the_package_ships_the_v95_macro_bridge(tmp_path):
+    """v9.5 (spec §28): gchub.mac (byte for byte: CRLF, ASCII) and its modules,
+    and the installed package's renderer finds its template."""
+    out = tmp_path / "agent.zip"
+    _builder().build(REPO / "agent", "v9.5.0", out)
+    z = zipfile.ZipFile(str(out))
+    for m in ("macrolink", "macroinstall", "macroprobe"):
+        assert "gc_agent/chemstation/%s.py" % m in z.namelist()
+    tpl = "gc_agent/chemstation/macro/gchub.mac"
+    assert z.read(tpl) == (REPO / "agent" / tpl).read_bytes()
+    dest = tmp_path / "v95"
+    updater.safe_extract(out.read_bytes(), dest)
+    r = subprocess.run([sys.executable, "-c",
+                        "from gc_agent.chemstation import macroinstall as m, macroprobe as p; "
+                        "print(len(m.render_macro('C:\\\\a\\\\cs-mailbox', version=p.agent_version())),"
+                        " p.agent_version())"],
+                       cwd=str(dest), capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.split()[1] == "v9.5.0"
