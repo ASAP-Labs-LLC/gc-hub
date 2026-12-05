@@ -682,3 +682,10 @@ Text values (sample names) are validated against the run-builder rules and quote
 Each step is recorded on the Setup page's part 3 trial. Remote control unlocks per GC only after all four.
 
 **Release.** v9.4.0. Until phase 0 for this transport passes on a GC, control on it stays locked, as now.
+
+**Phase 0 for the command line (GC-2, 2026-12-04, read-only commands only):**
+- **The window:** ChemStation's main window is .NET WinForms: class `WindowsForms10.Window.8.app.0.<hash>`, title `D7096 (online): Method and Run Control `, owned by `ChemMain.exe`. It has 241 child windows.
+- **The command-line box:** the only visible `WindowsForms10.EDIT.app.0.<hash>` in the window's bottom 60 px that is wider than 800 px (rect 9,995–1911,1009 on a 1920×1048 window). Its parents are `Window.b` → `Window.8` (bottom panel, 990–1040) → the main window.
+- **The message line:** the `Window.8` strip below it (1016–1040). WM_GETTEXT returns '' for it (WinForms draws the text), so **answers are read back through a file** (ChemStation's macro file commands) or from the log, never from the screen.
+- **The proof:** `WM_SETTEXT` of `Print "GC Hub agent test", _InstName$, ACQSTATUS$` into the box, then `PostMessage` WM_KEYDOWN/WM_CHAR/WM_KEYUP VK_RETURN to the box (no focus, no mouse). The message line showed "GC Hub agent test D7096 PRERUN", and the box cleared. No crash.
+- There are also 12 `CpWndClass` and 12 `CpDDEWndClass` windows (ChemStation's command processors and their DDE windows); never message those.
