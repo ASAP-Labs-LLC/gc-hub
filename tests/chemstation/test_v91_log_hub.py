@@ -125,3 +125,28 @@ def test_the_live_summary_carries_the_log_s_sequence(hub):
     cs_status.record_block("gc2", cs_status.clean_block(dict(LOG_BLOCK, sequence_on=1)), db=hub.db)
     s = cs_status.live_summary()["gc2"]
     assert (s["state"], s["service"], s["sequence_on"]) == ("PRERUN", "log", 1)
+
+
+def test_the_table_note_passes_the_hub_unchanged_only_when_sent():
+    """v9.4 round 3: a v9.4 log bridge adds ``table_note`` (why the lab's table
+    wasn't put back); the hub keeps it exactly as sent (a string under the cap,
+    or None) and adds no key to a block without it."""
+    import sys
+    from datetime import datetime
+    from pathlib import Path
+    agent = str(Path(__file__).resolve().parents[2] / "agent")
+    if agent not in sys.path:
+        sys.path.insert(0, agent)
+    from gc_agent.chemstation import logrules
+    r = logrules.Rules()
+    base = r.block(log_found=True, inst_name="D7096", control_enabled=False,
+                   polled_at=datetime(2026, 12, 3, 10, 43))
+    base.update(cmdline="ok", cmdline_detail=None)
+    assert "table_note" not in cs_status.clean_block(base)
+    for note in (None, "the lab's table wasn't put back: ChemStation's table has changed since "
+                       "the test table was written"):
+        block = dict(base, table_note=note)
+        assert cs_status.clean_block(block) == block
+    long = cs_status.clean_block(dict(base, table_note="x" * 999))["table_note"]
+    assert long == "x" * cs_status.TEXT_MAX
+    assert cs_status.clean_block(dict(base, table_note=7))["table_note"] is None

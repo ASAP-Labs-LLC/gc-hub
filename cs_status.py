@@ -154,7 +154,8 @@ def clean_block(raw: Any) -> Optional[dict]:
         out["cmdline"] = raw.get("cmdline") if raw.get("cmdline") in CMDLINE_STATES else None
         v = raw.get("cmdline_detail")
         out["cmdline_detail"] = v[:TEXT_MAX] if isinstance(v, str) else None
-        v = raw.get("table_note")            # why the lab's table wasn't put back by itself
+    if "table_note" in raw:              # v9.4 round 3: why the lab's table wasn't put back
+        v = raw.get("table_note")
         out["table_note"] = v[:TEXT_MAX] if isinstance(v, str) else None
     run = raw.get("run")
     out["run"] = None
