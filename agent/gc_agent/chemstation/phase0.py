@@ -3,7 +3,8 @@ hub's Setup page (part 3) and as the CLI's steps (``cmdline`` main). The hub
 sends an op and fields, never command text:
 
 * ``read-table``: read the variables and every column of the sequence table
-  back through the answer file (only Open/Print #/Close are typed);
+  back through the answer file: only Open/Print #/Close are typed, but tens
+  to hundreds of them (several readbacks), so only on an idle GC;
 * ``write-test-table`` {qc_name, method}: write and read back vial 1 Blank,
   vial 2 the QC sample (data files GCHUB_TEST_1/2), run nothing;
 * ``run-test`` {qc_name}: RunSequence on the test block (someone at the GC,
@@ -26,8 +27,9 @@ compare after the last step and on request. Nothing saves a sequence file:
 no save command is in the allowlist, so DEF_GC1.S on disk is never touched.
 
 Refusals (the CLI's): the tray's Allow remote control on, the box found, no
-hub sequence on this GC (except a read), an idle GC per the log to write or
-run, the test table in ChemStation to run, and running to pause. The outcome
+hub sequence on this GC, an idle GC per the log for every step (the read
+too; an unknown state is not idle), the test table in ChemStation to run,
+and running to pause. The outcome
 goes back on the request's report: plain words in ``detail``/``error``, the
 table read back in ``result``."""
 from __future__ import annotations

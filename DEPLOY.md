@@ -1215,12 +1215,17 @@ with who was at the GC). Then **Remote control on** as before.
 **The four steps, from the hub** (Instruments > the GC > Setup, part 3, "The
 four command-line steps, with someone at the GC"; admin password). Each is a
 control request (the hub sends fields, never command text); the GC PC
-refuses it unless Allow remote control is on at the PC, the box is found and
-no hub sequence is on for the GC; writing and running need the readiness
-above. The answer shows on the page.
+refuses it unless Allow remote control is on at the PC, the box is found,
+no hub sequence is on for the GC and ChemStation's log shows the GC idle (no
+sequence, an idle state; a state the log hasn't shown yet is not idle), the
+read too; writing and running need the readiness above. The answer shows on
+the page.
 
-1. **Read ChemStation's sequence table**: only reads; every column
-   (`NumberOfCol`, `TabColName$`, `TabColType`) and row comes back.
+1. **Read ChemStation's sequence table**: changes nothing, but it is not one
+   command: it types tens to hundreds of readback commands (per readback one
+   `Open` of a fresh answer file, the `Print #` lines and one `Close`;
+   several readbacks), so only on an idle GC. Every column (`NumberOfCol`,
+   `TabColName$`, `TabColType`) and row comes back.
 2. **Write a 2-line test table (doesn't run it)**: vial 1 Blank, vial 2 the
    QC sample, data files `GCHUB_TEST_1`/`GCHUB_TEST_2`, read back and
    compared. First the agent keeps the lab's table, complete (every column)
@@ -1249,7 +1254,8 @@ set to 1) and `Comment` when present. SampleType is never written.
 **For diagnosis at the GC PC** (a Command Prompt in the agent's running
 version folder, with the agent's Python):
 `python -B -m gc_agent.chemstation.cmdline --check` (finds the window and the
-box, types nothing), `--read-table` (only reads), and with `--i-am-at-the-pc`
+box, types nothing), `--read-table` (changes nothing but types many readback
+commands: only while the log shows the GC idle), and with `--i-am-at-the-pc`
 (someone at the GC): `--write-test-table` (`--qc-name AF26`, `--method
 SIMDISTB.M`; default: the loaded method), `--run-test` (vials 1 and 2
 loaded; ChemStation should stop by itself after vial 2), `--stop` (during

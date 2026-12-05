@@ -405,7 +405,9 @@ def _remove(path):
 AT_PC = "--i-am-at-the-pc"
 USAGE = """usage: python -m gc_agent.chemstation.cmdline OP [--i-am-at-the-pc] [options]
   --check              find ChemStation's window and its command line; sends nothing
-  --read-table         read the sequence table back through a file; changes nothing
+  --read-table         read the sequence table back through a file; changes nothing, but
+                       types many readback commands (Open, Print #, Close), so only while
+                       ChemStation's log shows the GC idle
   --write-test-table   write the 2-line test table (vial 1 Blank, vial 2 the QC sample)
                        and read it back; runs nothing (needs --i-am-at-the-pc, an idle GC)
   --run-test           RunSequence on the test table (needs --i-am-at-the-pc, an idle GC,
