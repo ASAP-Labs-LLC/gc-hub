@@ -248,7 +248,7 @@ class SeqRunner:
             if t.get("stop_stuck"):
                 # a stop already given up on: still nothing typed (B6), a person decides
                 self.t.update(stop_stuck=True, stopping=True, pause_sent=True,
-                              stop_tries=t.get("stop_tries"))
+                              stop_tries=t.get("stop_tries") or STOP_TRIES)
             self._save()
 
     def _recover_abort(self):

@@ -510,6 +510,9 @@ class Phase0:
         except (Refusal, seqtable.NotReady) as exc:
             return self._final(rid, "refused", error=exc.reason)
         except (CmdError, seqtable.TableError) as exc:
+            if op in ("run-test", "abort-test"):              # B7: a start that failed
+                self._owe("the test run did not start")
+                return self._final(rid, "failed", error=exc.reason + PUT_BACK_SOON)
             return self._final(rid, "failed", error=exc.reason)
 
     def _read_table(self, rid, args):

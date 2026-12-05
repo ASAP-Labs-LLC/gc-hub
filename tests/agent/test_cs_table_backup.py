@@ -290,3 +290,20 @@ def test_step_3_done_keeps_the_test_table_for_step_4(gc2):
     assert _steps_until(gc2, "csr_2")["state"] == "done"
     gc2.step(10)
     assert phase0.is_test_table(gc2.cl, "AF26")
+
+
+def test_a_start_that_fails_while_renaming_puts_the_labs_table_back(gc2):
+    """A failed start includes the new data-file names failing to go in (B7, B8)."""
+    before = _lab_rows(gc2.cs)
+    gc2.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
+    gc2.cl.take_timeout_s = 1
+
+    def hook(text):
+        if text.startswith("SetTabText") and "GCHUB_" in text:
+            gc2.cs.busy = True                     # ChemStation stops taking commands
+    gc2.cs.on_command = hook
+    assert gc2.req("run-test", rid="csr_2", qc_name="AF26") == "failed"
+    gc2.cs.busy, gc2.cs.on_command = False, None
+    gc2.cs.box_text = ""
+    gc2.step(3)
+    assert _lab_rows(gc2.cs) == before
