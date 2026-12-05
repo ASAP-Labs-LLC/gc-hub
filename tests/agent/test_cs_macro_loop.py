@@ -356,3 +356,47 @@ def test_a_line_longer_than_207_characters_is_refused(env):
     env.write(19, [long_text])
     ans = env.answer(19)
     assert ans[1][0] == "R" and "too long" in ans[1][2] and env.mac.ran == []
+
+
+# ── review: each guard, alone (the mutants that survived) ────────────────
+@pytest.mark.parametrize("text", ['"a=b"', '"a@b"', '"a\\b"', '"a$b"', '"a*b"', "\"a'b\"",
+                                  '"a<b"', '"a[b]"', '"a?b"'])
+def test_a_character_not_allowed_inside_quotes_is_refused(env, text):
+    env.start()
+    env.write(20, ['C SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", %s' % text])
+    ans = env.answer(20)
+    assert ans[1][0] == "R" and env.mac.ran == []
+
+
+@pytest.mark.parametrize("line", ["0001xC RunSequence", "0001 CxRunSequence", "0001  C RunSequence"])
+def test_a_line_not_laid_out_tag_kind_text_is_refused(env, line):
+    env.start()
+    body = ["GCHUB-CMD 1 000021 %s DIRECT 0001" % NONCE, line, "END " + NONCE]
+    (env.box / "cmd-000021.txt").write_bytes(("\r\n".join(body) + "\r\n").encode("ascii"))
+    ans = env.answer(21)
+    assert ans[1][0] == "R" and env.mac.ran == [] and env.cs.seq_on == 0
+
+
+@pytest.mark.parametrize("nonce", ["0123456789ABCDEF", "zzzzzzzzzzzzzzzz", "0123456789abcde ",
+                                   "-123456789abcdef"])
+def test_a_header_without_a_hex_nonce_is_refused(env, nonce):
+    env.start()
+    body = ["GCHUB-CMD 1 000022 %s DIRECT 0001" % nonce, "0001 C RunSequence", "END " + nonce]
+    (env.box / "cmd-000022.txt").write_bytes(("\r\n".join(body) + "\r\n").encode("ascii"))
+    env.mac.advance(6)
+    p = env.box / "ans-000022.txt"
+    if p.exists():
+        rows = [ln.split("\t") for ln in p.read_bytes().decode("cp1252").split("\r\n") if ln]
+        assert rows[1][0] == "R", rows
+    assert env.mac.ran == [] and env.cs.seq_on == 0
+
+
+def test_more_than_500_lines_in_one_file_is_refused(env):
+    env.start()
+    env.write(23, ["Q ACQSTATUS$"] * 500 + ["C RunSequence"])
+    ans = env.answer(23, wait=60)
+    assert ans[1][0] == "R" and "500" in ans[1][2]
+    assert env.mac.ran == [] and env.cs.seq_on == 0
+    env.write(24, ["Q ACQSTATUS$"] * 500)
+    ans = env.answer(24, wait=60)
+    assert ans[1][0].strip() == "L0001"                  # 500 is still taken
