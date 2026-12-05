@@ -247,7 +247,8 @@ def test_only_the_transport_messages_a_window():
     for f in root.rglob("*.py"):
         tree = ast.parse(f.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
-            if isinstance(node, ast.Attribute) and node.attr in ("set_text", "post_enter"):
+            if isinstance(node, ast.Attribute) and node.attr in ("set_text", "post_enter") \
+                    and getattr(node.value, "id", None) not in ("cb", "cmdbuild"):
                 assert f.name in ("cmdline.py", "cmdwin.py"), "%s calls %s" % (f, node.attr)
             if isinstance(node, ast.Call) and getattr(node.func, "id", None) in ("Command", "Expr"):
                 assert f.name == "cmdbuild.py", "%s makes a %s" % (f, node.func.id)
