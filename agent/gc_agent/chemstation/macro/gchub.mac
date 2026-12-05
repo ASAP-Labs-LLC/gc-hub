@@ -372,8 +372,9 @@ EndMacro
 
 Name GCHubViaCp
   ! CP mode - the line runs in ChemStation's own processor (CP), as if typed
-  ! on its command line. GCHUB waits for it at most 30 s (GCHubPending 1 -
-  ! still waiting there, it may run later). One at a time (GCHubPending 2)
+  ! on its command line. GCHUB waits for it at most 30 s, still beating
+  ! (GCHubPending 1 - still waiting there, it may run later). One at a time
+  ! (GCHubPending 2)
   Parameter bd$
   Local t0
   On Error GCHubE = _Error
@@ -396,6 +397,9 @@ Name GCHubViaCp
   EndIf
   t0 = Time()
   While (GCHubCpBusy = 1) And (Time() - t0 < 30)
+    If Time() - GCHubBeatAt >= 2 Then
+      GCHubBeat
+    EndIf
     Sleep 0.1
   EndWhile
   If GCHubCpBusy = 1 Then
@@ -606,15 +610,17 @@ EndMacro
 
 Name GCHubBeat
   ! The heartbeat - written whole and renamed, every 2 s (the agent reads
-  ! its age from the file's time)
-  Parameter cnt, dl
+  ! its age from the file's time). Its count, GCHubBeats, and the probe's
+  ! deadline, GCHubDl, are the loop's
   Local tmp$, hb$, s$
   On Error GCHubE = _Error
+  GCHubBeats = GCHubBeats + 1
+  GCHubBeatAt = Time()
   tmp$ = GCHubBox$ + "heartbeat.tmp"
   hb$ = GCHubBox$ + "heartbeat.txt"
-  s$ = "GCHUB-HB" + Chr$(9) + "1" + Chr$(9) + GCHubKind$ + Chr$(9) + Val$(cnt)
+  s$ = "GCHUB-HB" + Chr$(9) + "1" + Chr$(9) + GCHubKind$ + Chr$(9) + Val$(GCHubBeats)
   s$ = s$ + Chr$(9) + Val$(Time()) + Chr$(9) + CpName$(0) + Chr$(9) + _InstName$
-  s$ = s$ + Chr$(9) + Val$(dl) + Chr$(9) + GCHubCps$ + Chr$(9) + GCHubLastMode$
+  s$ = s$ + Chr$(9) + Val$(GCHubDl) + Chr$(9) + GCHubCps$ + Chr$(9) + GCHubLastMode$
   s$ = s$ + Chr$(9) + GCHubVer$
   GCHubE = 0
   If FileStat(MODE, tmp$) <> -1 Then
@@ -673,7 +679,7 @@ EndMacro
 Name GCHubLoop
   ! The loop, in the GCHUB processor - a heartbeat every 2 s, the stop
   ! file, the flag, the probe's time limit, then the oldest command file
-  Local cnt, beat, dl, wy$, quick, fl$, t
+  Local wy$, quick, fl$
   On Error GCHubE = _Error
   GCHubSettings
   GCHubRun = 1
@@ -682,21 +688,18 @@ Name GCHubLoop
   GCHubFatal$ = ""
   GCHubCpBusy = 0
   GCHubCps$ = GCHubCpList$(1)
-  cnt = 0
-  beat = 0
+  GCHubBeats = 0
+  GCHubBeatAt = 0
   quick = 0
-  dl = 0
+  GCHubDl = 0
   If GCHubMaxS > 0 Then
-    dl = Time() + GCHubMaxS
+    GCHubDl = Time() + GCHubMaxS
   EndIf
   wy$ = ""
   While wy$ = ""
-    t = Time()
-    If t - beat >= 2 Then
-      cnt = cnt + 1
-      GCHubBeat cnt, dl
+    If Time() - GCHubBeatAt >= 2 Then
+      GCHubBeat
       wy$ = GCHubFatal$
-      beat = t
     EndIf
     If wy$ = "" Then
       If FileStat(MODE, GCHubBox$ + "stop.txt") = 1 Then
@@ -708,8 +711,8 @@ Name GCHubLoop
     If (wy$ = "") And (GCHubRun <> 1) Then
       wy$ = GCHubWhyOff$
     EndIf
-    If (wy$ = "") And (dl > 0) Then
-      If Time() > dl Then
+    If (wy$ = "") And (GCHubDl > 0) Then
+      If Time() > GCHubDl Then
         wy$ = "the probe's time limit (no command file in time)"
       EndIf
     EndIf
@@ -720,7 +723,7 @@ Name GCHubLoop
         wy$ = GCHubFatal$
         quick = Time() + 10
         If GCHubMaxS > 0 Then
-          dl = Time() + GCHubMaxS
+          GCHubDl = Time() + GCHubMaxS
         EndIf
       EndIf
     EndIf

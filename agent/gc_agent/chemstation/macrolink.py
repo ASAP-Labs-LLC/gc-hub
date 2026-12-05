@@ -1,0 +1,442 @@
+"""The GC Hub macro as the agent's transport (v9.5, spec §28). Stdlib only,
+Python 3.9. No DDE, no window messages: the agent and ``gchub.mac`` (running
+inside ChemStation, in its own command processor GCHUB) talk only through
+files in a mailbox folder.
+
+``MacroLink`` has ``cmdline.CmdLine``'s surface, so ``seqtable``, ``phase0``
+and ``seqrunner`` run on it unchanged, and raises its exceptions:
+
+* ``send(cmd)``: one ``cmdbuild`` command in one command file;
+* ``ask(exprs, tolerant)``: the values, one ``Q`` line each, up to
+  ``MAX_LINES`` a file;
+* ``same_window()``: a harmless context (there is no window);
+* ``find()``: what the heartbeat says (``inst_name`` from ``_InstName$``;
+  ``enabled`` is always true: no window is looked at);
+* ``status()``: ``("ok", None)`` while the heartbeat is under ``FRESH_S``
+  old, else ``("not-running", why)``.
+
+Before every command file, the macro must be running (else ``Unavailable``,
+"the GC Hub macro isn't running in ChemStation (…)") and only then consent
+is asked (else ``Refused``, "Allow remote control is off at this PC
+(tray)"): the second is never said when the first is true. A file is
+written whole and renamed (``cmd-N.tmp`` → ``cmd-N.txt``); one the macro
+doesn't claim within ``PICKUP_S`` is taken back (renamed ``.gone``: it then
+never runs, ``Unavailable``); one claimed but not answered in time is
+``NotTaken`` (it may have run: ChemStation's log decides). ``carried`` is the
+macro's own line check, so a line it would refuse is never written."""
+from __future__ import annotations
+
+import contextlib
+import logging
+import os
+import re
+import secrets
+import threading
+import time
+
+from . import cmdbuild as cb
+from .cmdline import AnswerMissing, Busy, CmdError, NotTaken, Refused, Unavailable
+
+log = logging.getLogger("gc_agent.chemstation.macrolink")
+
+PROTOCOL = 1
+FRESH_S = 15.0               # a heartbeat older than this: the macro isn't running
+PICKUP_S = 10.0              # the macro claims a file within this (it polls every 2 s)
+ANSWER_TIMEOUT_S = 45.0      # after the claim (CP mode waits up to 30 s in the macro)
+ASK_TOTAL_S = 120.0          # a whole readback, every file
+POLL_S = 0.05
+MAX_LINES = 500
+MAX_TEXT = 252               # a line is at most 260 characters: "0001 Q " + the text
+MODES = {"direct": "DIRECT", "cp": "CPMAIN"}
+LEFTOVER_S = 600.0           # leftovers older than this are cleared when a link starts
+CONSENT_OFF = "Allow remote control is off at this PC (tray)"
+NOT_RUNNING = "the GC Hub macro isn't running in ChemStation (%s)"
+HB_NAME, HB_TMP, STOPPED, STOP = "heartbeat.txt", "heartbeat.tmp", "stopped.txt", "stop.txt"
+SEQ_RE = re.compile(r"(?:cmd|ans)-(\d{6})\.(?:txt|tmp|run|gone)\Z")
+
+# the macro's own line check (gchub.mac GCHubLineWhy$, GCHubCWhy$, GCHubQWhy$)
+C_EXACT = ("RunSequence", "PauseSequence", "ResumeSequence", "StopMethod",
+           'DelTabRow _SEQUENCE[1], "SeqTable1", -1', 'InsTabRow _SEQUENCE[1], "SeqTable1"')
+C_STARTS = ('SetTabVal _SEQUENCE[1], "SeqTable1", ', 'SetTabText _SEQUENCE[1], "SeqTable1", ')
+Q_EXACT = tuple(cb.READ_VARIABLES) + ("(1 = 1)", "(1 = 2)")
+Q_STARTS = ("TabHdrVal(_SEQUENCE[1], ", 'TabVal(_SEQUENCE[1], "SeqTable1", ',
+            'TabText$(_SEQUENCE[1], "SeqTable1", ', 'TabColName$(_SEQUENCE[1], "SeqTable1", ',
+            'TabColType(_SEQUENCE[1], "SeqTable1", ', '(TabVal(_SEQUENCE[1], "SeqTable1", ')
+C_OUTSIDE = set("0123456789 ,-.")
+Q_OUTSIDE = set("0123456789 ,-.)=")
+INSIDE = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 _.,/()#+%&-")
+NEVER = {";": "a ';' (a statement separator)", ":": "a ':' (a label mark)",
+         "!": "a '!' (a comment mark)"}
+
+
+def _rest_ok(rest, outside):
+    if not rest:
+        return False
+    quoted = False
+    for ch in rest:
+        if ch == '"':
+            quoted = not quoted
+        elif ch not in (INSIDE if quoted else outside):
+            return False
+    return not quoted
+
+
+def carried(kind, text):
+    """None when the macro runs this ``Q`` (readback) or ``C`` (command) line,
+    else why not: the macro's own check, done before anything is written."""
+    if not isinstance(text, str) or not 0 < len(text) <= MAX_TEXT or any(
+            not (" " <= ch <= "~") for ch in text):
+        return "a line the GC Hub macro can't take"
+    for ch, words in NEVER.items():
+        if ch in text:
+            return "the GC Hub macro never runs a line with %s" % words
+    exact, starts, outside = ((C_EXACT, C_STARTS, C_OUTSIDE) if kind == "C" else
+                              (Q_EXACT, Q_STARTS, Q_OUTSIDE) if kind == "Q" else (None,) * 3)
+    if exact is None:
+        return "a line is neither Q nor C"
+    if text in exact or any(text.startswith(s) and _rest_ok(text[len(s):], outside)
+                            for s in starts):
+        return None
+    return ("not a command the GC Hub macro runs" if kind == "C"
+            else "not a value the GC Hub macro reads")
+
+
+def default_mailbox(env=None):
+    env = os.environ if env is None else env
+    base = env.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.join(base, "ASAPLabs", "gc-agent", "cs-mailbox")
+
+
+class Heartbeat:
+    """The macro's heartbeat file: its age (s, from the file's time) and fields."""
+
+    FIELDS = ("tag", "protocol", "kind", "counter", "cs_time", "cp", "inst_name", "deadline",
+              "cps", "mode", "version")
+
+    def __init__(self, age, text, mtime):
+        self.age, self.mtime = age, mtime
+        parts = text.rstrip("\r\n").split("\t")
+        self.ok = len(parts) >= 3 and parts[0] == "GCHUB-HB"
+        vals = dict(zip(self.FIELDS, parts))
+        self.protocol = vals.get("protocol", "")
+        self.kind = vals.get("kind", "")
+        self.counter = _num(vals.get("counter"))
+        self.cs_time = _num(vals.get("cs_time"))
+        self.cp = vals.get("cp", "")
+        self.inst_name = vals.get("inst_name", "")
+        self.deadline = _num(vals.get("deadline"))
+        self.cps = [c for c in vals.get("cps", "").split(",") if c]
+        self.mode = vals.get("mode", "")
+        self.version = vals.get("version", "")
+
+
+def _num(raw):
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+class MacroFound:
+    """``find()``'s answer: what the heartbeat says (no window is looked at)."""
+
+    hidden = False
+    enabled = True
+
+    def __init__(self, hb):
+        self.inst_name = hb.inst_name.strip()
+        self.title = "%s (GC Hub macro)" % self.inst_name
+        self.kind, self.cp, self.mode, self.counter = hb.kind, hb.cp, hb.mode, hb.counter
+        self.age, self.version = hb.age, hb.version
+
+
+class _Answer:
+    def __init__(self):
+        self.mode = None
+        self.refused = None       # (tag, why)
+        self.status = {}          # tag -> [status, ...]
+        self.values = {}          # tag -> text
+
+
+class MacroLink:
+    def __init__(self, mailbox=None, consent_fn=None, clock=time.time, sleep=time.sleep,
+                 mode="direct", fresh_s=FRESH_S, pickup_s=PICKUP_S,
+                 answer_timeout_s=ANSWER_TIMEOUT_S, ask_total_s=ASK_TOTAL_S, answers_dir=None,
+                 on_sent=None):
+        if mode not in MODES:
+            raise ValueError("mode is one of %s" % ", ".join(MODES))
+        self.mailbox = mailbox or default_mailbox()
+        # phase0 keeps the lab's tables beside this folder (cs-table-backups)
+        self.answers_dir = answers_dir or self.mailbox
+        self.consent_fn = consent_fn
+        self.clock, self.sleep = clock, sleep
+        self.mode = mode
+        self.fresh_s, self.pickup_s = fresh_s, pickup_s
+        self.answer_timeout_s, self.ask_total_s = answer_timeout_s, ask_total_s
+        self.on_sent = on_sent
+        self._lock = threading.Lock()
+        self.last_seq = self._tidy()
+
+    # ── the mailbox ───────────────────────────────────────────────────────
+    def _path(self, name):
+        return os.path.join(self.mailbox, name)
+
+    def _tidy(self):
+        """The highest file number in the mailbox; leftovers nobody waits for
+        any more (taken back, unread answers, half-written files) older than
+        ``LEFTOVER_S`` are removed. A claimed ``.run`` is the macro's: never."""
+        top = 0
+        try:
+            names = os.listdir(self.mailbox)
+        except OSError:
+            return 0
+        now = self.clock()
+        for n in names:
+            m = SEQ_RE.match(n)
+            if not m:
+                continue
+            top = max(top, int(m.group(1)))
+            if n.endswith(".run"):
+                continue
+            if n.endswith(".gone") or n.startswith("ans-") or n.endswith(".tmp"):
+                try:
+                    if now - os.stat(self._path(n)).st_mtime > LEFTOVER_S:
+                        os.remove(self._path(n))
+                except OSError:
+                    pass
+        return top
+
+    def heartbeat(self):
+        """The heartbeat (``Heartbeat``) or None. Between the macro's delete and
+        rename only the ``.tmp`` is there: it counts."""
+        for name in (HB_NAME, HB_TMP):
+            p = self._path(name)
+            try:
+                st = os.stat(p)
+                with open(p, "rb") as fh:
+                    text = fh.read(4096).decode("cp1252", "replace")
+            except OSError:
+                continue
+            return Heartbeat(self.clock() - st.st_mtime, text, st.st_mtime)
+        return None
+
+    def stopped(self):
+        """``(why, when)`` from the macro's stopped.txt, or None."""
+        try:
+            with open(self._path(STOPPED), "rb") as fh:
+                parts = fh.read(4096).decode("cp1252", "replace").rstrip("\r\n").split("\t")
+            mtime = os.stat(self._path(STOPPED)).st_mtime
+        except OSError:
+            return None
+        if len(parts) < 3 or parts[0] != "GCHUB-STOPPED":
+            return None
+        return parts[2], mtime
+
+    # ── the command line's surface ────────────────────────────────────────
+    def status(self):
+        hb = self.heartbeat()
+        stop = self.stopped()
+        if hb is not None and stop is not None and stop[1] >= hb.mtime:
+            hb = None
+        if hb is None:
+            if stop is not None:
+                ago = max(0, int((self.clock() - stop[1]) // 60))
+                return "not-running", "it stopped: %s, %d min ago" % (stop[0], ago)
+            return "not-running", ("no heartbeat in %s: it was never started in ChemStation, or "
+                                   "ChemStation was closed" % self.mailbox)
+        if not hb.ok or hb.protocol != str(PROTOCOL):
+            return "not-running", ("its heartbeat isn't protocol %d (install the GC Hub macro "
+                                   "again and restart ChemStation)" % PROTOCOL)
+        if hb.age > self.fresh_s:
+            return "not-running", ("no heartbeat for %d s: ChemStation may be busy or closed, or "
+                                   "the macro stopped" % hb.age)
+        return "ok", None
+
+    def find(self):
+        state, why = self.status()
+        if state != "ok":
+            raise Unavailable(NOT_RUNNING % why)
+        return MacroFound(self.heartbeat())
+
+    @contextlib.contextmanager
+    def same_window(self):
+        """No window: commands always go to the one mailbox."""
+        yield
+
+    def carries(self, cmd):
+        """None when the macro runs this command, else why not."""
+        if not cb.is_command(cmd) or not cb.allowed(cmd.text):
+            return "not an allowlisted command"
+        return carried("C", cmd.text)
+
+    def send(self, cmd):
+        why = self.carries(cmd) if cb.is_command(cmd) else "not an allowlisted command"
+        if why:
+            raise Refused(why)
+        ans, _lines = self._roundtrip([("C", cmd.text)], cmd.changes)
+        st = ans.status.get("0001")
+        if not st:
+            raise NotTaken("the GC Hub macro's answer has no line for %s" % cmd.text)
+        if st[0] == "OK":
+            return
+        if st[0] == "ERR":
+            raise CmdError("ChemStation reported an error for %s: %s"
+                           % (cmd.text, (st[2] if len(st) > 2 else "").strip() or "no message"))
+        if st[0] == "PENDING":
+            raise NotTaken("ChemStation's own processor (CP) hadn't run %s after 30 s; it may still "
+                           "run (ChemStation's log decides)" % cmd.text)
+        if st[0] == "BUSY":
+            raise Busy("an earlier command still waits in ChemStation's own processor (CP); %s was "
+                       "not sent" % cmd.text)
+        raise Refused("the GC Hub macro refused %s (%s); nothing was run" % (cmd.text, st[0]))
+
+    def ask(self, exprs, tolerant=False):
+        exprs = list(exprs)
+        if not exprs:
+            return []
+        for e in exprs:
+            if not isinstance(e, cb.Expr):
+                raise Refused("a readback reads expressions cmdbuild made")
+            why = carried("Q", e.text)
+            if why:
+                raise Refused("%s: %s" % (why, e.text))
+        out = []
+        deadline = self.clock() + self.ask_total_s
+        for at in range(0, len(exprs), MAX_LINES):
+            if self.clock() > deadline:
+                raise AnswerMissing("reading back took longer than %d s; stopped" % self.ask_total_s)
+            chunk = exprs[at:at + MAX_LINES]
+            ans, tags = self._roundtrip([("Q", e.text) for e in chunk], False, deadline)
+            for tag, e in zip(tags, chunk):
+                st = ans.status.get(tag) or ["MISSING"]
+                if st[0] == "OK" and tag in ans.values:
+                    out.append(ans.values[tag])
+                elif tolerant:
+                    out.append(None)
+                else:
+                    msg = (st[2] if st[0] == "ERR" and len(st) > 2 else st[0]).strip()
+                    raise AnswerMissing("ChemStation could not read %s (%s)" % (e.text, msg))
+        return out
+
+    # ── one command file ──────────────────────────────────────────────────
+    def _ready(self, changes):
+        """The macro first (the real cause), then consent; both right before a file."""
+        state, why = self.status()
+        if state != "ok":
+            raise Unavailable(NOT_RUNNING % why)
+        if (changes or self.consent_fn is not None) and not (
+                self.consent_fn is not None and self.consent_fn()):
+            raise Refused(CONSENT_OFF)
+
+    def _next_seq(self):
+        for _ in range(1000):
+            self.last_seq = self.last_seq % 999999 + 1
+            stem = "cmd-%06d" % self.last_seq
+            if not any(os.path.exists(self._path(stem + ext))
+                       for ext in (".txt", ".tmp", ".run", ".gone")) and not os.path.exists(
+                    self._path("ans-%06d.txt" % self.last_seq)):
+                return "%06d" % self.last_seq
+        raise CmdError("the mailbox has no free file number")
+
+    def _roundtrip(self, lines, changes, cap=None):
+        with self._lock:
+            self._ready(changes)
+            seq, nonce = self._next_seq(), secrets.token_hex(8)
+            tags = ["%04d" % i for i in range(1, len(lines) + 1)]
+            body = ["GCHUB-CMD %d %s %s %s %04d" % (PROTOCOL, seq, nonce, MODES[self.mode],
+                                                    len(lines))]
+            body += ["%s %s %s" % (t, k, text) for t, (k, text) in zip(tags, lines)]
+            body.append("END %s" % nonce)
+            tmp, txt = self._path("cmd-%s.tmp" % seq), self._path("cmd-%s.txt" % seq)
+            with open(tmp, "wb") as fh:
+                fh.write(("\r\n".join(body) + "\r\n").encode("ascii"))
+            os.replace(tmp, txt)
+            t0 = self.clock()
+            commands = [text for k, text in lines if k == "C"]
+            for c in commands:
+                log.info("GC Hub macro: %s (%s)", c, MODES[self.mode])
+            try:
+                ans = self._wait(seq, nonce, txt, t0, cap)
+            finally:
+                self._note(seq, lines, commands, t0)
+            if ans.refused is not None:
+                tag, why = ans.refused
+                raise Refused("the GC Hub macro refused line %s (%s); nothing was run" % (tag, why))
+            return ans, tags
+
+    def _note(self, seq, lines, commands, t0):
+        rec = {"seq": seq, "mode": MODES[self.mode], "lines": len(lines), "commands": commands,
+               "seconds": round(self.clock() - t0, 2)}
+        if self.on_sent is not None:
+            try:
+                self.on_sent(rec)
+            except Exception:                       # a report hook never stops a command
+                log.exception("on_sent failed")
+
+    def _wait(self, seq, nonce, txt, t0, cap):
+        ans_path = self._path("ans-%s.txt" % seq)
+        claimed = False
+        deadline = t0 + self.pickup_s
+        while True:
+            if os.path.exists(ans_path):
+                got = self._read_answer(ans_path, seq, nonce)
+                if got is not None:
+                    return got
+            if not claimed and not os.path.exists(txt):
+                claimed = True
+                deadline = self.clock() + self.answer_timeout_s
+                if cap is not None:
+                    deadline = min(deadline, max(cap, self.clock() + 1))
+            now = self.clock()
+            if now >= deadline:
+                if not claimed:
+                    try:
+                        os.rename(txt, self._path("cmd-%s.gone" % seq))
+                    except OSError:
+                        claimed = True                 # the macro took it meanwhile: wait on
+                        deadline = now + self.answer_timeout_s
+                        continue
+                    raise Unavailable("the GC Hub macro didn't pick up the command within %d s "
+                                      "(ChemStation may be busy); it was taken back and never runs"
+                                      % self.pickup_s)
+                raise NotTaken("the GC Hub macro took the command but didn't answer within %d s; "
+                               "it may have run (ChemStation's log decides)"
+                               % self.answer_timeout_s)
+            self.sleep(POLL_S)
+
+    @staticmethod
+    def _parse(text, seq, nonce):
+        lines = [ln for ln in text.replace("\r\n", "\n").split("\n") if ln.strip()]
+        if not lines or lines[-1].strip() != "END %s" % nonce:
+            return None
+        head = lines[0].split("\t")
+        if head[:4] != ["GCHUB-ANS", str(PROTOCOL), seq, nonce]:
+            return None
+        ans = _Answer()
+        ans.mode = head[4] if len(head) > 4 else None
+        for raw in lines[1:-1]:
+            parts = raw.split("\t")
+            tag = parts[0].strip()
+            if tag == "R":
+                ans.refused = (parts[1] if len(parts) > 1 else "0000",
+                               parts[2] if len(parts) > 2 else "no reason given")
+            elif re.fullmatch(r"S\d{4}", tag):
+                ans.status[tag[1:]] = parts[1:]
+            elif re.fullmatch(r"L\d{4}", tag) and len(parts) >= 2:
+                ans.values[tag[1:]] = parts[1].strip()
+        return ans
+
+    def _read_answer(self, path, seq, nonce):
+        try:
+            with open(path, "rb") as fh:
+                text = fh.read().decode("cp1252", "replace")
+        except OSError:
+            return None
+        ans = self._parse(text, seq, nonce)
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        if ans is None:
+            log.warning("GC Hub macro: an answer file for %s wasn't this command's; ignored", seq)
+        return ans

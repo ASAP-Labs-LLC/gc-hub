@@ -333,3 +333,16 @@ def test_run_sequence_runs_and_the_loop_keeps_beating(env):
     before = int(env.heartbeat()[3])
     env.mac.advance(20)
     assert int(env.heartbeat()[3]) > before
+
+
+def test_the_heartbeat_keeps_beating_while_cp_mode_waits_for_chemstation(env):
+    env.start()
+    env.mac.cps["cp"].blocked = True
+    env.write(18, ['C SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", "X1"'], mode="CPMAIN")
+    env.mac.advance(1)
+    ages = []
+    for _ in range(12):                                   # 24 s of the 30 s wait
+        env.mac.advance(2)
+        ages.append(env.clock() - os.stat(str(env.box / "heartbeat.txt")).st_mtime)
+    assert max(ages) <= 3
+    assert _status(env.answer(18), "0001") == ["PENDING"]
