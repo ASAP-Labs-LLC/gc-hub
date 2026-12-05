@@ -1169,6 +1169,95 @@ timeline). It never writes anything (`-B`: no `.pyc` either).
 `log_bridge`, v9.0.x agents ignore `chemstation.log_enabled`, and a v9.1
 agent told nothing about the log by an older hub stops reading it.
 
+### Remote control through ChemStation's command line (v9.4)
+
+v9.4 controls a GC by typing into **ChemStation's command line**, the box at
+the bottom of its window, never over DDE (DDE stays locked: `cs_rules` and
+`chemstation.rules.BRIDGE_LOCKED` and their refusals are unchanged). Proved
+on GC-2 on 2026-12-04 (spec §27, "Phase 0 for the command line").
+
+**How the GC PC types a command** (`gc_agent.chemstation.cmdline`): it finds
+the one visible ChemMain.exe window whose title holds `(online)` and, in it,
+the one `WindowsForms10.EDIT…` box in the window's bottom 60 px that is wide
+(over 800 px, or most of the window); anything other than exactly one is
+refused with the reason, and finding sends nothing. It checks the box is
+empty (nobody typing), sets the text (`WM_SETTEXT` through
+`SendMessageTimeout`, abort-if-hung), reads it back, posts Enter to the box
+(no focus, no mouse) and waits for the box to clear (ChemStation took it);
+if it doesn't within 10 s it clears the box. One command at a time. It never
+messages ChemStation's `CpWndClass`/`CpDDEWndClass` windows. Answers come
+back through a file: `Open "<agent folder>\cs-answers\gchub-<random>.txt"
+For Output As #71…79`, `Print #n, …`, `Close #n`, then the agent reads and
+deletes it (the message line can't be read). Every command is built by
+`cmdbuild` from checked fields and checked again against its grammar; there
+is no command for saving a sequence or a method.
+
+**What unlocks control on a GC:** (a) its agent found the box (the agent
+looks every 30 s; Setup part 3 says what's missing until then, and the tray's
+**Allow remote control** becomes available) and (b) the four steps below
+were done from Setup, part 3, each recorded with who sent it and when (3 and
+4 with who was at the GC). Then **Remote control on** as before.
+
+**The four steps, from the hub** (Instruments > the GC > Setup, part 3, "The
+four command-line steps, with someone at the GC"; admin password). Each is a
+control request (the hub sends fields, never command text); the GC PC
+refuses it unless Allow remote control is on at the PC, the box is found and
+no hub sequence is on for the GC; writing and running also need ChemStation
+idle per its log. The answer shows on the page.
+
+1. **Read ChemStation's sequence table**: only reads; the table comes back
+   on the page, and any column ChemStation lacks is named.
+2. **Write a 2-line test table (doesn't run it)**: vial 1 Blank, vial 2 the
+   QC sample, data files `GCHUB_TEST_1`/`GCHUB_TEST_2`, read back and
+   compared. First the agent reads the lab's table back in full and keeps it
+   in `%LOCALAPPDATA%\ASAPLabs\gc-agent\cs-table-backup.json`; a value it
+   couldn't type back exactly stops the write.
+3. **Start the test table** (someone at the GC, vials 1 and 2 loaded; named
+   on the page): `RunSequence`; done when the log shows the sequence on.
+4. **Pause, resume, then stop** (someone at the GC): `PauseSequence`,
+   `ResumeSequence` 5 s later, `StopMethod` 5 s after that; done when the log
+   shows the sequence off. Then the lab's table is written back and read
+   back to compare.
+
+**Put the lab's table back** does that at any time. The test table replaces
+only the table in ChemStation's memory and nothing saves a sequence file, so
+the lab's sequence file on disk (`DEF_GC1.S` on GC-2) is never changed;
+loading it again in ChemStation also restores the table.
+
+**The column names** are not assumed: before writing, the agent reads row 0
+(the initial values) of each column it knows and writes only those
+ChemStation has. GC-2's `DEF_GC1.S` header lists `DataFilename` and
+`InjVial`; the hub's fields go into Vial, SampleName, Method (without `.M`),
+`DataFilename` (or `DataFile`), `InjVial` (or `Inj`, set to 1) and `Comment`
+when present. SampleType is never written (it keeps ChemStation's initial
+value); step 1 shows what it holds.
+
+**For diagnosis at the GC PC** (a Command Prompt in the agent's running
+version folder, with the agent's Python), the same steps:
+`python -B -m gc_agent.chemstation.cmdline --check` (finds the window and the
+box, types nothing), `--read-table` (only reads), and with `--i-am-at-the-pc`
+(someone at the GC): `--write-test-table` (`--qc-name AF26`, `--method
+SIMDISTB.M`; default: the loaded method), `--run-test`, `--pause`,
+`--resume`, `--stop` (after the test table: puts the lab's table back) and
+`--restore-table`. Writing and running need ChemStation idle per its log;
+`--pause`/`--resume` act only on the running test table. The answer file and
+the kept table are in the agent's folder (`%LOCALAPPDATA%\ASAPLabs\gc-agent`).
+
+**How a hub sequence then runs:** the go run and the runs the gate approves
+after it are written into ChemStation's table, read back and compared, then
+`RunSequence`. When a QC row's run starts the agent types `PauseSequence`
+(no hub needed); once ChemStation sits ready it asks the hub, and types
+`ResumeSequence` only on the hub's go for exactly the next row (another go:
+`StopMethod`, then the new table). The hub's Pause is `PauseSequence`, Abort
+is `StopMethod`. A sequence stopped at the PC refuses the next run and is
+never restarted by the agent.
+
+**Rolling back to v9.3** locks control again (a v9.3 hub never unlocks it). A
+sequence ChemStation is running keeps going until its next QC pause and
+stays paused there (a v9.3 hub holds it): stop it at the PC if needed. The
+v9.4 step records (`cs_steps:<id>` in `settings_kv`, checklist items 91-94)
+are ignored by v9.3.
+
 ### Real-PC check of the agent (the agent's tests on a GC PC)
 
 The agent's own test suite can run on a GC PC to check the agent there
@@ -1179,7 +1268,9 @@ folder and refuses to open anything under `C:\Chem32`), and on a PC where
 ChemStation is installed the tests that would open a real DDE conversation
 skip, saying why (a DDE connect broadcasts to every window, ChemStation's
 included, and reading ChemStation over DDE crashed it on GC-2).
-`GC_ALLOW_DDE_TESTS=1` lets those run: never set it on a GC PC.
+`GC_ALLOW_DDE_TESTS=1` lets those run: never set it on a GC PC. v9.4: no
+test looks for or types into the real ChemStation window either (the
+command line's Win32 side is replaced in every test).
 
 1. Copy a checkout of the release (or branch) to a folder of its own, not
    the agent's version folder, and make a venv there with the PC's Python:
