@@ -204,7 +204,16 @@ def write_and_check(cl, runs, comment=COMMENT, expected_inst=None):
     """Find the table's columns, write the hub's ``runs`` into them and read
     them back; ``Mismatch`` on any difference. First ``check_ready`` (the
     window named ``expected_inst``, else the runs' instrument name)."""
+    return write_block(cl, runs, comment, expected_inst)[0]
+
+
+def write_block(cl, runs, comment=COMMENT, expected_inst=None):
+    """``write_and_check`` returning ``(rows, kinds)``: the rows as written, by
+    ChemStation's column names, and those columns' TabColType codes. A
+    TableError carries ``wrote``: True once a command that changes the table
+    was typed (the table may then hold part of ``rows``)."""
     rows = rows_from_runs(runs, comment)                # a bad run types nothing at all
+    wrote = False
     try:
         with cl.same_window():                          # round 3, A2: one window throughout
             check_ready(cl, expected_inst or runs[0]["instrument_name"])
@@ -217,11 +226,27 @@ def write_and_check(cl, runs, comment=COMMENT, expected_inst=None):
                     raise TableError("ChemStation's %s column holds at most %d characters; the "
                                      "hub's list needs %d; nothing was written"
                                      % (col, -code, longest))
+            kinds = {c: cols[c] for c in rows[0]}
+            wrote = True
             write(cl, rows)
-            check_back(cl, rows, {c: cols[c] for c in rows[0]})
+            check_back(cl, rows, kinds)
     except CmdError as exc:
-        raise TableError("writing the sequence table failed: %s" % exc.reason)
-    return rows
+        err = TableError("writing the sequence table failed: %s" % exc.reason)
+        err.wrote = wrote
+        raise err
+    except TableError as exc:
+        exc.wrote = wrote
+        raise
+    return rows, kinds
+
+
+def holds(cl, rows, kinds):
+    """True when ChemStation's table reads back as exactly ``rows`` (their
+    columns compared, ``kinds`` their TabColType codes)."""
+    n = row_count(cl)
+    if n != len(rows) or not rows:
+        return False
+    return not compare(rows, read(cl, n, columns=tuple(rows[0]), kinds=kinds), kinds)
 
 
 TABLE2_TEXT = ("ChemStation's second injector table (SeqTable2) has %d row%s; the hub runs only "

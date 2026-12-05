@@ -49,6 +49,7 @@ from .runner import check_run, parse_next
 log = logging.getLogger("gc_agent.chemstation.seqrunner")
 
 KV = "cs_table"
+KV_LAST = "cs_table_last"      # the last block the agent wrote: its rows and column kinds
 HOLD_ASK_S = 5
 BACKOFF_START = 5
 BACKOFF_MAX = 60
@@ -297,7 +298,8 @@ class SeqRunner:
         if why:
             return self._report(run, "refused", why)
         try:
-            seqtable.write_and_check(self.cmd, [run] + table)
+            rows, kinds = seqtable.write_block(self.cmd, [run] + table)
+            self._set_last(rows, kinds)
             seqtable.check_second_table(self.cmd)
             seqtable.check_ready(self.cmd, run["instrument_name"])   # again, right before
         except seqtable.TableError as exc:
@@ -324,6 +326,57 @@ class SeqRunner:
             self._report(run, "started")
         log.info("sequence %s: ChemStation runs the hub's block of %d row(s)", seq,
                  len(self.t["rows"]))
+
+    # ── ChemStation's table: only the hub's own (round 3, B2/B3) ─────────
+    def _last(self):
+        raw = self.ledger.get_kv(KV_LAST)
+        try:
+            last = json.loads(raw) if raw else None
+        except ValueError:
+            return None
+        return last if isinstance(last, dict) and isinstance(last.get("rows"), list) else None
+
+    def _set_last(self, rows, kinds):
+        self.ledger.set_kv(KV_LAST, json.dumps({"rows": rows, "kinds": kinds}))
+
+    def _is_last(self):
+        last = self._last()
+        return last is not None and seqtable.holds(self.cmd, last["rows"], last["kinds"])
+
+    def _clear(self, why):
+        """DelTabRow -1, read back as 0 rows: True when the table is empty."""
+        try:
+            with self.cmd.same_window():
+                self.cmd.send(cb.clear_rows())
+                n = seqtable.row_count(self.cmd)
+        except (CmdError, seqtable.TableError) as exc:
+            log.warning("could not empty ChemStation's table (%s): %s", why, exc.reason)
+            return False
+        if n != 0:
+            log.warning("ChemStation's table still has %d rows after DelTabRow (%s)", n, why)
+            return False
+        log.info("ChemStation's table emptied (%s)", why)
+        return True
+
+    def _clear_finished(self, st):
+        """B2: the block is over; its rows leave ChemStation's table, so a person
+        pressing Run can't run them (and their data-file names) again. Only a
+        table that is still exactly the block (an edit at the PC is left for
+        the person) and only with the sequence off."""
+        if st.sequence_on != 0:
+            return
+        try:
+            with self.cmd.same_window():
+                if seqtable.row_count(self.cmd) == 0:
+                    return
+                if not self._is_last():
+                    log.warning("ChemStation's table isn't the hub's last block any more: left "
+                                "as it is")
+                    return
+        except (CmdError, seqtable.TableError) as exc:
+            log.warning("could not read ChemStation's table after the block: %s", exc.reason)
+            return
+        self._clear("the block is over")
 
     # ── watching ChemStation run the block ───────────────────────────────
     def _row(self, i):
@@ -471,6 +524,7 @@ class SeqRunner:
         self.t = None
         self._save()
         self.next_ask = 0.0
+        self._clear_finished(st)
 
     # ── control requests (the control long-poll) ─────────────────────────
     def handle_request(self, req):

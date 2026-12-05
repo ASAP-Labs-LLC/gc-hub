@@ -112,7 +112,9 @@ def test_control_requests_reach_the_runner(tmp_path, hub, clock, parts):
     lb.runner.t = {"seq": 7, "rows": [], "injected": 0, "in_run": False, "seq_seen": True, "since": 0, "pause_sent": False, "stopping": False, "last_inj": None, "expect": None, "aborted_by": None, "broken": False, "drain": False}
     lb.submit({"id": "csr_9", "op": "abort", "args": {}, "issued_by": "Ryan"})
     lb.step()
-    assert parts.cs.typed[-1] == "StopMethod"
+    # (round 3, B2: once the sequence is off the agent reads its table back: readback only)
+    assert [t for t in parts.cs.typed if not t.startswith(("Open ", "Print #", "Close #"))][-1] \
+        == "StopMethod"
     assert hub.cs_control_reports[-1][1]["state"] == "done"
 
 

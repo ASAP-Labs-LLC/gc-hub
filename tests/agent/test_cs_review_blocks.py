@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import pytest
 
-from seqkit import QC, S1, S2, TableKit, go, hold
+from seqkit import QC, S1, S2, TableKit, go, hold, run
+
+QC5 = run(6, 2, "AF26", "qc")
 
 
 @pytest.fixture
@@ -42,3 +44,45 @@ def test_an_edit_after_the_start_still_stops_the_block(kit):
     kit.step()
     assert kit.typed("PauseSequence") == ["PauseSequence"]
     assert kit.run_until(lambda: (4, "refused") in kit.reports())
+
+
+# ── round 3, B2: a finished block leaves ChemStation's table ────────────────
+def _block_done(kit, n=3):
+    assert kit.run_until(lambda: kit.cs.seq_on == 0 and len(kit.cs.injections) == n
+                         and kit.runner.t is None, limit=2000)
+    kit.step(3)
+
+
+def test_a_finished_block_is_cleared_from_chemstation(kit):
+    """The re-review: after a hold, pressing Run at the PC re-ran the same three
+    data-file names. Now the table is emptied (DelTabRow -1, read back as 0)."""
+    _seq(kit, go(S1, [S2, QC]))
+    _block_done(kit)
+    assert kit.cs.table == []
+    assert kit.typed("DelTabRow") == ['DelTabRow _SEQUENCE[1], "SeqTable1", -1'] * 2
+    last = max(i for i, t in enumerate(kit.cs.typed) if t.startswith("DelTabRow"))
+    assert any("NumberOfRows" in t for t in kit.cs.typed[last:])       # read back: 0 rows
+    with pytest.raises(Exception, match="empty"):
+        kit.cs.run_sequence()                       # a person pressing Run: nothing to run
+    names = [f for _r, _v, f in kit.cs.injections]
+    assert len(names) == len(set(names)) == 3
+
+
+def test_a_block_stopped_by_the_hubs_pause_is_cleared_too(kit):
+    _seq(kit, go(S1, [S2, QC]))
+    assert kit.run_until(lambda: (3, "running") in kit.reports())
+    kit.runner.set_sequence(7, state="paused")
+    assert kit.run_until(lambda: kit.cs.seq_on == 0 and kit.runner.t is None, limit=2000)
+    kit.step(3)
+    assert kit.cs.table == [] and len(kit.cs.injections) == 1
+
+
+def test_a_block_edited_at_the_pc_is_left_for_the_person(kit):
+    _seq(kit, go(S1, [S2, QC]))
+    assert kit.run_until(lambda: (3, "running") in kit.reports())
+    kit.cs._set_text("2", "SampleName", "26-9999")          # a person, in ChemStation's editor
+    assert kit.run_until(lambda: kit.cs.seq_on == 0 and kit.runner.t is None, limit=2000)
+    kit.step(3)
+    assert [r["SampleName"] for r in kit.cs.table] == ["26-1183", "26-9999", "AF26"]
+    assert kit.typed("DelTabRow") == ['DelTabRow _SEQUENCE[1], "SeqTable1", -1']   # the write's
+
