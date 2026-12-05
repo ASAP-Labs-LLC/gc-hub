@@ -409,6 +409,8 @@ class FakeCmdChemStation:
                 self._acq("NOTREADY")
             elif self.phase == "notready" and now - self.phase_at >= self.NOTREADY_S:
                 self.phase = "between"
+                self.log("SEQ", "HandleSeqRunDone, bStopReq=0 wOverStop=0 wPaused=%d"
+                         % (1 if self.pause_requested else 0))
                 self._acq("PRERUN")
                 if self.pause_requested and self.row + 1 < len(self.table):
                     self.paused, self.pause_requested, self.phase = True, False, None

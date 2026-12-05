@@ -255,3 +255,19 @@ def test_abort_never_stops_a_run_the_hub_did_not_start(kit):
     kit.outbox.deliver(kit.client)
     assert "hub" in kit.hub.cs_control_reports[-1][1]["error"]
     assert kit.cs.seq_on == 1
+
+
+def test_a_table_edited_at_the_pc_during_the_block_stops_it(kit):
+    """Review fix 10: ChemStation takes table edits while a sequence runs (GC-2's
+    log: "there was an edit collision"); if someone edits the hub's block at the
+    PC, the agent stops it after the run in progress and says why."""
+    _seq(kit, go(S1, [S2, QC]))
+    assert kit.run_until(lambda: (3, "running") in kit.reports())
+    kit.cs.box_text = ""
+    kit.cs._set_text("2", "SampleName", "26-9999")          # a person, in ChemStation's editor
+    kit.step()
+    assert kit.typed("PauseSequence") == ["PauseSequence"]
+    assert kit.run_until(lambda: (4, "refused") in kit.reports())
+    assert kit.cs.seq_on == 0 and len(kit.cs.injections) == 1
+    err = [b for r, b in kit.hub.cs_run_reports if r == 4][-1]["error"]
+    assert "edited" in err

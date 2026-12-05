@@ -61,6 +61,8 @@ UNSURE = ("the command line's box didn't clear, so ChemStation may or may not ha
 RUNNING = ("RUN", "POSTRUN", "INJECTING")
 CONSENT_OFF = "remote control is off at this PC (tray: Allow remote control)"
 STOPPED_AT_PC = "ChemStation's sequence was stopped at the PC before this run"
+EDITED = ("someone edited ChemStation's sequence table while the hub's block ran (its log: "
+          "an edit collision): the block was stopped after the run in progress; nothing more ran")
 NOT_HUBS = ("ChemStation isn't running the hub's sequence: a run started at the PC is stopped "
             "at the PC, never from the hub; nothing was sent")
 OPS = ("wake", "abort", "load-method")
@@ -313,7 +315,8 @@ class SeqRunner:
                   "seq_seen": False, "since": now, "pause_sent": False, "stopping": False,
                   "last_inj": _iso(st.last_injection), "expect": run["id"], "aborted_by": None,
                   "broken": False, "drain": False, "start_unsure": unsure,
-                  "pause_unsure_at": None, "stop_at": None}
+                  "pause_unsure_at": None, "stop_at": None, "edited": False,
+                  "collisions": getattr(st, "edit_collisions", 0)}
         self._save()
         if not unsure:
             self._report(run, "started")
@@ -403,10 +406,16 @@ class SeqRunner:
                 t["pause_unsure_at"] = None
             elif now - t["pause_unsure_at"] > PAUSE_RECHECK_S:
                 t["pause_sent"], t["pause_unsure_at"] = False, None
-        if t.get("drain") or self.seq_id != t["seq"] or self.seq_state == "paused":
+        if getattr(st, "edit_collisions", 0) > t.get("collisions", 0) and not t.get("edited"):
+            t["edited"] = True                  # review fix 10: a person edited the table
+            self._save()
+            log.warning("sequence %s: ChemStation's table was edited during the block", t["seq"])
+        if (t.get("drain") or t.get("edited") or self.seq_id != t["seq"]
+                or self.seq_state == "paused"):
             # stop after the run in progress: Pause while a run is on, then StopMethod
-            if st.acq_status in RUNNING or t["in_run"]:
+            if (st.acq_status in RUNNING or t["in_run"]) and not getattr(st, "paused", False):
                 self._pause("the agent restarted" if t.get("drain")
+                            else "the table was edited at the PC" if t.get("edited")
                             else "the hub paused the sequence" if self.seq_state == "paused"
                             else "the hub's sequence is no longer active", now)
             else:
@@ -444,7 +453,10 @@ class SeqRunner:
                 self._end_row("failed", "ChemStation's sequence stopped during the run")
             else:
                 self._end_row("ended")
-        if (t["injected"] < len(t["rows"]) and not t["stopping"] and not t["broken"]
+        if t.get("edited") and t["injected"] < len(t["rows"]):
+            self._report(self._row(t["injected"]), "refused", EDITED)
+            self.stopped_seq = t["seq"]
+        elif (t["injected"] < len(t["rows"]) and not t["stopping"] and not t["broken"]
                 and not t.get("drain")):
             self._report(self._row(t["injected"]), "refused", STOPPED_AT_PC)
             self.stopped_seq = t["seq"]

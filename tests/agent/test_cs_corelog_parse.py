@@ -82,7 +82,8 @@ def facts_of(name):
 def test_facts_of_one_sequence_with_one_run():
     got = [f for _at, f in facts_of("one_run_sequence.txt")]
     kinds = [f[0] for f in got]
-    assert kinds[0] == "seq_start"
+    # GC-2 logs an edit collision when a person starts a sequence with its table open
+    assert [k for k in kinds if k != "seq_edit_collision"][0] == "seq_start"
     acq = [f[1] for f in got if f[0] == "acq"]
     assert acq == ["NOTREADY", "PRERUN", "NOTREADY", "PRERUN", "RUN", "POSTRUN", "PRERUN",
                    "NOTREADY", "PRERUN"]
@@ -178,3 +179,23 @@ def test_v94_pause_and_resume_lines():
                                 "bStopped=0 wPaused=1 wPauseState=2"):
         st.feed(ln)
     assert st.pausing is False
+
+
+def test_v94_edit_collision_and_paused_run_done_lines():
+    """GC-2's lines: someone edited the sequence table while it ran; a run done
+    with the sequence pausing (wPaused=1)."""
+    from gc_agent.chemstation import corelog as cl
+    st = cl.LogState()
+    lines = ["Instr 1[2026-11-30 16:22:05.100]: SEQ: HandleGMStart: sequence valid",
+             "Instr 1[2026-11-30 16:22:05.148]: SEQ: seqcmd_EditSeq,  bEditComplete=1, there was "
+             "an edit collision, sending WMU_SEQ_EDITCOMPLETE",
+             "Instr 1[2026-11-30 16:37:44.268]: SEQ: HandleSeqRunDone, bStopReq=0 wOverStop=0 "
+             "wPaused=1"]
+    for text in lines:
+        for ln in cl.parse_physical(text):
+            st.feed(ln)
+    assert st.edit_collisions == 1 and st.paused is True
+    for ln in cl.parse_physical("Instr 1[2026-11-30 16:40:00.000]: SEQ: HandleEndPostSequence, "
+                                "bStopped=1"):
+        st.feed(ln)
+    assert st.paused is False

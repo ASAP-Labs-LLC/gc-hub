@@ -97,6 +97,8 @@ SEQ_END_RE = re.compile(r"HandleEndPostSequence, bStopped=(\d)")
 RUN_ERROR_RE = re.compile(r"HandleSeqRunDone RC_ERROR, bStopReq=(\d)")
 DONEXT_RE = re.compile(r"HandleSeqDoNext, iSelectRunVial=(\d+)")
 PAUSING_TEXT = "HandleGMPause PAUSESTATE1"       # v9.4: PauseSequence took (eSTAT_SequencePausing)
+EDIT_COLLISION_TEXT = "there was an edit collision"  # v9.4: the table edited while it runs
+RUN_DONE_PAUSED_RE = re.compile(r"HandleSeqRunDone, bStopReq=\d wOverStop=\d wPaused=1\b")
 # GC-2 logs "ResumeSequence, bStopped=0 wPaused=0 wPauseState=2" at every sequence start:
 # only wPaused=1 is the resume of a paused sequence
 RESUME_RE = re.compile(r"ResumeSequence,\s+bStopped=\d wPaused=1 wPauseState=\d")
@@ -171,6 +173,10 @@ def facts(line):
         m = RUN_ERROR_RE.match(t)
         if m:
             return [("run_error", m.group(1) == "1")]
+        if t.startswith("seqcmd_EditSeq") and EDIT_COLLISION_TEXT in t:
+            return [("seq_edit_collision", None)]
+        if RUN_DONE_PAUSED_RE.match(t):
+            return [("seq_paused", None)]
         if t.startswith("SeqStartMethodRun, normal seq found run"):
             return [("run_start", True)]
         m = DONEXT_RE.match(t)
@@ -231,6 +237,8 @@ class LogState:
         self.last_line_at = None
         self.pending_abort = None        # {"at", "vial"}: severe lines, no RC_ERROR yet
         self.pausing = False             # v9.4: "HandleGMPause PAUSESTATE1" until resumed/ended
+        self.paused = False              # v9.4: a run done with wPaused=1, until resumed/ended
+        self.edit_collisions = 0         # v9.4: "there was an edit collision" lines seen
         self._last_abort_at = None       # the RC_ERROR of the last abort (repeats are one)
         self._vial_at = None
 
@@ -278,10 +286,14 @@ class LogState:
                     self._seq(True, at, out)
             elif kind == "seq_pausing":
                 self.pausing = True
+            elif kind == "seq_paused":
+                self.paused = True
+            elif kind == "seq_edit_collision":
+                self.edit_collisions += 1
             elif kind == "seq_resumed":
-                self.pausing = False
+                self.pausing = self.paused = False
             elif kind == "seq_start":
-                self.pausing = False
+                self.pausing = self.paused = False
                 self._seq_latched = False
                 self.stop_requested = False
                 self.vial = None
@@ -289,7 +301,7 @@ class LogState:
                     self.seq_since = at
                 self._seq(True, at, out)
             elif kind == "seq_end":
-                self.pausing = False
+                self.pausing = self.paused = False
                 self._seq_latched = True
                 self._seq(False, at, out)
                 self.vial = None
