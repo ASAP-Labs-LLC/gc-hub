@@ -114,7 +114,8 @@ EndMacro
 
 Name GCHubCWhy$
   ! "" for a command this macro runs (a subset of the agent's cmdbuild
-  ! allowlist - the sequence table and the sequence), else why not
+  ! allowlist - the sequence table and the sequence), else why not. A
+  ! data-file name never holds / or \ or .. (cmdbuild refuses them first)
   Parameter bd$
   Local pf$, os$
   os$ = "0123456789 ,-."
@@ -142,6 +143,11 @@ Name GCHubCWhy$
   EndIf
   pf$ = "SetTabText _SEQUENCE[1], ""SeqTable1"", "
   If GCHubAfter(bd$, pf$, os$) = 1 Then
+    If Instr(bd$, """DataFile") > 0 Then
+      If (Instr(bd$, "/") > 0) Or (Instr(bd$, Chr$(92)) > 0) Or (Instr(bd$, "..") > 0) Then
+        Return "a data-file name with a folder in it"
+      EndIf
+    EndIf
     Return ""
   EndIf
   Return "not a command the GC Hub macro runs"
@@ -423,7 +429,8 @@ Name GCHubViaCp
   ! on its command line. Only once CP has run a no-op (it is idle), else it is
   ! not sent at all (GCHubPending 2). GCHUB waits at most 30 s, still beating;
   ! then it withdraws the line (GCHubCpGo 0), so a late GCHubCpRun runs
-  ! nothing (GCHubPending 1 - it may have run in that instant, never later)
+  ! nothing (GCHubPending 1), unless CP had started it (GCHubPending 3 - it is
+  ! still running)
   Parameter bd$
   Local t0
   On Error GCHubE = _Error
@@ -440,6 +447,7 @@ Name GCHubViaCp
   GCHubCpErr = 0
   GCHubCpMsg$ = ""
   GCHubCpDone = 0
+  GCHubCpStarted = 0
   GCHubCpGo = 1
   GCHubE = 0
   CpRequest "CP", "GCHubCpRun"
@@ -457,8 +465,14 @@ Name GCHubViaCp
   EndWhile
   If GCHubCpDone = 0 Then
     GCHubCpGo = 0
-    GCHubPending = 1
-    Return
+    Sleep 0.5
+    If GCHubCpDone = 0 Then
+      GCHubPending = 1
+      If GCHubCpStarted = 1 Then
+        GCHubPending = 3
+      EndIf
+      Return
+    EndIf
   EndIf
   GCHubE = GCHubCpErr
   GCHubM$ = GCHubCpMsg$
@@ -470,6 +484,7 @@ Name GCHubCpRun
   If GCHubCpGo <> 1 Then
     Return
   EndIf
+  GCHubCpStarted = 1
   GCHubCpGo = 0
   GCHubCpErr = 0
   On Error GCHubCpErr = _Error
@@ -569,7 +584,10 @@ Name GCHubRunFile
             st$ = "ERR" + Chr$(9) + Val$(GCHubE) + Chr$(9) + GCHubM$
           EndIf
           If GCHubPending = 1 Then
-            st$ = "PENDING"
+            st$ = "WITHDRAWN"
+          EndIf
+          If GCHubPending = 3 Then
+            st$ = "RUNNING"
           EndIf
           If GCHubPending = 2 Then
             st$ = "BUSY"
@@ -728,7 +746,8 @@ EndMacro
 Name GCHubBeat
   ! The heartbeat - written whole and renamed, every 2 s (the agent reads
   ! its age from the file's time). Its count, GCHubBeats, and the probe's
-  ! deadline, GCHubDl, are the loop's
+  ! deadline, GCHubDl, are the loop's. GCHubSkew$ is Time() less the time on
+  ! the file it last wrote (FileStat TIME), sent with the next one
   Local tmp$, hb$, s$
   On Error GCHubE = _Error
   GCHubBeats = GCHubBeats + 1
@@ -738,7 +757,7 @@ Name GCHubBeat
   s$ = "GCHUB-HB" + Chr$(9) + "1" + Chr$(9) + GCHubKind$ + Chr$(9) + Val$(GCHubBeats)
   s$ = s$ + Chr$(9) + Val$(Time()) + Chr$(9) + CpName$(0) + Chr$(9) + _InstName$
   s$ = s$ + Chr$(9) + Val$(GCHubDl) + Chr$(9) + GCHubCps$ + Chr$(9) + GCHubLastMode$
-  s$ = s$ + Chr$(9) + GCHubVer$ + Chr$(9) + Val$(GCHubOff)
+  s$ = s$ + Chr$(9) + GCHubVer$ + Chr$(9) + Val$(GCHubOff) + Chr$(9) + GCHubSkew$
   GCHubE = 0
   If FileStat(MODE, tmp$) = 1 Then
     Delete tmp$, DONTASK
@@ -760,6 +779,7 @@ Name GCHubBeat
     Delete hb$, DONTASK
   EndIf
   Rename tmp$, hb$
+  GCHubSkew$ = Val$(Time() - FileStat(TIME, hb$))
 EndMacro
 
 Name GCHubEnd
@@ -803,6 +823,7 @@ Name GCHubLoop
   GCHubWhyOff$ = "GCHubRun was set to 0"
   GCHubLastMode$ = "none"
   GCHubFatal$ = ""
+  GCHubSkew$ = ""
   GCHubCpGo = 0
   GCHubCps$ = GCHubCpList$(1)
   GCHubOff = 1

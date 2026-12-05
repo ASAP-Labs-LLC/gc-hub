@@ -139,7 +139,11 @@ def test_status_before_and_after(env):
     for bit in ("running", "GCHUB", "probe", "D7096", "heartbeat", "s old"):
         assert bit in out, bit
     assert "time limit" in out
-    assert "Time() and the heartbeat file's time differ by" in out
+    assert "time gap isn't measured yet" in out
+    env.mac.time_offset = 12.0
+    env.mac.advance(5)
+    code, out = env.run("--status")
+    assert "(FileStat TIME) differ by 12 s, as ChemStation measured it" in out
 
 
 def test_ping_times_three_round_trips_and_shows_the_error_coming_back(env):

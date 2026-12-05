@@ -33,6 +33,10 @@ MUTS = [
  ("M21 pass-1 preset refusal off", '      wy$ = "the line check did not finish"', '      wy$ = ""'),
  ("M22 pass-2 error check off", '        If GCHubE <> 0 Then' + N + '          wy$ = "the line check stopped on an error (" + _ErrMsg$ + ")"', '        If 1 = 2 Then' + N + '          wy$ = "the line check stopped on an error (" + _ErrMsg$ + ")"'),
  ("M23 start sweep off", '  GCHubSweep "txt", "gone"' + N, ''),
+ ("X6 the loop's own offline check off", '  If GCHubOff <> 0 Then' + N + '    GCHubFatal$ = "this is an offline ChemStation session"', '  If 1 = 2 Then' + N + '    GCHubFatal$ = "this is an offline ChemStation session"'),
+ ("X11 a stale file not set aside runs on", '      If FileStat(MODE, cf$) <> -1 Then' + N + '        GCHubFatal$ = "a stale', '      If 1 = 2 Then' + N + '        GCHubFatal$ = "a stale'),
+ ("X12 data-file folder check off", 'If (Instr(bd$, "/") > 0) Or (Instr(bd$, Chr$(92)) > 0) Or (Instr(bd$, "..") > 0) Then', 'If 1 = 2 Then'),
+ ("X13 CP withdrawal off", '  If GCHubCpGo <> 1 Then' + N + '    Return', '  If 1 = 2 Then' + N + '    Return'),
  ("M18 line-count cap off", 'If Val(hd$[44:47]) > 500 Then', 'If Val(hd$[44:47]) > 9999 Then'),
  ("M19 Q kind routed to C check", '    Return GCHubQWhy$(bd$)', '    Return GCHubCWhy$(bd$)'),
  ("M20 C outside set widened (letters)", 'os$ = "0123456789 ,-."', 'os$ = "0123456789 ,-.ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$+()"'),
@@ -48,7 +52,10 @@ def run(files):
     fails = [l for l in r.stdout.splitlines() if l.startswith("FAILED")]
     return r.returncode, last[0], fails[:2]
 try:
+    only = [a for a in sys.argv[2:]]
     for name, old, new in MUTS:
+        if only and name.split()[0] not in only:
+            continue
         src = ORIG.decode("ascii")
         if old not in src:
             print(f"{name}: PATTERN NOT FOUND"); continue

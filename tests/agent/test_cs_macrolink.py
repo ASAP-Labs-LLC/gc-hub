@@ -252,13 +252,13 @@ def test_cp_mode_sends_nothing_while_cp_is_busy(tmp_path, clock):
     assert k.cs.table[0]["SampleName"] == "Blank" and k.mac.ran == []
 
 
-def test_a_command_cp_took_too_long_for_is_unknown_and_withdrawn(tmp_path, clock):
+def test_a_command_cp_never_started_is_withdrawn_and_never_runs(tmp_path, clock):
     k = Kit(tmp_path, clock, mode="cp")
     k.start()
     k.mac.cps["cp"].hold = {"GCHubCpRun"}
-    with pytest.raises(cmdline.NotTaken) as e:
+    with pytest.raises(cmdline.Busy) as e:
         k.link.send(cb.set_text(1, "SampleName", "AF26"))
-    assert "withdrew it" in e.value.reason and "never later" in e.value.reason
+    assert "withdrew it" in e.value.reason and "never runs" in e.value.reason
     k.mac.cps["cp"].hold = set()
     k.mac.advance(3)
     assert k.cs.table[0]["SampleName"] == "Blank" and k.mac.ran == []
@@ -391,3 +391,29 @@ def test_an_offline_or_unstated_session_is_refused(kit, field, why):
     assert state == "not-running" and why in reason
     with pytest.raises(cmdline.Unavailable):
         kit.link.send(cb.run_sequence())
+
+
+def test_a_cp_command_that_started_in_time_and_runs_long_is_still_running(tmp_path, clock):
+    k = Kit(tmp_path, clock, mode="cp")
+    k.mac.slow = {"runsequence": 45}
+    k.start()
+    k.cs.table = k.cs.table[:1]
+    with pytest.raises(cmdline.NotTaken) as e:
+        k.link.send(cb.run_sequence())
+    assert "still running" in e.value.reason and "never ran" not in e.value.reason
+
+
+def test_the_agent_refuses_a_data_file_name_with_a_folder_in_it():
+    for v in ("GCHUB/1", "..x", "a..b"):
+        assert ml.carried("C", 'SetTabText _SEQUENCE[1], "SeqTable1", 1, "DataFilename", "%s"'
+                          % v) is not None
+    assert ml.carried("C", 'SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", "lot 4/5"') \
+        is None
+    assert ml.carried("C", 'SetTabText _SEQUENCE[1], "SeqTable1", 1, "DataFilename", '
+                      '"GCHUB_261205_1"') is None
+
+
+def test_status_reads_the_time_gap_the_macro_measured(kit):
+    kit.mac.time_offset = 0
+    kit.mac.advance(5)
+    assert kit.link.heartbeat().skew is not None and abs(kit.link.heartbeat().skew) <= 1

@@ -361,9 +361,12 @@ def _status(say, link):
         "version %s." % (hb.age, hb.counter or 0, hb.cp, hb.kind, hb.version))
     say("ChemStation's InstName: %s. Last mode used: %s. Processors: %s."
         % (hb.inst_name, hb.mode, ", ".join(hb.cps)))
-    if hb.cs_time is not None:
-        say("ChemStation's Time() and the heartbeat file's time differ by %.1f s (GCHubStart "
-            "compares the two to see a running loop)." % (hb.cs_time - hb.mtime))
+    if hb.skew is not None:
+        say("ChemStation's Time() and the time on the heartbeat file it wrote (FileStat TIME) "
+            "differ by %.0f s, as ChemStation measured it (GCHubStart compares the two to see a "
+            "running loop)." % hb.skew)
+    else:
+        say("ChemStation's time gap isn't measured yet (the next heartbeat carries it).")
     if hb.deadline and hb.cs_time:
         say("Probe time limit: ends by itself in %d min unless a command renews it."
             % max(0, (hb.deadline - hb.cs_time) // 60))

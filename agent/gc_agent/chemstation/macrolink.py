@@ -107,6 +107,8 @@ def carried(kind, text):
         return "a line is neither P, Q nor C"
     if text in exact or any(text.startswith(s) and _rest_ok(text[len(s):], outside)
                             for s in starts):
+        if kind == "C" and '"DataFile' in text and ("/" in text or "\\" in text or ".." in text):
+            return "a data-file name with a folder in it"
         return None
     return ("not a command the GC Hub macro runs" if kind == "C"
             else "not a value the GC Hub macro reads")
@@ -122,7 +124,7 @@ class Heartbeat:
     """The macro's heartbeat file: its age (s, from the file's time) and fields."""
 
     FIELDS = ("tag", "protocol", "kind", "counter", "cs_time", "cp", "inst_name", "deadline",
-              "cps", "mode", "version", "offline")
+              "cps", "mode", "version", "offline", "skew")
 
     def __init__(self, age, text, mtime):
         self.age, self.mtime = age, mtime
@@ -140,6 +142,8 @@ class Heartbeat:
         self.mode = vals.get("mode", "")
         self.version = vals.get("version", "")
         self.offline = _num(vals.get("offline"))    # _Offline: 0 is the online session
+        # Time() less FileStat TIME of the heartbeat it last wrote, measured by the macro
+        self.skew = _num(vals.get("skew"))
 
 
 def _num(raw):
@@ -328,10 +332,12 @@ class MacroLink:
         if st[0] == "ERR":
             raise CmdError("ChemStation reported an error for %s: %s"
                            % (cmd.text, (st[2] if len(st) > 2 else "").strip() or "no message"))
-        if st[0] == "PENDING":
-            raise NotTaken("ChemStation's own processor (CP) hadn't run %s after 30 s, so the macro "
-                           "withdrew it: it may have run in that instant, never later "
-                           "(ChemStation's log decides)" % cmd.text)
+        if st[0] == "WITHDRAWN":
+            raise Busy("ChemStation's own processor (CP) hadn't started %s after 30 s, so the "
+                       "macro withdrew it: it never runs" % cmd.text)
+        if st[0] == "RUNNING":
+            raise NotTaken("ChemStation's own processor (CP) started %s in time and it was still "
+                           "running after 30 s; it goes on (ChemStation's log decides)" % cmd.text)
         if st[0] == "BUSY":
             raise Busy("%s; %s was not sent" % (CP_BUSY, cmd.text))
         raise Refused("the GC Hub macro refused %s (%s); nothing was run" % (cmd.text, st[0]))

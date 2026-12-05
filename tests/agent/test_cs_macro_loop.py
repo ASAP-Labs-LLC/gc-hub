@@ -173,7 +173,7 @@ def test_cp_mode_withdraws_a_command_cp_didnt_run_so_it_never_runs_later(env):
     env.mac.cps["cp"].hold = {"GCHubCpRun"}              # CP answers the no-op, then stalls
     env.write(4, ["C RunSequence"], mode="CPMAIN")
     ans = env.answer(4, wait=60)
-    assert _status(ans, "0001") == ["PENDING"]
+    assert _status(ans, "0001") == ["WITHDRAWN"]
     env.mac.cps["cp"].hold = set()
     env.mac.advance(5)
     assert env.mac.ran == [] and env.cs.seq_on == 0      # the late run saw it withdrawn
@@ -369,7 +369,7 @@ def test_the_heartbeat_keeps_beating_while_cp_mode_waits_for_chemstation(env):
         env.mac.advance(2)
         ages.append(env.clock() - os.stat(str(env.box / "heartbeat.txt")).st_mtime)
     assert max(ages) <= 3
-    assert _status(env.answer(18), "0001") == ["PENDING"]
+    assert _status(env.answer(18), "0001") == ["WITHDRAWN"]
 
 
 def test_a_line_longer_than_207_characters_is_refused(env):
@@ -448,3 +448,69 @@ def test_a_folder_where_the_macro_expects_a_file_is_never_deleted(env, name):
     (env.box / "stop.txt").write_text("x")
     env.mac.advance(4)
     assert (env.box / name / "keep.txt").exists() and env.mac.deleted_dirs == []
+
+
+# ── re-review: the last two mutants, the time gap, data-file names, CP ───
+def test_the_loop_checks_offline_itself_not_only_gchubstart(env):
+    """X6: a loop started without GCHubStart (by hand) in an offline session."""
+    env.mac.offline = 1.0
+    env.write(30, ["C RunSequence"])
+    env.mac.paste('Macro "%s\\gchub-probe.mac"' % AGENT)       # loaded, not started
+    env.mac.paste('CpStart "GCHUB"')
+    env.mac.paste('CpRequest "GCHUB", "GCHubLoop"')
+    env.mac.advance(4)
+    assert not env.mac.busy("GCHUB") and "offline" in env.stopped()[2]
+    assert env.mac.ran == [] and not (env.box / "heartbeat.txt").exists()
+
+
+def test_a_stale_file_the_sweep_cant_set_aside_stops_the_loop(env):
+    """X11: it must never run instead."""
+    env.write(5, ["C RunSequence"])
+    (env.box / "cmd-000005.gone").mkdir()                    # the rename can't happen
+    env.start()
+    env.mac.advance(6)
+    assert not env.mac.busy("GCHUB") and "could not be set aside" in env.stopped()[2]
+    assert env.mac.ran == [] and env.cs.seq_on == 0
+    assert (env.box / "cmd-000005.txt").exists() and (env.box / "cmd-000005.gone").is_dir()
+
+
+def test_the_heartbeat_carries_chemstations_own_time_gap(env):
+    env.mac.time_offset = 37.0                               # ChemStation's Time() runs ahead
+    env.start()
+    env.mac.advance(5)
+    assert abs(float(env.heartbeat()[12]) - 37) <= 1
+
+
+@pytest.mark.parametrize("name", ['"GCHUB/1"', '"..GCHUB_1"', '"GCHUB_1..2"', '"a\\b"'])
+@pytest.mark.parametrize("col", ["DataFilename", "DataFile"])
+def test_a_data_file_name_with_a_folder_in_it_is_refused(env, col, name):
+    env.start()
+    env.write(31, ['C SetTabText _SEQUENCE[1], "SeqTable1", 1, "%s", %s' % (col, name)])
+    ans = env.answer(31)
+    assert ans[1][0] == "R" and env.mac.ran == []
+
+
+def test_a_slash_in_other_text_is_still_a_kept_value(env):
+    env.start()
+    env.write(32, ['C SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", "lot 4/5"'])
+    assert _status(env.answer(32), "0001") == ["OK"]
+
+
+def test_cp_mode_says_running_when_a_command_started_in_time_runs_long(env):
+    env.mac.slow = {"runsequence": 45}
+    env.start()
+    env.write(33, ["C RunSequence"], mode="CPMAIN")
+    ans = env.answer(33, wait=60)
+    assert _status(ans, "0001") == ["RUNNING"]
+    env.mac.advance(20)
+    assert env.mac.ran == [("CP", "RunSequence")] and env.cs.seq_on == 1
+
+
+def test_cp_mode_says_withdrawn_when_cp_never_started_it(env):
+    env.start()
+    env.mac.cps["cp"].hold = {"GCHubCpRun"}
+    env.write(34, ["C RunSequence"], mode="CPMAIN")
+    assert _status(env.answer(34, wait=60), "0001") == ["WITHDRAWN"]
+    env.mac.cps["cp"].hold = set()
+    env.mac.advance(5)
+    assert env.mac.ran == []

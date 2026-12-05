@@ -265,6 +265,8 @@ class MacroChemStation:
         self.offline = 0.0       # _Offline: 0 in the online session
         self.autopath = "C:\\Chem32\\CORE\\"   # _AUTOPATH$: where Macro finds a bare name
         self.deleted_dirs = []   # folders a Delete removed (it removes them, help: Delete.htm)
+        self.slow = {}           # command (lower case) -> seconds its processor is busy first
+        self.time_offset = 0.0   # ChemStation's Time() against the file system's clock
 
     # ── paths ──
     def local(self, path):
@@ -524,6 +526,8 @@ class MacroChemStation:
             self.hooks.setdefault(str(self._eval(f, a)).lower(), []).append(str(self._eval(f, b)))
             return
         if low in CS_COMMANDS:
+            if self.slow.get(low):
+                yield self.slow[low]                  # the processor is busy with it meanwhile
             self.ran.append((f.cp.name, s))
             try:
                 self.cs.execute(s)
@@ -674,7 +678,7 @@ class MacroChemStation:
         if low == "val$":
             return fmt(self._num(args[0]))
         if low == "time":
-            return float(self.clock())
+            return float(self.clock() + self.time_offset)
         if low == "cpname$":
             i = int(args[0])
             if i == 0:
