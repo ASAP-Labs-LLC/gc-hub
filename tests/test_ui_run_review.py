@@ -28,6 +28,7 @@ pytest.importorskip("flask")
 pytest.importorskip("netCDF4")
 pytest.importorskip("selenium.webdriver")
 
+import cs_rules  # noqa: E402
 import cs_store  # noqa: E402
 import run_ui_demo  # noqa: E402
 from bootapp import booted, browser_sign_in, get, setup_admin  # noqa: E402
@@ -534,6 +535,29 @@ def test_typed_confirms_wait_for_the_gc_name(hub):
         assert _wait(lambda: not _js(drv, "return document.getElementById('confirm-dialog').open;"))
     assert _js(drv, "return window.__posts;") == []
     assert _seq(port, demo)["sequence"]["state"] in ("running", "paused")
+    if cs_rules.BRIDGE_LOCKED:
+        # v9.4 (spec §27): the trial is the four command-line steps; step 3 waits for the
+        # name of who is at the GC and the vials box, and sends nothing on Cancel
+        _open(drv, port, "/setup?instrument=gc2#control-tried")
+        assert _setup_ready(drv)
+        assert _wait(lambda: _js(drv, "return !!document.querySelector('[data-testid=step-3]');"))
+        _js(drv, "window.__posts = []; const f1 = window.fetch; window.fetch = function (u, o) {"
+                 " if (o && o.method === 'POST') window.__posts.push(String(u)); return f1(u, o); };")
+        assert _js(drv, "const st = window.GCSetupPage.live.state; st.cl.controlLocked = null;"   # the box found
+                        "window.GCSetupPage.live.render();"
+                        "const b = document.querySelector('[data-testid=step-3]'); const off = b.disabled;"
+                        "b.click(); return off;") is False
+        assert _wait(lambda: _js(drv, "return document.getElementById('confirm-dialog').open;"))
+        assert _confirm_ok_disabled(drv) is True
+        _js(drv, "const i = document.getElementById('cf-input'); i.value = 'Ana';"
+                 "i.dispatchEvent(new Event('input'));")
+        assert _confirm_ok_disabled(drv) is True                    # vials 1 and 2 loaded
+        _js(drv, "document.getElementById('cf-check').click();")
+        assert _confirm_ok_disabled(drv) is False
+        _js(drv, "document.getElementById('cf-cancel').click();")
+        assert _wait(lambda: not _js(drv, "return document.getElementById('confirm-dialog').open;"))
+        assert _js(drv, "return window.__posts;") == []
+        return
     # the 60-minute trial: the typed name and the box
     _open(drv, port, "/setup?instrument=gc2#control-tried")
     assert _setup_ready(drv)

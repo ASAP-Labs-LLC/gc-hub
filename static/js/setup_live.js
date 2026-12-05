@@ -313,18 +313,19 @@
             const steps = RS.stepsView(view().steps, Date.now());
             const next = steps.find(x => x.status !== 'done') || null;
             const rv = RS.restoreView(view().restore);
+            const locked = !!st.cl.controlLocked;          // the box isn't found: part 3 says why
             const out = [];
             for (const x of steps) {
                 if (x.n === 2) out.push(h('p', { className: 'rs-d', 'data-testid': 'before-step-2', text: RS.BEFORE_STEP_2 }));
                 out.push(h('div', { className: 'rs-step', 'data-testid': 'cs-step', 'data-step': String(x.n), 'data-status': x.status },
                     btn('step-' + x.n, x.n + '. ' + x.label, primary && next === x, () => runStep(x),
-                        { disabled: x.canRun && rv.status !== 'sent' ? null : true }),
+                        { disabled: x.canRun && rv.status !== 'sent' && !locked ? null : true }),
                     h('p', { className: 'rs-d', 'data-testid': 'step-text', text: x.text }),
                     x.rows ? tableEl(x.rows) : null));
             }
             out.push(h('div', { className: 'rs-step', 'data-testid': 'cs-restore', 'data-status': rv.status },
                 btn('restore-table', "Put the lab's table back", false, restoreTable,
-                    { disabled: steps.some(x => x.status === 'sent') || rv.status === 'sent' ? true : null }),
+                    { disabled: locked || steps.some(x => x.status === 'sent') || rv.status === 'sent' ? true : null }),
                 rv.text ? h('p', { className: 'rs-d', 'data-testid': 'restore-text', text: rv.text }) : null));
             return out;
         }

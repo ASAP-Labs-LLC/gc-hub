@@ -519,10 +519,19 @@ def test_setup_parts_settings_ticks_trial_switch(hub):
     # (phase 0: its status block has no vial variable, no abort), and say that first
     assert _js(drv, "return document.querySelector('[data-testid=control-switch]').disabled;") is True
     assert _text(drv, "control-text") == "Off · waits for the supervised test at the GC's computer"
-    assert _js(drv, "return document.querySelector('[data-testid=start-trial]').disabled;") is True
-    assert _text(drv, "trial-why") == "Waits for the supervised test at the GC's computer"
-    assert _js(drv, "return document.querySelector('[data-testid=tick-9]').disabled;") is True
-    assert _text(drv, "tick9-why") == "Waits for the supervised test at the GC's computer"
+    if cs_rules.BRIDGE_LOCKED:
+        # v9.4 (spec §27): the line is the four command-line steps (not v9.0's trial); they
+        # wait, greyed out, until GC-2's computer finds ChemStation's command line
+        assert _js(drv, "return document.querySelectorAll('[data-testid=cs-step] button').length;") == 4
+        assert all(_js(drv, "return Array.from(document.querySelectorAll('[data-testid=cs-step] button, "
+                            "[data-testid=restore-table]')).map(b => b.disabled);"))
+        assert _js(drv, "return !!document.querySelector('[data-testid=start-trial]');") is False
+        assert "command line" in _text(drv, "control-reason")
+    else:
+        assert _js(drv, "return document.querySelector('[data-testid=start-trial]').disabled;") is True
+        assert _text(drv, "trial-why") == "Waits for the supervised test at the GC's computer"
+        assert _js(drv, "return document.querySelector('[data-testid=tick-9]').disabled;") is True
+        assert _text(drv, "tick9-why") == "Waits for the supervised test at the GC's computer"
 
     # a bad setting is refused in its line (the QC vial on the Blank's), nothing saved
     _type_field(drv, "rs-qc_vial", "1")
