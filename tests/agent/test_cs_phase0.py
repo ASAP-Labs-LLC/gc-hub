@@ -158,7 +158,8 @@ def test_pause_needs_the_test_table_running(kit):
 
 def test_never_while_the_hubs_sequence_runs(kit):
     kit.busy = True
-    for op, args in (("write-test-table", {"qc_name": "AF26", "method": "SIMDISTB.M"}),
+    for op, args in (("read-table", {}),                  # review fix 8: not even a read
+                     ("write-test-table", {"qc_name": "AF26", "method": "SIMDISTB.M"}),
                      ("run-test", {"qc_name": "AF26"}), ("pause-resume-stop", {"qc_name": "AF26"})):
         assert kit.req(op, **args) == "refused"
     assert kit.cs.typed == []

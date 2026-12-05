@@ -116,9 +116,11 @@ def test_a_change_needs_consent_asked_right_before(make, cs, win):
     assert cs.typed == [] and win.messages == []
 
 
-def test_a_file_command_needs_no_consent(make, cs, tmp_path):
-    t = make(consent=False)
-    assert t.ask([cb.var("ACQSTATUS$")]) == ["PRERUN"]
+def test_a_file_command_needs_consent_too(make, cs, tmp_path):
+    """Review fix 8: nothing is typed without consent, reads included."""
+    with pytest.raises(cmdline.Refused):
+        make(consent=False).ask([cb.var("ACQSTATUS$")])
+    assert cs.typed == []
 
 
 def test_someone_typing_is_never_overwritten(make, cs, win):
@@ -255,3 +257,37 @@ def test_only_the_transport_messages_a_window():
                 assert f.name in ("cmdline.py", "cmdwin.py"), "%s calls %s" % (f, node.attr)
             if isinstance(node, ast.Call) and getattr(node.func, "id", None) in ("Command", "Expr"):
                 assert f.name == "cmdbuild.py", "%s makes a %s" % (f, node.func.id)
+
+
+def test_consent_off_stops_a_readback_after_the_current_command(make, cs):
+    """Review fix 8: consent turned off at the PC stops further typing, reads
+    included (the Close too), after the command in hand."""
+    state = {"consent": True}
+    t = make()
+    t.consent_fn = lambda: state["consent"]
+
+    def hook(text):
+        if text.startswith("Open "):
+            state["consent"] = False
+    cs.on_command = hook
+    with pytest.raises(cmdline.Refused):
+        t.ask([cb.cell(r, "SampleName") for r in (1, 2)] + [cb.var("ACQSTATUS$")])
+    assert len(cs.typed) == 1 and cs.typed[0].startswith("Open ")
+
+
+def test_a_read_needs_consent_too(make, cs):
+    with pytest.raises(cmdline.Refused):
+        make(consent=False).ask([cb.var("ACQSTATUS$")])
+    assert cs.typed == []
+
+
+def test_a_readback_has_a_total_time_cap(make, cs, clock):
+    cs.on_command = lambda text: clock.advance(20)      # a slow ChemStation
+    t = make()
+    with pytest.raises(cmdline.AnswerMissing) as exc:
+        t.ask([cb.cell(r, c) for r in (1, 2) for c in ("Vial", "SampleName", "Method",
+                                                        "DataFile", "Comment", "SampleType")]
+              * 3)
+    assert "longer than" in exc.value.reason
+    prints = [x for x in cs.typed if x.startswith("Print")]
+    assert len(prints) < 9                               # it stopped typing

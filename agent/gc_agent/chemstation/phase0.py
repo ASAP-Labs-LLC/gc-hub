@@ -298,7 +298,7 @@ class Phase0:
             raise Refusal(CONSENT_LOST)
         if self.pending is not None:
             raise Refusal("another phase-0 step is still running")
-        if op != "read-table" and self.busy_fn():
+        if self.busy_fn():                 # review fix 8: not even a read
             raise Refusal("the hub's sequence is running on this GC; nothing was sent")
         try:
             self.cmd.find()

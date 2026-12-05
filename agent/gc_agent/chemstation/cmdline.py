@@ -39,6 +39,7 @@ WIDE_PX = 800
 WIDE_SHARE = 0.7
 TAKE_TIMEOUT_S = 10.0
 ANSWER_TIMEOUT_S = 20.0
+ASK_TOTAL_S = 120.0          # a whole readback, every command and the answer file
 POLL_S = 0.05
 MSG_TIMEOUT_MS = 2000
 CONSENT_LOST = "remote control is off at this PC (tray: Allow remote control)"
@@ -89,7 +90,7 @@ def default_answers_dir():
 class CmdLine:
     def __init__(self, win=None, answers_dir=None, clock=time.time, sleep=time.sleep,
                  consent_fn=None, take_timeout_s=TAKE_TIMEOUT_S,
-                 answer_timeout_s=ANSWER_TIMEOUT_S, cs_answers_dir=None):
+                 answer_timeout_s=ANSWER_TIMEOUT_S, cs_answers_dir=None, ask_total_s=None):
         self._win = win
         self.answers_dir = answers_dir or default_answers_dir()
         # the same folder as ChemStation names it (tests on another OS map it)
@@ -97,6 +98,7 @@ class CmdLine:
         self.clock, self.sleep = clock, sleep
         self.consent_fn = consent_fn
         self.take_timeout_s, self.answer_timeout_s = take_timeout_s, answer_timeout_s
+        self.ask_total_s = ask_total_s or ASK_TOTAL_S
         self._lock = threading.Lock()
         self._next_file = 0
 
@@ -157,7 +159,10 @@ class CmdLine:
     def _check(self, cmd):
         if not cb.is_command(cmd) or not cb.allowed(cmd.text):
             raise Refused("not an allowlisted command")
-        if cmd.changes and not (self.consent_fn is not None and self.consent_fn()):
+        # review fix 8: consent is asked before every command, reads included, so turning
+        # it off at the PC stops all typing after the command in hand
+        if (cmd.changes or self.consent_fn is not None) and not (
+                self.consent_fn is not None and self.consent_fn()):
             log.warning("not typing %s: %s", cmd.text, CONSENT_LOST)
             raise Refused(CONSENT_LOST)
 
@@ -241,26 +246,40 @@ class CmdLine:
             n = self._file_number()
             lines = self._lines(n, exprs, per_line=tolerant)
             os.makedirs(self.answers_dir, exist_ok=True)
+            deadline = self.clock() + self.ask_total_s      # review fix 8: a cap on the whole
             self._deliver(cb.open_file(cs_path, n))
+            stopped = False
             try:
                 for cmd, _e in lines:
+                    if self.clock() > deadline:
+                        raise AnswerMissing("reading back took longer than %d s; stopped"
+                                            % self.ask_total_s)
                     try:
                         self._deliver(cmd)
-                    except (NotTaken, Busy):
+                    except (NotTaken, Busy, Refused):
                         raise
                     except CmdError:
                         pass                     # a line that fails is named below
                 self._deliver(cb.print_end(n, nonce))
+            except Refused:
+                stopped = True                   # consent off: nothing more is typed
+                raise
             finally:
-                self._deliver(cb.close_file(n))
+                if not stopped:
+                    try:
+                        self._deliver(cb.close_file(n))
+                    except Refused:
+                        pass
             try:
-                text = self._wait_for(path, nonce)
+                text = self._wait_for(path, nonce, deadline)
             finally:
                 _remove(path)
         return self._parse(text, lines, tolerant)
 
-    def _wait_for(self, path, nonce):
+    def _wait_for(self, path, nonce, cap=None):
         deadline = self.clock() + self.answer_timeout_s
+        if cap is not None:
+            deadline = min(deadline, max(cap, self.clock() + 1))
         end = "END %s" % nonce
         while True:
             try:
@@ -376,7 +395,8 @@ def main(argv=None, out=None, cmd_for=None, log_path=None, clock=time.time, slee
     if op in CHANGES and not at_pc:
         say("%s changes ChemStation: run it with %s, with someone at the GC." % (op, AT_PC))
         return 2
-    cl = (cmd_for or (lambda c: CmdLine(consent_fn=lambda: c, clock=clock, sleep=sleep)))(at_pc)
+    consent = at_pc or op in ("--check", "--read-table")      # reads: the person runs it at the PC
+    cl = (cmd_for or (lambda c: CmdLine(consent_fn=lambda: c, clock=clock, sleep=sleep)))(consent)
     try:
         found = cl.find()
     except Unavailable as exc:

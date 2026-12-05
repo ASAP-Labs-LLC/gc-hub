@@ -480,7 +480,7 @@ def run_step(iid: str, step: Any, *, by: str, db=None, person: Any = None, confi
         req = cs_store.requests.get(rec.get("request_id"), db=db) if rec.get("request_id") else None
         if req is not None and req["state"] in STEP_LIVE:
             raise Refused("busy", f"The GC PC is still {STEP_WORDS.get(key, 'on a step')}.")
-    if step != 1 and cs_store.sequences.active_for(iid, db=db) is not None:
+    if cs_store.sequences.active_for(iid, db=db) is not None:        # reads too (fix 8)
         raise Refused("sequence-active", "A sequence is on for this GC in the hub: finish or "
                                          "cancel it first.")
     qc = qc_name if qc_name is not None else ((runs.get("2") or {}).get("qc_name")

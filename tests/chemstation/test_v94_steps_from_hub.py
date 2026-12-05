@@ -109,11 +109,11 @@ def test_no_box_no_steps(hub):
     assert "online window isn't open" in exc.value.message
 
 
-def test_no_changing_step_while_a_hub_sequence_is_on(hub):
+def test_no_step_while_a_hub_sequence_is_on(hub):
     make_sequence(hub.db, [{"name": "Blank", "kind": "blank"}], state="paused")
-    with pytest.raises(Refused):
-        run_setup.run_step("gc2", 2, by="Ryan", db=hub.db)
-    run_setup.run_step("gc2", 1, by="Ryan", db=hub.db)        # reading is fine
+    for step in (1, 2, "restore"):                             # review fix 8: reads too
+        with pytest.raises(Refused):
+            run_setup.run_step("gc2", step, by="Ryan", db=hub.db)
 
 
 def test_all_four_from_the_hub_unlock_the_steps_line(hub):
