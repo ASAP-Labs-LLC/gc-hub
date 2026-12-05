@@ -768,6 +768,7 @@ The header is fixed-width (47 characters): protocol 1, the file's number, a fres
 - `C` in **DIRECT** mode: `Evaluate <line>` in GCHUB.
 - `C` in **CP** mode: the line goes to ChemStation's own processor, as if typed on the command line: `CpRequest "CP", "GCHubCpRun"`, which evaluates the line under its own error trap. GCHUB waits for it, at most 30 s.
 - Every line runs under `On Error GCHubE = _Error`, the trap GC-2's own macros use (`on error MethParmsError = _Error`). The answer carries `_Error` and `_ErrMsg$`, and the next line still runs.
+- While GCHUB waits for CP, it keeps writing the heartbeat, so a 30-second wait never reads as a stopped macro. A command still waiting there blocks the next CP-mode command (`BUSY`): the line it would run is never replaced under it.
 - Which mode is right is phase 0's to find out. The agent passes it in every command file, and the answer and the heartbeat say which one ran.
 
 **Files the macro opens.**
@@ -777,7 +778,7 @@ The header is fixed-width (47 characters): protocol 1, the file's number, a fres
 - Every `Close` names its number. A bare `Close` closes every file in ChemStation and is never written.
 
 **Ending.**
-- `stop.txt`, the probe's time limit (`--stage --minutes N`; each command file renews it), `GCHubStop` typed at the PC, or ChemStation closing all end the loop at its next pass. A `CloseApp` hook sets the flag, waits 3 s and tries `CpTerminate "GCHUB"` under a trap, as Agilent's `OfflineDA_CloseOffline` does.
+- `stop.txt`, the probe's time limit (`--stage --minutes N`, default 60; each command file renews it), `GCHubStop` typed at the PC, or ChemStation closing all end the loop at its next pass. A `CloseApp` hook sets the flag, waits 3 s and tries `CpTerminate "GCHUB"` under a trap, as Agilent's `OfflineDA_CloseOffline` does.
 - The loop writes `stopped.txt`, deletes the heartbeat and returns. The help says a busy processor can't be terminated, and GCHUB is busy until the loop returns, so the loop never terminates its own processor. GCHUB then sits idle, and `GCHubStart` reuses it.
 - The loop polls every 2 s, and every 0.2 s for 10 s after a command file, so a table write's commands follow each other quickly.
 
@@ -812,10 +813,11 @@ The header is fixed-width (47 characters): protocol 1, the file's number, a fres
 
 **Phase 0 for the macro (GC-2, a person at the PC, ChemStation idle).** `python -m gc_agent.chemstation.macroprobe`:
 - `--locate`: what was found, and the install's dry run. Changes nothing.
-- `--stage [--minutes 30]`: the probe copy of `gchub.mac` (kind "probe", the time limit) goes beside the mailbox, not into CORE, and `user.mac` is untouched. The line to paste, `Macro "<path>\gchub-probe.mac", go`, is put on the clipboard.
+- `--stage [--minutes 60]`: the probe copy of `gchub.mac` (kind "probe", the time limit) goes beside the mailbox, not into CORE, and `user.mac` is untouched. The line to paste, `Macro "<path>\gchub-probe.mac", go`, is put on the clipboard.
 - `--status`: the heartbeat's age, counter, processor and mode. `--ping`: three round trips (an empty file, `(1 = 1)`, and a read that must fail) with their times.
 - `--read-table`: `phase0.read_table` over MacroLink.
 - With `--i-am-at-the-pc`: `--write-test-table`, `--run-test`, `--stop`, `--restore-table`, `--stop-macro`, `--install`, `--uninstall`. `--mode direct|cp` picks the execution mode.
+- `--run-test` follows ChemStation's log until it stops by itself (`--no-follow`: it returns once the sequence is on). Every 5 minutes it notes the heartbeat's age and times an empty round trip. That shows whether the loop keeps answering during a run, and it renews the probe's time limit, which a 40-minute test run would otherwise outlast.
 - Every op says what it did and what it sent. Each op's output is also added to `gchub-phase0-record.txt` beside the mailbox.
 
 **What phase 0 must answer, and how the kit records it:**
@@ -841,5 +843,17 @@ Steps not in phase 0 (at install time): ChemStation closing with the loop runnin
 - **Hub.** Setup part 3 shows "GC Hub macro installed and running" (the heartbeat) instead of "command line found". The four steps are the macro's.
 - **Tray.** "Install the GC Hub macro" (`macroinstall.install`, then "restart ChemStation to start it"), "Uninstall", and the macro's state.
 - **Speed.** `seqtable.write` may send a block's commands as one command file (one round trip). The macro already takes up to 500 lines a file.
+
+**Build notes (this round).**
+- *Tests run the real macro.* `tests/fakes/macro_interp.py` interprets the part of ChemStation's macro language `gchub.mac` uses. Command processors are generators on the test's clock: `Sleep` yields. It runs over v9.4's fake ChemStation (`fake_cmdline`: its table, sequence and log). Where the help is silent it takes the stricter reading:
+  - `Input Using "L"` keeps a line's carriage return;
+  - an `Open` of a number in use is an error;
+  - a bare `Close`, or a path outside the test's folders, fails the test;
+  - `Evaluate` splits on `;`.
+  The loop, MacroLink, phase 0's four steps (DIRECT and CP) and the CLI are all tested end to end on it. `test_cs_macro_static.py` holds the macro's text to the rules above.
+- *Phase 0's new guard.* The macro never runs a `:`, but v9.4's put-back allowed one in a kept text. `phase0` now asks a transport that has `carries()` before keeping the lab's table and before a put-back sends its first `DelTabRow`, so the macro can never leave a table half put back. The command line has no `carries()`, so v9.4's behaviour is unchanged. GC-2's `DEF_GC1.S` holds no `:`.
+- *Found in the build.* Two things the first draft got wrong, both fixed:
+  - In CP mode, the loop stopped beating while it waited for CP, which would have read as a stopped macro.
+  - The probe's first 30-minute limit expired during a 40-minute test run, so step 4's `StopMethod` would have found no macro.
 
 **Release.** Nothing ships to production from this round. Phase 0 runs on GC-2 from a test copy. The switch-over is v9.5.0.
