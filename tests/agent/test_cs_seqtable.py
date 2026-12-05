@@ -111,3 +111,37 @@ def test_writing_while_a_sequence_runs_fails(cs, cl):
     cs.seq_on = 1
     with pytest.raises(seqtable.TableError):
         seqtable.write_and_check(cl, RUNS)
+
+
+def test_a_write_stops_if_chemstations_window_changes(cs, cl):
+    """Round 3, A2: the whole write (ready check, columns, rows, readback) goes
+    to the window the first command found; a new window part-way stops it."""
+    win = cl.win
+
+    def hook(text):
+        if text.startswith("DelTabRow") and fk.TOP in win.windows:
+            win.windows[500] = win.windows.pop(fk.TOP)
+            for w in win.windows.values():
+                if w["parent"] == fk.TOP:
+                    w["parent"] = 500
+    cs.on_command = hook
+    with pytest.raises(seqtable.TableError) as exc:
+        seqtable.write_and_check(cl, RUNS)
+    assert "changed" in exc.value.reason
+    assert cs.typed[-1].startswith("DelTabRow")                  # nothing typed after it
+
+
+def test_a_dialog_mid_write_stops_it(cs, cl):
+    win = cl.win
+    n = {"set": 0}
+
+    def hook(text):
+        if text.startswith("SetTab"):
+            n["set"] += 1
+            if n["set"] == 2:
+                win.windows[fk.TOP]["enabled"] = False
+    cs.on_command = hook
+    with pytest.raises(seqtable.TableError) as exc:
+        seqtable.write_and_check(cl, RUNS)
+    assert "dialog" in exc.value.reason
+    assert len([t for t in cs.typed if t.startswith("SetTab")]) == 2

@@ -206,17 +206,19 @@ def write_and_check(cl, runs, comment=COMMENT, expected_inst=None):
     window named ``expected_inst``, else the runs' instrument name)."""
     rows = rows_from_runs(runs, comment)                # a bad run types nothing at all
     try:
-        check_ready(cl, expected_inst or runs[0]["instrument_name"])
-        cols = discover(cl)
-        rows = rows_from_runs(runs, comment, hub_columns(cols))
-        for col in rows[0]:
-            code = cols[col]
-            longest = max(len(str(r[col])) for r in rows)
-            if isinstance(code, int) and code < 0 and longest > -code:
-                raise TableError("ChemStation's %s column holds at most %d characters; the hub's "
-                                 "list needs %d; nothing was written" % (col, -code, longest))
-        write(cl, rows)
-        check_back(cl, rows, {c: cols[c] for c in rows[0]})
+        with cl.same_window():                          # round 3, A2: one window throughout
+            check_ready(cl, expected_inst or runs[0]["instrument_name"])
+            cols = discover(cl)
+            rows = rows_from_runs(runs, comment, hub_columns(cols))
+            for col in rows[0]:
+                code = cols[col]
+                longest = max(len(str(r[col])) for r in rows)
+                if isinstance(code, int) and code < 0 and longest > -code:
+                    raise TableError("ChemStation's %s column holds at most %d characters; the "
+                                     "hub's list needs %d; nothing was written"
+                                     % (col, -code, longest))
+            write(cl, rows)
+            check_back(cl, rows, {c: cols[c] for c in rows[0]})
     except CmdError as exc:
         raise TableError("writing the sequence table failed: %s" % exc.reason)
     return rows

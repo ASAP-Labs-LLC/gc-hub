@@ -7,13 +7,15 @@ DDE (it stays locked for good, ``rules.BRIDGE_LOCKED``).
 (over 800 px, or most of the window). Never coordinates; anything other than
 exactly one is refused with a plain reason, and finding sends no message.
 
-``send(cmd)`` types one ``cmdbuild`` command: the box must be empty (nobody
+``send(cmd)`` types one ``cmdbuild`` command: the window must take input (no
+dialog in front: IsWindowEnabled) and, inside ``same_window()``, be the very
+window and box the first command found; the box must be empty (nobody
 typing), WM_SETTEXT (abort-if-hung), the text read back, Enter posted to the
 box (no focus, no mouse), then the box must clear (ChemStation took it)
 within ``take_timeout_s``; else the box is cleared and ``NotTaken`` raised.
-One command at a time (a lock). A command that changes ChemStation asks
-``consent_fn`` right before it is typed. A hidden box (the command line
-off) is turned on first with ``CmdLine ON`` typed into that same box.
+One command at a time (a lock). Consent (``consent_fn``) is asked right
+before every command. A hidden box (the command line off) is turned on first
+with ``CmdLine ON`` typed into that same box.
 
 ``ask(exprs)`` reads values back through a file, many commands in one go:
 ``Open`` a fresh answer file in the agent's folder ``For Output As #n``
@@ -22,10 +24,12 @@ off) is turned on first with ``CmdLine ON`` typed into that same box.
 line and one ``Close #n``; the agent reads the file (``answer_timeout_s``) and
 deletes it. A file that never appears means the Open failed (ChemStation may
 hold #n itself): nothing more is typed with #n, ever (``FileInUse``), so a
-Print or Close never reaches ChemStation's own file. The message line can't
-be read (WinForms draws it)."""
+Print or Close never reaches ChemStation's own file. A dialog or a changed
+window mid-readback stops the typing at once, the Close too. The message
+line can't be read (WinForms draws it)."""
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import secrets
@@ -52,6 +56,9 @@ CONSENT_LOST = "remote control is off at this PC (tray: Allow remote control)"
 FILE_IN_USE = "ChemStation's file #%d seems to be in use; nothing more was sent"
 ALL_IN_USE = ("every file number the agent may use (#%d-#%d) seems to be in use in ChemStation; "
               "nothing was sent (restarting ChemStation frees them)")
+DISABLED = ("ChemStation's window isn't taking input (a dialog is open); stopped typing: close "
+            "the dialog at the PC")
+CHANGED = "ChemStation's window or command line changed while the agent was typing; stopped"
 
 
 class CmdError(Exception):
@@ -116,6 +123,7 @@ class CmdLine:
         self._lock = threading.Lock()
         self._next_file = 0
         self._suspect = set()        # file numbers whose Open didn't make the file: never again
+        self._pins = {}              # thread -> [top, box] inside same_window()
 
     @property
     def win(self):
@@ -167,6 +175,34 @@ class CmdLine:
         return "ok", None
 
     # ── sending ───────────────────────────────────────────────────────────
+    @contextlib.contextmanager
+    def same_window(self):
+        """Commands typed inside go only to the window and box the first one
+        found; another (ChemStation restarted, a second window) stops them
+        with ``Unavailable``. Nested: the outer one counts."""
+        me = threading.get_ident()
+        if me in self._pins:
+            yield
+            return
+        self._pins[me] = []
+        try:
+            yield
+        finally:
+            self._pins.pop(me, None)
+
+    def _target(self):
+        """The window and box to type into now (A2: before every command)."""
+        found = self.find()
+        if not found.enabled:
+            raise Unavailable(DISABLED)
+        pin = self._pins.get(threading.get_ident())
+        if pin is not None:
+            if not pin:
+                pin.extend((found.top, found.box))
+            elif (found.top, found.box) != tuple(pin):
+                raise Unavailable(CHANGED)
+        return found
+
     def send(self, cmd):
         with self._lock:
             self._deliver(cmd)
@@ -183,10 +219,10 @@ class CmdLine:
 
     def _deliver(self, cmd):
         self._check(cmd)
-        found = self.find()
+        found = self._target()
         if found.hidden:
             self._type(found.box, cb.cmdline_on())
-            found = self.find()
+            found = self._target()
             if found.hidden:
                 raise Unavailable("ChemStation's command line stayed off after CmdLine ON; turn "
                                   "it on in ChemStation (View, Command Line)")
@@ -269,7 +305,7 @@ class CmdLine:
         except cb.BadArgument as exc:
             raise Refused(str(exc))
         path = os.path.join(self.answers_dir, cb.ANSWER_NAME % nonce)
-        with self._lock:
+        with self._lock, self.same_window():
             n = self._file_number()
             lines = self._lines(n, exprs, per_line=tolerant)
             os.makedirs(self.answers_dir, exist_ok=True)
@@ -300,14 +336,14 @@ class CmdLine:
                                         % self.ask_total_s)
                 try:
                     self._deliver(cmd)
-                except (NotTaken, Busy, Refused):
+                except (NotTaken, Busy, Refused, Unavailable):
                     raise
                 except CmdError:
                     pass                         # a line that fails is named below
             self._deliver(cb.print_end(n, nonce))
-        except Refused:
-            # consent off: nothing more is typed, the Close neither; #n may stay open
-            # in ChemStation, so it is never used again
+        except (Refused, Unavailable):
+            # consent off, a dialog, another window: nothing more is typed, the Close
+            # neither; #n may stay open in ChemStation, so it is never used again
             stopped = True
             self._suspect.add(n)
             raise
@@ -315,7 +351,7 @@ class CmdLine:
             if not stopped:
                 try:
                     self._deliver(cb.close_file(n))
-                except Refused:
+                except (Refused, Unavailable):
                     self._suspect.add(n)
 
     def _wait_for(self, path, nonce, cap=None):

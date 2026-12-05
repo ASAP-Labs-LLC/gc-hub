@@ -372,3 +372,55 @@ def test_an_opened_file_that_never_appears_sends_nothing_more(make, cs, clock):
     assert [t.split()[0] for t in cs.typed] == ["Open"]
     assert clock() - start <= cmdline.OPEN_WAIT_S + 1
 
+
+# ── round 3, A2: before every command the window takes input and is the same one ──
+def test_a_disabled_window_gets_nothing(make, cs, win):
+    win.windows[fk.TOP]["enabled"] = False             # a modal dialog is in front
+    with pytest.raises(cmdline.Unavailable) as exc:
+        make().send(cb.pause_sequence())
+    assert "dialog" in exc.value.reason
+    assert cs.typed == [] and not [m for m in win.messages if m[1] in ("settext", "enter")]
+
+
+def test_a_dialog_mid_readback_stops_typing_at_once(make, cs, win):
+    def hook(text):
+        if text.startswith("Print #"):
+            win.windows[fk.TOP]["enabled"] = False      # an error dialog after the first Print
+    cs.on_command = hook
+    with pytest.raises(cmdline.Unavailable) as exc:
+        make().ask([cb.cell(r, c) for r in (1, 2) for c in ("Vial", "SampleName")],
+                   tolerant=True)
+    assert "dialog" in exc.value.reason and "stopped" in exc.value.reason
+    assert [t.split()[0] for t in cs.typed] == ["Open", "Print"]        # no more, no Close
+
+
+def _new_window(win, hwnd=500):
+    """ChemStation restarted: the same window and box, new handles for the window."""
+    win.windows[hwnd] = win.windows.pop(fk.TOP)
+    for w in win.windows.values():
+        if w["parent"] == fk.TOP:
+            w["parent"] = hwnd
+
+
+def test_a_window_that_changes_mid_readback_stops_typing(make, cs, win):
+    def hook(text):
+        if text.startswith("Print #") and fk.TOP in win.windows:
+            _new_window(win)
+    cs.on_command = hook
+    with pytest.raises(cmdline.Unavailable) as exc:
+        make().ask([cb.cell(r, c) for r in (1, 2) for c in ("Vial", "SampleName")],
+                   tolerant=True)
+    assert "changed" in exc.value.reason
+    assert [t.split()[0] for t in cs.typed] == ["Open", "Print"]
+
+
+def test_commands_in_one_go_must_reach_the_same_window(make, cs, win):
+    t = make()
+    with t.same_window():
+        t.send(cb.clear_rows())
+        _new_window(win)
+        with pytest.raises(cmdline.Unavailable) as exc:
+            t.send(cb.add_row())
+    assert "changed" in exc.value.reason and cs.typed == ['DelTabRow _SEQUENCE[1], "SeqTable1", -1']
+    t.send(cb.add_row())                               # a new go: the window found now
+    assert cs.typed[-1].startswith("InsTabRow")

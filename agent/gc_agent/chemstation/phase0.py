@@ -130,6 +130,11 @@ def read_table(cl):
     """The variables and every column of ChemStation's table (enumerated:
     ``columns`` maps each to its TabColType code; ``uncopyable``: link or
     internal ones, not read; ``missing_columns``: the hub's columns it lacks)."""
+    with cl.same_window():                       # round 3, A2: one window throughout
+        return _read_table(cl)
+
+
+def _read_table(cl):
     inst, acq, seq_on, method = cl.ask([cb.var("_InstName$"), cb.var("ACQSTATUS$"),
                                         cb.var("_SequenceOn"), cb.var("_MethFile$")])
     cols = seqtable.discover(cl)
@@ -246,6 +251,11 @@ def keep_lab_table(cl, qc_name):
 
 def restore(cl, expected_inst):
     """Write the kept table back and read it back to compare: the row count."""
+    with cl.same_window():                       # round 3, A2: one window throughout
+        return _restore(cl, expected_inst)
+
+
+def _restore(cl, expected_inst):
     k = _kept(cl)
     if k is None:
         raise Refusal("there is no kept table to put back")
@@ -276,10 +286,11 @@ def restore(cl, expected_inst):
 def write_test(cl, qc_name, method, expected_inst):
     """Keep the lab's table, then write and read back the test table (only on
     a ready ChemStation whose window is ``expected_inst``'s)."""
-    seqtable.check_ready(cl, expected_inst)
-    kept = keep_lab_table(cl, qc_name)
-    rows = seqtable.write_and_check(cl, test_runs(qc_name, method, expected_inst),
-                                    comment=TEST_COMMENT, expected_inst=expected_inst)
+    with cl.same_window():                       # round 3, A2: one window throughout
+        seqtable.check_ready(cl, expected_inst)
+        kept = keep_lab_table(cl, qc_name)
+        rows = seqtable.write_and_check(cl, test_runs(qc_name, method, expected_inst),
+                                        comment=TEST_COMMENT, expected_inst=expected_inst)
     return [{k: str(v) for k, v in r.items()} for r in rows], kept
 
 
