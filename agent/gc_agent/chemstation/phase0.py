@@ -15,7 +15,9 @@ sends an op and fields, never command text:
 
 The lab's table is never lost: before the test table is written, the table
 in ChemStation is read back in full (every column the agent finds) and kept
-in the agent's folder (``cs-table-backup.json``); a value the agent could not
+in the agent's folder (``cs-table-backups/lab-table-<time>.json``, never
+overwritten: while the newest one hasn't been put back, the test table
+can't be written again); a value the agent could not
 type back exactly stops the write. It is written back and read back to
 compare after the last step and on request. Nothing saves a sequence file:
 no save command is in the allowlist, so DEF_GC1.S on disk is never touched.
@@ -43,7 +45,9 @@ log = logging.getLogger("gc_agent.chemstation.phase0")
 OPS = ("read-table", "write-test-table", "run-test", "pause-resume-stop", "restore-table")
 ARGS = {"read-table": set(), "write-test-table": {"qc_name", "method"},
         "run-test": {"qc_name"}, "pause-resume-stop": {"qc_name"}, "restore-table": set()}
-BACKUP = "cs-table-backup.json"
+BACKUP_DIR = "cs-table-backups"            # lab-table-<YYYYmmdd-HHMMSS>[-n].json, all kept
+NOT_BACK = ("The lab's table kept on %s hasn't been put back yet: press Put the lab's table "
+            "back first (CLI: --restore-table); nothing was written")
 TEST_FILES = ("GCHUB_TEST_1", "GCHUB_TEST_2")
 TEST_COMMENT = "GC Hub test %d"
 START_WAIT_S = 120
@@ -70,9 +74,36 @@ def test_runs(qc_name, method, inst):
                                (2, qc_name, "qc", TEST_FILES[1]))]
 
 
+def backup_dir(cl):
+    """The kept tables: in the agent's folder, beside its answer folder."""
+    return os.path.join(os.path.dirname(cl.answers_dir.rstrip("/\\")), BACKUP_DIR)
+
+
 def backup_path(cl):
-    """The kept table: in the agent's folder, beside its answer folder."""
-    return os.path.join(os.path.dirname(cl.answers_dir.rstrip("/\\")), BACKUP)
+    """The newest kept table's file, or None."""
+    try:
+        names = sorted(n for n in os.listdir(backup_dir(cl))
+                       if n.startswith("lab-table-") and n.endswith(".json"))
+    except OSError:
+        return None
+    return os.path.join(backup_dir(cl), names[-1]) if names else None
+
+
+def _new_backup_path(cl):
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    base = os.path.join(backup_dir(cl), "lab-table-" + stamp)
+    path, n = base + ".json", 1
+    while os.path.exists(path):
+        n += 1
+        path = "%s-%d.json" % (base, n)
+    return path
+
+
+def _write_json(path, k):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".tmp", "w", encoding="utf-8") as fh:
+        json.dump(k, fh, indent=1)
+    os.replace(path + ".tmp", path)
 
 
 def _missing(cols):
@@ -117,12 +148,19 @@ def table_words(t):
 
 
 def _kept(cl):
+    """The newest kept table (with its ``path``), or None."""
+    path = backup_path(cl)
+    if path is None:
+        return None
     try:
-        with open(backup_path(cl), encoding="utf-8") as fh:
+        with open(path, encoding="utf-8") as fh:
             k = json.load(fh)
     except (OSError, ValueError):
         return None
-    return k if isinstance(k, dict) and isinstance(k.get("rows"), list) else None
+    if not (isinstance(k, dict) and isinstance(k.get("rows"), list)):
+        return None
+    k["path"] = path
+    return k
 
 
 def _put_back_cmds(k):
@@ -139,11 +177,13 @@ def _put_back_cmds(k):
 
 
 def keep_lab_table(cl, qc_name):
-    """Before the test table: keep the table in ChemStation (unless it already
-    is the test table and a kept one is waiting to go back). Returns words."""
+    """Before the test table: keep the table in ChemStation in a new
+    timestamped file. Refused while the newest kept one hasn't been put back
+    (review fix 2: what is in ChemStation then may be a half-written test
+    table, never "the lab's"). Returns words."""
     k = _kept(cl)
-    if k is not None and not k.get("restored_at") and is_test_table(cl, qc_name):
-        return "The lab's table kept before is still kept."
+    if k is not None and not k.get("restored_at"):
+        raise Refusal(NOT_BACK % k.get("saved_at", "an earlier day"))
     cols = seqtable.discover(cl)
     n = seqtable.row_count(cl)
     names = tuple(c for c in cb.KNOWN_COLUMNS if c in cols)
@@ -155,10 +195,7 @@ def keep_lab_table(cl, qc_name):
     except cb.BadArgument as exc:
         raise seqtable.TableError("the lab's table has a value the agent couldn't put back "
                                   "exactly (%s); nothing was written" % exc)
-    path = backup_path(cl)
-    with open(path + ".tmp", "w", encoding="utf-8") as fh:
-        json.dump(k, fh, indent=1)
-    os.replace(path + ".tmp", path)
+    _write_json(_new_backup_path(cl), k)
     return "The lab's table (%d rows) was read back and kept in the agent's folder first." % len(rows)
 
 
@@ -175,10 +212,7 @@ def restore(cl):
     elif seqtable.row_count(cl) != 0:
         raise seqtable.Mismatch("the lab's table was empty but ChemStation's isn't")
     k["restored_at"] = datetime.now().isoformat(timespec="seconds")
-    path = backup_path(cl)
-    with open(path + ".tmp", "w", encoding="utf-8") as fh:
-        json.dump(k, fh, indent=1)
-    os.replace(path + ".tmp", path)
+    _write_json(k.pop("path"), k)
     return len(k["rows"])
 
 

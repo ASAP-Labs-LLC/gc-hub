@@ -89,10 +89,44 @@ def test_writing_the_test_table_keeps_the_labs_table_first(gc2):
     assert "kept" in gc2.final()["detail"]
 
 
-def test_a_second_write_keeps_the_first_copy(gc2):
+def test_a_second_write_is_refused_until_the_labs_table_is_back(gc2):
+    """Review fix 2: a kept table that wasn't put back is never overwritten."""
     gc2.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
-    gc2.req("write-test-table", rid="csr_2", qc_name="AF26", method="SIMDISTB.M")
+    assert gc2.req("write-test-table", rid="csr_2", qc_name="AF26", method="SIMDISTB.M") == \
+        "refused"
+    assert "Put the lab's table back" in gc2.final("csr_2")["error"]
     assert [r["SampleName"] for r in _backup(gc2)["rows"]] == ["Blank", "AF26", "42100"]
+    assert gc2.req("restore-table", rid="csr_3") == "done"
+    gc2.clock.advance(2)
+    assert gc2.req("write-test-table", rid="csr_4", qc_name="AF26", method="SIMDISTB.M") == "done"
+    kept = sorted(os.listdir(os.path.dirname(phase0.backup_path(gc2.cl))))
+    assert len(kept) == 2 and all(n.startswith("lab-table-") for n in kept)    # timestamped, kept
+
+
+def test_an_interrupted_write_then_a_retry_keeps_the_labs_table(gc2):
+    """The reviewer's scenario: ChemStation stops taking commands half-way
+    through writing the test table; trying step 2 again must not keep the
+    half-written table as "the lab's"."""
+    cs = gc2.cs
+    gc2.cl.sleep = lambda sec: gc2.clock.advance(max(sec, 0.5))
+    n = {"set": 0}
+
+    def hook(text):
+        if text.startswith("SetTabText") or text.startswith("SetTabVal"):
+            n["set"] += 1
+            if n["set"] == 2:
+                cs.busy = True          # ChemStation stops taking commands mid-write
+    cs.on_command = hook
+    with pytest.raises(Exception):
+        phase0.write_test(gc2.cl, "AF26", "SIMDISTB.M")
+    cs.busy, cs.on_command = False, None
+    with pytest.raises(phase0.Refusal):
+        phase0.write_test(gc2.cl, "AF26", "SIMDISTB.M")
+    kept = json.load(open(phase0.backup_path(gc2.cl)))
+    assert [(r.get("Vial"), r.get("SampleName")) for r in kept["rows"]] == [
+        ("1", "Blank"), ("2", "AF26"), ("7", "42100")]
+    assert phase0.restore(gc2.cl) == 3
+    assert [r["SampleName"] for r in cs.table] == ["Blank", "AF26", "42100"]
 
 
 def test_the_trials_last_step_puts_the_labs_table_back(gc2):
@@ -131,7 +165,7 @@ def test_a_value_that_cant_be_put_back_stops_the_write(gc2):
     assert gc2.req("write-test-table", qc_name="AF26", method="SIMDISTB.M") == "failed"
     assert "couldn't put back" in gc2.final()["error"]
     assert [r["SampleName"] for r in gc2.cs.table] == ["Blank", "AF26", "42100"]
-    assert not os.path.exists(phase0.backup_path(gc2.cl))
+    assert phase0.backup_path(gc2.cl) is None
 
 
 def test_the_cli_restores(gc2, clock):
