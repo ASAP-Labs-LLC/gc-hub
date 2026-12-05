@@ -96,6 +96,10 @@ INNER_METHODS = ("RUN.M", "DA.M", "ACQ.M")          # the copies inside a run's 
 SEQ_END_RE = re.compile(r"HandleEndPostSequence, bStopped=(\d)")
 RUN_ERROR_RE = re.compile(r"HandleSeqRunDone RC_ERROR, bStopReq=(\d)")
 DONEXT_RE = re.compile(r"HandleSeqDoNext, iSelectRunVial=(\d+)")
+PAUSING_TEXT = "HandleGMPause PAUSESTATE1"       # v9.4: PauseSequence took (eSTAT_SequencePausing)
+# GC-2 logs "ResumeSequence, bStopped=0 wPaused=0 wPauseState=2" at every sequence start:
+# only wPaused=1 is the resume of a paused sequence
+RESUME_RE = re.compile(r"ResumeSequence,\s+bStopped=\d wPaused=1 wPauseState=\d")
 SEVERE = "ACQ_RUNREPLY_SEVEREERROR"
 
 
@@ -172,6 +176,10 @@ def facts(line):
         m = DONEXT_RE.match(t)
         if m and int(m.group(1)) >= 1:
             return [("seq_running", None)]
+        if t.startswith(PAUSING_TEXT):
+            return [("seq_pausing", None)]
+        if RESUME_RE.match(t):
+            return [("seq_resumed", None)]
     return []
 
 
@@ -222,6 +230,7 @@ class LogState:
         self.closed = False
         self.last_line_at = None
         self.pending_abort = None        # {"at", "vial"}: severe lines, no RC_ERROR yet
+        self.pausing = False             # v9.4: "HandleGMPause PAUSESTATE1" until resumed/ended
         self._last_abort_at = None       # the RC_ERROR of the last abort (repeats are one)
         self._vial_at = None
 
@@ -267,7 +276,12 @@ class LogState:
                     self._seq(False, at, out)
                 elif not self._seq_latched:
                     self._seq(True, at, out)
+            elif kind == "seq_pausing":
+                self.pausing = True
+            elif kind == "seq_resumed":
+                self.pausing = False
             elif kind == "seq_start":
+                self.pausing = False
                 self._seq_latched = False
                 self.stop_requested = False
                 self.vial = None
@@ -275,6 +289,7 @@ class LogState:
                     self.seq_since = at
                 self._seq(True, at, out)
             elif kind == "seq_end":
+                self.pausing = False
                 self._seq_latched = True
                 self._seq(False, at, out)
                 self.vial = None

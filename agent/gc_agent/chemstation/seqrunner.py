@@ -43,7 +43,7 @@ from .. import util
 from ..client import NetworkError, unreachable
 from . import cmdbuild as cb
 from . import logrules, seqtable
-from .cmdline import CONSENT_LOST, CmdError
+from .cmdline import CONSENT_LOST, CmdError, NotTaken
 from .runner import check_run, parse_next
 
 log = logging.getLogger("gc_agent.chemstation.seqrunner")
@@ -54,6 +54,10 @@ BACKOFF_START = 5
 BACKOFF_MAX = 60
 NEXT_TIMEOUT = 10
 START_WAIT_S = 120
+STOP_WAIT_S = 120        # StopMethod: the log must show it stopped by then
+PAUSE_RECHECK_S = 30     # PauseSequence not seen taken: tried again after this
+UNSURE = ("the command line's box didn't clear, so ChemStation may or may not have taken "
+          "%s")
 RUNNING = ("RUN", "POSTRUN", "INJECTING")
 CONSENT_OFF = "remote control is off at this PC (tray: Allow remote control)"
 STOPPED_AT_PC = "ChemStation's sequence was stopped at the PC before this run"
@@ -105,6 +109,7 @@ class SeqRunner:
         self.starts_held = False
         self.last_answer = None
         self._recovered = False
+        self.abort_watch = None           # an abort waiting for the log to show it stopped
         raw = ledger.get_kv(KV)
         self.t = json.loads(raw) if raw else None
 
@@ -152,13 +157,18 @@ class SeqRunner:
                 (" (%s)" % error) if error else "")
 
     def _type(self, cmd):
-        """Type one command; False (logged) when it could not be."""
+        """Type one command: "taken", "unsure" (review fix 6: NotTaken, the box
+        didn't clear; it may have run, the log decides) or None (nothing was
+        typed; logged)."""
         try:
             self.cmd.send(cmd)
-            return True
+            return "taken"
+        except NotTaken as exc:
+            log.warning("%s: %s; ChemStation's log decides", cmd.text, exc.reason)
+            return "unsure"
         except CmdError as exc:
             log.warning("could not type %s: %s", cmd.text, exc.reason)
-            return False
+            return None
 
     # ── one pass (the log bridge's thread) ───────────────────────────────
     def step(self, st, events=()):
@@ -167,10 +177,13 @@ class SeqRunner:
         now = self.clock()
         if not self._recovered:
             self._recover(st, now)
+        if self.t is not None:
+            self._watch(st, events, now)
+            self._abort_check(st, now)
+            return
+        self._abort_check(st, now)
         if self.t is None:
             self._maybe_ask(st, now)
-            return
-        self._watch(st, events, now)
 
     def _recover(self, st, now):
         """Spec §5 Restart: the row in progress is unknown; a block still on in
@@ -286,16 +299,22 @@ class SeqRunner:
             return self._report(run, "refused", exc.reason)
         if not self.consent_fn():
             return self._report(run, "refused", CONSENT_LOST)
+        unsure = False
         try:
             self.cmd.send(cb.run_sequence())
+        except NotTaken as exc:
+            unsure = True                       # it may have run: the log decides
+            log.warning("RunSequence: %s; following ChemStation's log", exc.reason)
         except CmdError as exc:
-            return self._report(run, "refused", "RunSequence was not taken: %s" % exc.reason)
+            return self._report(run, "refused", "RunSequence was not typed: %s" % exc.reason)
         self.t = {"seq": seq, "rows": [run] + table, "injected": 0, "in_run": False,
                   "seq_seen": False, "since": now, "pause_sent": False, "stopping": False,
                   "last_inj": _iso(st.last_injection), "expect": run["id"], "aborted_by": None,
-                  "broken": False, "drain": False}
+                  "broken": False, "drain": False, "start_unsure": unsure,
+                  "pause_unsure_at": None, "stop_at": None}
         self._save()
-        self._report(run, "started")
+        if not unsure:
+            self._report(run, "started")
         log.info("sequence %s: ChemStation runs the hub's block of %d row(s)", seq,
                  len(self.t["rows"]))
 
@@ -303,23 +322,27 @@ class SeqRunner:
     def _row(self, i):
         return self.t["rows"][i]
 
-    def _pause(self, why):
-        """PauseSequence once (retried each pass until it is typed)."""
+    def _pause(self, why, now):
+        """PauseSequence once (retried each pass until it is typed; one not seen
+        taken is tried again after PAUSE_RECHECK_S)."""
         t = self.t
         if t["pause_sent"]:
             return
-        if self._type(cb.pause_sequence()):
+        got = self._type(cb.pause_sequence())
+        if got:
             t["pause_sent"] = True
+            t["pause_unsure_at"] = now if got == "unsure" else None
             self._save()
             log.info("sequence %s: ChemStation stops after the run in progress (%s)", t["seq"], why)
 
-    def _stop(self, why):
-        """StopMethod once: the rest of the block leaves ChemStation."""
+    def _stop(self, why, now):
+        """StopMethod once: the rest of the block leaves ChemStation (tried
+        again when the log doesn't show it stopped within STOP_WAIT_S)."""
         t = self.t
         if t["stopping"]:
             return
         if self._type(cb.stop_method()):
-            t["stopping"] = True
+            t["stopping"], t["stop_at"] = True, now
             self._save()
             log.info("sequence %s: StopMethod (%s)", t["seq"], why)
 
@@ -337,9 +360,14 @@ class SeqRunner:
             if st.sequence_on == 1:
                 t["seq_seen"] = True
                 self._save()
+                if t.get("start_unsure"):
+                    self._report(self._row(0), "started")
             elif now - t["since"] > START_WAIT_S:
-                self._report(self._row(0), "failed", "ChemStation did not start the sequence "
-                                                     "within %d s" % START_WAIT_S)
+                why = "ChemStation did not start the sequence within %d s" % START_WAIT_S
+                if t.get("start_unsure"):
+                    why = ((UNSURE % "RunSequence") + ", and its log shows no sequence after %d s:"
+                           " nothing ran" % START_WAIT_S)
+                self._report(self._row(0), "failed", why)
                 self.t = None
                 return self._save()
             else:
@@ -366,14 +394,21 @@ class SeqRunner:
             self._end_row("ended")
         if st.sequence_on != 1:
             return self._ended(st)
+        if t["stopping"] and t.get("stop_at") is not None and now - t["stop_at"] > STOP_WAIT_S:
+            t["stopping"] = False                       # the log never showed it stopped: again
+        if t.get("pause_unsure_at") is not None:
+            if getattr(st, "pausing", False):          # the log: "HandleGMPause PAUSESTATE1"
+                t["pause_unsure_at"] = None
+            elif now - t["pause_unsure_at"] > PAUSE_RECHECK_S:
+                t["pause_sent"], t["pause_unsure_at"] = False, None
         if t.get("drain") or self.seq_id != t["seq"] or self.seq_state == "paused":
             # stop after the run in progress: Pause while a run is on, then StopMethod
             if st.acq_status in RUNNING or t["in_run"]:
                 self._pause("the agent restarted" if t.get("drain")
                             else "the hub paused the sequence" if self.seq_state == "paused"
-                            else "the hub's sequence is no longer active")
+                            else "the hub's sequence is no longer active", now)
             else:
-                self._stop("the run in progress ended")
+                self._stop("the run in progress ended", now)
 
     def _injected(self, st):
         t = self.t
@@ -384,7 +419,7 @@ class SeqRunner:
             return
         if k >= len(t["rows"]) or t["broken"]:
             log.warning("ChemStation started a run the hub's block does not have")
-            return self._stop("a run the block does not have")
+            return self._stop("a run the block does not have", self.clock())
         row = self._row(k)
         t["injected"], t["in_run"], t["expect"] = k + 1, True, None
         self._save()
@@ -393,7 +428,7 @@ class SeqRunner:
             self._save()
             self._report(row, "unknown", "ChemStation injected vial %d; this row is vial %d"
                          % (st.vial, row["vial"]))
-            return self._stop("the vial was not the block's")
+            return self._stop("the vial was not the block's", self.clock())
         self._report(row, "running")
 
     def _ended(self, st):
@@ -441,15 +476,36 @@ class SeqRunner:
             return self._final(rid, "refused", error=CONSENT_OFF)
         if not self._accept(rid):
             return "not-accepted"
-        if self.t is not None:
-            self.t["aborted_by"], self.t["stopping"] = by, True
-            self._save()
+        unsure = False
         try:
             self.cmd.send(cb.stop_method())
+        except NotTaken:
+            unsure = True                      # it may have run: the log decides
         except CmdError as exc:
-            return self._final(rid, "failed", error="StopMethod was not taken: %s" % exc.reason)
-        self._final(rid, "done", detail="StopMethod typed in ChemStation's command line")
+            return self._final(rid, "failed", error="StopMethod was not typed: %s" % exc.reason)
+        if self.t is not None:
+            self.t["aborted_by"], self.t["stopping"], self.t["stop_at"] = by, True, self.clock()
+            self._save()
+        self.abort_watch = {"rid": rid, "since": self.clock(), "unsure": unsure}
         return "sent"
+
+    def _abort_check(self, st, now):
+        """An abort's outcome, from ChemStation's log (review fix 6)."""
+        w = self.abort_watch
+        if w is None:
+            return
+        note = (" (" + UNSURE % "StopMethod" + "; it did)") if w["unsure"] else ""
+        if st.sequence_on != 1 and st.acq_status not in RUNNING:
+            self.abort_watch = None
+            self._final(w["rid"], "done", detail="StopMethod: ChemStation's log shows the run and "
+                                                 "the sequence stopped" + note)
+        elif now - w["since"] > STOP_WAIT_S:
+            self.abort_watch = None
+            why = "ChemStation's log still shows %s %d s after StopMethod" % (
+                st.acq_status or "it running", STOP_WAIT_S)
+            if w["unsure"]:
+                why += "; " + UNSURE % "StopMethod"
+            self._final(w["rid"], "failed", error=why)
 
     def _accept(self, rid):
         client = self.client_fn()

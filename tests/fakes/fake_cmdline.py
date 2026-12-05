@@ -107,7 +107,10 @@ class FakeWin32:
     def post_enter(self, hwnd):
         self._note(hwnd, "enter")
         if hwnd == BOX and not self.cs.busy:
+            text = self.cs.box_text
             self.cs.enter()
+            if self.cs.sticky_box:               # it ran, but the box didn't clear
+                self.cs.box_text = text
         return True
 
     def sent_to(self):
@@ -135,6 +138,7 @@ class FakeCmdChemStation:
         self.cmdline_visible = True
         self.box_text = ""
         self.busy = False            # takes nothing typed (the box keeps the text)
+        self.sticky_box = False      # runs what is typed, but the box keeps the text
         self.hung = False            # SendMessageTimeout fails
         self.typed = []              # every command executed, in order
         self.errors = []             # what the message line would show in red
@@ -353,10 +357,15 @@ class FakeCmdChemStation:
         if not self.seq_on:
             raise _CsError("no sequence")
         self.pause_requested = True
+        self.log("SEQ", "SeqEngWndProc: GM_PAUSE")              # as GC-2's log (2026-06-29)
+        self.log("SEQ", "HandleGMPause , bOverlap=0 bStopped=0 bSeqPostMacro=0")
+        self.log("SEQ", "HandleGMPause PAUSESTATE1, setting status to eSTAT_SequencePausing")
 
     def resume_sequence(self):
         if not (self.seq_on and (self.paused or self.pause_requested)):
             raise _CsError("not paused")
+        self.log("SEQ", "ResumeSequence,  bStopped=0 wPaused=%d wPauseState=2"
+                 % (1 if self.paused else 0))
         self.pause_requested = False
         if self.paused:
             self.paused = False

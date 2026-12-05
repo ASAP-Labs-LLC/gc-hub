@@ -31,7 +31,7 @@ class Kit:
             answers=(fk.CS_ANSWERS, str(tmp_path / "a")))
         self.win = fk.FakeWin32(self.cs)
         self.cl = cmdline.CmdLine(self.win, answers_dir=str(tmp_path / "a"), clock=clock,
-                                  sleep=lambda s: None, consent_fn=lambda: self.consent,
+                                  sleep=clock.advance, consent_fn=lambda: self.consent,
                                   cs_answers_dir=fk.CS_ANSWERS)
         self.outbox = Outbox(Ledger(tmp_path / "ledger.db"), clock=clock)
         self.client = HubClient(hub.url, hub.token, timeout=5)

@@ -38,7 +38,7 @@ from datetime import datetime
 
 from . import cmdbuild as cb
 from . import rules, seqtable
-from .cmdline import CONSENT_LOST, AnswerMissing, CmdError, Unavailable
+from .cmdline import CONSENT_LOST, AnswerMissing, CmdError, NotTaken, Unavailable
 
 log = logging.getLogger("gc_agent.chemstation.phase0")
 
@@ -361,7 +361,10 @@ class Phase0:
             seqtable.check_ready(self.cmd, args["inst_name"])
         except seqtable.TableError as exc:
             raise Refusal(exc.reason)                   # nothing was typed that runs
-        self.cmd.send(cb.run_sequence())
+        try:
+            self.cmd.send(cb.run_sequence())
+        except NotTaken:
+            pass                       # review fix 6: it may have run; the log decides below
         self.pending = {"rid": rid, "op": "run-test", "since": self.clock(), "stage": "run"}
         return "sent"
 

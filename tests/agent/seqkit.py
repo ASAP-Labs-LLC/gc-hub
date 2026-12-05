@@ -49,7 +49,7 @@ class TableKit:
                                               answers=(fk.CS_ANSWERS, str(self.answers)))
         self.win = fk.FakeWin32(self.cs)
         self.cl = cmdline.CmdLine(self.win, answers_dir=str(self.answers), clock=clock,
-                                  sleep=lambda s: None, consent_fn=lambda: self.consent,
+                                  sleep=clock.advance, consent_fn=lambda: self.consent,
                                   cs_answers_dir=fk.CS_ANSWERS)
         self.ledger = Ledger(tmp_path / db_name)
         self.outbox = Outbox(self.ledger, clock=clock)

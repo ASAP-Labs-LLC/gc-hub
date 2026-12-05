@@ -158,3 +158,23 @@ def test_lines_that_are_no_fact(text):
 
 def test_a_continuation_has_no_fact():
     assert corelog.facts(corelog.Line(None, None, None, "  PRERUN")) == []
+
+
+def test_v94_pause_and_resume_lines():
+    """GC-2's own lines (2026-06-29, 2026-11-30): a pause taking effect and a resume."""
+    from gc_agent.chemstation import corelog as cl
+    st = cl.LogState()
+    for text in ("Instr 1[2026-06-29 14:36:30.749]: SEQ: HandleGMStart: sequence valid",
+                 "Instr 1[2026-06-29 14:36:30.750]: SEQ: HandleGMPause PAUSESTATE1, setting "
+                 "status to eSTAT_SequencePausing"):
+        for ln in cl.parse_physical(text):
+            st.feed(ln)
+    assert st.pausing is True
+    for ln in cl.parse_physical("Instr 1[2026-11-30 16:22:05.148]: SEQ: ResumeSequence,  "
+                                "bStopped=0 wPaused=0 wPauseState=2"):
+        st.feed(ln)                      # logged at every sequence start: not a resume
+    assert st.pausing is True
+    for ln in cl.parse_physical("Instr 1[2026-11-30 16:40:05.148]: SEQ: ResumeSequence,  "
+                                "bStopped=0 wPaused=1 wPauseState=2"):
+        st.feed(ln)
+    assert st.pausing is False
