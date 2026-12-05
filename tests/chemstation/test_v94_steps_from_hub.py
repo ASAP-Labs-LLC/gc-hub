@@ -203,3 +203,29 @@ def test_an_accepted_abort_that_never_finishes_ends_too(hub):
     assert cs_control.expire_due(db=hub.db, now=t0 + timedelta(minutes=5)) == 0
     assert cs_control.expire_due(db=hub.db, now=t0 + timedelta(minutes=16)) == 1
     assert _req(hub, req["id"])["state"] == "failed"
+
+
+# ── round 3 (third review): the GC PC says when it won't put the lab's table back ──
+NOTE = ("the lab's table wasn't put back: ChemStation's table has changed since the test "
+        "table was written")
+
+
+def test_the_pcs_note_on_the_labs_table_shows_on_the_restore_line(hub):
+    hub.heartbeat("gc2", block=dict(BLOCK, table_note=NOTE))
+    r = _view(hub)["restore"]
+    assert r["state"] == "refused" and r["error"] == NOTE
+    hub.heartbeat("gc2", block=dict(BLOCK, table_note=None))
+    assert _view(hub)["restore"] is None
+
+
+def test_a_restore_in_hand_shows_over_the_note(hub):
+    hub.heartbeat("gc2", block=dict(BLOCK, table_note=NOTE))
+    run_setup.run_step("gc2", "restore", by="Ryan", db=hub.db)
+    assert _view(hub)["restore"]["state"] == "pending"
+
+
+def test_old_agents_send_no_note():
+    import cs_status
+    assert "table_note" not in cs_status.clean_block(dict(OK_BLOCK))
+    assert cs_status.clean_block(dict(BLOCK, table_note=NOTE * 3))["table_note"] == \
+        (NOTE * 3)[:cs_status.TEXT_MAX]

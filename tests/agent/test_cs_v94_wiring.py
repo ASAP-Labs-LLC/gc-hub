@@ -236,3 +236,14 @@ def test_phase0_waits_while_the_hub_names_a_sequence(tmp_path, hub, clock, parts
     final = [b for r, b in hub.cs_control_reports if r == "csr_8"]
     assert final[-1]["state"] == "refused" and "hub's sequence" in final[-1]["error"]
     assert not any(t.startswith("DelTabRow") for t in parts.cs.typed)
+
+
+def test_the_block_says_why_the_labs_table_was_not_put_back(tmp_path, hub, clock, parts):
+    """Round 3 (third review): the GC PC's note reaches the hub in its block."""
+    lb = _bridge(tmp_path, hub, clock, parts)
+    lb.step()
+    assert lb.snapshot()["table_note"] is None
+    lb.phase0.note = "the lab's table wasn't put back: ChemStation's table has changed"
+    clock.advance(2)
+    lb.step()
+    assert lb.snapshot()["table_note"].startswith("the lab's table wasn't put back")

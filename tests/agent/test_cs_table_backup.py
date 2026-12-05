@@ -211,7 +211,7 @@ def test_restore_refuses_when_chemstation_no_longer_holds_the_test_table(gc2):
     gc2.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
     gc2.cs.table = [dict(gc2.cs.columns, Vial=9, SampleName="someone's")] * 3   # loaded at the PC
     assert gc2.req("restore-table", rid="csr_2") == "refused"
-    assert "no longer holds the test table" in gc2.final("csr_2")["error"]
+    assert "has changed since the test table was written" in gc2.final("csr_2")["error"]
     assert [r["SampleName"] for r in gc2.cs.table] == ["someone's"] * 3
 
 

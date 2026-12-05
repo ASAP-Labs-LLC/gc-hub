@@ -531,8 +531,19 @@ def view(f: Mapping, item_list: list | None = None) -> dict:
             "not-found" if block is not None and block.get("cmdline") else None),
         "cmdline_why": control_locked(f),
         "steps": [_step_view(g("ticks"), n, g("step_runs")) for n in STEP_ITEMS],
-        "restore": _run_view((g("step_runs") or {}).get("restore")),
+        "restore": _restore_view(g("step_runs"), block),
     }
+
+
+def _restore_view(runs, block) -> dict | None:
+    """The last "Put the lab's table back" request, or (v9.4 round 3) the GC
+    PC's note on why it didn't put the lab's table back by itself, unless a
+    request is in hand."""
+    run = _run_view((runs or {}).get("restore"))
+    note = _text(block.get("table_note")) if isinstance(block, Mapping) else None
+    if note and not (run and run.get("state") in ("pending", "delivered", "accepted")):
+        return dict(run or {}, state="refused", detail=None, error=note)
+    return run
 
 
 def _run_view(run) -> dict | None:

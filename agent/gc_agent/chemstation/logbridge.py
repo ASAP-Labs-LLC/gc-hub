@@ -247,6 +247,7 @@ class LogBridge:
         b = self.rules.block(log_found=bool(self.tail.found), inst_name=self.inst_name,
                              control_enabled=self.consent_fn(), polled_at=local)
         b["cmdline"], b["cmdline_detail"] = self.cmdline_state, self.cmdline_why
+        b["table_note"] = self.phase0.note                 # the lab's table not put back: why
         b["abort_supported"] = self.cmd_ok()               # abort is StopMethod (v9.4)
         b["run"] = self.runner.run_block()
         with self._lock:

@@ -70,9 +70,8 @@ NOT_TEST = "ChemStation's table isn't the test table: write the test table first
 KV_PENDING = "cs_phase0_pending"         # the step in hand, so a restart can say so
 ALREADY_BACK = ("the lab's table kept on %s was already put back (%s); nothing was written, so "
                 "nothing done in ChemStation since is lost")
-NOT_TEST_NOW = ("ChemStation no longer holds the test table (a sequence was loaded or changed at "
-                "the PC): the lab's table was not written over it; the kept copy stays in the "
-                "agent's folder")
+NOT_TEST_NOW = ("the lab's table wasn't put back: ChemStation's table has changed since the test "
+                "table was written")     # the kept copy stays in the agent's folder: nothing lost
 OWED_RETRY_S = 600           # an owed put-back that failed is tried again after this
 PUT_BACK_SOON = (". The lab's table goes back by itself once ChemStation is idle (and remote "
                  "control is on), if ChemStation still holds the test table")
@@ -282,7 +281,7 @@ def _exact(cl, k, what):
                                       "was written" % (what, i, col, v))
 
 
-def keep_lab_table(cl, qc_name, inst_name=None):
+def keep_lab_table(cl, qc_name, inst_name=None, test_rows=None):
     """Before the test table: keep the table in ChemStation in a new
     timestamped file. Refused while the newest kept one hasn't been put back
     (review fix 2: what is in ChemStation then may be a half-written test
@@ -299,7 +298,8 @@ def keep_lab_table(cl, qc_name, inst_name=None):
     names = tuple(cols)
     rows = seqtable.read(cl, n, columns=names, kinds=cols) if n > 0 else []
     k = {"saved_at": datetime.now().isoformat(timespec="seconds"), "columns": dict(cols),
-         "rows": rows, "qc_name": qc_name, "inst_name": inst_name, "test_written": False}
+         "rows": rows, "qc_name": qc_name, "inst_name": inst_name, "test_written": False,
+         "test_rows": test_rows}
     try:
         _put_back_cmds(k)
     except cb.BadArgument as exc:
@@ -319,10 +319,49 @@ def restore(cl, expected_inst):
 def _still_ours(cl, k):
     """Round 3, B7: ChemStation still holds what the agent put there: the test
     table (once written and read back), or what a write that stopped part-way
-    can leave (DelTabRow, then at most two InsTabRow)."""
+    left (``_part_written``)."""
     if k.get("test_written"):
         return bool(k.get("qc_name")) and is_test_table(cl, k["qc_name"])
-    return seqtable.row_count(cl) <= 2
+    return _part_written(cl, k)
+
+
+def _same_cell(reads, want, code):
+    if seqtable.kind(code) == "number":
+        try:
+            return float(reads) == float(want)
+        except (TypeError, ValueError):
+            return False
+    return (reads or "") == ("" if want is None else str(want))
+
+
+def _part_written(cl, k):
+    """The third review: after step 2's write stopped part-way, ChemStation's
+    table is the agent's only if it is empty, or if each row is one of the
+    leading rows of the test table being written: its vial, sample name and
+    data-file name each as written, or still ChemStation's initial value (a
+    cell the write hadn't reached yet). A person's own sequence, of any
+    length, is not."""
+    want = k.get("test_rows")
+    n = seqtable.row_count(cl)
+    if n == 0:
+        return True
+    if not isinstance(want, list) or not want or n > len(want):
+        return False
+    try:
+        cmap = seqtable.hub_columns(k.get("columns") or {})
+    except seqtable.TableError:
+        return False
+    cols = {key: cmap[key] for key in ("vial", "name", "file")}
+    kinds = {c: k["columns"][c] for c in cols.values()}
+    got = seqtable.read(cl, n, columns=tuple(cols.values()), kinds=kinds)
+    init = dict(zip(cols.values(), cl.ask(
+        [cb.cell(0, c, number=seqtable.kind(kinds[c]) == "number") for c in cols.values()])))
+    for g, w in zip(got, want):
+        for key, c in cols.items():
+            if not (_same_cell(g[c], w.get(key), kinds[c])
+                    or _same_cell(g[c], init[c], kinds[c])):
+                return False
+    return True
 
 
 def _restore(cl, expected_inst):
@@ -361,9 +400,11 @@ def write_test(cl, qc_name, method, expected_inst, stamp=None):
     """Keep the lab's table, then write and read back the test table (only on
     a ready ChemStation whose window is ``expected_inst``'s)."""
     files = test_files(stamp or datetime.now())
+    test_rows = [{"vial": 1, "name": "Blank", "file": files[0]},
+                 {"vial": 2, "name": qc_name, "file": files[1]}]
     with cl.same_window():                       # round 3, A2: one window throughout
         seqtable.check_ready(cl, expected_inst)
-        kept = keep_lab_table(cl, qc_name, expected_inst)
+        kept = keep_lab_table(cl, qc_name, expected_inst, test_rows)
         rows = seqtable.write_and_check(cl, test_runs(qc_name, method, expected_inst, files),
                                         comment=TEST_COMMENT, expected_inst=expected_inst)
     k = _kept(cl)
@@ -392,6 +433,7 @@ class Phase0:
         self._pending = None
         self._recovered = False
         self.owed = None          # B7: the lab's table to put back once it is safe
+        self.note = None          # why it wasn't put back (the hub's block: table_note)
 
     # round 3, B5: the step in hand is kept in the ledger; a restarted agent
     # reports it ("unknown") instead of leaving the hub's request open
@@ -449,6 +491,8 @@ class Phase0:
             n = restore(self.cmd, k.get("inst_name") or self.inst_name_fn())
         except Refusal as exc:
             self.owed = None
+            if exc.reason == NOT_TEST_NOW:
+                self.note = exc.reason           # the hub shows it on the Setup page
             log.warning("phase 0: the lab's table was not put back: %s", exc.reason)
             return
         except (CmdError, seqtable.TableError) as exc:
@@ -462,7 +506,7 @@ class Phase0:
                 log.warning("phase 0: putting the lab's table back failed (%s); trying again "
                             "in %d min", exc.reason, OWED_RETRY_S // 60)
             return
-        self.owed = None
+        self.owed = self.note = None
         log.warning("phase 0: put the lab's table back (%s): %d rows, read back and compared",
                     o["why"], n)
 
@@ -520,6 +564,7 @@ class Phase0:
         return self._final(rid, "done", detail=table_words(t), result=t)
 
     def _write_test_table(self, rid, args):
+        self.note = None                          # a new kept copy: an old note is moot
         rows, kept = write_test(self.cmd, args["qc_name"], args["method"], args["inst_name"],
                                 stamp=datetime.fromtimestamp(self.clock()))
         return self._final(rid, "done", result={"rows": rows}, detail=(
@@ -528,6 +573,7 @@ class Phase0:
 
     def _restore_table(self, rid, args):
         n = restore(self.cmd, args["inst_name"])
+        self.note = None
         return self._final(rid, "done", result={"restored": True, "rows": n}, detail=(
             "Put the lab's table back: %d rows, read back and compared." % n))
 
