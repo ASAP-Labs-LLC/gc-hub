@@ -333,12 +333,14 @@
         async function runStep(x) {
             const body = { step: x.n };
             if (x.needsPerson) {
-                const a = await C.ask({ title: x.label + ' on ' + NAME + '?', ok: x.n === 3 ? 'Start the test table' : 'Pause, resume, then stop',
+                const a = await C.ask({ title: (x.n === 3 ? 'Run the test table' : 'Run it again and abort it') + ' on ' + NAME + '?',
+                    ok: x.n === 3 ? 'Run the test table' : 'Run it and abort it',
                     input: 'Who is at the GC?', inputRequired: true,
-                    check: x.n === 3 ? 'Someone is at ' + NAME + ' with vials 1 and 2 loaded (the Blank and the QC sample)'
-                                     : 'Someone is at ' + NAME + ' while the test table runs',
-                    text: x.n === 3 ? NAME + "'s computer types RunSequence into ChemStation: the 2 test rows run, vial 1 then vial 2."
-                                    : NAME + "'s computer types PauseSequence, ResumeSequence and then StopMethod, then puts the lab's table back." });
+                    check: 'Someone is at ' + NAME + ' with vials 1 and 2 loaded (the Blank and the QC sample)',
+                    text: x.n === 3 ? NAME + "'s computer types RunSequence: vial 1 then vial 2 run, and ChemStation should stop by itself " +
+                                      'after vial 2, as it does after every block. This takes about 40 minutes.'
+                                    : NAME + "'s computer types RunSequence again and, once the blank (vial 1) is injected, StopMethod: " +
+                                      "ChemStation should stop and vial 2 never run. Then it puts the lab's table back." });
                 if (!a) return;
                 body.person = a.input;
                 body.confirm = a.checked === true;

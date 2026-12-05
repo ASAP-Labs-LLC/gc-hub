@@ -87,7 +87,7 @@ def test_steps_3_and_4_name_who_is_at_the_gc(hub, step):
         run_setup.run_step("gc2", step, by="Ryan", db=hub.db, person="Ana")      # no confirm
     req = run_setup.run_step("gc2", step, by="Ryan", db=hub.db, person="Ana Ruiz",
                              confirm=True)["request"]
-    assert req["op"] == ("run-test" if step == 3 else "pause-resume-stop")
+    assert req["op"] == ("run-test" if step == 3 else "abort-test")
     assert req["args"] == {"qc_name": "AF26", "inst_name": "D7096"}
     _finish(hub, req, detail="ok")
     s = _view(hub)["steps"][step - 1]

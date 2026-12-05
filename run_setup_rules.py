@@ -69,8 +69,10 @@ BRIDGE_WORDS = {
 CMDLINE_STEPS = (
     ("Read the sequence table", "--read-table"),
     ("Write a 2-line test table and read it back, without running it", "--write-test-table"),
-    ("Run the test table, with someone at the GC and vials loaded", "--run-test"),
-    ("Pause and resume it, then stop it", "--pause, --resume, --stop"),
+    ("Run the test table once and see ChemStation stop by itself after it, with someone at "
+     "the GC and vials 1 and 2 loaded", "--run-test"),
+    ("Start it again and abort it during the blank, then put the lab's table back",
+     "--run-test, then --stop during the blank"),
 )
 STEP_ITEMS = {1: 91, 2: 92, 3: 93, 4: 94}
 CMDLINE_TITLE = "The four command-line steps, with someone at the GC"
@@ -179,7 +181,7 @@ def control_locked(f: Mapping) -> str | None:
     return CMDLINE_LOCK.format(why=why)
 
 
-PERSON_STEPS = (3, 4)          # run and pause/resume/stop: someone at the GC, named
+PERSON_STEPS = (3, 4)          # the test runs: someone at the GC, named
 
 
 def _step_record(ticks, n: int) -> dict | None:

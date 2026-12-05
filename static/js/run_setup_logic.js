@@ -105,7 +105,8 @@
 
     // ── v9.4 (spec §27): the four phase-0 steps, run from Setup part 3 ──────
     const STEP_BUTTONS = ["Read ChemStation's sequence table", "Write a 2-line test table (doesn't run it)",
-        'Start the test table — someone must be at the GC with vials 1 and 2 loaded', 'Pause, resume, then stop'];
+        'Run the 2-line test table — someone must be at the GC with vials 1 and 2 loaded',
+        "Start it again and abort it during the blank, then put the lab's table back"];
     const BEFORE_STEP_2 = "Step 2 puts 2 test rows in place of ChemStation's sequence table, in ChemStation's memory only. " +
         "First the GC's PC reads the lab's table back, and it is kept in the agent's folder; it is put back after step 4, " +
         "or when you press Put the lab's table back. Nothing is ever saved to a sequence file, so the lab's sequence file " +

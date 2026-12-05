@@ -1,6 +1,6 @@
 """v9.4 (spec §27, Ryan 2026-12-04: the four steps run FROM THE HUB): the
 phase-0 steps arrive as allowlisted control requests (``read-table``,
-``write-test-table``, ``run-test``, ``pause-resume-stop``; fields only, never
+``write-test-table``, ``run-test``, ``abort-test``; fields only, never
 command text) and the agent runs them with the CLI's refusals: the tray's
 Allow remote control on, the box found, an idle GC per the log to write or
 run, the test table running to pause; no hub sequence on this GC. The
@@ -44,7 +44,7 @@ class Kit:
                                 clock=clock)
 
     def req(self, op, rid="csr_1", **args):
-        if op in ("write-test-table", "run-test", "pause-resume-stop", "abort-test",
+        if op in ("write-test-table", "run-test", "abort-test",
                   "restore-table") and "inst_name" not in args and args.get("qc_name") != 'A"F':
             args["inst_name"] = "D7096"            # the hub sends the GC's ChemStation name
         out = self.p0.handle({"id": rid, "op": op, "args": args, "issued_by": "Ryan"},
@@ -102,26 +102,56 @@ def test_write_test_table(kit):
     assert "RunSequence" not in kit.cs.typed
 
 
-def test_run_test_then_pause_resume_stop(kit):
+def _done(kit, rid):
+    f = kit.final(rid)
+    return f is not None and f["state"] in ("done", "failed", "refused")
+
+
+def test_step_3_runs_the_test_block_and_sees_it_stop_by_itself(kit):
+    """Review fix 9: what production relies on: ChemStation runs the block and
+    stops by itself after its last row (vial 2, the QC sample)."""
     kit.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
     assert kit.req("run-test", rid="csr_2", qc_name="AF26") == "sent"
     assert "RunSequence" in kit.cs.typed
-    kit.step(3)
-    assert kit.final("csr_2")["state"] == "done"
-    assert "started" in kit.final("csr_2")["detail"]
-    assert kit.req("pause-resume-stop", rid="csr_3", qc_name="AF26") == "sent"
-    kit.step(20)
-    assert [t for t in kit.cs.typed if t in ("PauseSequence", "ResumeSequence", "StopMethod")] == [
-        "PauseSequence", "ResumeSequence", "StopMethod"]
+    for _ in range(1000):
+        kit.step(dt=5.0)
+        if _done(kit, "csr_2"):
+            break
+    f = kit.final("csr_2")
+    assert f["state"] == "done", f
+    assert "stopped by itself" in f["detail"] and kit.cs.seq_on == 0
+    assert [v for _r, v, _f in kit.cs.injections] == [1, 2]
+    assert not any(t in ("StopMethod", "PauseSequence") for t in kit.cs.typed)
+
+
+def test_step_4_starts_it_again_and_aborts_during_the_blank(kit):
+    kit.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
+    assert kit.req("abort-test", rid="csr_3", qc_name="AF26") == "sent"
+    for _ in range(1000):
+        kit.step(dt=5.0)
+        if _done(kit, "csr_3"):
+            break
     f = kit.final("csr_3")
-    assert f["state"] == "done" and "stopped" in f["detail"] and kit.cs.seq_on == 0
+    assert f["state"] == "done", f
+    assert "during the blank" in f["detail"] and "lab's table is back" in f["detail"]
+    assert [v for _r, v, _f in kit.cs.injections] == [1]        # vial 2 never ran
+    typed = [t for t in kit.cs.typed if t in ("RunSequence", "StopMethod")]
+    assert typed == ["RunSequence", "StopMethod"]
+    assert [r["SampleName"] for r in kit.cs.table] == ["Blank", "42100"]   # the lab's, back
+
+
+def test_step_4_aborts_only_once_the_blank_is_injected(kit):
+    kit.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
+    kit.req("abort-test", rid="csr_3", qc_name="AF26")
+    kit.step(dt=1.0)
+    assert "StopMethod" not in kit.cs.typed and kit.cs.phase == "prerun"
 
 
 @pytest.mark.parametrize("op, args", [("read-table", {}),
                                       ("write-test-table", {"qc_name": "AF26",
                                                             "method": "SIMDISTB.M"}),
                                       ("run-test", {"qc_name": "AF26"}),
-                                      ("pause-resume-stop", {"qc_name": "AF26"})])
+                                      ("abort-test", {"qc_name": "AF26"})])
 def test_every_step_needs_consent_at_the_pc(kit, op, args):
     kit.consent = False
     assert kit.req(op, **args) == "refused"
@@ -149,18 +179,20 @@ def test_run_test_needs_the_test_table(kit):
     assert "RunSequence" not in kit.cs.typed
 
 
-def test_pause_needs_the_test_table_running(kit):
+def test_step_4_needs_the_test_table_and_an_idle_gc(kit):
+    assert kit.req("abort-test", rid="csr_1", qc_name="AF26") == "refused"
+    assert "test table" in kit.final("csr_1")["error"]
     kit.cs.run_sequence()                          # the lab's own sequence
     kit.step()
-    assert kit.req("pause-resume-stop", qc_name="AF26") == "refused"
-    assert "PauseSequence" not in kit.cs.typed
+    assert kit.req("abort-test", rid="csr_2", qc_name="AF26") == "refused"
+    assert not any(t in ("RunSequence", "StopMethod") for t in kit.cs.typed)
 
 
 def test_never_while_the_hubs_sequence_runs(kit):
     kit.busy = True
     for op, args in (("read-table", {}),                  # review fix 8: not even a read
                      ("write-test-table", {"qc_name": "AF26", "method": "SIMDISTB.M"}),
-                     ("run-test", {"qc_name": "AF26"}), ("pause-resume-stop", {"qc_name": "AF26"})):
+                     ("run-test", {"qc_name": "AF26"}), ("abort-test", {"qc_name": "AF26"})):
         assert kit.req(op, **args) == "refused"
     assert kit.cs.typed == []
 

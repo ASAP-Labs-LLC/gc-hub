@@ -6,11 +6,14 @@ sends an op and fields, never command text:
   back through the answer file (only Open/Print #/Close are typed);
 * ``write-test-table`` {qc_name, method}: write and read back vial 1 Blank,
   vial 2 the QC sample (data files GCHUB_TEST_1/2), run nothing;
-* ``run-test`` {qc_name}: RunSequence on the test table (someone at the GC,
-  vials 1 and 2 loaded); done when the log shows the sequence on;
-* ``pause-resume-stop`` {qc_name}: PauseSequence, ResumeSequence, then
-  StopMethod on the running test table; done when the log shows it off, and
-  then the lab's table is put back;
+* ``run-test`` {qc_name}: RunSequence on the test block (someone at the GC,
+  vials 1 and 2 loaded); done when the log shows both rows injected and the
+  sequence off: ChemStation stopped by itself after the block, as every
+  production block relies on;
+* ``abort-test`` {qc_name}: RunSequence on the test block again and, once
+  the log shows the blank (vial 1) injected, StopMethod; done when the log
+  shows the sequence off with vial 2 never injected; then the lab's table is
+  put back;
 * ``restore-table``: put the lab's table back (on request).
 
 The lab's table is never lost: before the test table is written, the table
@@ -42,9 +45,9 @@ from .cmdline import CONSENT_LOST, AnswerMissing, CmdError, NotTaken, Unavailabl
 
 log = logging.getLogger("gc_agent.chemstation.phase0")
 
-OPS = ("read-table", "write-test-table", "run-test", "pause-resume-stop", "restore-table")
+OPS = ("read-table", "write-test-table", "run-test", "abort-test", "restore-table")
 ARGS = {"read-table": set(), "write-test-table": {"qc_name", "method", "inst_name"},
-        "run-test": {"qc_name", "inst_name"}, "pause-resume-stop": {"qc_name", "inst_name"},
+        "run-test": {"qc_name", "inst_name"}, "abort-test": {"qc_name", "inst_name"},
         "restore-table": {"inst_name"}}
 BACKUP_DIR = "cs-table-backups"            # lab-table-<YYYYmmdd-HHMMSS>[-n].json, all kept
 NOT_BACK = ("The lab's table kept on %s hasn't been put back yet: press Put the lab's table "
@@ -52,8 +55,9 @@ NOT_BACK = ("The lab's table kept on %s hasn't been put back yet: press Put the 
 TEST_FILES = ("GCHUB_TEST_1", "GCHUB_TEST_2")
 TEST_COMMENT = "GC Hub test %d"
 START_WAIT_S = 120
+BLOCK_WAIT_S = 3 * 3600      # the 2-row test block, start to its end
+BLANK_WAIT_S = 3600          # the blank's injection (ChemStation may wait to be ready)
 STOP_WAIT_S = 120
-GAP_S = 5
 RID_RE = re.compile(r"[A-Za-z0-9_]{1,64}")
 NOT_IDLE = "The GC is not idle (a run or a sequence is on); nothing was sent"
 NOT_TEST = "ChemStation's table isn't the test table: write the test table first; nothing was sent"
@@ -310,9 +314,8 @@ class Phase0:
             raise Refusal(NOT_IDLE)
         if op == "restore-table" and _kept(self.cmd) is None:
             raise Refusal("there is no kept table to put back")
-        if op == "pause-resume-stop" and st.sequence_on != 1:
-            raise Refusal("No sequence is on in ChemStation's log: nothing to pause; nothing was "
-                          "sent")
+        if op == "abort-test" and not idle(st):
+            raise Refusal(NOT_IDLE)
 
     def handle(self, req, st):
         if not isinstance(req, dict) or not isinstance(req.get("id"), str) \
@@ -330,6 +333,7 @@ class Phase0:
             return self._final(rid, "refused", error=exc.reason)
         if not self._accept(rid):
             return "not-accepted"
+        self._st = st                     # the log's state now: a test run's baseline
         log.info("phase 0 from the hub: %s (%s)", op, rid)
         try:
             return getattr(self, "_" + op.replace("-", "_"))(rid, args)
@@ -353,7 +357,8 @@ class Phase0:
         return self._final(rid, "done", result={"restored": True, "rows": n}, detail=(
             "Put the lab's table back: %d rows, read back and compared." % n))
 
-    def _run_test(self, rid, args):
+    def _start_test(self, rid, op, args):
+        """RunSequence on the test block, after the same checks as a hub block."""
         if not is_test_table(self.cmd, args["qc_name"]):
             raise Refusal(NOT_TEST)
         try:
@@ -361,20 +366,24 @@ class Phase0:
             seqtable.check_ready(self.cmd, args["inst_name"])
         except seqtable.TableError as exc:
             raise Refusal(exc.reason)                   # nothing was typed that runs
+        unsure = False
         try:
             self.cmd.send(cb.run_sequence())
         except NotTaken:
-            pass                       # review fix 6: it may have run; the log decides below
-        self.pending = {"rid": rid, "op": "run-test", "since": self.clock(), "stage": "run"}
+            unsure = True              # review fix 6: it may have run; the log decides below
+        before = getattr(self, "_st", None)
+        last = before.last_injection.isoformat() if before is not None and \
+            before.last_injection is not None else None
+        self.pending = {"rid": rid, "op": op, "since": self.clock(), "stage": "start",
+                        "unsure": unsure, "injected": [], "last_inj": last,
+                        "inst_name": args["inst_name"]}
         return "sent"
 
-    def _pause_resume_stop(self, rid, args):
-        if not is_test_table(self.cmd, args["qc_name"]):
-            raise Refusal("ChemStation's table isn't the test table: nothing was paused")
-        self.cmd.send(cb.pause_sequence())
-        self.pending = {"rid": rid, "op": "pause-resume-stop", "since": self.clock(),
-                        "stage": "paused", "inst_name": args["inst_name"]}
-        return "sent"
+    def _run_test(self, rid, args):
+        return self._start_test(rid, "run-test", args)
+
+    def _abort_test(self, rid, args):
+        return self._start_test(rid, "abort-test", args)
 
     # ── what the log shows afterwards ────────────────────────────────────
     def step(self, st):
@@ -382,35 +391,64 @@ class Phase0:
         if p is None:
             return
         now, rid = self.clock(), p["rid"]
+        inj = st.last_injection.isoformat() if st.last_injection is not None else None
+        if inj is not None and inj != p["last_inj"]:
+            p["last_inj"] = inj
+            p["injected"].append(st.vial)
+        if p["stage"] == "start":
+            if st.sequence_on == 1:
+                p["stage"], p["since"] = "running", now
+            elif now - p["since"] > START_WAIT_S:
+                self.pending = None
+                why = "ChemStation did not start the test table within %d s" % START_WAIT_S
+                if p["unsure"]:
+                    why += " (the command line's box didn't clear after RunSequence)"
+                self._final(rid, "failed", error=why)
+            if p["stage"] == "start":
+                return
+        if p["stage"] == "running" and p["op"] == "abort-test" and p["injected"]:
+            self._abort_now(p, now)
+            return
+        if st.sequence_on == 1:
+            limit = (BLANK_WAIT_S if p["stage"] == "running" and p["op"] == "abort-test"
+                     else STOP_WAIT_S if p["stage"] == "stopping" else BLOCK_WAIT_S)
+            if now - p["since"] > limit:
+                self.pending = None
+                self._final(rid, "failed", error="ChemStation's test sequence was still on after "
+                                                 "%d min" % (limit // 60))
+            return
+        self.pending = None
+        vials = [v for v in p["injected"] if v is not None]
+        if p["op"] == "run-test":
+            if p["injected"] and len(p["injected"]) == 2 and vials in ([1, 2], []):
+                self._final(rid, "done", detail=(
+                    "ChemStation ran the 2-line test table (vial 1, then vial 2) and stopped by "
+                    "itself after it, as it does after every block."))
+            else:
+                self._final(rid, "failed", error="ChemStation's test sequence ended after %d "
+                                                 "run(s) instead of 2" % len(p["injected"]))
+            return
+        words, restored = self._put_back(p["inst_name"])
+        if p["stage"] == "stopping" and len(p["injected"]) == 1:
+            self._final(rid, "done", result={"restored": restored}, detail=(
+                "Started the test table again and typed StopMethod during the blank (vial 1): "
+                "ChemStation stopped, and vial 2 never ran. " + words))
+        else:
+            self._final(rid, "failed", result={"restored": restored}, error=(
+                "the test sequence ended after %d run(s) before the abort could be checked. %s"
+                % (len(p["injected"]), words)))
+
+    def _abort_now(self, p, now):
+        """The blank is injected: StopMethod (once; the log decides if it took)."""
         try:
-            if p["stage"] == "run":
-                if st.sequence_on == 1:
-                    self.pending = None
-                    self._final(rid, "done", detail="Typed RunSequence: ChemStation started the "
-                                                    "test table (sequence on).")
-                elif now - p["since"] > START_WAIT_S:
-                    self.pending = None
-                    self._final(rid, "failed", error="ChemStation did not start the test table "
-                                                     "within %d s" % START_WAIT_S)
-            elif p["stage"] in ("paused", "resumed") and now - p["since"] >= GAP_S:
-                nxt = cb.resume_sequence() if p["stage"] == "paused" else cb.stop_method()
-                self.cmd.send(nxt)
-                p["stage"], p["since"] = ("resumed" if p["stage"] == "paused" else "stopped"), now
-            elif p["stage"] == "stopped":
-                if st.sequence_on != 1:
-                    self.pending = None
-                    words, restored = self._put_back(p["inst_name"])
-                    self._final(rid, "done", result={"restored": restored}, detail=(
-                        "Typed PauseSequence, ResumeSequence and StopMethod: ChemStation's log "
-                        "shows the test sequence stopped. " + words))
-                elif now - p["since"] > STOP_WAIT_S:
-                    self.pending = None
-                    self._final(rid, "failed", error="ChemStation's sequence was still on %d s "
-                                                     "after StopMethod" % STOP_WAIT_S)
+            self.cmd.send(cb.stop_method())
+        except NotTaken:
+            pass
         except CmdError as exc:
             self.pending = None
-            self._final(rid, "failed", error="%s was not taken: %s" % (
-                "ResumeSequence" if p["stage"] == "paused" else "StopMethod", exc.reason))
+            self._final(p["rid"], "failed", error="StopMethod was not typed: %s" % exc.reason)
+            return
+        p["stage"], p["since"] = "stopping", now
 
     def _put_back(self, inst_name):
         """After the trial's last step: the lab's table back, in words."""

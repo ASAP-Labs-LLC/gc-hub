@@ -36,7 +36,7 @@ TEXT_MAX = 500
 PUBLIC = ("id", "op", "args", "issued_by", "issued_at", "expires_at")
 # v9.4 (spec §27): phase 0's steps, from the Setup page (run_setup.run_step)
 STEP_ARGS = {"read-table": (), "write-test-table": ("qc_name", "method", "inst_name"),
-             "run-test": ("qc_name", "inst_name"), "pause-resume-stop": ("qc_name", "inst_name"),
+             "run-test": ("qc_name", "inst_name"), "abort-test": ("qc_name", "inst_name"),
              "restore-table": ("inst_name",)}
 RESULT_MAX = 64 * 1024
 

@@ -132,11 +132,12 @@ def test_an_interrupted_write_then_a_retry_keeps_the_labs_table(gc2):
 def test_the_trials_last_step_puts_the_labs_table_back(gc2):
     before = _lab_rows(gc2.cs)
     gc2.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
-    gc2.req("run-test", rid="csr_2", qc_name="AF26")
-    gc2.step(3)
-    gc2.req("pause-resume-stop", rid="csr_3", qc_name="AF26")
-    gc2.step(20)
-    f = gc2.final("csr_3")
+    gc2.req("abort-test", rid="csr_3", qc_name="AF26")
+    for _ in range(500):
+        gc2.step(dt=5.0)
+        f = gc2.final("csr_3")
+        if f is not None:
+            break
     assert f["state"] == "done" and "lab's table is back" in f["detail"]
     assert f["result"]["restored"] is True
     assert _lab_rows(gc2.cs) == before

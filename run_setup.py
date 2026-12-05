@@ -47,8 +47,9 @@ def phase0_open(block) -> bool:
 
 STEPS_TEXT = ("Record the four command-line steps first (Setup, part 3), each with the person "
               "who was at the GC.")
-ITEM9_STEPS_TEXT = ("Record each of the four command-line steps instead, with the person who was "
-                    "at the GC; this line is done when all four are.")
+ITEM9_STEPS_TEXT = ("The four command-line steps are recorded only from the GC PC's own report: "
+                    "run each from its button on the Setup page; this line is done when all four "
+                    "worked.")
 PERSON_RE = re.compile(r"[A-Za-z][A-Za-z .'\-]{1,59}")
 
 
@@ -314,26 +315,20 @@ def _person(step: Any, person: Any) -> Optional[str]:
     return name
 
 
-def _step_args(step: Any, done: bool, person: Any) -> Optional[str]:
-    if isinstance(step, bool) or step not in run_setup_rules.STEP_ITEMS:
-        raise BadRequest("step must be 1, 2, 3 or 4")
-    return _person(step, person) if done else None
-
-
 def tick_item(iid: str, item: Any, *, done: Any, by: str, db=None, step: Any = None,
               person: Any = None) -> dict:
     """Tick or untick item 7 or 9. v9.4, while DDE is locked: item 9 is the
-    four command-line steps, each recorded (``step`` 1-4) with ``person``,
-    who was at the GC; it is never ticked as a whole."""
+    four command-line steps, recorded only from the GC PC's own reports
+    (``step_reported``); it is never ticked here (``step``/``person`` are
+    refused with it)."""
     if isinstance(item, bool) or item not in TICKABLE:
         raise BadRequest(f"Only {run_setup_rules.lines_text(TICKABLE)} are ticked by a person.")
     if not isinstance(done, bool):
         raise BadRequest("done must be true or false")
-    steps = item == PHASE0_ITEM and cs_rules.BRIDGE_LOCKED
-    if steps and step is None:
+    if item == PHASE0_ITEM and cs_rules.BRIDGE_LOCKED:
+        # review fix 9: the four steps are recorded only from the GC PC's own report
         raise Refused("steps", ITEM9_STEPS_TEXT)
-    name = _step_args(step, done, person) if steps else None
-    row = run_setup_rules.STEP_ITEMS[step] if steps else item
+    row = item
     db = _db(db)
     now = utc_now()
     with store.connection(db) as conn:
@@ -342,11 +337,9 @@ def tick_item(iid: str, item: Any, *, done: Any, by: str, db=None, step: Any = N
             if item == PHASE0_ITEM and done:
                 _refuse_phase0(iid, conn)
             cs_store.checklist.set(iid, row, done=done, by=by if done else None, at=iso(now),
-                                   note=name, db=conn)
-            detail = {"item": item, "done": done}
-            if steps:
-                detail.update(step=step, person=name)
-            store.instrument_events.add(conn, iid, "cs_setup_ticked", by=by, detail=detail)
+                                   db=conn)
+            store.instrument_events.add(conn, iid, "cs_setup_ticked", by=by,
+                                        detail={"item": item, "done": done})
     live.publish("instrument", {"instrument_id": iid})
     return _checklist(iid, db=db, now=now, fetch=False)
 
@@ -427,12 +420,12 @@ def save_settings(iid: str, body: Any, *, by: str, db=None) -> dict:
 
 
 # ── v9.4 (spec §27): phase 0's steps sent from Setup part 3 ────────────────────
-STEP_OPS = {1: "read-table", 2: "write-test-table", 3: "run-test", 4: "pause-resume-stop",
+STEP_OPS = {1: "read-table", 2: "write-test-table", 3: "run-test", 4: "abort-test",
             "restore": "restore-table"}
 STEPS_KEY = "cs_steps:{iid}"
 STEP_LIVE = ("pending", "delivered", "accepted")
 STEP_WORDS = {"1": "reading the sequence table", "2": "writing the test table",
-              "3": "running the test table", "4": "pausing, resuming and stopping it",
+              "3": "running the test table", "4": "running it again and aborting it",
               "restore": "putting the lab's table back"}
 CONFIRM_TEXT = ("Confirm that someone is at the GC with vials 1 and 2 loaded (Blank and the QC "
                 "sample).")

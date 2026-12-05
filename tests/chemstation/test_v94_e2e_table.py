@@ -86,8 +86,12 @@ def world(cshub, monkeypatch, tmp_path):  # noqa: F811
          "method": "SIMDISTB.M", "data_file": None, "detail": None}],
         received_at=store.now_iso(), db=h.db)
     cs_store.inventory.replace("gc2", ["SIMDISTB.M"], seen_at=store.now_iso(), db=h.db)
-    for step in (1, 2, 3, 4):
-        run_setup.tick_item("gc2", 9, done=True, by="Ryan", step=step, person="Ana", db=h.db)
+    for step in (1, 2, 3, 4):              # done by the agent's reports (review fix 9)
+        import cs_control
+        kw = {"person": "Ana", "confirm": True} if step >= 3 else {}
+        req = run_setup.run_step("gc2", step, by="Ryan", db=h.db, **kw)["request"]
+        cs_control.report("gc2", req["id"], {"state": "accepted"}, db=h.db)
+        cs_control.report("gc2", req["id"], {"state": "done", "detail": "ok"}, db=h.db)
     cs_store.cs_instrument.set_control("gc2", True, db=h.db)
     assert run_setup.control_ok("gc2", db=h.db, now=utcnow()) == (True, None)
     app = flask.Flask(__name__)

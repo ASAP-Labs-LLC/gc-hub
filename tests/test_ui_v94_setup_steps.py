@@ -93,8 +93,8 @@ def test_part_3_runs_the_four_steps_from_here(hub):
     steps = _steps(drv)
     assert [s[2] for s in steps] == [
         "1. Read ChemStation's sequence table", "2. Write a 2-line test table (doesn't run it)",
-        "3. Start the test table — someone must be at the GC with vials 1 and 2 loaded",
-        "4. Pause, resume, then stop"]
+        "3. Run the 2-line test table — someone must be at the GC with vials 1 and 2 loaded",
+        "4. Start it again and abort it during the blank, then put the lab's table back"]
     assert steps[0][1] == "done" and steps[0][3].startswith("Done by Ryan")
     # the table step 1 read back, as a small table
     assert _js(drv, "return Array.from(document.querySelectorAll('[data-testid=step-table] td'))"

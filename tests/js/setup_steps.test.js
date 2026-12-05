@@ -34,7 +34,8 @@ module.exports = (t) => {
 
     // ── the four buttons and their words ──
     t.eq(RS.STEP_BUTTONS, ["Read ChemStation's sequence table", "Write a 2-line test table (doesn't run it)",
-        'Start the test table — someone must be at the GC with vials 1 and 2 loaded', 'Pause, resume, then stop']);
+        'Run the 2-line test table — someone must be at the GC with vials 1 and 2 loaded',
+        'Start it again and abort it during the blank, then put the lab\'s table back']);
     const NOW = Date.parse('2026-12-04T10:10:00Z');
     let v = RS.stepsView([step(1, { done: true, by: 'Ryan', at: '2026-12-04T10:00:00Z', state: 'done',
                                    detail: "ChemStation's sequence table holds 2 rows.",

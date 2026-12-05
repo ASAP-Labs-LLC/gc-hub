@@ -105,7 +105,7 @@ RUN_STATES: tuple[str, ...] = ("waiting", "starting", "running", "ended", "faile
                                "unknown", "removed", "skipped")
 REQUEST_OPS: tuple[str, ...] = ("wake", "load-method", "abort",
                                 # v9.4 (spec §27): phase 0's steps from the Setup page
-                                "read-table", "write-test-table", "run-test", "pause-resume-stop",
+                                "read-table", "write-test-table", "run-test", "abort-test",
                                 "restore-table")
 REQUEST_STATES: tuple[str, ...] = ("pending", "delivered", "accepted", "done", "refused",
                                    "failed", "expired", "cancelled")

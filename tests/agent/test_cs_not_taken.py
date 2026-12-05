@@ -119,5 +119,8 @@ def test_the_test_run_taken_late_is_done_from_the_log(tmp_path, hub, clock):
     _sticky_on(k, "RunSequence")
     assert k.req("run-test", rid="csr_2", qc_name="AF26") == "sent"
     _unstick(k)
-    k.step(3)
-    assert k.final("csr_2")["state"] == "done"
+    for _ in range(600):
+        k.step(dt=5.0)
+        if k.final("csr_2") is not None:
+            break
+    assert k.final("csr_2")["state"] == "done", k.final("csr_2")

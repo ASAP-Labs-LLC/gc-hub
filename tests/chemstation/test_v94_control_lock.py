@@ -103,6 +103,17 @@ def locked_hub(cshub, monkeypatch):           # noqa: F811
     return cshub
 
 
+def _do_steps(h, steps=(1, 2, 3, 4)):
+    """The four steps as the hub records them: sent from Setup part 3, done by the
+    agent's own report (review fix 9: never ticked through the API)."""
+    import cs_control
+    for step in steps:
+        kw = {"person": "Ana", "confirm": True} if step >= 3 else {}
+        req = run_setup.run_step("gc2", step, by="Ryan", db=h.db, **kw)["request"]
+        cs_control.report("gc2", req["id"], {"state": "accepted"}, db=h.db)
+        cs_control.report("gc2", req["id"], {"state": "done", "detail": "ok"}, db=h.db)
+
+
 def _log_ready(h):
     """CsHub.ready() for a GC reading its log (the DDE bridge stays off)."""
     import cs_store
@@ -136,43 +147,27 @@ def test_the_checklist_says_both_locks(locked_hub):
     assert b["control_locked"] is None and b["bridge_locked"] == TEXT
 
 
-def test_recording_the_steps(locked_hub):
+def test_steps_are_recorded_only_from_the_agents_report(locked_hub):
+    """Review fix 9: no step is ticked through the API."""
     h = locked_hub
     _log_ready(h)
     h.heartbeat("gc2", block=LOG_BLOCK)
-    for step in (1, 2, 3, 4):
-        cl = run_setup.tick_item("gc2", 9, done=True, by="Ryan", step=step, person="Ana Ruiz",
-                                 db=h.db)
-    nine = cl["items"][8]
-    assert nine["done"] is True and "Ana Ruiz" in nine["detail"]
-    cl = run_setup.tick_item("gc2", 9, done=False, by="Ryan", step=3, db=h.db)
-    assert cl["items"][8]["done"] is False
+    for kw in (dict(step=1, person="Ana"), dict(step=3, person="Ana"), {}):
+        with pytest.raises(Refused) as exc:
+            run_setup.tick_item("gc2", 9, done=True, by="Ryan", db=h.db, **kw)
+        assert "report" in exc.value.message
+    _do_steps(h)
+    nine = run_setup.checklist("gc2", db=h.db, now=utcnow())["items"][8]
+    assert nine["done"] is True and "Ana" in nine["detail"]
 
 
-@pytest.mark.parametrize("kw", [dict(step=0, person="Ana"), dict(step=5, person="Ana"),
-                                dict(step=True, person="Ana"), dict(step=3, person=""),
-                                dict(step=3, person="A"), dict(step=1, person="<b>x</b>"),
-                                dict(step=4, person="x" * 61), dict(step=3), dict(step=4)])
-def test_a_step_needs_a_step_number_and_a_person(locked_hub, kw):
-    """Steps 3 and 4 name who was at the GC (1 and 2 may, checked when given)."""
-    h = locked_hub
-    _log_ready(h)
-    h.heartbeat("gc2", block=LOG_BLOCK)
-    with pytest.raises(BadRequest):
-        run_setup.tick_item("gc2", 9, done=True, by="Ryan", db=h.db, **kw)
-
-
-def test_steps_need_the_box_and_item_9_is_not_ticked_by_hand(locked_hub):
+def test_steps_need_the_box(locked_hub):
     h = locked_hub
     _log_ready(h)
     h.heartbeat("gc2", block=NO_BOX)
     with pytest.raises(Refused) as exc:
-        run_setup.tick_item("gc2", 9, done=True, by="Ryan", step=1, person="Ana", db=h.db)
+        run_setup.run_step("gc2", 1, by="Ryan", db=h.db)
     assert "command line" in exc.value.message
-    h.heartbeat("gc2", block=LOG_BLOCK)
-    with pytest.raises(Refused) as exc:
-        run_setup.tick_item("gc2", 9, done=True, by="Ryan", db=h.db)
-    assert "four" in exc.value.message
 
 
 def test_control_unlocks_only_with_the_box_and_the_four_steps(locked_hub, monkeypatch):
@@ -180,8 +175,7 @@ def test_control_unlocks_only_with_the_box_and_the_four_steps(locked_hub, monkey
     _log_ready(h)
     h.heartbeat("gc2", block=LOG_BLOCK)
     assert run_setup.control_ok("gc2", db=h.db, now=utcnow()) == (False, 9)
-    for step in (1, 2, 3, 4):
-        run_setup.tick_item("gc2", 9, done=True, by="Ryan", step=step, person="Ana", db=h.db)
+    _do_steps(h)
     assert run_setup.control_ok("gc2", db=h.db, now=utcnow()) == (True, None)
     h.heartbeat("gc2", block=NO_BOX)                      # the box went away: locked again
     assert run_setup.control_ok("gc2", db=h.db, now=utcnow()) == (False, 9)
@@ -196,8 +190,7 @@ def test_the_switch_waits_for_the_steps(locked_hub, monkeypatch):
     with pytest.raises(Refused) as exc:
         run_setup.save_settings("gc2", {"control_enabled": True}, by="Ryan", db=h.db)
     assert "four" in exc.value.message
-    for step in (1, 2, 3, 4):
-        run_setup.tick_item("gc2", 9, done=True, by="Ryan", step=step, person="Ana", db=h.db)
+    _do_steps(h)
     out = run_setup.save_settings("gc2", {"control_enabled": True}, by="Ryan", db=h.db)
     assert out["control_enabled"] is True
 
