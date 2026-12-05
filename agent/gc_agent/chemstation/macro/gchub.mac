@@ -292,7 +292,7 @@ Name GCHubCheck
   ! run), GCHubBad$ (the refusal - tag and why), GCHubNonce$, GCHubMode$,
   ! GCHubCount and GCHubFatal$ (why the loop must stop)
   Parameter rf$, sq$
-  Local ln$, wy$, tg$, ix, opened
+  Local ln$, wy$, tg$, ix, opened, ok
   On Error GCHubE = _Error
   GCHubOk = 0
   GCHubBad$ = ""
@@ -320,7 +320,12 @@ Name GCHubCheck
     wy$ = "the header could not be read"
   Else
     ln$ = GCHubTrim$(ln$)
+    wy$ = "the header check did not finish"
+    GCHubE = 0
     wy$ = GCHubHeadWhy$(ln$, sq$)
+    If GCHubE <> 0 Then
+      wy$ = "the header check stopped on an error (" + _ErrMsg$ + ")"
+    EndIf
   EndIf
   If wy$ = "" Then
     GCHubNonce$ = ln$[20:35]
@@ -336,13 +341,20 @@ Name GCHubCheck
       wy$ = "the file ends before its last line"
     Else
       ln$ = GCHubTrim$(ln$)
+      wy$ = "the line check did not finish"
+      GCHubE = 0
       wy$ = GCHubLineWhy$(ln$)
+      If GCHubE <> 0 Then
+        wy$ = "the line check stopped on an error (" + _ErrMsg$ + ")"
+      EndIf
       If wy$ <> "" Then
         tg$ = "0000"
+        ok = 0
         If Len(ln$) >= 4 Then
-          If GCHubOnly(ln$[1:4], "0123456789") = 1 Then
-            tg$ = ln$[1:4]
-          EndIf
+          ok = GCHubOnly(ln$[1:4], "0123456789")
+        EndIf
+        If ok = 1 Then
+          tg$ = ln$[1:4]
         EndIf
         GCHubBad$ = tg$ + Chr$(9) + wy$
       EndIf
@@ -470,7 +482,12 @@ Name GCHubRunFile
         GCHubE = 0
         Input Using #92, "L", ln$
         ln$ = GCHubTrim$(ln$)
+        wy$ = "the line check did not finish"
+        GCHubE = 0
         wy$ = GCHubLineWhy$(ln$)
+        If GCHubE <> 0 Then
+          wy$ = "the line check stopped on an error (" + _ErrMsg$ + ")"
+        EndIf
         If wy$ <> "" Then
           Print #93, "S0000" + Chr$(9) + "REFUSED" + Chr$(9) + wy$
         Else
@@ -553,7 +570,7 @@ EndMacro
 Name GCHubOldest$
   ! The oldest command file's name (cmd-NNNNNN.txt, the lowest number), or ""
   Parameter bx$
-  Local lst$, fl$, best$, bestn, k
+  Local lst$, fl$, best$, bestn, k, ok
   On Error GCHubE = _Error
   GCHubE = 0
   lst$ = FindFile$(bx$ + "cmd-*.txt",,"|")
@@ -574,18 +591,61 @@ Name GCHubOldest$
     Else
       lst$ = ""
     EndIf
+    ok = 0
     If Len(fl$) = 14 Then
       If (fl$[1:4] = "cmd-") And (fl$[11:14] = ".txt") Then
-        If GCHubOnly(fl$[5:10], "0123456789") = 1 Then
-          If (best$ = "") Or (Val(fl$[5:10]) < bestn) Then
-            best$ = fl$
-            bestn = Val(fl$[5:10])
-          EndIf
-        EndIf
+        ok = GCHubOnly(fl$[5:10], "0123456789")
+      EndIf
+    EndIf
+    If ok = 1 Then
+      If (best$ = "") Or (Val(fl$[5:10]) < bestn) Then
+        best$ = fl$
+        bestn = Val(fl$[5:10])
       EndIf
     EndIf
   EndWhile
   Return best$
+EndMacro
+
+Name GCHubSweep
+  ! At the loop's start, before its first heartbeat - a command file already
+  ! in the mailbox is stale (its agent gave up on it, however long ago) and is
+  ! renamed .gone, never run. A .run a stopped loop left (it may or may not
+  ! have run) is renamed .lost. One that can't be set aside stops the loop
+  Parameter ex$, nw$
+  Local lst$, fl$, k, cf$, nf$
+  On Error GCHubE = _Error
+  GCHubE = 0
+  lst$ = FindFile$(GCHubBox$ + "cmd-*." + ex$,,"|")
+  If GCHubE <> 0 Then
+    GCHubFatal$ = "the mailbox could not be listed (" + _ErrMsg$ + ")"
+    Return
+  EndIf
+  lst$ = lst$ + "|"
+  While Len(lst$) > 1
+    k = Instr(lst$, "|")
+    fl$ = ""
+    If k > 1 Then
+      fl$ = lst$[1:k - 1]
+    EndIf
+    If Len(lst$) > k Then
+      lst$ = lst$[k + 1:Len(lst$)]
+    Else
+      lst$ = ""
+    EndIf
+    If Len(fl$) > 4 Then
+      cf$ = GCHubBox$ + fl$
+      nf$ = GCHubBox$ + fl$[1:Len(fl$) - Len(ex$)] + nw$
+      If FileStat(MODE, nf$) = 1 Then
+        Delete nf$, DONTASK
+      EndIf
+      GCHubE = 0
+      Rename cf$, nf$
+      If FileStat(MODE, cf$) <> -1 Then
+        GCHubFatal$ = "a stale command file could not be set aside (" + fl$ + ")"
+      EndIf
+    EndIf
+  EndWhile
 EndMacro
 
 Name GCHubCpList$
@@ -688,6 +748,8 @@ Name GCHubLoop
   GCHubFatal$ = ""
   GCHubCpBusy = 0
   GCHubCps$ = GCHubCpList$(1)
+  GCHubSweep "txt", "gone"
+  GCHubSweep "run", "lost"
   GCHubBeats = 0
   GCHubBeatAt = 0
   quick = 0
@@ -695,7 +757,7 @@ Name GCHubLoop
   If GCHubMaxS > 0 Then
     GCHubDl = Time() + GCHubMaxS
   EndIf
-  wy$ = ""
+  wy$ = GCHubFatal$
   While wy$ = ""
     If Time() - GCHubBeatAt >= 2 Then
       GCHubBeat

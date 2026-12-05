@@ -240,9 +240,11 @@ def test_a_file_the_agent_took_back_never_runs(env):
 
 def test_the_oldest_file_runs_first(env):
     env.mac.findfile_reverse = True
+    env.start()
+    env.mac.cps["gchub"].blocked = True                  # both arrive between two passes
     env.write(12, ['C SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", "second"'])
     env.write(11, ['C SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", "first"'])
-    env.start()
+    env.mac.cps["gchub"].blocked = False
     env.answer(12)
     assert [r[1].rsplit(", ", 1)[1] for r in env.mac.ran] == ['"first"', '"second"']
 

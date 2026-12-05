@@ -161,11 +161,11 @@ def test_nothing_saves_and_no_file_is_written_outside_the_mailbox():
         if m:
             args = m.group(2)
             for v in re.findall(r"\b(\w+\$)", args):
-                assert v in ("tmp$", "hb$", "rf$", "cf$", "ans$", "GCHubBox$"), s
+                assert v in ("tmp$", "hb$", "rf$", "cf$", "nf$", "ans$", "GCHubBox$"), s
     for name in {m for m, _s in _statements() if m}:
         for s in _macro(name):
             m = re.match(r"(\w+\$) = (.*)$", s)
-            if m and m.group(1) in ("tmp$", "hb$", "rf$", "cf$", "ans$"):
+            if m and m.group(1) in ("tmp$", "hb$", "rf$", "cf$", "nf$", "ans$"):
                 assert m.group(2).startswith("GCHubBox$ + "), s
 
 
@@ -242,12 +242,13 @@ def test_evaluate_runs_only_a_line_gchublinewhy_just_passed():
     assert {m for m, _s in evals} == {"GCHubRunFile", "GCHubCpRun"}
     run = _macro("GCHubRunFile")
     check = next(i for i, s in enumerate(run) if s == 'wy$ = GCHubLineWhy$(ln$)')
+    assert run[check - 2:check] == ['wy$ = "the line check did not finish"', "GCHubE = 0"]
+    assert run[check + 1:check + 5] == [
+        "If GCHubE <> 0 Then", 'wy$ = "the line check stopped on an error (" + _ErrMsg$ + ")"',
+        "EndIf", 'If wy$ <> "" Then']
     for i, s in enumerate(run):
         if re.match(r"(?i)evaluate\b", s) or s.startswith("GCHubViaCp "):
-            assert i > check, s
-            # inside the branch taken only when the check passed
-            assert any(t == 'If wy$ <> "" Then' for t in run[check:i]), s
-            assert run[check + 1] == 'If wy$ <> "" Then'
+            assert i > check + 4, s                  # inside the branch taken only when it passed
     assert _macro("GCHubCpRun").count("Evaluate GCHubCpLine$") == 1
     sets = [(m, s) for m, s in _statements() if s.startswith("GCHubCpLine$ = ")]
     assert sets == [("GCHubViaCp", "GCHubCpLine$ = bd$")]
@@ -255,6 +256,32 @@ def test_evaluate_runs_only_a_line_gchublinewhy_just_passed():
     assert calls == [("GCHubRunFile", "GCHubViaCp bd$")]
     q = next(s for s in run if s.startswith("Evaluate "))
     assert q == 'Evaluate "Print #93, ""L" + tg$ + """, Chr$(9), " + bd$'
+
+
+# ── review B2: the checks fail closed ────────────────────────────────────
+CHECK_HELPERS = ("GCHubOnly", "GCHubTrim$", "GCHubRest", "GCHubAfter", "GCHubCWhy$", "GCHubQWhy$",
+                 "GCHubLineWhy$", "GCHubHeadWhy$")
+
+
+@pytest.mark.parametrize("name", CHECK_HELPERS)
+def test_a_check_helper_has_no_trap_so_its_error_reaches_the_caller(name):
+    """An error in a macro with no On Error returns at once to its caller
+    (help: On_Error.htm), whose assignment of the verdict then never happens."""
+    assert not any(s.lower().startswith("on error") for s in _macro(name)), name
+
+
+def test_every_check_call_presets_a_refusal_and_checks_for_an_error():
+    calls = 0
+    for name in ("GCHubCheck", "GCHubRunFile"):
+        body = _macro(name)
+        for i, s in enumerate(body):
+            m = re.match(r"wy\$ = (GCHubLineWhy\$|GCHubHeadWhy\$)\(", s)
+            if not m:
+                continue
+            calls += 1
+            assert re.fullmatch(r'wy\$ = "the (line|header) check did not finish"', body[i - 2]), s
+            assert body[i - 1] == "GCHubE = 0" and body[i + 1] == "If GCHubE <> 0 Then", s
+    assert calls == 3                               # the header, pass 1, pass 2
 
 
 # ── only statements ChemStation knows ────────────────────────────────────

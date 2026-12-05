@@ -158,8 +158,20 @@ def _run(op, opts, no_follow, say, box, cs_box, link_for, log_path, clock, sleep
         return 1
     except KeyboardInterrupt:
         _say_sent(say, sent)
-        say("Stopped following (Ctrl+C). ChemStation goes on as it was; nothing more was sent.")
+        say(_interrupted_words(link.in_flight))
         return 1
+
+
+def _interrupted_words(in_flight):
+    """Review A4: what Ctrl+C left behind, as it really is."""
+    if in_flight == "taken-back":
+        return ("Stopped (Ctrl+C) while waiting for the macro. The command file was taken back "
+                "before the macro took it, so it never runs.")
+    if in_flight == "claimed":
+        return ("Stopped (Ctrl+C) while waiting, but the macro had already taken the command: it "
+                "may have run. Check ChemStation at the PC (and --read-table once it is idle).")
+    return ("Stopped (Ctrl+C) between commands: no command was waiting at that moment. ChemStation "
+            "goes on as it was.")
 
 
 class _Refused(Exception):

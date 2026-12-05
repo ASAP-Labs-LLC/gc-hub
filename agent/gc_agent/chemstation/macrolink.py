@@ -45,15 +45,23 @@ PICKUP_S = 10.0              # the macro claims a file within this (it polls eve
 ANSWER_TIMEOUT_S = 45.0      # after the claim (CP mode waits up to 30 s in the macro)
 ASK_TOTAL_S = 120.0          # a whole readback, every file
 POLL_S = 0.05
-MAX_LINES = 500
+MAX_LINES = 100              # a file; the macro takes up to 500, but checks cost statements:
+STATEMENT_BUDGET = 20000     # ...a full readback file is at most this many (both passes)
+PER_LINE_S = 0.25            # the answer wait grows with the lines (a slow ChemStation)
+ORPHAN_S = 30.0              # an unclaimed cmd file this old has no writer waiting: taken back
 MAX_TEXT = 200               # "0001 Q " + the text: at most 207, so the macro's readback
                              # string (26 more) stays under 255 characters
 MODES = {"direct": "DIRECT", "cp": "CPMAIN"}
 LEFTOVER_S = 600.0           # leftovers older than this are cleared when a link starts
+
+
+def answer_wait(lines):
+    """Seconds to wait for an answer once the macro claimed a file of ``lines``."""
+    return ANSWER_TIMEOUT_S + PER_LINE_S * lines
 CONSENT_OFF = "Allow remote control is off at this PC (tray)"
 NOT_RUNNING = "the GC Hub macro isn't running in ChemStation (%s)"
 HB_NAME, HB_TMP, STOPPED, STOP = "heartbeat.txt", "heartbeat.tmp", "stopped.txt", "stop.txt"
-SEQ_RE = re.compile(r"(?:cmd|ans)-(\d{6})\.(?:txt|tmp|run|gone)\Z")
+SEQ_RE = re.compile(r"(?:cmd|ans)-(\d{6})\.(?:txt|tmp|run|gone|lost)\Z")
 
 # the macro's own line check (gchub.mac GCHubLineWhy$, GCHubCWhy$, GCHubQWhy$)
 C_EXACT = ("RunSequence", "PauseSequence", "ResumeSequence", "StopMethod",
@@ -176,6 +184,7 @@ class MacroLink:
         self.answer_timeout_s, self.ask_total_s = answer_timeout_s, ask_total_s
         self.on_sent = on_sent
         self._lock = threading.Lock()
+        self.in_flight = None        # after a wait stopped: "taken-back" (never runs) or "claimed"
         self.last_seq = self._tidy()
 
     # ── the mailbox ───────────────────────────────────────────────────────
@@ -183,9 +192,12 @@ class MacroLink:
         return os.path.join(self.mailbox, name)
 
     def _tidy(self):
-        """The highest file number in the mailbox; leftovers nobody waits for
-        any more (taken back, unread answers, half-written files) older than
-        ``LEFTOVER_S`` are removed. A claimed ``.run`` is the macro's: never."""
+        """The highest file number in the mailbox. An unclaimed command file
+        older than ``ORPHAN_S`` has no writer waiting (a live one takes its file
+        back after ``PICKUP_S``): it is taken back (``.gone``), never run.
+        Leftovers nobody waits for any more (taken back, unread answers,
+        half-written files) older than ``LEFTOVER_S`` are removed. A claimed
+        ``.run`` is the macro's: never touched."""
         top = 0
         try:
             names = os.listdir(self.mailbox)
@@ -198,6 +210,14 @@ class MacroLink:
                 continue
             top = max(top, int(m.group(1)))
             if n.endswith(".run"):
+                continue
+            if n.startswith("cmd-") and n.endswith(".txt"):
+                try:
+                    if now - os.stat(self._path(n)).st_mtime > ORPHAN_S:
+                        os.rename(self._path(n), self._path(n[:-4] + ".gone"))
+                        log.warning("GC Hub macro: took back an orphan command file %s", n)
+                except OSError:
+                    pass
                 continue
             if n.endswith(".gone") or n.startswith("ans-") or n.endswith(".tmp"):
                 try:
@@ -360,17 +380,32 @@ class MacroLink:
                 fh.write(("\r\n".join(body) + "\r\n").encode("ascii"))
             os.replace(tmp, txt)
             t0 = self.clock()
+            self.in_flight = None
             commands = [text for k, text in lines if k == "C"]
             for c in commands:
                 log.info("GC Hub macro: %s (%s)", c, MODES[self.mode])
             try:
-                ans = self._wait(seq, nonce, txt, t0, cap)
+                ans = self._wait(seq, nonce, txt, t0, cap, len(lines))
+            except BaseException:
+                # review A4: whatever stops the wait (a timeout, Ctrl+C, an error),
+                # a file the macro hasn't claimed is taken back: it never runs
+                self.in_flight = "taken-back" if self._take_back(seq, txt) else "claimed"
+                raise
             finally:
                 self._note(seq, lines, commands, t0)
             if ans.refused is not None:
                 tag, why = ans.refused
                 raise Refused("the GC Hub macro refused line %s (%s); nothing was run" % (tag, why))
             return ans, tags
+
+    def _take_back(self, seq, txt):
+        """True when the unclaimed file was renamed ``.gone`` (it never runs);
+        False when the macro had already claimed it."""
+        try:
+            os.rename(txt, self._path("cmd-%s.gone" % seq))
+            return True
+        except OSError:
+            return False
 
     def _note(self, seq, lines, commands, t0):
         rec = {"seq": seq, "mode": MODES[self.mode], "lines": len(lines), "commands": commands,
@@ -381,8 +416,10 @@ class MacroLink:
             except Exception:                       # a report hook never stops a command
                 log.exception("on_sent failed")
 
-    def _wait(self, seq, nonce, txt, t0, cap):
+    def _wait(self, seq, nonce, txt, t0, cap, nlines):
         ans_path = self._path("ans-%s.txt" % seq)
+        gone = self._path("cmd-%s.gone" % seq)
+        wait = self.answer_timeout_s + PER_LINE_S * nlines
         claimed = False
         deadline = t0 + self.pickup_s
         while True:
@@ -391,25 +428,26 @@ class MacroLink:
                 if got is not None:
                     return got
             if not claimed and not os.path.exists(txt):
+                if os.path.exists(gone):
+                    # the macro's start sweep set it aside: a loop (re)started
+                    raise Unavailable("the GC Hub macro started again and set the command aside; "
+                                      "it never ran")
                 claimed = True
-                deadline = self.clock() + self.answer_timeout_s
+                deadline = self.clock() + wait
                 if cap is not None:
                     deadline = min(deadline, max(cap, self.clock() + 1))
             now = self.clock()
             if now >= deadline:
                 if not claimed:
-                    try:
-                        os.rename(txt, self._path("cmd-%s.gone" % seq))
-                    except OSError:
+                    if not self._take_back(seq, txt):
                         claimed = True                 # the macro took it meanwhile: wait on
-                        deadline = now + self.answer_timeout_s
+                        deadline = now + wait
                         continue
                     raise Unavailable("the GC Hub macro didn't pick up the command within %d s "
                                       "(ChemStation may be busy); it was taken back and never runs"
                                       % self.pickup_s)
                 raise NotTaken("the GC Hub macro took the command but didn't answer within %d s; "
-                               "it may have run (ChemStation's log decides)"
-                               % self.answer_timeout_s)
+                               "it may have run (ChemStation's log decides)" % wait)
             self.sleep(POLL_S)
 
     @staticmethod

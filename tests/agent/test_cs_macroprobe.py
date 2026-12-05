@@ -217,3 +217,22 @@ def test_every_op_is_added_to_the_record_file(env):
     env.run("--ping")
     text = env.record.read_text()
     assert text.count("=== ") >= 3 and "--ping" in text and "--status" in text
+
+
+def test_ctrl_c_says_whether_the_command_was_taken_back(env):
+    """Review A4: "nothing more was sent" only when the file really was taken back."""
+    env.start()
+    env.mac.cps["gchub"].blocked = True
+    out = io.StringIO()
+
+    def interrupt(dt):
+        raise KeyboardInterrupt
+
+    def link_for(consent, mode):
+        return ml.MacroLink(str(env.box), consent_fn=lambda: consent, clock=env.clock,
+                            sleep=interrupt, mode=mode)
+    code = mp.main(["--ping"], out=out, link_for=link_for, log_path=str(env.log), clock=env.clock,
+                   sleep=interrupt, mailbox=str(env.box), cs_mailbox=BOX, record=str(env.record))
+    text = out.getvalue()
+    assert code == 1 and "taken back" in text and "never runs" in text
+    assert "may have run" not in text

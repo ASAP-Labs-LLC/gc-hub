@@ -115,7 +115,7 @@ def test_a_long_readback_goes_in_several_files(kit):
     exprs = [cb.cell(1 + i % 2, "SampleName") for i in range(1203)]
     got = kit.link.ask(exprs)
     assert len(got) == 1203 and got[:2] == ["Blank", "42100"]
-    assert [s["lines"] for s in kit.sent[-3:]] == [500, 500, 203]
+    assert [s["lines"] for s in kit.sent[-13:]] == [100] * 12 + [3]
 
 
 # ── commands ─────────────────────────────────────────────────────────────
@@ -305,3 +305,48 @@ def test_the_agent_refuses_what_the_macro_would_find_too_long():
                       % ("x" * 160)) is not None
     assert ml.carried("C", 'SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", "%s"'
                       % ("x" * 60)) is None
+
+
+def test_ctrl_c_while_waiting_takes_an_unclaimed_file_back(kit):
+    """Review A4: any exception stops the wait, KeyboardInterrupt included; a
+    file the macro hasn't claimed is renamed .gone and never runs."""
+    kit.mac.cps["gchub"].blocked = True
+
+    def interrupt(dt):
+        raise KeyboardInterrupt
+    kit.link.sleep = interrupt
+    with pytest.raises(KeyboardInterrupt):
+        kit.link.send(cb.run_sequence())
+    assert kit.link.in_flight == "taken-back"
+    assert [f for f in kit.files() if f.startswith("cmd-")] == ["cmd-000001.gone"]
+    kit.mac.cps["gchub"].blocked = False
+    kit.mac.advance(5)
+    assert kit.mac.ran == [] and kit.cs.seq_on == 0
+
+
+def test_ctrl_c_after_the_macro_claimed_it_says_so(kit):
+    calls = {"n": 0}
+
+    def claim_then_interrupt(dt):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            kit.mac.cps["gchub"].blocked = True
+            src = kit.box / "cmd-000001.txt"
+            src.rename(kit.box / "cmd-000001.run")         # the macro's claim
+            return
+        raise KeyboardInterrupt
+    kit.link.sleep = claim_then_interrupt
+    with pytest.raises(KeyboardInterrupt):
+        kit.link.send(cb.run_sequence())
+    assert kit.link.in_flight == "claimed"
+
+
+def test_a_file_the_macros_start_sweep_set_aside_never_ran(kit):
+    def swept(dt):
+        p = kit.box / "cmd-000001.txt"
+        if p.exists():
+            p.rename(kit.box / "cmd-000001.gone")          # a loop (re)started meanwhile
+    kit.link.sleep = swept
+    with pytest.raises(cmdline.Unavailable) as e:
+        kit.link.send(cb.run_sequence())
+    assert "set the command aside" in e.value.reason and "never ran" in e.value.reason
