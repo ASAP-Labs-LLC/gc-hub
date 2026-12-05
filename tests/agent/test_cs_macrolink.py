@@ -293,3 +293,8 @@ def test_every_command_and_readback_the_logic_builds_is_carried():
     for c in (cb.cmdline_on(), cb.load_method("D2887.M"), cb.close_file(71),
               cb.print_end(71, "0123456789abcdef")):
         assert link.carries(c) is not None, c
+
+
+def test_ping_is_an_empty_file_there_and_back(kit):
+    secs = kit.link.ping()
+    assert 0 <= secs < 5 and kit.sent[-1]["lines"] == 0 and kit.mac.ran == []

@@ -318,6 +318,13 @@ class MacroLink:
                     raise AnswerMissing("ChemStation could not read %s (%s)" % (e.text, msg))
         return out
 
+    def ping(self):
+        """An empty command file there and back (nothing runs in ChemStation):
+        the seconds it took."""
+        t0 = self.clock()
+        self._roundtrip([], False)
+        return self.clock() - t0
+
     # ── one command file ──────────────────────────────────────────────────
     def _ready(self, changes):
         """The macro first (the real cause), then consent; both right before a file."""
