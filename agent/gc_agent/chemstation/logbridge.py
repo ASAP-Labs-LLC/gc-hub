@@ -33,7 +33,7 @@ run-vial without DDE). The table runner (``seqrunner.SeqRunner``) runs on
 this thread: ``set_sequence`` passes the hub's sequence and state,
 ``submit`` the control requests (an abort first), and the block names the
 row in progress. The four phase-0 steps (``phase0``: read-table,
-write-test-table, run-test, pause-resume-stop) arrive the same way, from
+write-test-table, run-test, abort-test, restore-table) arrive the same way, from
 the hub's Setup page. A command reaches ChemStation only with the tray's
 Allow remote control on AND the box found (``cmd_consent``), asked again
 right before each command. DDE stays locked."""

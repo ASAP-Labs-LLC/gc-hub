@@ -572,7 +572,7 @@ def _with_table(conn, inst: dict, seq: dict, go_run_id: int, facts, now: datetim
     leased (so its reports are accepted without a go of its own; kept while
     it stays in the table and unstarted); runs that dropped out lose
     ``leased_at``; ``lease_expires_at`` = now + 12 h. ``lease`` stays empty:
-    the agent drives ChemStation's own sequence (paused at each QC)."""
+    the agent drives ChemStation's own sequence, one block at a time."""
     rows = []
     for rid in gate.table(facts, go_run_id):
         r = cs_store.runs.get(rid, db=conn)
