@@ -220,6 +220,7 @@ class _Cp:
         self.err_num, self.err_msg = 0, ""
         self.errors = []         # errors no trap caught: what ChemStation would show
         self.blocked = False     # a test's stand-in for "busy with something else"
+        self.hold = set()        # requests starting with these stay queued (a test's dialog)
 
 
 class _Frame:
@@ -312,6 +313,8 @@ class MacroChemStation:
                 if cp.blocked:
                     continue
                 if cp.gen is None and cp.queue:
+                    if any(cp.queue[0].startswith(h) for h in cp.hold):
+                        continue                         # FIFO: nothing behind it runs either
                     cp.gen = self._request(cp, cp.queue.pop(0))
                     cp.wake = self.clock()
                 if cp.gen is None or cp.wake > self.clock():

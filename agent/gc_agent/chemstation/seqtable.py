@@ -284,8 +284,10 @@ def check_ready(cl, expected_inst):
     idle (ACQSTATUS$). NotReady otherwise."""
     found = cl.find()
     if not found.enabled:
-        raise NotReady("a dialog is open in ChemStation (its window takes no input): close it "
-                       "first; nothing was written")
+        # v9.5: the macro's own reason (ChemStation's processor didn't answer a no-op)
+        raise NotReady("%s: close it first; nothing was written" % (
+            getattr(found, "busy_why", None)
+            or "a dialog is open in ChemStation (its window takes no input)"))
     if not isinstance(expected_inst, str) or \
             found.inst_name.casefold() != expected_inst.strip().casefold():
         raise NotReady("ChemStation's window is for %r, not %r; nothing was written"

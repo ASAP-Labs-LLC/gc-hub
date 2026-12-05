@@ -99,10 +99,12 @@ def carried(kind, text):
     for ch, words in NEVER.items():
         if ch in text:
             return "the GC Hub macro never runs a line with %s" % words
+    if kind == "P":
+        return None if text == "CPIDLE" else "not a probe the GC Hub macro runs"
     exact, starts, outside = ((C_EXACT, C_STARTS, C_OUTSIDE) if kind == "C" else
                               (Q_EXACT, Q_STARTS, Q_OUTSIDE) if kind == "Q" else (None,) * 3)
     if exact is None:
-        return "a line is neither Q nor C"
+        return "a line is neither P, Q nor C"
     if text in exact or any(text.startswith(s) and _rest_ok(text[len(s):], outside)
                             for s in starts):
         return None
@@ -147,13 +149,20 @@ def _num(raw):
         return None
 
 
+CP_BUSY = ("ChemStation's own processor (CP) didn't answer within 3 s: a dialog may be open, or "
+           "something is running in it")
+
+
 class MacroFound:
-    """``find()``'s answer: what the heartbeat says (no window is looked at)."""
+    """``find()``'s answer: what the heartbeat says (no window is looked at),
+    and ``enabled``: ChemStation's own processor ran a no-op within 3 s
+    (review A1: no dialog in it, nothing running in it)."""
 
     hidden = False
-    enabled = True
 
-    def __init__(self, hb):
+    def __init__(self, hb, enabled=True):
+        self.enabled = enabled
+        self.busy_why = None if enabled else CP_BUSY
         self.inst_name = hb.inst_name.strip()
         self.title = "%s (GC Hub macro)" % self.inst_name
         self.kind, self.cp, self.mode, self.counter = hb.kind, hb.cp, hb.mode, hb.counter
@@ -284,7 +293,16 @@ class MacroLink:
         state, why = self.status()
         if state != "ok":
             raise Unavailable(NOT_RUNNING % why)
-        return MacroFound(self.heartbeat())
+        try:
+            idle = self.cp_idle()
+        except Refused as exc:
+            raise Unavailable(exc.reason)
+        return MacroFound(self.heartbeat(), enabled=idle)
+
+    def cp_idle(self):
+        """True when ChemStation's own processor (CP) ran a no-op within 3 s."""
+        ans, _tags = self._roundtrip([("P", "CPIDLE")], False)
+        return (ans.status.get("0001") or ["?"])[0] == "OK"
 
     @contextlib.contextmanager
     def same_window(self):
@@ -311,11 +329,11 @@ class MacroLink:
             raise CmdError("ChemStation reported an error for %s: %s"
                            % (cmd.text, (st[2] if len(st) > 2 else "").strip() or "no message"))
         if st[0] == "PENDING":
-            raise NotTaken("ChemStation's own processor (CP) hadn't run %s after 30 s; it may still "
-                           "run (ChemStation's log decides)" % cmd.text)
+            raise NotTaken("ChemStation's own processor (CP) hadn't run %s after 30 s, so the macro "
+                           "withdrew it: it may have run in that instant, never later "
+                           "(ChemStation's log decides)" % cmd.text)
         if st[0] == "BUSY":
-            raise Busy("an earlier command still waits in ChemStation's own processor (CP); %s was "
-                       "not sent" % cmd.text)
+            raise Busy("%s; %s was not sent" % (CP_BUSY, cmd.text))
         raise Refused("the GC Hub macro refused %s (%s); nothing was run" % (cmd.text, st[0]))
 
     def ask(self, exprs, tolerant=False):

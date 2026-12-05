@@ -154,19 +154,41 @@ def test_a_command_runs_in_chemstations_own_processor_in_cp_mode(env):
     assert env.heartbeat()[9] == "CPMAIN"
 
 
-def test_cp_mode_says_pending_when_chemstations_processor_is_busy(env):
+def test_cp_mode_never_sends_a_command_while_chemstations_processor_is_busy(env):
+    """Review: CP must answer a no-op first; else the line is not sent at all
+    (BUSY), so nothing waits there to run later."""
     env.start()
-    env.mac.cps["cp"].blocked = True
+    env.mac.cps["cp"].blocked = True                     # a dialog, or something running in CP
     env.write(4, ['C SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", "X1"',
-                  'C SetTabText _SEQUENCE[1], "SeqTable1", 2, "SampleName", "X2"'], mode="CPMAIN")
+                  "C RunSequence"], mode="CPMAIN")
+    ans = env.answer(4, wait=60)
+    assert _status(ans, "0001") == ["BUSY"] and _status(ans, "0002") == ["BUSY"]
+    env.mac.cps["cp"].blocked = False
+    env.mac.advance(5)
+    assert env.mac.ran == [] and env.cs.seq_on == 0      # only the no-op pings ran later
+
+
+def test_cp_mode_withdraws_a_command_cp_didnt_run_so_it_never_runs_later(env):
+    env.start()
+    env.mac.cps["cp"].hold = {"GCHubCpRun"}              # CP answers the no-op, then stalls
+    env.write(4, ["C RunSequence"], mode="CPMAIN")
     ans = env.answer(4, wait=60)
     assert _status(ans, "0001") == ["PENDING"]
-    assert _status(ans, "0002") == ["BUSY"]                # never queued behind the first
-    assert env.mac.ran == []
-    env.mac.cps["cp"].blocked = False
-    env.mac.advance(1)
-    assert env.mac.ran == [("CP", 'SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", "X1"')]
-    assert env.cs.table[1]["SampleName"] == "42100"
+    env.mac.cps["cp"].hold = set()
+    env.mac.advance(5)
+    assert env.mac.ran == [] and env.cs.seq_on == 0      # the late run saw it withdrawn
+
+
+def test_the_cp_idle_probe(env):
+    env.start()
+    env.write(26, ["P CPIDLE"])
+    assert _status(env.answer(26), "0001") == ["OK"]
+    env.mac.cps["cp"].blocked = True
+    env.write(27, ["P CPIDLE"])
+    assert _status(env.answer(27, wait=30), "0001") == ["BUSY"]
+    for line in ("P CPIDLE2", "P RunSequence", "P "):
+        env.write(28, [line])
+        assert env.answer(28, wait=30)[1][0] == "R"
 
 
 def test_an_error_line_answers_chemstations_error_and_the_next_line_runs(env):
@@ -339,7 +361,7 @@ def test_run_sequence_runs_and_the_loop_keeps_beating(env):
 
 def test_the_heartbeat_keeps_beating_while_cp_mode_waits_for_chemstation(env):
     env.start()
-    env.mac.cps["cp"].blocked = True
+    env.mac.cps["cp"].hold = {"GCHubCpRun"}
     env.write(18, ['C SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", "X1"'], mode="CPMAIN")
     env.mac.advance(1)
     ages = []

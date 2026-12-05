@@ -331,3 +331,13 @@ def test_every_delete_is_right_after_a_check_that_it_is_a_file():
     assert deletes >= 8
     assert not any("<> -1 Then" in s and i + 1 < len(stmts) and stmts[i + 1].startswith("Delete")
                    for i, s in enumerate(stmts))
+
+
+def test_cp_runs_a_line_only_while_gchub_still_waits_for_it():
+    """Review: a CP-mode line GCHUB gave up on is withdrawn, never run late."""
+    run = _macro("GCHubCpRun")
+    assert run[1:4] == ["If GCHubCpGo <> 1 Then", "Return", "EndIf"]
+    assert run.index("GCHubCpGo = 0") < run.index("Evaluate GCHubCpLine$")
+    via = _macro("GCHubViaCp")
+    assert via.index("GCHubCpIdle") < via.index('CpRequest "CP", "GCHubCpRun"')
+    assert via.index("If GCHubIdle <> 1 Then") < via.index("GCHubCpLine$ = bd$")

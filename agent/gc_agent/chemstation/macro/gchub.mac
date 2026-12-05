@@ -220,7 +220,7 @@ Name GCHubQWhy$
 EndMacro
 
 Name GCHubLineWhy$
-  ! "" when ln$ may run, else why not - "<tag> <Q or C> <text>", never a
+  ! "" when ln$ may run, else why not - "<tag> <P, Q or C> <text>", never a
   ! statement separator or comment mark (; : !), and a text it knows
   Parameter ln$
   Local kd$, bd$
@@ -247,13 +247,19 @@ Name GCHubLineWhy$
   EndIf
   kd$ = ln$[6:6]
   bd$ = ln$[8:Len(ln$)]
+  If kd$ = "P" Then
+    If bd$ = "CPIDLE" Then
+      Return ""
+    EndIf
+    Return "not a probe the GC Hub macro runs"
+  EndIf
   If kd$ = "Q" Then
     Return GCHubQWhy$(bd$)
   EndIf
   If kd$ = "C" Then
     Return GCHubCWhy$(bd$)
   EndIf
-  Return "a line is neither Q nor C"
+  Return "a line is neither P, Q nor C"
 EndMacro
 
 Name GCHubHeadWhy$
@@ -382,39 +388,75 @@ Name GCHubCheck
   EndIf
 EndMacro
 
+Name GCHubCpIdle
+  ! Is ChemStation's own processor (CP) idle - no dialog open in it, nothing
+  ! running in it? It must run a no-op within 3 s (GCHubIdle 1, else 0).
+  ! GCHUB keeps beating meanwhile; a late no-op is harmless
+  Local t0
+  On Error GCHubE = _Error
+  GCHubIdle = 0
+  GCHubCpPong = 0
+  GCHubE = 0
+  CpRequest "CP", "GCHubCpPing"
+  If GCHubE <> 0 Then
+    Return
+  EndIf
+  t0 = Time()
+  While (GCHubCpPong = 0) And (Time() - t0 < 3)
+    If Time() - GCHubBeatAt >= 2 Then
+      GCHubBeat
+    EndIf
+    Sleep 0.1
+  EndWhile
+  If GCHubCpPong = 1 Then
+    GCHubIdle = 1
+  EndIf
+EndMacro
+
+Name GCHubCpPing
+  ! Runs in CP - the no-op GCHubCpIdle waits for
+  GCHubCpPong = 1
+EndMacro
+
 Name GCHubViaCp
   ! CP mode - the line runs in ChemStation's own processor (CP), as if typed
-  ! on its command line. GCHUB waits for it at most 30 s, still beating
-  ! (GCHubPending 1 - still waiting there, it may run later). One at a time
-  ! (GCHubPending 2)
+  ! on its command line. Only once CP has run a no-op (it is idle), else it is
+  ! not sent at all (GCHubPending 2). GCHUB waits at most 30 s, still beating;
+  ! then it withdraws the line (GCHubCpGo 0), so a late GCHubCpRun runs
+  ! nothing (GCHubPending 1 - it may have run in that instant, never later)
   Parameter bd$
   Local t0
   On Error GCHubE = _Error
   GCHubE = 0
   GCHubM$ = ""
   GCHubPending = 0
-  If GCHubCpBusy = 1 Then
+  GCHubCpIdle
+  If GCHubIdle <> 1 Then
+    GCHubE = 0
     GCHubPending = 2
     Return
   EndIf
   GCHubCpLine$ = bd$
   GCHubCpErr = 0
   GCHubCpMsg$ = ""
-  GCHubCpBusy = 1
+  GCHubCpDone = 0
+  GCHubCpGo = 1
+  GCHubE = 0
   CpRequest "CP", "GCHubCpRun"
   If GCHubE <> 0 Then
-    GCHubCpBusy = 0
+    GCHubCpGo = 0
     GCHubM$ = _ErrMsg$
     Return
   EndIf
   t0 = Time()
-  While (GCHubCpBusy = 1) And (Time() - t0 < 30)
+  While (GCHubCpDone = 0) And (Time() - t0 < 30)
     If Time() - GCHubBeatAt >= 2 Then
       GCHubBeat
     EndIf
     Sleep 0.1
   EndWhile
-  If GCHubCpBusy = 1 Then
+  If GCHubCpDone = 0 Then
+    GCHubCpGo = 0
     GCHubPending = 1
     Return
   EndIf
@@ -423,14 +465,19 @@ Name GCHubViaCp
 EndMacro
 
 Name GCHubCpRun
-  ! Runs in CP - the line GCHubViaCp passed on (checked in GCHUB first)
+  ! Runs in CP - the line GCHubViaCp passed on (checked in GCHUB first), only
+  ! while GCHUB still waits for it
+  If GCHubCpGo <> 1 Then
+    Return
+  EndIf
+  GCHubCpGo = 0
   GCHubCpErr = 0
   On Error GCHubCpErr = _Error
   Evaluate GCHubCpLine$
   If GCHubCpErr <> 0 Then
     GCHubCpMsg$ = _ErrMsg$
   EndIf
-  GCHubCpBusy = 0
+  GCHubCpDone = 1
 EndMacro
 
 Name GCHubRunFile
@@ -497,9 +544,17 @@ Name GCHubRunFile
           GCHubE = 0
           GCHubM$ = ""
           GCHubPending = 0
+          If kd$ = "P" Then
+            GCHubCpIdle
+            If GCHubIdle <> 1 Then
+              GCHubPending = 2
+            EndIf
+            GCHubE = 0
+          EndIf
           If kd$ = "Q" Then
             Evaluate "Print #93, ""L" + tg$ + """, Chr$(9), " + bd$
-          Else
+          EndIf
+          If kd$ = "C" Then
             If GCHubMode$ = "CPMAIN" Then
               GCHubViaCp bd$
             Else
@@ -748,7 +803,7 @@ Name GCHubLoop
   GCHubWhyOff$ = "GCHubRun was set to 0"
   GCHubLastMode$ = "none"
   GCHubFatal$ = ""
-  GCHubCpBusy = 0
+  GCHubCpGo = 0
   GCHubCps$ = GCHubCpList$(1)
   GCHubOff = 1
   If Check(Variable, _Offline) = 1 Then

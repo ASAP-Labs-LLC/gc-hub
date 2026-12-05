@@ -72,6 +72,19 @@ def test_status_ok_and_find_from_the_heartbeat(kit):
     assert found.cp == "GCHUB" and found.kind == "probe"
 
 
+def test_find_says_not_enabled_when_chemstations_own_processor_doesnt_answer(kit):
+    """Review A1: the macro's real check for a dialog: CP must run a no-op."""
+    kit.mac.cps["cp"].blocked = True
+    found = kit.link.find()
+    assert found.enabled is False and "dialog" in found.busy_why
+    with pytest.raises(seqtable.NotReady) as e:
+        seqtable.check_ready(kit.link, "D7096")
+    assert "didn't answer" in e.value.reason
+    kit.mac.cps["cp"].blocked = False
+    kit.mac.advance(3)
+    assert kit.link.find().enabled is True
+
+
 def test_status_says_why_the_macro_isnt_running(tmp_path, clock):
     k = Kit(tmp_path, clock)
     state, why = k.link.status()
@@ -227,24 +240,34 @@ def test_a_file_the_macro_doesnt_pick_up_is_taken_back_and_never_runs(kit):
     assert kit.cs.seq_on == 0 and kit.mac.ran == []
 
 
-def test_a_command_still_waiting_in_cp_is_unknown(tmp_path, clock):
+def test_cp_mode_sends_nothing_while_cp_is_busy(tmp_path, clock):
     k = Kit(tmp_path, clock, mode="cp")
     k.start()
     k.mac.cps["cp"].blocked = True
+    with pytest.raises(cmdline.Busy) as e:
+        k.link.send(cb.set_text(1, "SampleName", "AF26"))
+    assert "was not sent" in e.value.reason
+    k.mac.cps["cp"].blocked = False
+    k.mac.advance(3)
+    assert k.cs.table[0]["SampleName"] == "Blank" and k.mac.ran == []
+
+
+def test_a_command_cp_took_too_long_for_is_unknown_and_withdrawn(tmp_path, clock):
+    k = Kit(tmp_path, clock, mode="cp")
+    k.start()
+    k.mac.cps["cp"].hold = {"GCHubCpRun"}
     with pytest.raises(cmdline.NotTaken) as e:
         k.link.send(cb.set_text(1, "SampleName", "AF26"))
-    assert "may still run" in e.value.reason
-    with pytest.raises(cmdline.Busy):
-        k.link.send(cb.set_text(2, "SampleName", "AF27"))
-    k.mac.cps["cp"].blocked = False
-    k.mac.advance(1)
-    assert k.cs.table[0]["SampleName"] == "AF26" and k.cs.table[1]["SampleName"] == "42100"
+    assert "withdrew it" in e.value.reason and "never later" in e.value.reason
+    k.mac.cps["cp"].hold = set()
+    k.mac.advance(3)
+    assert k.cs.table[0]["SampleName"] == "Blank" and k.mac.ran == []
 
 
 def test_a_claimed_command_with_no_answer_in_time_is_unknown(tmp_path, clock):
     k = Kit(tmp_path, clock, mode="cp", answer_timeout_s=5)
     k.start()
-    k.mac.cps["cp"].blocked = True                         # the macro waits 30 s for CP
+    k.mac.cps["cp"].hold = {"GCHubCpRun"}                  # the macro waits 30 s for CP
     with pytest.raises(cmdline.NotTaken) as e:
         k.link.send(cb.run_sequence())
     assert "didn't answer within 5 s" in e.value.reason
