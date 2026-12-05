@@ -637,3 +637,48 @@ Fixtures are cut from GC-2's logs with sample and data-file names replaced.
 - *Owner.* A device belongs to whoever turned it on last in that browser; anyone holding the endpoint (that browser) can turn it off. Every device gets every alert, so ownership only decides who manages it. At most 10 devices a person, 200 in all.
 - *Icons.* The favicon, rendered to PNG (192, 512, a square 180 for iOS, a 96 white badge for Android) by `tools/render_icons.py`.
 - *The phone.* Settings → Alerts has a QR code to its own page on the hub's https address (the vendored qrcode-generator kept from v9.0's ntfy page).
+
+## 27. v9.4: remote control through ChemStation's command line, no DDE (2026-12-04)
+
+**Why.** Ryan: "run the commands on the GC-2 … we don't need DDE". Proved on GC-2 on 2026-12-04 at 17:14, through HomeLink:
+- `Print "GC Hub test", _InstName$, ACQSTATUS$` was typed into ChemStation's **command line** (the box at the bottom of its window; `CmdLine ON|OFF`) and Enter pressed.
+- The message line answered "GC Hub test D7096 PRERUN". No crash.
+
+ChemStation documents the command line as the place to type any command, as an analyst does. Remote control uses it instead of DDE. DDE stays locked for good.
+
+**Transport (agent, on the GC PC; no HomeLink, no DDE).**
+- The agent finds ChemStation's main window (owned by `ChemMain.exe`, title `<InstName> (online): …`) and its command-line edit control, by window class/ID found on GC-2 during phase 0, never by screen coordinates.
+- It sets the box's text (`WM_SETTEXT`) and sends Enter to that control (`WM_KEYDOWN`/`WM_CHAR` VK_RETURN to the control itself). Focus is never taken from the person using the PC.
+- It reads the answer from the message line (the status bar's text, `WM_GETTEXT`/`SB_GETTEXT`) when a command prints one, and from ChemStation's log for state (§24).
+- One command at a time. The agent waits for the log or the message line to show the effect before the next, with a timeout and no retry storm.
+- If the command line is off, the agent turns it on with `CmdLine ON` only through the same box. If the box can't be found, the agent refuses with a plain reason.
+
+**Allowlist** (the agent builds every command itself from validated fields; the hub never sends command text, as §0 always said):
+
+| Op | Commands |
+|---|---|
+| read | `Print <allowlisted variable>` (`ACQSTATUS$`, `_SequenceOn`, `_MethFile$`, `_InstName$`, …) |
+| write sequence | `DelTabRow`/`InsTabRow`/`SetTabVal`/`SetTabText` on `_SEQUENCE[1]`, `"SeqTable1"`, columns `Vial`, `SampleName`, `Method`, `Inj`, `SampleType`, `DataFile`, `Comment` (names read from GC-2's `DEF_GC1.S`, to be confirmed with read-only `TabVal`/`TabText` in phase 0) |
+| run | `RunSequence` |
+| QC hold | `PauseSequence` (ChemStation pauses after the current run), `ResumeSequence` |
+| abort | `StopMethod` |
+| method | `LoadMethod <path>, <name>` (only names from the method list, §26) |
+
+Text values (sample names) are validated against the run-builder rules and quoted/escaped for ChemStation's macro language. No other command can be sent.
+
+**How the hub's sequences run.**
+- "Start" writes the hub's run list (Blank, QC, samples) into ChemStation's sequence table, row by row, then reads it back with `TabVal`/`TabText` and compares. Any difference means stop and say so.
+- Then it sends `RunSequence`.
+- **QC hold:** when the log shows a QC line's run starting, the agent sends `PauseSequence`, so ChemStation stops after that QC run. When the hub's verdict is a pass, `ResumeSequence`. A fail stays paused, and QC only follows (§11).
+- **Abort:** `StopMethod`.
+- The person can always use ChemStation directly. The log shows it, as now.
+
+**Phase 0 for this transport** (on GC-2, idle, someone aware; read-only first):
+1. Find the window and its controls.
+2. Read the current sequence table with `Print TabText(…)`/`TabVal(…)`.
+3. Write a 2-line test table (vial 1 Blank, vial 2 QC sample) and read it back, without running it.
+4. With someone at the GC and vials loaded: `RunSequence`, then `PauseSequence`/`ResumeSequence`, then `StopMethod`.
+
+Each step is recorded on the Setup page's part 3 trial. Remote control unlocks per GC only after all four.
+
+**Release.** v9.4.0. Until phase 0 for this transport passes on a GC, control on it stays locked, as now.
