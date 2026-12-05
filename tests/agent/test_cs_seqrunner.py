@@ -240,3 +240,18 @@ def test_parse_table_cuts_after_the_first_qc():
     assert seqrunner.parse_table({"table": [S1]}, QC) == []        # a QC go runs alone
     assert seqrunner.parse_table({}, BLANK) == []
     assert seqrunner.parse_table({"table": [BLANK]}, BLANK) is None
+
+
+def test_abort_never_stops_a_run_the_hub_did_not_start(kit):
+    """Review fix 7: with no block of the hub's in ChemStation (a person's own
+    run or sequence), Abort types nothing."""
+    kit.cs.table.append({"Vial": 5, "SampleName": "x", "Method": "D2887", "Inj": 1,
+                         "SampleType": 1, "DataFile": "", "Comment": ""})
+    kit.cs.run_sequence()                          # a person's sequence at the PC
+    kit.step()
+    out = kit.runner.handle_request({"id": "csr_9", "op": "abort", "args": {},
+                                     "issued_by": "Ryan"})
+    assert out == "refused" and "StopMethod" not in kit.cs.typed
+    kit.outbox.deliver(kit.client)
+    assert "hub" in kit.hub.cs_control_reports[-1][1]["error"]
+    assert kit.cs.seq_on == 1

@@ -354,6 +354,33 @@ def _start_refusal(conn, inst: dict, seq: dict, run_rows: list, now: datetime) -
         raise Refused(d.reason, _hold_message(d, name))
 
 
+ABORT_NOT_HUBS = ("{name} isn't running the hub's sequence now: the hub stops only its own runs; "
+                  "a run started at the PC is stopped at the PC.")
+
+
+def abort_refusal(iid: str, *, db=None, now=None) -> None:
+    """Review fix 7: raise ``Refused`` unless an Abort may go to the GC now:
+    remote control unlocked on it, allowed at its PC (the agent's last
+    report), and a run of its active hub sequence starting or running (so
+    ChemStation is running the hub's own block, never a person's run)."""
+    db = _db(db)
+    now = utc_now(now)
+    inst = _inst(iid, db)
+    name = _name(inst)
+    lock = run_setup.control_lock(iid, db=db, now=now)
+    if lock is not None:
+        raise Refused("control-locked", f"Remote control isn't available on {name}. {lock}")
+    block, _seen = cs_store.agent_cs.get(iid, db=db)
+    if not block or block.get("control_enabled") is not True:
+        raise Refused("consent", f"Remote control isn't allowed at {name}'s PC (its tray: Allow "
+                                 "remote control).")
+    seq = cs_store.sequences.active_for(iid, db=db)
+    rows = cs_store.runs.list_for(seq["id"], db=db) if seq else []
+    if not any(r["state"] in IN_FLIGHT for r in rows):
+        raise Refused("not-hub-run", ABORT_NOT_HUBS.format(name=name))
+    return None
+
+
 def wake_agent(iid: str, by: str, db) -> None:
     try:
         cs_control.issue(iid, "wake", {}, by=by, db=db)

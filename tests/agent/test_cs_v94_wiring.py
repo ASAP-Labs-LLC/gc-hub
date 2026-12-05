@@ -109,6 +109,7 @@ def test_the_hubs_sequence_runs_through_the_bridge(tmp_path, hub, clock, parts):
 def test_control_requests_reach_the_runner(tmp_path, hub, clock, parts):
     lb = _bridge(tmp_path, hub, clock, parts)
     lb.step()
+    lb.runner.t = {"seq": 7, "rows": [], "injected": 0, "in_run": False, "seq_seen": True, "since": 0, "pause_sent": False, "stopping": False, "last_inj": None, "expect": None, "aborted_by": None, "broken": False, "drain": False}
     lb.submit({"id": "csr_9", "op": "abort", "args": {}, "issued_by": "Ryan"})
     lb.step()
     assert parts.cs.typed[-1] == "StopMethod"

@@ -61,6 +61,8 @@ UNSURE = ("the command line's box didn't clear, so ChemStation may or may not ha
 RUNNING = ("RUN", "POSTRUN", "INJECTING")
 CONSENT_OFF = "remote control is off at this PC (tray: Allow remote control)"
 STOPPED_AT_PC = "ChemStation's sequence was stopped at the PC before this run"
+NOT_HUBS = ("ChemStation isn't running the hub's sequence: a run started at the PC is stopped "
+            "at the PC, never from the hub; nothing was sent")
 OPS = ("wake", "abort", "load-method")
 RID_RE = re.compile(r"[A-Za-z0-9_]{1,64}")
 
@@ -474,6 +476,9 @@ class SeqRunner:
             return self._final(rid, "done", detail="asking the hub for the next run")
         if not self.consent_fn():
             return self._final(rid, "refused", error=CONSENT_OFF)
+        if self.t is None:
+            # review fix 7: never stop a run or a sequence a person started at the PC
+            return self._final(rid, "refused", error=NOT_HUBS)
         if not self._accept(rid):
             return "not-accepted"
         unsure = False

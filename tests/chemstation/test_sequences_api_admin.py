@@ -84,6 +84,9 @@ def test_draft_start_and_discard(admin, cshub):
 def test_abort_needs_the_typed_name(admin, cshub):
     post, _c = admin
     assert post("/api/admin/instruments/gc2/chemstation/abort", confirm="nope")[1]["reason"] == "confirm"
+    cshub.ready()                                    # v9.4: only the hub's own run is aborted
+    _seq, (rid,) = make_sequence(cshub.db, [{"name": "Blank", "kind": "blank", "vial": 1}])
+    cs_store.runs.update(rid, state="running", db=cshub.db)
     code, body = post("/api/admin/instruments/gc2/chemstation/abort", confirm="gc-2")
     assert code == 200 and body["request"]["op"] == "abort"
 

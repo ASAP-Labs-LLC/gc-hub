@@ -302,6 +302,7 @@ def api_admin_cs_abort(iid):
     if err:
         return err
     _confirm(_instrument(iid), body)
+    sequences.abort_refusal(iid, db=_db())        # v9.4: only the hub's own run (409 otherwise)
     req = cs_control.issue(iid, "abort", {}, by=_by(), db=_db())
     return _ok({"request": cs_control.public(req)})
 
