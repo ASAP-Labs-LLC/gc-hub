@@ -371,3 +371,49 @@ def test_the_data_file_name_chemstation_used_is_not_flagged(kit, caplog):
     with caplog.at_level(logging.WARNING, logger="gc_agent.chemstation.seqrunner"):
         assert kit.run_until(lambda: (1, "running") in kit.reports())
     assert not any("names data file" in r.getMessage() for r in caplog.records)
+
+
+# ── round 3, B10: the hub's Pause -> StopMethod path, branch by branch ───────
+def test_the_hubs_pause_between_rows_is_stopmethod_at_once(kit):
+    """Between a block's runs (post-run, cool-down) nothing is injecting: no
+    PauseSequence, StopMethod at once; the rest of the block comes back later."""
+    _seq(kit, go(S1, [S2, QC]))
+    assert kit.run_until(lambda: (3, "ended") in kit.reports())
+    assert kit.cs.seq_on == 1 and kit.cs.phase in ("notready", "between")
+    kit.runner.set_sequence(7, state="paused")
+    kit.step()
+    assert kit.typed("PauseSequence") == [] and kit.typed("StopMethod") == ["StopMethod"]
+    assert kit.run_until(lambda: kit.cs.seq_on == 0 and kit.runner.t is None)
+    kit.step(50)
+    assert len(kit.cs.injections) == 1
+    assert not any(r == 4 for r, _s in kit.reports())         # paused by the hub: no refusal
+    assert kit.cs.table == []                                  # B2: the block left ChemStation
+
+
+def test_the_hubs_pause_during_a_run_waits_for_its_end_then_stops(kit):
+    _seq(kit, go(S1, [S2, QC]))
+    assert kit.run_until(lambda: (3, "running") in kit.reports())
+    kit.runner.set_sequence(7, state="paused")
+    kit.step()
+    assert kit.typed("PauseSequence") == ["PauseSequence"]
+    stopped_at = []
+    kit.cs.on_command = lambda text: stopped_at.append((kit.cs.phase, kit.cs.acq)) \
+        if text == "StopMethod" else None
+    assert kit.run_until(lambda: kit.typed("StopMethod") == ["StopMethod"], limit=2000)
+    assert stopped_at and stopped_at[0][1] not in ("RUN", "POSTRUN")   # never mid-run
+    assert kit.run_until(lambda: kit.cs.seq_on == 0)
+    assert len(kit.cs.injections) == 1 and (3, "ended") in kit.reports()
+
+
+def test_chemstation_already_paused_is_stopped_even_if_its_state_line_lags(kit):
+    """GC-2 logs "HandleSeqRunDone ... wPaused=1" when a pause took; if the log's
+    ACQ line still says RUN then, the paused sequence is still stopped."""
+    _seq(kit, go(S1, [S2, QC]))
+    assert kit.run_until(lambda: (3, "running") in kit.reports())
+    kit.runner.set_sequence(7, state="paused")
+    kit.step()
+    assert kit.typed("PauseSequence") == ["PauseSequence"]
+    kit.cs.RUN_S = 10 ** 6                                     # the ACQ line stays RUN
+    kit.cs.log("SEQ", "HandleSeqRunDone, bStopReq=0 wOverStop=0 wPaused=1")
+    kit.step()
+    assert kit.typed("StopMethod") == ["StopMethod"]
