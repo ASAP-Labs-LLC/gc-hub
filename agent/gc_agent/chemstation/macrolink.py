@@ -364,6 +364,20 @@ class MacroLink:
                     raise AnswerMissing("ChemStation could not read %s (%s)" % (e.text, msg))
         return out
 
+    def raw(self, lines):
+        """Phase 0's refusal probe (review B2): ``lines`` ([(kind, text)]) written
+        as they are, WITHOUT the agent's own check (``carried``), so the macro's
+        own check is what is tested. ("refused", why) when the macro refused
+        the file, else ("ran", what it answered)."""
+        try:
+            ans, tags = self._roundtrip(list(lines), True)
+        except Refused as exc:
+            if exc.reason.startswith("the GC Hub macro refused"):
+                return "refused", exc.reason
+            raise
+        return "ran", "; ".join("line %s: %s" % (t, " ".join(ans.status.get(t, ["no answer"])))
+                                for t in tags)
+
     def ping(self):
         """An empty command file there and back (nothing runs in ChemStation):
         the seconds it took."""

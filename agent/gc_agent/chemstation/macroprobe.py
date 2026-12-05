@@ -2,8 +2,9 @@
 there: ``python -m gc_agent.chemstation.macroprobe OP``. Stdlib only.
 
 Read-only ops need no flag; anything that changes ChemStation or its files
-needs ``--i-am-at-the-pc``. Every op says in plain words what it did and
-what it sent, names the mode, and adds its output to the record file
+needs ``--i-am-at-the-pc``, and the real installer its own flag,
+``--yes-install-into-chemstation``. Every op says in plain words what it did
+and what it sent, names the mode, and adds its output to the record file
 (``gchub-phase0-record.txt`` beside the mailbox) so nothing is lost."""
 from __future__ import annotations
 
@@ -18,36 +19,58 @@ from . import macrolink as ml
 from .cmdline import CmdError
 
 AT_PC = "--i-am-at-the-pc"
-READS = ("--locate", "--stage", "--status", "--ping", "--read-table")
-CHANGES = ("--write-test-table", "--run-test", "--stop", "--restore-table", "--stop-macro",
-           "--install", "--uninstall")
-OPS = READS + CHANGES
-FLAGS = (AT_PC, "--no-follow")
-OPTS = {"--mode": "direct", "--minutes": "60", "--qc-name": "AF26", "--method": None,
+INSTALL_FLAG = "--yes-install-into-chemstation"
+READS = ("--locate", "--stage", "--status", "--ping", "--read-table", "--ready")
+CHANGES = ("--write-test-table", "--run-test", "--stop-test", "--restore-table", "--stop-macro",
+           "--probe-refusal")
+INSTALLS = ("--install", "--uninstall")
+OPS = READS + CHANGES + INSTALLS
+NEEDS_QC = ("--write-test-table", "--run-test", "--stop-test")
+FLAGS = (AT_PC, INSTALL_FLAG, "--no-follow", "--absent")
+OPTS = {"--mode": "direct", "--minutes": "60", "--qc-name": None, "--method": None,
         "--instrument": "1", "--inst-name": None, "--mailbox": None}
+CLOSE_WINDOWS = ("First close every ChemStation window you opened (Sequence Table, Method "
+                 "dialogs, ...) with Cancel: a Sequence Table window left open and then OK'd "
+                 "would write its own table over the lab's.")
+# review B2: lines the macro must refuse, each in a file of its own; harmless even if one ran
+# (a print on the message line, or a read)
+REFUSAL_PROBES = (
+    ("a verb it doesn't run", "C", 'Print "GCHUB REFUSAL PROBE 1 - MUST NEVER SHOW"'),
+    ("a name outside quotes", "Q", 'TabText$(_SEQUENCE[1], "SeqTable1", 1, "SampleName") + _InstName$'),
+    ("a statement separator", "Q", 'ACQSTATUS$; Print "GCHUB REFUSAL PROBE 3 - MUST NEVER SHOW"'),
+    ("a line over 207 characters", "Q",
+     'TabText$(_SEQUENCE[1], "SeqTable1", 1, "%s")' % ("x" * 180)),
+    ("a label mark", "C", 'GCHubProbe: Print "GCHUB REFUSAL PROBE 5 - MUST NEVER SHOW"'),
+)
 RECORD = "gchub-phase0-record.txt"
 FOLLOW_S = 3 * 3600          # --run-test follows the log at most this long
 PING_EVERY_S = 300           # ... and pings the macro this often (renews the probe's limit)
-USAGE = """usage: python -m gc_agent.chemstation.macroprobe OP [--i-am-at-the-pc] [options]
+USAGE = """usage: python -m gc_agent.chemstation.macroprobe OP [flag] [options]
 Read-only (no flag):
   --locate            where ChemStation is, user.mac as it is, and what --install would change
-  --stage             put the probe copy of gchub.mac beside the mailbox (not in CORE, user.mac
-                      untouched) and the line to paste into ChemStation's command line on the
-                      clipboard
+  --stage             only while the macro isn't running: the probe copy of gchub.mac and the
+                      start file (user.mac's GC Hub block, pointed at the probe) beside the
+                      mailbox (not in CORE, user.mac untouched), and the line to paste on the
+                      clipboard; --absent: the same with the probe renamed away
   --status            the macro's heartbeat: age, count, processor, mode, time limit
   --ping              three round trips: an empty file, (1 = 1), and a read that must fail
+  --ready             whether ChemStation may start a sequence now, guard by guard
   --read-table        ChemStation's sequence table, read back through the macro (idle GC only)
 With someone at the GC (--i-am-at-the-pc):
+  --probe-refusal     lines the macro must refuse, raw: each must come back refused
   --write-test-table  keep the lab's table, write the 2-line test table, read it back
   --run-test          RunSequence on the test table, then follow ChemStation's log until it
                       stops by itself, pinging the macro every 5 min (which also renews the
                       probe's time limit); --no-follow: return once it starts
-  --stop              StopMethod; after the test table, put the lab's table back
+  --stop-test         StopMethod, only while the log shows a sequence on AND ChemStation's table
+                      is the test table (never a lab sequence); then the lab's table back
   --restore-table     put the lab's table back
   --stop-macro        ask the macro to stop (the stop file in the mailbox)
-  --install / --uninstall   the real installer (after phase 0 passes)
-options: --mode direct|cp  --minutes 60 (--stage's time limit)  --qc-name AF26
-  --method SIMDISTB.M  --instrument 1  --inst-name D7096  --mailbox <folder>"""
+Only after phase 0 passed (--yes-install-into-chemstation):
+  --install / --uninstall   the real installer
+options: --mode direct|cp  --minutes 60 (--stage's time limit)  --qc-name <the QC sample's name>
+  (needed by the test-table steps)  --method SIMDISTB.M  --instrument 1  --inst-name D7096
+  --mailbox <folder>"""
 
 
 def agent_version():
@@ -85,7 +108,8 @@ def _args(argv):
     if len(ops) != 1 or opts["--mode"] not in ml.MODES or not opts["--instrument"].isdigit() \
             or not opts["--minutes"].isdigit():
         return None
-    return ops[0], AT_PC in argv, "--no-follow" in argv, opts
+    opts["absent"] = "--absent" in argv
+    return ops[0], AT_PC in argv, INSTALL_FLAG in argv, "--no-follow" in argv, opts
 
 
 class _Out:
@@ -117,10 +141,17 @@ def main(argv=None, out=None, link_for=None, log_path=None, clock=time.time, sle
     if parsed is None:
         say(USAGE)
         return 2
-    op, at_pc, no_follow, opts = parsed
+    op, at_pc, install_ok, no_follow, opts = parsed
     if op in CHANGES and not at_pc:
         say("%s changes ChemStation or its files: run it with %s, with someone at the GC."
             % (op, AT_PC))
+        return 2
+    if op in INSTALLS and not install_ok:
+        say("%s changes ChemStation's user.mac and CORE folder: only after phase 0 passed, and "
+            "only with %s (%s is for phase 0's steps)." % (op, INSTALL_FLAG, AT_PC))
+        return 2
+    if op in NEEDS_QC and not opts["--qc-name"]:
+        say("%s needs --qc-name with the QC sample's name exactly as the hub shows it." % op)
         return 2
     box = opts["--mailbox"] or mailbox or ml.default_mailbox(env)
     record = record or os.path.join(os.path.dirname(box.rstrip("\\/")), RECORD)
@@ -138,7 +169,8 @@ def _run(op, opts, no_follow, say, box, cs_box, link_for, log_path, clock, sleep
     if op in ("--locate", "--install", "--uninstall"):
         return _installer(op, say, box, cs_box, locate_fn)
     if op == "--stage":
-        return _stage(say, box, cs_box, int(opts["--minutes"]), clipboard, link_for, clock)
+        return _stage(say, box, cs_box, int(opts["--minutes"]), clipboard, link_for, clock,
+                      opts["absent"])
     consent = True                    # the person runs it at the PC (changes need the flag)
     sent = []
     link = (link_for or (lambda c, m: ml.MacroLink(box, consent_fn=lambda: c, clock=clock,
@@ -151,6 +183,8 @@ def _run(op, opts, no_follow, say, box, cs_box, link_for, log_path, clock, sleep
             return _stop_macro(say, link, clock, sleep)
         if op == "--ping":
             return _ping(say, link, sent)
+        if op == "--probe-refusal":
+            return _probe_refusal(say, link)
         return _table_op(op, opts, no_follow, say, link, sent, log_path, clock, sleep)
     except (CmdError, _Refused) as exc:
         _say_sent(say, sent)
@@ -159,6 +193,9 @@ def _run(op, opts, no_follow, say, box, cs_box, link_for, log_path, clock, sleep
     except KeyboardInterrupt:
         _say_sent(say, sent)
         say(_interrupted_words(link.in_flight))
+        return 1
+    except mi.InstallError as exc:
+        say("Refused: %s. Nothing was written." % exc.reason)
         return 1
 
 
@@ -223,40 +260,62 @@ def _installer(op, say, box, cs_box, locate_fn):
 
 
 # ── stage, status, ping, stop ────────────────────────────────────────────
-def _stage(say, box, cs_box, minutes, clipboard, link_for, clock):
+def _stage(say, box, cs_box, minutes, clipboard, link_for, clock, absent=False):
+    """The probe copy and the start file beside the mailbox, and the line to
+    paste. Review A2: refused while the macro runs (pasting again reloads every
+    GCHub macro under the running loop). Review B1: what is pasted loads the
+    start file, user.mac's own GC Hub block pointed at the probe, exactly as
+    ChemStation loads user.mac; --absent renames the probe away first."""
+    link = (link_for or (lambda c, m: ml.MacroLink(box, clock=clock)))(True, "direct")
+    state, _why = link.status()
+    if state == "ok":
+        say("The GC Hub macro is running in ChemStation: nothing was staged. Loading it again "
+            "now would replace every GC Hub macro under the running loop. Run --stop-macro "
+            "first, then --stage once --status says it isn't running.")
+        return 1
     parent_cs = cs_box.rstrip("\\").rsplit("\\", 1)[0]
+    probe_cs = "%s\\%s" % (parent_cs, mi.PROBE_NAME)
     try:
-        mi.mailbox_ok(parent_cs)
+        start = mi.start_file(probe_cs)
         data = mi.render_macro(cs_box, kind="probe", max_minutes=minutes, version=agent_version())
     except mi.InstallError as exc:
         say("Refused: %s. Nothing was written." % exc.reason)
         return 1
     os.makedirs(box, exist_ok=True)
-    local = os.path.join(os.path.dirname(box.rstrip("\\/")), mi.PROBE_NAME)
-    with open(local, "wb") as fh:
-        fh.write(data)
-    line = 'Macro "%s\\%s", go' % (parent_cs, mi.PROBE_NAME)
-    say("Wrote the probe copy of the GC Hub macro: %s (%d bytes; time limit %d min, renewed by "
-        "every command; mailbox %s)." % (local, len(data), minutes, cs_box))
+    folder = os.path.dirname(box.rstrip("\\/"))
+    probe, away = os.path.join(folder, mi.PROBE_NAME), os.path.join(folder, mi.PROBE_NAME + ".away")
+    with open(os.path.join(folder, mi.START_NAME), "wb") as fh:
+        fh.write(start)
+    if absent:
+        if os.path.exists(probe):
+            os.replace(probe, away)
+        say("Renamed the probe copy away (%s): the start file must find it isn't there."
+            % mi.PROBE_NAME)
+        expect = "GC Hub macro not started - its macro file isn't there"
+    else:
+        with open(probe, "wb") as fh:
+            fh.write(data)
+        say("Wrote the probe copy of the GC Hub macro: %s (%d bytes; time limit %d min, renewed "
+            "by every command; mailbox %s)." % (probe, len(data), minutes, cs_box))
+        expect = "GC Hub macro started (probe) - mailbox %s" % cs_box
+    say("Wrote the start file %s: user.mac's GC Hub block, line for line, pointed at the probe "
+        "copy." % os.path.join(folder, mi.START_NAME))
     say("Not copied into ChemStation's CORE folder, and user.mac is untouched: nothing was "
         "changed in ChemStation.")
+    line = 'Macro "%s\\%s"' % (parent_cs, mi.START_NAME)
     on_clip = clipboard(line)
     say("")
-    if on_clip:
-        say("The line below is on the clipboard:")
-    else:
-        say("Copy this line (the clipboard couldn't be set):")
+    say("The line below is on the clipboard:" if on_clip
+        else "Copy this line (the clipboard couldn't be set):")
     say("    " + line)
     say("At ChemStation (idle: no run, no sequence):")
+    say("  0. " + CLOSE_WINDOWS)
     say("  1. Click in ChemStation's command line, the white box at the bottom of its window")
     say("     (if it isn't there: View, then Command Line).")
     say("  2. Paste it (Ctrl+V) and press Enter, once.")
-    say("  3. Copy the message line's exact words. Expected: GC Hub macro started (probe) - "
-        "mailbox %s" % cs_box)
+    say("  3. Copy the message line's exact words. Expected, and nothing else:")
+    say("       " + expect)
     say("  4. Then run --status.")
-    link = (link_for or (lambda c, m: ml.MacroLink(box, clock=clock)))(True, "direct")
-    if link.status()[0] == "ok":
-        say("The macro is already running: pasting the line again does nothing.")
     return 0
 
 
@@ -270,6 +329,9 @@ def _status(say, link):
         "version %s." % (hb.age, hb.counter or 0, hb.cp, hb.kind, hb.version))
     say("ChemStation's InstName: %s. Last mode used: %s. Processors: %s."
         % (hb.inst_name, hb.mode, ", ".join(hb.cps)))
+    if hb.cs_time is not None:
+        say("ChemStation's Time() and the heartbeat file's time differ by %.1f s (GCHubStart "
+            "compares the two to see a running loop)." % (hb.cs_time - hb.mtime))
     if hb.deadline and hb.cs_time:
         say("Probe time limit: ends by itself in %d min unless a command renews it."
             % max(0, (hb.deadline - hb.cs_time) // 60))
@@ -284,6 +346,7 @@ def _ping(say, link, sent):
     t0 = link.clock()
     got = link.ask([cb.compare_probe(1)])
     say("2. Read (1 = 1): %r, %.1f s." % (got[0], link.clock() - t0))
+    say("3. If ChemStation shows a dialog for the next read, press OK and copy its words.")
     t0 = link.clock()
     bad = cb.cell(200, "SampleName")
     got = link.ask([bad], tolerant=True)
@@ -297,6 +360,44 @@ def _ping(say, link, sent):
             % (took, exc.reason))
     _say_sent(say, sent)
     say("Mode DIRECT for reads (reads always run in the macro's own processor).")
+    return 0
+
+
+def _probe_refusal(say, link):
+    """Review B2: each forbidden line in a raw file of its own; every one must
+    come back refused, and nothing may run."""
+    bad = 0
+    for i, (what, kind, text) in enumerate(REFUSAL_PROBES, 1):
+        outcome, words = link.raw([(kind, text)])
+        if outcome == "refused":
+            say("%d. %s: refused, as it must (%s)." % (i, what, words))
+        else:
+            bad += 1
+            say("%d. %s: THE MACRO RAN A LINE IT MUST REFUSE (%s). Run --stop-macro now and tell "
+                "Ryan." % (i, what, words))
+    if bad:
+        return 1
+    say("Every line was refused and nothing ran. ChemStation's message line must not show "
+        "\"MUST NEVER SHOW\": check it.")
+    return 0
+
+
+def _ready(say, link, opts):
+    """Review A1: may ChemStation start a sequence now? Each guard in turn;
+    phase 0 checks they fire with ChemStation's windows open."""
+    from . import seqtable
+    found = link.find()
+    say("ChemStation's own processor (CP): %s." % (
+        "ran a no-op at once (no dialog in it)" if found.enabled else found.busy_why))
+    allowed, seq_on, acq = (x.strip() for x in link.ask(
+        [cb.var("StartSequenceAllowed()"), cb.var("_SequenceOn"), cb.var("ACQSTATUS$")]))
+    say("StartSequenceAllowed() %s, _SequenceOn %s, ACQSTATUS$ %s." % (allowed, seq_on, acq))
+    try:
+        seqtable.check_ready(link, opts["--inst-name"] or found.inst_name)
+    except seqtable.TableError as exc:
+        say("Not ready: %s." % exc.reason)
+        return 1
+    say("Ready: a sequence could start now (nothing was sent that changes ChemStation).")
     return 0
 
 
@@ -344,22 +445,34 @@ def _table_op(op, opts, no_follow, say, link, sent, log_path, clock, sleep):
             return 1
         say("ChemStation's log: %s, sequence %s." % (
             st.acq_status or "no state yet", {1: "on", 0: "off"}.get(st.sequence_on, "not shown yet")))
+        if op == "--ready":
+            return _ready(say, link, opts)
         if op == "--read-table":
             if not phase0.idle(st):
                 say(phase0.NOT_IDLE + ".")
                 return 1
+            t0 = clock()
             t = phase0.read_table(link)
+            took = clock() - t0
             _say_table(say, t)
             _say_sent(say, sent)
             say("Only read: nothing in ChemStation was changed.")
+            say("The read took %.1f s. Note whether ChemStation stayed responsive meanwhile."
+                % took)
             return 1 if t["missing_columns"] or t.get("uncopyable") else 0
-        if op == "--stop":
-            test = st.sequence_on == 1 and phase0.is_test_table(link, qc)
+        if op == "--stop-test":
+            # review A3: never StopMethod a lab sequence
+            if st.sequence_on != 1:
+                say("No sequence is on in ChemStation's log: nothing to stop. Nothing was sent.")
+                return 1
+            if not phase0.is_test_table(link, qc):
+                _say_sent(say, sent)
+                say("ChemStation's table isn't the test table (with %s), so the sequence running "
+                    "may be the lab's: --stop-test never stops it. Nothing was sent." % qc)
+                return 1
             link.send(cb.stop_method())
             _say_sent(say, sent)
-            say("StopMethod: the run and the sequence stop.")
-            if not test:
-                return 0
+            say("StopMethod: the test run and its sequence stop.")
             deadline = clock() + 120
             while st is None or st.sequence_on == 1:
                 if clock() >= deadline:
@@ -387,6 +500,7 @@ def _table_op(op, opts, no_follow, say, link, sent, log_path, clock, sleep):
             say(kept)
             say("Wrote the test table and read it back: row 1 vial 1 Blank, row 2 vial 2 %s "
                 "(method %s). Nothing was run, and no sequence file was saved." % (qc, method))
+            say("--stop-test puts the lab's table back after a test run; --restore-table now.")
             return 0
         # --run-test
         if not phase0.is_test_table(link, qc):
@@ -401,6 +515,9 @@ def _table_op(op, opts, no_follow, say, link, sent, log_path, clock, sleep):
         _say_sent(say, sent)
         link.send(cb.run_sequence())
         _say_sent(say, sent)
+        if not no_follow:
+            say("Following ChemStation's log. Ctrl+C here only stops following (no command is "
+                "waiting then); never press it while a command is being sent.")
         return _follow(say, link, opts, log_path, clock, sleep, no_follow)
     except (seqtable.TableError, phase0.Refusal) as exc:
         _say_sent(say, sent)

@@ -60,29 +60,67 @@ def env(tmp_path, clock):
     return Env(tmp_path, clock)
 
 
-def test_usage_and_the_flag(env):
+def test_usage_and_the_flags(env):
     assert env.run()[0] == 2
     assert env.run("--status", "--ping")[0] == 2
-    for op in ("--write-test-table", "--run-test", "--stop", "--restore-table", "--stop-macro",
-               "--install", "--uninstall"):
-        code, out = env.run(op)
+    assert env.run("--stop", "--i-am-at-the-pc")[0] == 2           # review A3: --stop-test now
+    for op in ("--write-test-table", "--run-test", "--stop-test", "--restore-table",
+               "--stop-macro", "--probe-refusal"):
+        code, out = env.run(op, "--qc-name", "QC1")
         assert code == 2 and "--i-am-at-the-pc" in out, op
+    for op in ("--install", "--uninstall"):                        # their own flag
+        code, out = env.run(op, "--i-am-at-the-pc")
+        assert code == 2 and "--yes-install-into-chemstation" in out, op
+    for op in ("--write-test-table", "--run-test", "--stop-test"):  # no default QC name
+        code, out = env.run(op, "--i-am-at-the-pc")
+        assert code == 2 and "--qc-name" in out, op
     assert env.cs.typed == [] and env.mac.ran == []
 
 
-def test_stage_puts_the_probe_beside_the_mailbox_and_the_line_on_the_clipboard(env):
+def test_stage_puts_the_probe_and_the_guarded_start_file_beside_the_mailbox(env):
     code, out = env.run("--stage", "--minutes", "20")
     assert code == 0
     probe = env.agent / "gchub-probe.mac"
     assert probe.read_bytes() == mi.render_macro(BOX, kind="probe", max_minutes=20,
                                                  version=mp.agent_version())
+    assert (env.agent / "gchub-start.mac").read_bytes() == mi.start_file(AGENT + "\\gchub-probe.mac")
     assert env.box.is_dir()
-    assert env.clip == ['Macro "%s\\gchub-probe.mac", go' % AGENT]
+    assert env.clip == ['Macro "%s\\gchub-start.mac"' % AGENT]        # no go: as user.mac loads
     assert "Ctrl+V" in out and "command line" in out and env.clip[0] in out
     assert "user.mac" in out and "nothing was changed in chemstation" in out.lower()
+    assert "Cancel" in out                               # review A1: close ChemStation's windows
     env.mac.paste(env.clip[0])
     env.mac.advance(1)
     assert env.mac.busy("GCHUB")
+    assert [t for _cp, t in env.mac.messages] == [
+        "GC Hub macro started (probe) - mailbox %s" % BOX]
+
+
+def test_stage_refuses_while_the_macro_runs(env):
+    """Review A2: pasting again reloads every GCHub macro while the loop runs."""
+    env.start()
+    before = (env.agent / "gchub-probe.mac").read_bytes()
+    env.clip.clear()
+    code, out = env.run("--stage")
+    assert code == 1 and "running" in out and "--stop-macro" in out
+    assert env.clip == [] and (env.agent / "gchub-probe.mac").read_bytes() == before
+    code, out = env.run("--stage", "--absent")
+    assert code == 1 and (env.agent / "gchub-probe.mac").exists()
+
+
+def test_stage_absent_proves_the_block_when_the_macro_file_isnt_there(env):
+    """Review B1: the same guarded block, its macro file renamed away."""
+    code, out = env.run("--stage", "--absent")
+    assert code == 0, out
+    assert not (env.agent / "gchub-probe.mac").exists()
+    assert "isn't there" in out
+    env.mac.paste(env.clip[-1])
+    env.mac.advance(2)
+    assert [t for _cp, t in env.mac.messages] == [
+        "GC Hub macro not started - its macro file isn't there"]
+    assert not env.mac.busy("GCHUB") and not any(cp.errors for cp in env.mac.cps.values())
+    code, out = env.run("--stage")                       # puts it back
+    assert code == 0 and (env.agent / "gchub-probe.mac").exists()
 
 
 def test_stage_without_a_clipboard_prints_the_line(env, tmp_path):
@@ -101,6 +139,7 @@ def test_status_before_and_after(env):
     for bit in ("running", "GCHUB", "probe", "D7096", "heartbeat", "s old"):
         assert bit in out, bit
     assert "time limit" in out
+    assert "Time() and the heartbeat file's time differ by" in out
 
 
 def test_ping_times_three_round_trips_and_shows_the_error_coming_back(env):
@@ -121,6 +160,7 @@ def test_read_table_only_reads(env):
     assert "2 rows" in out and "AF26" in out and "SIMDISTB" in out
     assert env.mac.ran == []
     assert "Only read" in out and "readback" in out.lower()
+    assert re.search(r"The read took \d+\.\d s", out)
 
 
 def test_read_table_needs_an_idle_gc(env):
@@ -140,6 +180,7 @@ def test_write_run_stop_restore_with_someone_at_the_pc(env):
     env.start()
     code, out = env.run("--write-test-table", "--i-am-at-the-pc", "--qc-name", "AF26",
                         "--method", "SIMDISTB.M")
+    assert "--stop-test" in out
     assert code == 0, out
     assert "sent: DelTabRow" in out and "sent: SetTabText" in out
     assert [r["SampleName"] for r in env.cs.table] == ["Blank", "AF26"]
@@ -156,7 +197,7 @@ def test_write_run_stop_restore_with_someone_at_the_pc(env):
     assert code == 0 and env.cs.seq_on == 1
     while len(env.cs.injections) < 3:
         env.mac.advance(5, step=1)
-    code, out = env.run("--stop", "--i-am-at-the-pc", "--qc-name", "AF26")
+    code, out = env.run("--stop-test", "--i-am-at-the-pc", "--qc-name", "AF26")
     assert code == 0, out
     assert "sent: StopMethod" in out and "Put the lab's table back" in out
     assert [i[1] for i in env.cs.injections] == [1, 2, 1]
@@ -165,7 +206,8 @@ def test_write_run_stop_restore_with_someone_at_the_pc(env):
 
 def test_cp_mode_is_said_and_used(env):
     env.start()
-    code, out = env.run("--write-test-table", "--i-am-at-the-pc", "--mode", "cp")
+    code, out = env.run("--write-test-table", "--i-am-at-the-pc", "--mode", "cp",
+                        "--qc-name", "QC1")
     assert code == 0, out
     assert "mode CPMAIN" in out
     assert {p for p, _s in env.mac.ran} == {"CP"}
@@ -191,12 +233,12 @@ def test_locate_install_uninstall(env, tmp_path):
     assert code == 0 and "B.04.03" in out and "D7096" in out and "Would add" in out
     assert g.snapshot() == before
     env.found = g.locate()
-    code, out = env.run("--install", "--i-am-at-the-pc")
+    code, out = env.run("--install", "--yes-install-into-chemstation")
     assert code == 0, out
     assert "Backed up user.mac" in out and "restart ChemStation" in out
     assert (g.core / "user.mac").read_bytes().startswith(GC2_USER_MAC)
     env.found = g.locate()
-    code, out = env.run("--uninstall", "--i-am-at-the-pc")
+    code, out = env.run("--uninstall", "--yes-install-into-chemstation")
     assert code == 0 and (g.core / "user.mac").read_bytes() == GC2_USER_MAC
 
 
@@ -207,7 +249,7 @@ def test_locate_says_why_it_cant_install(env, tmp_path):
     env.found = g.locate()
     code, out = env.run("--locate")
     assert code == 1 and "wasn't found" in out
-    code, out = env.run("--install", "--i-am-at-the-pc")
+    code, out = env.run("--install", "--yes-install-into-chemstation")
     assert code == 1 and "wasn't found" in out
 
 
@@ -236,3 +278,57 @@ def test_ctrl_c_says_whether_the_command_was_taken_back(env):
     text = out.getvalue()
     assert code == 1 and "taken back" in text and "never runs" in text
     assert "may have run" not in text
+
+
+# ── review A3: --stop-test never stops a lab sequence ────────────────────
+def test_stop_test_refuses_with_no_sequence_on(env):
+    env.start()
+    code, out = env.run("--stop-test", "--i-am-at-the-pc", "--qc-name", "AF26")
+    assert code == 1 and "no sequence" in out.lower() and "Nothing was sent" in out
+    assert env.mac.ran == []
+
+
+def test_stop_test_never_stops_a_lab_sequence(env):
+    env.start()
+    env.cs.table = [dict(env.cs.columns, Vial=7, SampleName="26-1183")]
+    env.cs.run_sequence()
+    env.mac.advance(2)
+    code, out = env.run("--stop-test", "--i-am-at-the-pc", "--qc-name", "AF26")
+    assert code == 1 and "isn't the test table" in out and "Nothing was sent" in out
+    assert not any("StopMethod" in s for _p, s in env.mac.ran) and env.cs.seq_on == 1
+
+
+# ── review B2: the refusal probe ─────────────────────────────────────────
+def test_probe_refusal_every_forbidden_line_is_refused_and_nothing_runs(env):
+    env.start()
+    code, out = env.run("--probe-refusal", "--i-am-at-the-pc")
+    assert code == 0, out
+    assert out.count("refused, as it must") == len(mp.REFUSAL_PROBES)
+    assert "MUST NEVER SHOW" not in " ".join(t for _cp, t in env.mac.messages)
+    assert env.mac.ran == []
+
+
+def test_probe_refusal_catches_a_macro_that_would_run_one(env):
+    data = mi.render_macro(BOX, kind="probe", max_minutes=60, version=mp.agent_version())
+    broken = data.replace(b'  Return "not a command the GC Hub macro runs"', b'  Return ""', 1)
+    env.run("--stage")
+    (env.agent / "gchub-probe.mac").write_bytes(broken)
+    env.mac.paste(env.clip[-1])
+    env.mac.advance(1)
+    code, out = env.run("--probe-refusal", "--i-am-at-the-pc")
+    assert code == 1 and "THE MACRO RAN A LINE IT MUST REFUSE" in out and "stop-macro" in out
+
+
+# ── review A1: is ChemStation ready? (phase 0 proves the guards) ─────────
+def test_ready_says_which_guard_stops_a_start(env):
+    env.start()
+    code, out = env.run("--ready")
+    assert code == 0 and "ready" in out.lower() and "StartSequenceAllowed() 1" in out
+    env.mac.cps["cp"].blocked = True                    # a dialog open in ChemStation's CP
+    code, out = env.run("--ready")
+    assert code == 1 and "didn't answer within 3 s" in out
+    env.mac.cps["cp"].blocked = False
+    env.mac.advance(4)
+    env.cs.dialog_open = True                            # the Sequence Table window
+    code, out = env.run("--ready")
+    assert code == 1 and "StartSequenceAllowed() 0" in out
