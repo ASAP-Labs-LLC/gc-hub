@@ -509,3 +509,15 @@ def test_read_shapes_runs_under_either_encoding(env, monkeypatch):
     code, out = env.run("--read-shapes", "--encoding", "ansi")
     assert code == 0 and "encoding ansi" in out and set(seen) == {b"GC"}, out
     assert "All 21 read shapes passed" in out
+
+
+def test_read_shapes_says_fail_when_row_1s_vial_isnt_a_number_it_compares(env, monkeypatch):
+    """A Vial read that isn't a plain number is a FAIL line, never a traceback."""
+    env.start()
+    monkeypatch.setattr(mp, "_shape_read", lambda link, expr, expect=None: (
+        (True, "1e+005") if expr.text.endswith('"Vial")') and expr.text.startswith("TabVal(")
+        else (True, "1")))
+    code, out = env.run("--read-shapes")
+    assert code == 1
+    assert any(ln.startswith("FAIL  GCHubEq(TabVal(") and "1e+005" in ln
+               for ln in out.splitlines()), out

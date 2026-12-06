@@ -541,8 +541,14 @@ def _read_shapes(say, link, log_path, instrument):
     results.append((cb.cell(row, "SampleName", number=False).text,)
                    + _shape_read(link, cb.cell(row, "SampleName", number=False)))
     if row:                                      # a kept number's comparison needs a row
-        same = cb.same_number(row, "Vial", words if ok else "0")
-        results.append((same.text,) + _shape_read(link, same, "1" if ok else None))
+        try:
+            same = cb.same_number(row, "Vial", words if ok else "0")
+        except cb.BadArgument:
+            results.append(('GCHubEq(TabVal(_SEQUENCE[1], "SeqTable1", %d, "Vial"), ...)' % row,
+                            False, "row %d's Vial read %r, not a number the agent compares"
+                            % (row, words)))
+        else:
+            results.append((same.text,) + _shape_read(link, same, "1" if ok else None))
     else:
         say("ChemStation's table has no row 1: the kept-number comparison isn't read.")
     say("Each read shape the product uses, in a command file of its own (row %d):" % row)
