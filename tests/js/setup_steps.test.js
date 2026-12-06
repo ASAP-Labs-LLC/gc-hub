@@ -90,7 +90,7 @@ module.exports = (t) => {
     t.eq(RS.plainItem('tried', { gc: 'GC-2', done: true, fourSteps: true }).text, 'Done: all four steps worked on GC-2.');
 
     // ── the GC Hub macro in part 3: its state, Install on GC-x, the agent's words ──
-    const mv = (view, lock) => RS.macroView(view, lock || null, 'GC-2', NOW);
+    const mv = (view, lock, allowed) => RS.macroView(view, lock || null, 'GC-2', NOW, allowed !== false);
     let m = mv({ macro: 'ok', macro_version: '9.5.0' });
     t.eq(m.state, 'ok');
     t.eq(m.line, 'GC Hub macro on GC-2: running (v9.5.0)');
@@ -119,21 +119,31 @@ module.exports = (t) => {
     t.eq(m.text, "Checking: sent by Ryan 1 min ago, waiting for GC-2's PC.");
     // the check's words (what was found and what would change), then the install's
     const LINES = ['ChemStation: C:\\Chem32', '', 'Installing would add 3 lines to user.mac'];
-    m = mv({ macro: 'not-installed', macro_setup: { action: 'check', state: 'done', lines: LINES, installable: true } });
+    const JUST = '2026-12-04T10:08:00Z';                 // 2 minutes before NOW
+    m = mv({ macro: 'not-installed', macro_setup: { action: 'check', state: 'done', lines: LINES, installable: true, finished_at: JUST } });
     t.eq(m.status, 'done');
     t.eq(m.lines, LINES);
     t.eq(m.text, 'GC-2\'s PC checked: this is what installing would change.');
     t.eq(m.restart, false);
     t.eq(m.canInstall, true);
     t.eq(m.checkLabel, 'Check GC-2 again');
-    t.eq(mv({ macro: 'not-installed', macro_setup: { action: 'check', state: 'done', lines: LINES, installable: false } }).canInstall, false);
-    t.eq(mv({ macro: 'not-installed', macro_setup: { action: 'check', state: 'done', installable: true } },
+    t.eq(mv({ macro: 'not-installed', macro_setup: { action: 'check', state: 'done', lines: LINES, installable: false, finished_at: JUST } }).canInstall, false);
+    t.eq(mv({ macro: 'not-installed', macro_setup: { action: 'check', state: 'done', installable: true, finished_at: JUST } },
             { reason: 'agent-old', text: 'x', help: '/help#lock-agent-old' }).canInstall, false);
+    // stage-2 review: a check counts for 15 minutes, and only where an admin allowed installing
+    m = mv({ macro: 'not-installed', macro_setup: { action: 'check', state: 'done', lines: LINES, installable: true,
+                                                    finished_at: '2026-12-04T09:50:00Z' } });
+    t.eq(m.canInstall, false);
+    t.eq(m.text, "GC-2's PC checked 20 min ago: a check counts for 15 minutes, so check again to install.");
+    m = mv({ macro: 'not-installed', macro_setup: { action: 'check', state: 'done', lines: LINES, installable: true, finished_at: JUST } }, null, false);
+    t.eq(m.canInstall, false);
+    t.eq(m.installWhy, 'Installing is off for GC-2 until an admin turns on the switch beside it.');
+    t.eq(RS.INSTALL_SWITCH_TEXT('GC-2'), 'Off until an admin turns it on. Even then, someone at GC-2 must say Yes on its screen before anything changes.');
     m = mv({ macro: 'installed-not-running', macro_setup: { action: 'install', state: 'done', installed: true,
              lines: LINES.concat(['Restart ChemStation once: it starts the GC Hub macro from then on.']) } });
     t.eq(m.text, 'Installed on GC-2.');
     t.eq(m.restart, true);
-    t.eq(m.restartText, 'Restart ChemStation once on GC-2: it starts the GC Hub macro from then on.');
+    t.eq(m.restartText, 'Restart ChemStation once on GC-2, when no run is going: it starts the GC Hub macro from then on.');
     t.eq(m.canInstall, false);
     t.eq(mv({ macro: 'ok', macro_setup: { action: 'install', state: 'done', installed: true, lines: [] } }).restart, false);
     m = mv({ macro: 'not-installed', macro_setup: { action: 'install', state: 'refused',
@@ -144,7 +154,9 @@ module.exports = (t) => {
     t.eq(m.text, "It failed: the GC Hub macro wasn't installed: ChemStation wasn't found.");
 
     // ── phase 0's two settings: the safe defaults until phase 0 decides ──
-    t.eq(RS.macroSettingsView({}), { mode: 'cp', guard: true, safe: true });
-    t.eq(RS.macroSettingsView({ macro_mode: 'direct', macro_cp_guard: false }), { mode: 'direct', guard: false, safe: false });
+    t.eq(RS.macroSettingsView({}), { mode: 'cp', guard: true, encoding: 'utf-16-le', safe: true });
+    t.eq(RS.macroSettingsView({ macro_mode: 'direct', macro_cp_guard: false }), { mode: 'direct', guard: false, encoding: 'utf-16-le', safe: false });
+    t.eq(RS.macroSettingsView({ macro_cmd_encoding: 'ansi' }), { mode: 'cp', guard: true, encoding: 'ansi', safe: false });
     t.eq(RS.MACRO_MODES.map(o => o.value), ['cp', 'direct']);
+    t.eq(RS.MACRO_ENCODINGS.map(o => o.value), ['utf-16-le', 'ansi']);
 };

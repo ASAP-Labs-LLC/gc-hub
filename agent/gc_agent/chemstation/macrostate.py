@@ -87,6 +87,7 @@ def read(link, running=None, found=None, cs_started=None):
                                                   "macro didn't start with it: look at "
                                                   "ChemStation's message line during start-up",
                          version)
-        return State("installed-not-running", "restart ChemStation once to start it", version)
+        return State("installed-not-running", "restart ChemStation once, when no run is going, "
+                                              "to start it", version)
     detail = found.problem if found is not None and found.problem else None
     return State("not-installed", detail, version)

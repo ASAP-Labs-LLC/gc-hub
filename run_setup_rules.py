@@ -99,7 +99,8 @@ MACRO_LOCKS = {
                                        "GC PC: install it here (Install on the GC) or from the "
                                        "agent's tray at the PC"),
     "installed-not-running": ("not-restarted", "the GC Hub macro is installed but hasn't "
-                                               "started: restart ChemStation once on the GC PC"),
+                                               "started: restart ChemStation once on the GC PC, "
+                                               "when no run is going"),
     "closed": ("closed", "ChemStation is closed on the GC PC"),
     "offline": ("offline", "ChemStation on the GC PC is an offline (data analysis) session; the "
                            "GC Hub macro runs only in the online one"),

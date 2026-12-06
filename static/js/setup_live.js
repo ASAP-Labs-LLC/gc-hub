@@ -373,18 +373,31 @@
             if (!st.cl || !st.cl.fourSteps) { box.hidden = true; box.replaceChildren(); return; }
             box.hidden = false;
             if (busy(box)) return;                       // phase 0's settings being edited
-            const m = RS.macroView(view(), st.cl.controlLock, NAME, Date.now());
+            const allowed = settings().macro_install_allowed === true;
+            const m = RS.macroView(view(), st.cl.controlLock, NAME, Date.now(), allowed);
             const ms = RS.macroSettingsView(settings());
             const msg = msgs.macro;
             const mode = h('select', { id: 'rs-macro_mode', 'aria-label': 'Where the macro runs commands' },
                 ...RS.MACRO_MODES.map(o => h('option', { value: o.value, text: o.text, selected: o.value === ms.mode ? true : null })));
+            const enc = h('select', { id: 'rs-macro_cmd_encoding', 'aria-label': "The command files' encoding" },
+                ...RS.MACRO_ENCODINGS.map(o => h('option', { value: o.value, text: o.text, selected: o.value === ms.encoding ? true : null })));
             box.replaceChildren(
                 h('p', { className: 'rs-macro-line', 'data-testid': 'macro-line', text: m.line }),
                 m.why ? h('p', { className: 'rs-d', 'data-testid': 'macro-why', text: m.why }) : null,
                 h('div', { className: 'item-do' },
                     btn('check-macro', m.checkLabel, m.state !== 'ok' && !m.canInstall, checkMacro, { disabled: m.canAsk ? null : true }),
                     btn('install-macro', m.installLabel, m.canInstall && m.state !== 'ok', installMacro,
-                        { disabled: m.canInstall ? null : true, title: m.canInstall ? null : 'Check first: it shows what installing changes.' })),
+                        { disabled: m.canInstall ? null : true,
+                          title: m.canInstall ? null : (m.installWhy || 'Check first: it shows what installing changes.') }),
+                    // stage-2 review: off until an admin allows it for this GC
+                    switchEl('install-switch', allowed, 'Allow installing the GC Hub macro on ' + NAME, false, (ev) => {
+                        const want = ev.target.checked;
+                        ev.target.checked = !want;
+                        post(ADMIN + '/chemstation/settings', { settings: { macro_install_allowed: want } }, 'macro',
+                             want ? 'Installing is allowed on ' + NAME + '.' : 'Installing is off on ' + NAME + '.');
+                    })),
+                h('p', { className: 'caption', 'data-testid': 'install-switch-why', text: RS.INSTALL_SWITCH_TEXT(NAME) }),
+                m.installWhy ? h('p', { className: 'rs-d', 'data-testid': 'install-why', text: m.installWhy }) : null,
                 m.text ? h('p', { className: 'rs-d', 'data-testid': 'macro-text', text: m.text }) : null,
                 m.lines.length ? h('ul', { className: 'rs-lines', 'data-testid': 'macro-lines' },
                     ...m.lines.map(x => h('li', { text: x }))) : null,
@@ -395,6 +408,7 @@
                     h('p', { className: 'caption', text: 'Phase 0 decides these at ' + NAME + '. Until it does, leave the safe choices.' }),
                     h('div', { className: 'rs-fields' },
                         h('label', { className: 'field wide' }, h('span', { text: 'Where the macro runs commands' }), mode),
+                        h('label', { className: 'field wide' }, h('span', { text: "The command files' encoding" }), enc),
                         h('label', { className: 'field wide' },
                             h('input', { type: 'checkbox', id: 'rs-macro_cp_guard', checked: ms.guard ? true : null }),
                             h('span', { text: "Check first that no dialog holds ChemStation (a no-op in its own processor)" }))),
@@ -409,17 +423,18 @@
 
         async function installMacro() {
             const a = await C.ask({ title: 'Install the GC Hub macro on ' + NAME + '?', ok: 'Install it',
-                check: 'Someone is at ' + NAME + ' with Allow remote control on in the agent\'s tray',
-                text: NAME + "'s computer makes the changes its check listed: a few lines at the end of ChemStation's " +
-                      'start-up macro (user.mac, copied first) and the file gchub.mac beside it. Nothing runs until ' +
-                      'ChemStation is restarted once; nothing is sent to ChemStation meanwhile.' });
+                check: 'Someone is at ' + NAME + ' to say Yes on its screen',
+                text: NAME + "'s computer asks the person there first (Yes or No, for 5 minutes), then makes the changes its " +
+                      "check listed: a few lines at the end of ChemStation's start-up macro (user.mac, copied first) and " +
+                      'the file gchub.mac beside it. Nothing runs until ChemStation is restarted once, when no run is going.' });
             if (!a) return;
             post(ADMIN + '/run-setup/macro', { action: 'install' }, 'macro',
                  'Sent to ' + NAME + "'s computer; its answer shows here.");
         }
 
         function saveMacroSettings() {
-            const out = { macro_mode: $('rs-macro_mode').value, macro_cp_guard: $('rs-macro_cp_guard').checked };
+            const out = { macro_mode: $('rs-macro_mode').value, macro_cp_guard: $('rs-macro_cp_guard').checked,
+                          macro_cmd_encoding: $('rs-macro_cmd_encoding').value };
             return post(ADMIN + '/chemstation/settings', { settings: out }, 'macro', 'Saved: sent to ' + NAME + "'s computer at its next check-in.");
         }
 

@@ -206,8 +206,19 @@ def test_a_lock_says_why_links_help_and_installs_from_here(hub):
         assert _wait(lambda: _js(drv, "return Array.from(document.querySelectorAll("
                                       "'[data-testid=macro-lines] li')).map(l => l.textContent);")
                      == LINES, timeout=30)
+        # stage-2 review: installing is off until an admin allows it for this GC
         assert _js(drv, "return document.querySelector('[data-testid=install-macro]').disabled;") \
+            is True
+        assert _text(drv, "install-why") == ("Installing is off for GC-3 until an admin turns on "
+                                             "the switch beside it.")
+        assert "someone at GC-3 must say Yes" in _text(drv, "install-switch-why")
+        assert _js(drv, "return document.querySelector('[data-testid=install-switch]').checked;") \
             is False
+        _js(drv, "document.querySelector('[data-testid=install-switch]').click();")
+        assert _wait(lambda: _js(drv, "const b = document.querySelector('[data-testid=install-macro]');"
+                                      "return b && !b.disabled;"), timeout=30)
+        assert _js(drv, "return document.querySelector('[data-testid=install-switch]').checked;") \
+            is True
 
         # 2. install: the dialog waits for someone at the GC, then the agent's words
         _js(drv, "document.querySelector('[data-testid=install-macro]').click();")
@@ -225,8 +236,9 @@ def test_a_lock_says_why_links_help_and_installs_from_here(hub):
         _agent_says(drv, demo, "install-macro", "done",
                     result={"lines": LINES + ["Restart ChemStation once: it starts the GC Hub "
                                               "macro from then on."], "installed": True})
-        assert _wait(lambda: _text(drv, "macro-restart") == "Restart ChemStation once on GC-3: it "
-                                                            "starts the GC Hub macro from then on.",
+        assert _wait(lambda: _text(drv, "macro-restart") == "Restart ChemStation once on GC-3, when "
+                                                            "no run is going: it starts the GC Hub "
+                                                            "macro from then on.",
                      timeout=30)
         assert _wait(lambda: "restart ChemStation once" in (_text(drv, "control-reason") or ""))
         assert _js(drv, "return document.getElementById('control-help').getAttribute('href');") \
@@ -256,19 +268,24 @@ def test_phase_0_settings_save_and_reach_the_heartbeat(hub):
     _js(drv, "const d = document.querySelector('[data-testid=macro-settings]'); d.open = true;"
              "const s = document.getElementById('rs-macro_mode'); s.value = 'direct';"
              "s.dispatchEvent(new Event('input', {bubbles: true}));"
+             "document.getElementById('rs-macro_cmd_encoding').value = 'ansi';"
              "document.querySelector('[data-testid=save-macro-settings]').click();")
     _unlock(drv, pw)
     import cs_status
     assert _wait(lambda: cs_status.heartbeat_answer("gc3", db=demo.db)["cs_config"]["macro_mode"]
                  == "direct", timeout=30)
-    assert cs_status.heartbeat_answer("gc3", db=demo.db)["cs_config"]["macro_cp_guard"] is True
+    cfg = cs_status.heartbeat_answer("gc3", db=demo.db)["cs_config"]
+    assert cfg["macro_cp_guard"] is True and cfg["macro_cmd_encoding"] == "ansi"
     assert _wait(lambda: _js(drv, "return document.querySelector('[data-testid=macro-settings] "
                                   "summary').textContent;") == "Phase 0 settings", timeout=30)
     # back to the safe choice, as phase 0 hasn't decided
     _js(drv, "const s = document.getElementById('rs-macro_mode'); s.value = 'cp';"
+             "document.getElementById('rs-macro_cmd_encoding').value = 'utf-16-le';"
              "document.querySelector('[data-testid=save-macro-settings]').click();")
     assert _wait(lambda: cs_status.heartbeat_answer("gc3", db=demo.db)["cs_config"]["macro_mode"]
                  == "cp", timeout=30)
+    assert cs_status.heartbeat_answer("gc3", db=demo.db)["cs_config"]["macro_cmd_encoding"] == \
+        "utf-16-le"
     assert _page_errors(drv) == []
 
 

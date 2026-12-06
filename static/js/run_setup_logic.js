@@ -121,18 +121,22 @@
     // locks installing can't help with: nothing can be asked of the GC's PC then
     const MACRO_NEEDS = ['not-reporting', 'agent-old', 'log-off'];
     const MACRO_ACTIONS = { check: 'Checking', install: 'Installing' };
-    const RESTART_TEXT = 'Restart ChemStation once on {gc}: it starts the GC Hub macro from then on.';
+    const RESTART_TEXT = 'Restart ChemStation once on {gc}, when no run is going: it starts the GC Hub macro from then on.';
+    const CHECK_FRESH_MS = 15 * 60000;       // the hub's run_setup.CHECK_FRESH
+    function INSTALL_SWITCH_TEXT(gc) {
+        return 'Off until an admin turns it on. Even then, someone at ' + gc + ' must say Yes on its screen before anything changes.';
+    }
 
     /** The view's macro and its last check/install -> {state, line, canAsk, why, checkLabel,
         installLabel, status (none|sent|done|refused|failed), text, lines, restart, restartText}. */
-    function macroView(view, lock, gc, nowMs) {
+    function macroView(view, lock, gc, nowMs, allowed) {
         const v = view && typeof view === 'object' ? view : {};
         const state = Object.prototype.hasOwnProperty.call(MACRO_WORDS, v.macro) ? v.macro : null;
         const ver = str(v.macro_version);
         const pc = gc + "'s PC";
         const line = 'GC Hub macro on ' + gc + ': ' + (state ? MACRO_WORDS[state] + (state === 'ok' && ver ? ' (v' + ver + ')' : '')
                                                          : pc + " hasn't said yet");
-        const out = { state, line, canAsk: true, canInstall: false, why: '', checkLabel: 'Check ' + gc + ' first',
+        const out = { state, line, canAsk: true, canInstall: false, installWhy: '', why: '', checkLabel: 'Check ' + gc + ' first',
                       installLabel: (state === 'ok' ? 'Install again on ' : 'Install on ') + gc,
                       status: 'none', text: '', lines: [], restart: false,
                       restartText: RESTART_TEXT.replace('{gc}', gc) };
@@ -157,26 +161,43 @@
                 out.text = 'Installed on ' + gc + '.';
                 out.restart = state !== 'ok';
             } else {
-                out.text = pc + ' checked: this is what installing would change.';
-                out.canInstall = out.canAsk && r.installable === true;     // Install after its check
+                const at = Date.parse(str(r.finished_at) || '');
+                const age = Number.isFinite(at) ? nowMs - at : Infinity;
+                if (age > CHECK_FRESH_MS) {
+                    out.text = pc + ' checked ' + U.relTime(r.finished_at, nowMs) +
+                               ': a check counts for 15 minutes, so check again to install.';
+                } else {
+                    out.text = pc + ' checked: this is what installing would change.';
+                    out.canInstall = out.canAsk && r.installable === true;  // Install after its check
+                }
             }
         } else if (st === 'refused' || st === 'failed') {
             out.status = st;
             out.text = (st === 'refused' ? 'Refused: ' : 'It failed: ') + String(r.error || 'no reason given').replace(/\.$/, '') + '.';
         }
+        if (out.canInstall && allowed === false) {
+            out.canInstall = false;
+            out.installWhy = 'Installing is off for ' + gc + ' until an admin turns on the switch beside it.';
+        }
         return out;
     }
 
-    // phase 0 decides these two (spec §28); until then the safe choices stay
+    // phase 0 decides these (spec §28); until then the safe choices stay
     const MACRO_MODES = [
         { value: 'cp', text: "ChemStation's own processor, after a no-op shows no dialog is open (safe)" },
         { value: 'direct', text: "The macro's own processor (only if phase 0 says so)" }];
 
-    /** The settings' macro_mode / macro_cp_guard -> {mode, guard, safe}. */
+    // GC-2 (phase 0): ChemStation writes its files in UTF-16 LE; whether it reads ANSI isn't known
+    const MACRO_ENCODINGS = [
+        { value: 'utf-16-le', text: 'UTF-16 LE, as ChemStation writes its own files (safe)' },
+        { value: 'ansi', text: 'ANSI (only if phase 0 says ChemStation reads it)' }];
+
+    /** The settings' macro_mode / macro_cp_guard / macro_cmd_encoding -> {mode, guard, encoding, safe}. */
     function macroSettingsView(s) {
         const mode = s && s.macro_mode === 'direct' ? 'direct' : 'cp';
         const guard = !(s && s.macro_cp_guard === false);
-        return { mode, guard, safe: mode === 'cp' && guard };
+        const encoding = s && s.macro_cmd_encoding === 'ansi' ? 'ansi' : 'utf-16-le';
+        return { mode, guard, encoding, safe: mode === 'cp' && guard && encoding === 'utf-16-le' };
     }
 
     // ── v9.4 (spec §27): the four phase-0 steps, run from Setup part 3 ──────
@@ -562,7 +583,8 @@
         TITLES, CONTROL_ITEMS, TRIAL_NEEDS, SWITCH_NEEDS, TRY_OPS, CS_NAME_LABEL, PHASE0_WHY, phase0Ok, tickView,
         itemTitle, listText, lowerFirst, typedMatches, fromChecklist, bridgeSwitchView, logSwitchView, LOG_EXPLAIN,
         itemStates, STEP_BUTTONS, BEFORE_STEP_2, stepsView, restoreView,
-        macroView, macroSettingsView, MACRO_MODES, MACRO_WORDS, lockOf, helpHref,
+        macroView, macroSettingsView, MACRO_MODES, MACRO_ENCODINGS, MACRO_WORDS, lockOf, helpHref,
+        INSTALL_SWITCH_TEXT,
         whoText, trialCountdown, trialView, controlView, tryRows, pairingRows, csNameView,
     };
     root.GCRunSetupLogic = api;

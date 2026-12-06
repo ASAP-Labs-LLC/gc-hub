@@ -85,11 +85,18 @@
       <b>Why, and what to do</b> link opens the entry here.</p>
     <dl class="help-reasons">
       <dt id="lock-not-installed">The GC Hub macro isn't installed</dt>
-      <dd>On the GC's Setup page, part 3: <b>Check GC-x first</b> shows what installing changes, then
-        <b>Install on GC-x</b> installs it. Or, at the GC's computer, use the agent's tray icon:
-        <b>Install the GC Hub macro into ChemStation…</b>. Either way someone must be at the computer with
-        <b>Allow remote control</b> on in the tray. It adds a few lines to ChemStation's start-up macro
-        (a copy is kept first) and the file gchub.mac beside it; nothing else changes.</dd>
+      <dd>Installing is off on each GC until an admin turns on <b>Allow installing the GC Hub macro on
+        GC-x</b>, beside the Install button on the GC's Setup page, part 3. Then either:
+        <ul>
+          <li>from the Setup page: <b>Check GC-x first</b> shows what installing would change (a check counts
+            for 15 minutes), then <b>Install on GC-x</b>. The GC's computer asks the person there to say
+            <b>Yes</b> on its screen; No, or no answer in 5 minutes, changes nothing. (Allow remote control
+            must be on in the tray too, but it is no proof that someone is there, so the computer asks.)</li>
+          <li>at the GC's computer: the agent's tray icon, <b>Install the GC Hub macro into ChemStation…</b>
+            (shown only where installing is allowed). It says what it will change and asks first.</li>
+        </ul>
+        It adds a few lines to ChemStation's start-up macro (a copy is kept first) and the file gchub.mac
+        beside it; nothing else changes. Then restart ChemStation once, when no run is going.</dd>
       <dt id="lock-not-restarted">Installed, but ChemStation hasn't been restarted</dt>
       <dd>ChemStation starts the macro when it starts. Close ChemStation on the GC's computer and open it
         again, once, when no run is going. From then on it starts by itself. If ChemStation was restarted and
@@ -101,8 +108,9 @@
       <dd>The macro runs only in the online ChemStation that drives the GC. Close the offline copy if it
         isn't needed and open the online one.</dd>
       <dt id="lock-stopped">The GC Hub macro stopped, or isn't answering</dt>
-      <dd>The lock line says why it stopped, in the macro's own words (for example someone stopped it, or
-        ChemStation found a problem with its folder). Restart ChemStation once to start it again. "Not
+      <dd>The lock line says why it stopped, in the macro's own words (for example someone typed
+        <b>GCHubStop</b> in ChemStation's command line, or ChemStation found a problem with its folder).
+        Restart ChemStation once, when no run is going, to start it again. "Not
         answering" means ChemStation may be busy or stuck: look at the GC's computer for an open dialog or
         a frozen window.</dd>
       <dt id="lock-remote-control">Allow remote control is off at the GC's computer</dt>
