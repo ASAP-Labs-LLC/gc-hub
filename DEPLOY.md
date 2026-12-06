@@ -1188,15 +1188,27 @@ ChemStation, two installs, a `user.mac` that isn't plain text, a CORE folder
 it can't write: then an administrator runs the install, or gives the GC PC's
 user write access to CORE).
 
+Installing is **off on every GC until an admin turns on "Allow installing
+the GC Hub macro on GC-x"** (Setup part 3, beside the Install button;
+`cs_settings.macro_install_allowed`, sent to the GC PC in `cs_config`).
+While it's off the hub refuses Install and the tray hides Install and
+Remove.
+
 - **From the hub:** Instruments > the GC > Setup, part 3 ("Run from the
   hub"; it opens by itself when the macro is what's missing). **Check GC-x
   first** asks the GC PC what installing would change (its words show on the
-  page); **Install on GC-x** then installs (admin password; the dialog asks
-  that someone is at the GC). The GC PC does either only with **Allow remote
-  control** on in its tray, so turn that on at the PC first.
+  page). **Install on GC-x** (admin password) is enabled only with the switch
+  on and a check from the last 15 minutes that said it can install. The GC
+  PC then shows a **Yes/No box on its screen** with the check's words ("GC Hub
+  wants to change ChemStation on this PC: ..."): only Yes installs; No, no
+  answer in 5 minutes, or nobody signed in (a locked PC) changes nothing, and
+  the page says which. Allow remote control must be on in the tray too, but
+  it is no proof that someone is there (it stays on in production and
+  carries over from v9.4), which is why the PC asks.
 - **At the PC:** the agent's tray icon, **Install the GC Hub macro into
-  ChemStation…**. A dialog says in plain words what will change; OK installs,
-  and a second dialog gives the result.
+  ChemStation…** (shown only where installing is allowed). A dialog says in
+  plain words what will change; OK installs, and a second dialog gives the
+  result.
 
 What changes: `user.mac` in ChemStation's CORE folder is copied first
 (`user.mac.gchub-<time>.bak`, never over an earlier copy), then a marked
@@ -1235,7 +1247,8 @@ remote control locked?** opens the same entry.
 
 **Phase 0's settings** (Setup part 3, "Phase 0 settings"; sent to the GC PC
 at its next check-in). Phase 0 on GC-2 decides them; until it does, keep the
-safe defaults:
+safe defaults. Each of the four steps keeps the values it was done with;
+changing one afterwards asks for the four steps again.
 
 - **Where the macro runs commands** (`macro_mode`): `cp` (default) runs each
   command in ChemStation's own processor, as if typed, only after a no-op
@@ -1243,7 +1256,23 @@ safe defaults:
   `direct` runs it in the macro's own processor.
 - **Check first that no dialog holds ChemStation** (`macro_cp_guard`, on by
   default): the no-op before each table write and `RunSequence` (the
-  readiness check's "no dialog"). `StartSequenceAllowed()` is checked always.
+  readiness check's "no dialog"); in `direct` mode also before every command
+  file that holds a command. `StartSequenceAllowed()` is checked always.
+- **The command files' encoding** (`macro_cmd_encoding`, `utf-16-le` by
+  default): GC-2's ChemStation (B.04.03 SP1) writes its files in UTF-16 LE
+  with a BOM; whether its `Input #` reads ANSI files isn't known. `ansi` only
+  if phase 0 shows it does (macroprobe `--encoding ansi`).
+
+**What ChemStation does with the mailbox (phase 0 on GC-2):** it writes
+UTF-16 LE with a BOM and names the files it makes in capitals
+(`HEARTBEAT.TXT`, `STOPPED.TXT`, `CMD-000007.DONE`); the agent reads any
+encoding and matches names in any case. `Val$` prints six significant
+digits, so the macro writes times with every digit. The macro never deletes
+a file while it runs (ChemStation echoes every `Delete` on its message line);
+it renames, and the agent clears what it renamed. `agent.lock` in the mailbox
+keeps the agent and the phase-0 tool from writing at once. Typing
+`GCHubStop` in ChemStation's command line writes `stop-pc.txt` and says "GC
+Hub macro stopping - ..."; the loop ends within 2 s.
 
 **For diagnosis at the GC PC:** `python -B -m gc_agent.chemstation.macroprobe`
 (`--locate`, `--status`, `--ping`, `--ready`, `--read-table`; the table steps
@@ -1251,9 +1280,15 @@ with `--i-am-at-the-pc`; the phase-0 handoff lists them).
 
 **Rolling back:** to v9.4 (hub and agent): the macro stays installed and
 harmless (it only reads its mailbox); remove it from the tray first if v9.4
-should type into the command line again. A v9.4 hub sees a v9.5 agent's
-block without `cmdline` and keeps control locked. The hub's `macro_mode` and
-`macro_cp_guard` are dropped by v9.4 (`from_row` keeps known keys only).
+should type into the command line again. **Never roll back while a hub
+sequence is running on a GC that runs the macro**: finish or cancel it
+first (ChemStation stops by itself at the block's QC, but the v9.4 side
+can't follow the macro's block). A v9.4 hub sees a v9.5 agent's block
+without `cmdline` and keeps control locked; its Setup page then says the
+agent "hasn't looked for it (it needs agent v9.4 or later)", which is
+misleading: the agent is newer, not older. The hub's `macro_mode`,
+`macro_cp_guard`, `macro_cmd_encoding` and `macro_install_allowed` are
+dropped by v9.4 (`from_row` keeps known keys only).
 
 ### Remote control: blocks and the four steps (v9.4)
 
