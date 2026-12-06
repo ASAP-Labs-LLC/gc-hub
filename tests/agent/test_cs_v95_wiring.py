@@ -52,7 +52,22 @@ def parts(tmp_path, clock):
     return Parts(tmp_path, clock)
 
 
-def _bridge(tmp_path, hub, clock, parts, consent=True, cfg=CFG):
+class PersonAtThePC:
+    """The tray's Yes/No box for a hub-sent install: what the person answers
+    (yes, no, timeout: no answer in 5 minutes, no-session: nobody signed in),
+    or None to leave it open; ``asked`` keeps what the box said."""
+
+    def __init__(self, answer="yes"):
+        self.answer, self.asked, self.done = answer, [], None
+
+    def __call__(self, text, timeout_s, done):
+        self.asked.append((text, timeout_s))
+        self.done = done
+        if self.answer is not None:
+            done(self.answer)
+
+
+def _bridge(tmp_path, hub, clock, parts, consent=True, cfg=CFG, person=None):
     client = HubClient(hub.url, hub.token)
     state = {"consent": consent}
     lb = logbridge.LogBridge(Ledger(tmp_path / "ledger.db"), lambda: client, cfg, clock=clock,
@@ -60,7 +75,7 @@ def _bridge(tmp_path, hub, clock, parts, consent=True, cfg=CFG):
                              running_fn=lambda: True, consent_fn=lambda: state["consent"],
                              cmd_factory=parts.cmd, locate_fn=parts.locate,
                              mailbox=str(parts.pc.box), version_fn=lambda: "9.5.0",
-                             cs_mailbox=BOX)
+                             cs_mailbox=BOX, confirm_fn=person or PersonAtThePC())
     lb.test_consent = state
     return lb
 
@@ -236,7 +251,8 @@ def test_the_mode_and_the_dialog_guard_come_from_the_hub_with_safe_defaults(tmp_
 
 # ── installing from the hub (a person at the PC) ──────────────────────────────
 def _final(hub, rid):
-    return [b for r, b in hub.cs_control_reports if r == rid and b["state"] != "accepted"][-1]
+    got = [b for r, b in hub.cs_control_reports if r == rid and b["state"] != "accepted"]
+    return got[-1] if got else None
 
 
 def test_the_hub_can_ask_what_installing_would_change(tmp_path, hub, clock, parts):
@@ -252,33 +268,89 @@ def test_the_hub_can_ask_what_installing_would_change(tmp_path, hub, clock, part
     assert parts.gc2.snapshot() == before
 
 
-def test_the_hub_installs_only_with_allow_remote_control_on(tmp_path, hub, clock, parts):
+ALLOWED = dict(CFG, macro_install_allowed=True)
+
+
+def _install(lb, rid):
+    lb.submit({"id": rid, "op": "install-macro", "args": {}, "issued_by": "Ryan"})
+    lb.step()
+    lb.step()                                   # the person's answer is acted on next pass
+
+
+def test_a_hub_install_needs_the_person_at_the_pc_to_say_yes(tmp_path, hub, clock, parts):
+    """Stage-2 review: Allow remote control stays on in production (and carries
+    over from v9.4), so it is no proof a person is there. The tray asks, with
+    the dry run's words; only Yes installs."""
     parts.found = parts.gc2.locate()
-    lb = _bridge(tmp_path, hub, clock, parts, consent=False)
+    person = PersonAtThePC("yes")
+    lb = _bridge(tmp_path, hub, clock, parts, cfg=ALLOWED, person=person)
     lb.step()
-    lb.submit({"id": "csr_21", "op": "install-macro", "args": {}, "issued_by": "Ryan"})
-    lb.step()
-    f = _final(hub, "csr_21")
-    assert f["state"] == "refused" and "Allow remote control" in f["error"]
-    assert (parts.gc2.core / "user.mac").read_bytes() == GC2_USER_MAC
-    lb.test_consent["consent"] = True
-    lb.submit({"id": "csr_22", "op": "install-macro", "args": {}, "issued_by": "Ryan"})
-    lb.step()
+    _install(lb, "csr_22")
+    text, timeout_s = person.asked[0]
+    assert text.startswith("GC Hub wants to change ChemStation on this PC:")
+    assert "Would back up" in text and "user.mac" in text and timeout_s == 300
     f = _final(hub, "csr_22")
     assert f["state"] == "done" and "Restart ChemStation once" in f["detail"]
     assert (parts.gc2.core / "user.mac").read_bytes().startswith(GC2_USER_MAC)
     assert (parts.gc2.core / "gchub.mac").exists()
 
 
+@pytest.mark.parametrize("answer,words", [
+    ("no", "said No"), ("timeout", "within 5 minutes"), ("no-session", "nobody is signed in")])
+def test_no_yes_at_the_pc_changes_nothing(tmp_path, hub, clock, parts, answer, words):
+    parts.found = parts.gc2.locate()
+    lb = _bridge(tmp_path, hub, clock, parts, cfg=ALLOWED, person=PersonAtThePC(answer))
+    lb.step()
+    _install(lb, "csr_24")
+    f = _final(hub, "csr_24")
+    assert f["state"] == "refused" and words in f["error"] and "nothing was changed" in f["error"]
+    assert (parts.gc2.core / "user.mac").read_bytes() == GC2_USER_MAC
+    assert not (parts.gc2.core / "gchub.mac").exists()
+
+
+def test_an_unanswered_box_ends_as_no_answer_after_5_minutes(tmp_path, hub, clock, parts):
+    parts.found = parts.gc2.locate()
+    person = PersonAtThePC(None)                  # the box stays up; nobody answers
+    lb = _bridge(tmp_path, hub, clock, parts, cfg=ALLOWED, person=person)
+    lb.step()
+    _install(lb, "csr_25")
+    assert _final(hub, "csr_25") is None          # waiting for the person
+    for _ in range(4):                            # the bridge goes on meanwhile
+        clock.advance(80)
+        lb.step()
+    f = _final(hub, "csr_25")
+    assert f["state"] == "refused" and "within 5 minutes" in f["error"]
+    person.done("yes")                            # a late Yes changes nothing
+    lb.step()
+    assert not (parts.gc2.core / "gchub.mac").exists()
+
+
+def test_a_hub_install_needs_the_gcs_switch_and_allow_remote_control(tmp_path, hub, clock, parts):
+    parts.found = parts.gc2.locate()
+    person = PersonAtThePC("yes")
+    lb = _bridge(tmp_path, hub, clock, parts, person=person)          # the switch is off
+    lb.step()
+    _install(lb, "csr_21")
+    f = _final(hub, "csr_21")
+    assert f["state"] == "refused" and "Allow installing the GC Hub macro" in f["error"]
+    lb = _bridge(tmp_path, hub, clock, parts, consent=False, cfg=ALLOWED, person=person)
+    lb.step()
+    _install(lb, "csr_23")
+    f = _final(hub, "csr_23")
+    assert f["state"] == "refused" and "Allow remote control" in f["error"]
+    assert person.asked == [] and (parts.gc2.core / "user.mac").read_bytes() == GC2_USER_MAC
+
+
 def test_an_install_the_installer_refuses_is_reported_failed(tmp_path, hub, clock, parts):
+    """Nobody is asked about a change the installer can't make."""
     (tmp_path / "pc2").mkdir()
     parts.found = GC2(tmp_path / "pc2", ini=False).locate()
-    lb = _bridge(tmp_path, hub, clock, parts)
+    person = PersonAtThePC("yes")
+    lb = _bridge(tmp_path, hub, clock, parts, cfg=ALLOWED, person=person)
     lb.step()
-    lb.submit({"id": "csr_23", "op": "install-macro", "args": {}, "issued_by": "Ryan"})
-    lb.step()
+    _install(lb, "csr_23")
     f = _final(hub, "csr_23")
-    assert f["state"] == "failed" and "wasn't found" in f["error"]
+    assert f["state"] == "failed" and "wasn't found" in f["error"] and person.asked == []
 
 
 # ── core and the tray ──────────────────────────────────────────────────────
@@ -400,3 +472,12 @@ def test_the_trays_install_words_name_what_changes(tmp_path):
                                            "\\cs-mailbox", "9.5.0")
     assert "user.mac" in text and "Would back up" in text and "restart ChemStation" in text
     assert "Install the GC Hub macro into ChemStation?" in text
+
+
+def test_the_tray_offers_install_and_remove_only_where_the_hub_allows_it():
+    """Stage-2 review: off until an admin allows it for this GC (cs_config)."""
+    from gc_agent import tray
+    assert tray.macro_items_visible({"log_enabled": True, "macro_install_allowed": True})
+    assert not tray.macro_items_visible({"log_enabled": True, "macro_install_allowed": False})
+    assert not tray.macro_items_visible({"log_enabled": True})
+    assert not tray.macro_items_visible({"log_enabled": False, "macro_install_allowed": True})

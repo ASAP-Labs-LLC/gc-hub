@@ -247,6 +247,9 @@ class Agent:
                 "chemstation_enabled": self.bridge is not None, "control_enabled": consent,
                 "log_enabled": self.logbridge is not None,
                 "remote_control_locked": self._remote_locked(),     # v9.3/v9.4: the tray
+                # stage-2 review: the tray offers Install/Remove only where the hub allows it
+                "macro_install_allowed": bool(((self.cfg or {}).get("chemstation") or {})
+                                              .get("macro_install_allowed")),
                 "chemstation": self._cs_block(consent)}
 
     # ── actions from the tray / commands from the hub ────────────────────

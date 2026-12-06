@@ -24,7 +24,8 @@ def test_defaults():
                                   "control_enabled": False, "poll_seconds": 5,
                                   "log_enabled": False,            # v9.1
                                   "macro_mode": "cp", "macro_cp_guard": True,   # v9.5
-                                  "macro_cmd_encoding": "utf-16-le"}            # GC-2
+                                  "macro_cmd_encoding": "utf-16-le",            # GC-2
+                                  "macro_install_allowed": False}               # review
 
 
 def test_validate_fills_and_merges_the_block(tmp_path):
@@ -62,7 +63,7 @@ def test_apply_cs_config_writes_three_keys_only(tmp_path):
     assert raw["chemstation"] == {"enabled": True, "instrument": 2, "dde_service": "HPCORE2",
                                   "control_enabled": True, "poll_seconds": 3,
                                   "log_enabled": False, "macro_mode": "cp", "macro_cp_guard": True,
-                                  "macro_cmd_encoding": "utf-16-le"}
+                                  "macro_cmd_encoding": "utf-16-le", "macro_install_allowed": False}
     assert raw["paused"] is True and raw["token"] == "t"
     assert config.apply_cs_config(p, HUB) is False
 

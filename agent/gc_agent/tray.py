@@ -97,6 +97,13 @@ def macro_status_line(snap):
     return line
 
 
+def macro_items_visible(snap):
+    """Install/Remove in the menu: the log bridge runs and an admin allowed
+    installing on this GC in the hub (stage-2 review: off by default). The
+    person clicking the item is the one at the PC, so nothing else is asked."""
+    return bool(snap.get("log_enabled")) and snap.get("macro_install_allowed") is True
+
+
 def help_url(snap):
     """The hub's Help page at the entry for the macro's state, or None."""
     hub = (snap.get("hub_url") or "").rstrip("/")
@@ -289,7 +296,7 @@ def run_with_tray(agent, agent_main, root):  # pragma: no cover - needs a deskto
             agent.request(action)
 
     def macro_item_visible(_item):
-        return bool(agent.snapshot().get("log_enabled"))
+        return macro_items_visible(agent.snapshot())
 
     def install_macro(_icon, _item):
         threading.Thread(target=_install_macro, args=(agent, root), daemon=True).start()

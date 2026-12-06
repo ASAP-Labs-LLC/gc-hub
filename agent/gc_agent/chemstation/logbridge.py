@@ -80,7 +80,7 @@ class LogBridge:
     def __init__(self, ledger, client_fn, cs_cfg, clock=time.time, path=None, ini_path=None,
                  running_fn=None, consent_fn=None, wer_roots=None, cmd_factory=None,
                  answers_dir=None, request_heartbeat=None, locate_fn=None, mailbox=None,
-                 version_fn=None, cs_mailbox=None):
+                 version_fn=None, cs_mailbox=None, confirm_fn=None):
         self.client_fn = client_fn
         self.clock = clock
         self.ini_path = ini_path
@@ -125,10 +125,13 @@ class LogBridge:
                                     inst_name_fn=lambda: self.inst_name, clock=clock,
                                     consent_why_fn=self.consent_why)
         # v9.5: the hub's macro requests (check, install): the tray's consent only
+        # (stage-2 review: an install also needs this GC's switch in the hub and a person
+        # who says Yes on the PC's screen)
         self.macro_setup = macrosetup.MacroSetup(
             self.outbox, client_fn, consent_fn=self.consent_fn, block_fn=lambda: self._block,
             locate_fn=self.locate_fn, mailbox=self.cs_mailbox, version_fn=self.version_fn,
-            after=self.refresh_install, local_mailbox=self.mailbox)
+            after=self.refresh_install, local_mailbox=self.mailbox, confirm_fn=confirm_fn,
+            allowed_fn=lambda: self.cfg.get("macro_install_allowed") is True, clock=clock)
 
     def cmd_ok(self):
         return self.macro.state == "ok"
@@ -344,6 +347,10 @@ class LogBridge:
                     self.runner.handle_request(req)
             except Exception:
                 log.exception("a control request failed")
+        try:
+            self.macro_setup.step()              # an install the person at the PC answered
+        except Exception:
+            log.exception("the GC Hub macro's install failed")
         if self.started:
             self.runner.step(self.rules.state, events)
             self.phase0.step(self.rules.state)
