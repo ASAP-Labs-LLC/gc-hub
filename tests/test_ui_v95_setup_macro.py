@@ -247,6 +247,16 @@ def test_a_lock_says_why_links_help_and_installs_from_here(hub):
             drv.save_screenshot(str(Path(SHOTS) / "v95-setup-macro-1440.png"))
         assert _page_errors(drv) == []
 
+        # the switch is in the GC's history: who turned it on (the Activity feed)
+        _open(drv, port, "/instruments")
+        assert _wait(lambda: any("allowed installing the GC Hub macro on GC-3" in x for x in _js(
+            drv, "return Array.from(document.querySelectorAll('[data-testid=activity-feed] li'))"
+                 ".map(li => li.textContent);")), timeout=30)
+        assert _page_errors(drv) == []
+        _open(drv, port, "/setup?instrument=gc3")
+        assert _ready(drv)
+        assert _wait(lambda: "restart ChemStation once" in (_text(drv, "control-reason") or ""))
+
         # 3. the link lands on its Help entry
         _js(drv, "document.getElementById('control-help').click();")
         assert _wait(lambda: drv.current_url.endswith("/help#lock-not-restarted"))

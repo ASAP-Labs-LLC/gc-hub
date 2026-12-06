@@ -360,6 +360,10 @@
             case 'agent_seen': return [inst, T(' agent checked in')];
             case 'purge': return [who, T(' purged '), S(d.samples !== undefined ? d.samples : '?'),
                 T(' samples of '), inst, T(d.scope === 'backfill' ? ' (imported history)' : '')];
+            case 'cs_settings_saved':           // v9.5: the GC Hub macro's install switch, said plainly
+                if (d.macro_install_allowed === true) return [who, T(' allowed installing the GC Hub macro on '), inst];
+                if (d.macro_install_allowed === false) return [who, T(' turned off installing the GC Hub macro on '), inst];
+                return [who, T(' saved '), inst, T(' ChemStation settings')];
             default: return [inst, T(' · ' + String(e.kind || 'activity'))];
         }
     }

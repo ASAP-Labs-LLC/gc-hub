@@ -177,3 +177,30 @@ def test_install_is_off_until_an_admin_allows_it_for_this_gc(hub):
     import cs_status
     assert cs_status.heartbeat_answer("gc2", db=hub.db)["cs_config"]["macro_install_allowed"] \
         is False
+
+
+def test_the_install_switch_is_in_the_gcs_event_history(hub):
+    """The re-review: who turned it on or off, and when, beside the GC's other
+    events (not only a log line)."""
+    import store
+    by = "Ryan C (10.0.0.5)"
+
+    def switch_events():
+        return [(e["by"], json_detail(e)) for e in store.instrument_events.list(
+            instrument_id="gc2", db=hub.db) if e["kind"] == "cs_settings_saved"
+            and "macro_install_allowed" in json_detail(e)]
+    run_setup.save_settings("gc2", {"settings": {"macro_install_allowed": False}}, by=by,
+                            db=hub.db)
+    run_setup.save_settings("gc2", {"settings": {"macro_install_allowed": True}}, by=by,
+                            db=hub.db)                                    # unchanged: no event
+    run_setup.save_settings("gc2", {"settings": {"stuck_minutes": 12}}, by=by, db=hub.db)
+    got = switch_events()                                  # two changes (the fixture had it on)
+    assert sorted(got, key=lambda x: x[1]["macro_install_allowed"]) == [
+        (by, {"macro_install_allowed": False}), (by, {"macro_install_allowed": True})]
+    assert all(e["at"] for e in store.instrument_events.list(instrument_id="gc2", db=hub.db))
+
+
+def json_detail(e):
+    import json
+    d = e.get("detail")
+    return json.loads(d) if isinstance(d, str) else (d or {})

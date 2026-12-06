@@ -404,6 +404,15 @@ def save_settings(iid: str, body: Any, *, by: str, db=None) -> dict:
                 cs_store.cs_instrument.set_settings(iid, clean, db=conn)
                 store.instrument_events.add(conn, iid, "cs_settings_saved", by=by,
                                             detail={"keys": sorted(body["settings"])})
+                if clean["macro_install_allowed"] != (
+                        inst["settings"].get("macro_install_allowed") is True):
+                    # the re-review: who turned installing on or off, and when, in the GC's
+                    # history (an event of its own, a kind older versions know)
+                    store.instrument_events.add(
+                        conn, iid, "cs_settings_saved", by=by,
+                        detail={"macro_install_allowed": clean["macro_install_allowed"]})
+                    log.warning("installing the GC Hub macro on %s turned %s by %s", iid,
+                                "on" if clean["macro_install_allowed"] else "off", by)
             if "control_enabled" in body:
                 on = body["control_enabled"]
                 if on and not inst["control_enabled"]:

@@ -269,6 +269,13 @@ module.exports = (t) => {
         'Ryan C saved the *GC-2* calibration · 13 peaks');
     t.eq(seg(Object.assign({ kind: 'corrections_saved', detail: { changed: 11 } }, base)),
         'Ryan C saved *GC-2* correction factors (11 changed)');
+    // v9.5 re-review: the GC Hub macro's install switch, who turned it on or off
+    t.eq(seg(Object.assign({ kind: 'cs_settings_saved', detail: { macro_install_allowed: true } }, base)),
+        'Ryan C allowed installing the GC Hub macro on *GC-2*');
+    t.eq(seg(Object.assign({ kind: 'cs_settings_saved', detail: { macro_install_allowed: false } }, base)),
+        'Ryan C turned off installing the GC Hub macro on *GC-2*');
+    t.eq(seg(Object.assign({ kind: 'cs_settings_saved', detail: { keys: ['stuck_minutes'] } }, base)),
+        'Ryan C saved *GC-2* ChemStation settings');
     t.eq(seg(Object.assign({ kind: 'sample_received', lab_id: '40331' }, base, { by: null })),
         '*GC-2* sent *40331*');
     t.eq(seg(Object.assign({ kind: 'export_written', lab_id: '40330' }, base, { by: null })),
