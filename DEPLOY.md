@@ -1278,11 +1278,16 @@ digits, so the macro writes times with every digit. The macro never deletes
 a file while it runs (ChemStation echoes every `Delete` on its message line);
 it renames, and the agent clears what it renamed. `agent.lock` in the mailbox
 keeps the agent and the phase-0 tool from writing at once. Typing
-`GCHubStop` in ChemStation's command line writes `stop-pc.txt` and says "GC
-Hub macro stopping - ..."; the loop ends within 2 s.
+`GCHubStop` in ChemStation's command line first says "GC Hub macro
+stopping - typed at the PC", then writes `stop-pc.txt` and says so (or which
+step failed, with ChemStation's words); the loop ends within 2 s. ChemStation
+compares only inside `If`/`While`, so the agent's reads compare through the
+macro's `GCHubEq`, and each answer line is one string (numbers with every
+digit). A line ChemStation refuses or that errors leaves "GC Hub - ChemStation
+refused a remote command - the hub has the details" on the message line.
 
 **For diagnosis at the GC PC:** `python -B -m gc_agent.chemstation.macroprobe`
-(`--locate`, `--status`, `--ping`, `--ready`, `--read-table`; the table steps
+(`--locate`, `--status`, `--ping`, `--read-shapes`, `--ready`, `--read-table`; the table steps
 with `--i-am-at-the-pc`; the phase-0 handoff lists them). `--stop-macro`
 refuses while ChemStation's log shows a sequence on: the hub's block stops by
 itself at its QC, and Abort or Pause on the run page stop it sooner.
