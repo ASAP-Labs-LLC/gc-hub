@@ -71,6 +71,10 @@ def read(link, running=None, found=None, cs_started=None):
         return State("offline", "it was started in an offline ChemStation session (data "
                                 "analysis), which has no instrument", version)
     if hb is not None and not stop_newer:
+        if hb.age <= getattr(link, "fresh_s", 15.0):
+            # a fresh heartbeat it couldn't take (half written, unreadable, another
+            # protocol): the link's own words, never "no heartbeat for 0 s"
+            return State("stale", why, version)
         return State("stale", "no heartbeat for %d s and it never said it stopped: it may be "
                               "stuck in a command (a run in progress), or ChemStation closed "
                               "without telling it" % max(0, hb.age), version)

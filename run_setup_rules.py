@@ -252,18 +252,54 @@ def _step_record(ticks, n: int) -> dict | None:
     return rec
 
 
+# stage-2 review item 6: what phase 0 decides, and the safe values (cs_settings.DEFAULTS'):
+# a step done with other values than the GC's settings now is asked for again
+PHASE0_DEFAULTS = {"macro_mode": "cp", "macro_cp_guard": True, "macro_cmd_encoding": "utf-16-le"}
+STALE_WORDS = "done with other phase 0 settings: run it again"
+
+
+def _ran_with(f: Mapping, n: int) -> dict:
+    """The phase 0 settings step ``n`` was done with (a record from before they
+    were kept: the safe ones)."""
+    runs = f.get("step_runs") if isinstance(f.get("step_runs"), Mapping) else {}
+    run = runs.get(str(n)) if isinstance(runs.get(str(n)), Mapping) else {}
+    used = run.get("done_settings") if isinstance(run.get("done_settings"), Mapping) else {}
+    return {k: used.get(k, v) for k, v in PHASE0_DEFAULTS.items()}
+
+
+def _stale(f: Mapping, n: int) -> bool:
+    cur = f.get("phase0_settings")
+    if not isinstance(cur, Mapping):
+        return False                         # no settings in the facts: nothing to compare
+    used = _ran_with(f, n)
+    return any(used[k] != cur.get(k, v) for k, v in PHASE0_DEFAULTS.items())
+
+
+def _step_ok(f: Mapping, n: int) -> dict | None:
+    """Step ``n``'s record when it counts: recorded (3 and 4 with who was at the
+    GC) and done with the GC's phase 0 settings as they are now."""
+    rec = _step_record(f.get("ticks"), n)
+    return None if rec is None or _stale(f, n) else rec
+
+
 def steps_done(f: Mapping) -> bool:
-    """v9.4/v9.5: all four phase-0 steps recorded; 3 and 4 with who was at the GC."""
-    return all(_step_record(f.get("ticks"), n) is not None for n in STEP_ITEMS)
+    """v9.4/v9.5: all four phase-0 steps recorded; 3 and 4 with who was at the GC;
+    each with phase 0's settings as they are now."""
+    return all(_step_ok(f, n) is not None for n in STEP_ITEMS)
 
 
-def _steps_text(ticks) -> str:
+def _steps_text(f: Mapping) -> str:
     parts = []
     for n, (title, flag) in enumerate(PHASE0_STEPS, 1):
-        rec = _step_record(ticks, n)
+        rec = _step_ok(f, n)
         who = _text(rec.get("done_by")) or "someone" if rec else None
         at_gc = f", with {rec['note'].strip()} at the GC" if rec and _text(rec.get("note")) else ""
-        state = f"done ({who}{at_gc}, {rec.get('done_at')})" if rec else "not yet"
+        if rec:
+            state = f"done ({who}{at_gc}, {rec.get('done_at')})"
+        elif _step_record(f.get("ticks"), n) is not None:
+            state = STALE_WORDS
+        else:
+            state = "not yet"
         parts.append(f"{n}. {title} ({flag}): {state}.")
     return " ".join(parts)
 
@@ -460,7 +496,7 @@ def items(f: Mapping) -> list[dict]:
     if locked is not None:
         lock = control_locked(f)
         nine = lock is None and steps_done(f)
-        detail = lock if lock is not None else _steps_text(g("ticks"))
+        detail = lock if lock is not None else _steps_text(f)
         out.append(_item(9, nine, detail, first_open, None if lock is not None else "steps",
                          title=STEPS_TITLE))
         return _item_10(g, out)
@@ -595,7 +631,7 @@ def view(f: Mapping, item_list: list | None = None) -> dict:
         "lock": control_lock(f),
         "macro_setup": _macro_setup_view((g("step_runs") or {}).get("macro")
                                          if isinstance(g("step_runs"), Mapping) else None),
-        "steps": [_step_view(g("ticks"), n, g("step_runs")) for n in STEP_ITEMS],
+        "steps": [_step_view(f, n) for n in STEP_ITEMS],
         "restore": _restore_view(g("step_runs"), block),
     }
 
@@ -635,11 +671,13 @@ def _run_view(run) -> dict | None:
                                     "issued_by", "issued_at", "finished_at", "person")}
 
 
-def _step_view(ticks, n: int, runs=None) -> dict:
-    rec = _step_record(ticks, n)
+def _step_view(f: Mapping, n: int) -> dict:
+    rec = _step_ok(f, n)
+    stale = rec is None and _step_record(f.get("ticks"), n) is not None
+    runs = f.get("step_runs")
     title, flag = PHASE0_STEPS[n - 1]
-    run = _run_view((runs or {}).get(str(n)) if isinstance(runs, Mapping) else None) or {}
-    return {"n": n, "title": title, "flag": flag, "done": rec is not None,
+    run = _run_view(runs.get(str(n)) if isinstance(runs, Mapping) else None) or {}
+    return {"n": n, "title": title, "flag": flag, "done": rec is not None, "stale": stale,
             "by": _text(rec.get("done_by")) if rec else None,
             "person": _text(rec.get("note")) if rec else run.get("person"),
             "at": rec.get("done_at") if rec else None,

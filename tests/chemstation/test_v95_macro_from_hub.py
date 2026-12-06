@@ -1,9 +1,13 @@
 """v9.5 stage 2 (spec §28): installing the GC Hub macro from the hub's Setup
 page. "Install on GC-x" asks the GC's agent to check (the dry run: what it
-found, what installing would change) and then to install; the agent does
-either only with Allow remote control on at its tray (a person is at the
-PC), and its own words come back to the page, ending with "Restart
-ChemStation once". The hub sends an op only (no paths, no text)."""
+found, what installing would change) and then to install; its own words
+come back to the page, ending with "Restart ChemStation once". The hub sends
+an op only (no paths, no text).
+
+Stage-2 review: installing is off until an admin allows it for this GC
+(``macro_install_allowed``), and the hub sends ``install`` only after a
+check of its own that came back installable within the last 15 minutes
+(the agent then asks the person at the PC, test_cs_v95_wiring.py)."""
 from __future__ import annotations
 
 import pytest
@@ -29,9 +33,24 @@ LINES = ["ChemStation: C:\\Chem32 (from ChemStation.ini)", "",
 def hub(cshub, monkeypatch):                   # noqa: F811
     monkeypatch.setattr(cs_rules, "BRIDGE_LOCKED", True)
     run_setup.BRIEFS.clear()
-    cshub.save_settings("gc2", bridge_enabled=False, log_bridge=True, cs_inst_name="D7096")
+    cshub.save_settings("gc2", bridge_enabled=False, log_bridge=True, cs_inst_name="D7096",
+                        macro_install_allowed=True)
     cshub.heartbeat("gc2", block=BLOCK)
     return cshub
+
+
+def _checked(h, installable=True, minutes_ago=0):
+    """A check sent and answered: what installing would change."""
+    from datetime import timedelta
+    import store
+    req = run_setup.macro_request("gc2", "check", by="Ryan", db=h.db)["request"]
+    _report(h, req["id"], "accepted")
+    _report(h, req["id"], "done", detail="\n".join(LINES),
+            result={"lines": LINES, "installable": installable})
+    if minutes_ago:
+        runs = run_setup._step_runs("gc2", h.db)
+        runs["macro"]["finished_at"] = store._ts(utcnow() - timedelta(minutes=minutes_ago))
+        run_setup._save_step_runs("gc2", runs, h.db)
 
 
 def _report(h, rid, state, **body):
@@ -67,6 +86,7 @@ def test_check_then_install_shows_the_agents_words(hub):
 
 
 def test_a_failed_install_says_why(hub):
+    _checked(hub)
     req = run_setup.macro_request("gc2", "install", by="Ryan", db=hub.db)["request"]
     _report(hub, req["id"], "accepted")
     _report(hub, req["id"], "failed",
@@ -110,6 +130,7 @@ def test_one_at_a_time_and_a_known_action(hub):
 def test_installing_again_while_it_runs_is_allowed(hub):
     """A newer agent brings a newer gchub.mac: installing again updates it."""
     hub.heartbeat("gc2", block=dict(BLOCK, macro="ok", macro_version="9.4.9"))
+    _checked(hub)
     req = run_setup.macro_request("gc2", "install", by="Ryan", db=hub.db)["request"]
     assert req["op"] == "install-macro"
 
@@ -126,3 +147,33 @@ def test_the_route(hub, monkeypatch):
     assert r.status_code == 200 and r.get_json()["request"]["op"] == "macro-check"
     r = c.post(path, json={"action": "nonsense", "password": pw})
     assert r.status_code == 400
+
+
+# ── stage-2 review: a fresh check first, and only where an admin allowed it ─
+def test_install_needs_a_check_from_the_last_15_minutes_that_said_installable(hub):
+    with pytest.raises(Refused) as exc:                      # no check at all
+        run_setup.macro_request("gc2", "install", by="Ryan", db=hub.db)
+    assert exc.value.reason == "check-first" and "Check GC-2 first" in exc.value.message
+    _checked(hub, installable=False)                         # a check that says it can't
+    with pytest.raises(Refused) as exc:
+        run_setup.macro_request("gc2", "install", by="Ryan", db=hub.db)
+    assert exc.value.reason == "check-first" and "can't" in exc.value.message
+    _checked(hub, minutes_ago=16)                            # too old
+    with pytest.raises(Refused) as exc:
+        run_setup.macro_request("gc2", "install", by="Ryan", db=hub.db)
+    assert exc.value.reason == "check-first" and "15 minutes" in exc.value.message
+    _checked(hub)
+    req = run_setup.macro_request("gc2", "install", by="Ryan", db=hub.db)["request"]
+    assert req["op"] == "install-macro"
+
+
+def test_install_is_off_until_an_admin_allows_it_for_this_gc(hub):
+    hub.save_settings("gc2", bridge_enabled=False, log_bridge=True, cs_inst_name="D7096")
+    _checked(hub)                                            # a check reads only: allowed
+    with pytest.raises(Refused) as exc:
+        run_setup.macro_request("gc2", "install", by="Ryan", db=hub.db)
+    assert exc.value.reason == "install-off"
+    assert "Allow installing the GC Hub macro on GC-2" in exc.value.message
+    import cs_status
+    assert cs_status.heartbeat_answer("gc2", db=hub.db)["cs_config"]["macro_install_allowed"] \
+        is False

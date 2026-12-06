@@ -333,3 +333,47 @@ def test_the_heartbeat_answer_sends_the_macro_settings(locked_hub):
     cfg = cs_status.heartbeat_answer("gc2", db=h.db)["cs_config"]
     assert cfg["macro_mode"] == "direct" and cfg["macro_cp_guard"] is False
     assert cfg["enabled"] is False and cfg["dde_service"] is None             # DDE: still locked
+
+
+# ── stage-2 review item 6: the steps hold with the settings they ran with ──
+SAFE = {"macro_mode": "cp", "macro_cp_guard": True, "macro_cmd_encoding": "utf-16-le"}
+
+
+def _runs(**settings):
+    return {str(n): {"state": "done", "done_settings": dict(SAFE, **settings)} for n in (1, 2, 3, 4)}
+
+
+def test_the_rules_know_phase_0s_settings_and_their_safe_values():
+    assert rsr.PHASE0_DEFAULTS == SAFE
+    assert set(rsr.PHASE0_DEFAULTS) == set(cs_settings.PHASE0_SETTINGS)
+    assert all(cs_settings.DEFAULTS[k] == v for k, v in SAFE.items())
+
+
+def test_steps_count_only_with_the_settings_they_ran_with():
+    assert rsr.steps_done(facts(ticks=ALL_STEPS, phase0_settings=SAFE, step_runs=_runs()))
+    # a record from before (no settings kept) ran with the safe ones
+    assert rsr.steps_done(facts(ticks=ALL_STEPS, phase0_settings=SAFE, step_runs={}))
+    changed = dict(SAFE, macro_mode="direct")
+    f = facts(ticks=ALL_STEPS, phase0_settings=changed, step_runs=_runs())
+    assert rsr.steps_done(f) is False
+    nine = {i["item"]: i for i in rsr.items(f)}[9]
+    assert nine["done"] is False and "other phase 0 settings" in nine["detail"]
+    v = rsr.view(f)["steps"][0]
+    assert v["done"] is False and v["stale"] is True
+    assert rsr.steps_done(facts(ticks=ALL_STEPS, phase0_settings=changed,
+                                step_runs=_runs(macro_mode="direct")))
+
+
+def test_changing_a_phase_0_setting_asks_for_the_steps_again(locked_hub):
+    h = locked_hub
+    _log_ready(h)
+    h.heartbeat("gc2", block=LOG_BLOCK)
+    _do_steps(h)
+    assert run_setup.control_ok("gc2", db=h.db, now=utcnow()) == (True, None)
+    runs = run_setup._step_runs("gc2", h.db)
+    assert runs["1"]["done_settings"] == SAFE and runs["4"]["settings"] == SAFE
+    run_setup.save_settings("gc2", {"settings": {"macro_cmd_encoding": "ansi"}}, by="Ryan",
+                            db=h.db)
+    assert run_setup.control_ok("gc2", db=h.db, now=utcnow()) == (False, 9)
+    _do_steps(h)                                            # done again with ansi
+    assert run_setup.control_ok("gc2", db=h.db, now=utcnow()) == (True, None)
