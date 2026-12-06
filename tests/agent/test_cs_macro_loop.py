@@ -11,11 +11,12 @@ in use, oldest first, and a file the agent took back."""
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
 from fakes import fake_cmdline as fk
-from fakes.macro_interp import MacroChemStation
+from fakes.macro_interp import MacroChemStation, on_disk, read_text
 from gc_agent.chemstation import macroinstall as mi
 
 AGENT = "C:\\Users\\lab\\AppData\\Local\\ASAPLabs\\gc-agent"
@@ -39,31 +40,47 @@ class Env:
     def start(self):
         self.mac.paste('Macro "%s\\gchub-probe.mac", go' % AGENT)
 
-    def write(self, seq, lines, mode="DIRECT", end=True, name=None, count=None):
+    def write(self, seq, lines, mode="DIRECT", end=True, name=None, count=None,
+              encoding="utf-16-le"):
+        """A command file as the agent writes it (UTF-16 LE with a BOM, its default;
+        or ANSI)."""
         body = ["GCHUB-CMD 1 %06d %s %s %04d" % (seq, NONCE, mode,
                                                  len(lines) if count is None else count)]
         body += ["%04d %s" % (i, ln) for i, ln in enumerate(lines, 1)]
         if end:
             body.append("END " + NONCE)
         p = self.box / (name or "cmd-%06d.txt" % seq)
-        p.write_bytes(("\r\n".join(body) + "\r\n").encode("ascii"))
+        text = "\r\n".join(body) + "\r\n"
+        p.write_bytes(b"\xff\xfe" + text.encode("utf-16-le") if encoding == "utf-16-le"
+                      else text.encode("ascii"))
         return p
 
+    def write_raw(self, name, lines):
+        """Lines as they are, in the agent's encoding (UTF-16 LE with a BOM)."""
+        (self.box / name).write_bytes(b"\xff\xfe" + ("\r\n".join(lines) + "\r\n").encode("utf-16-le"))
+
+    def file(self, name):
+        """A mailbox file by its name in any case (ChemStation writes capitals)."""
+        return Path(on_disk(str(self.box / name)))
+
+    def has(self, name):
+        return os.path.exists(on_disk(str(self.box / name)))
+
     def answer(self, seq, wait=10):
-        p = self.box / ("ans-%06d.txt" % seq)
         for _ in range(int(wait * 10)):
-            if p.exists():
+            if self.has("ans-%06d.txt" % seq):
                 break
             self.mac.advance(0.1)
-        assert p.exists(), sorted(os.listdir(str(self.box)))
-        return [ln.split("\t") for ln in p.read_bytes().decode("cp1252").split("\r\n") if ln]
+        assert self.has("ans-%06d.txt" % seq), sorted(os.listdir(str(self.box)))
+        return [ln.split("\t") for ln in read_text(self.file("ans-%06d.txt" % seq)).split("\r\n")
+                if ln]
 
     def heartbeat(self):
         """The heartbeat's fields (its first line; the second is END)."""
-        return (self.box / "heartbeat.txt").read_text().split("\n")[0].rstrip("\r").split("\t")
+        return read_text(self.file("heartbeat.txt")).split("\n")[0].rstrip("\r").split("\t")
 
     def stopped(self):
-        return (self.box / "stopped.txt").read_text().split("\n")[0].rstrip("\r").split("\t")
+        return read_text(self.file("stopped.txt")).split("\n")[0].rstrip("\r").split("\t")
 
 
 @pytest.fixture
@@ -98,7 +115,7 @@ def test_the_heartbeat_beats_every_two_seconds(env):
     first = int(env.heartbeat()[3])
     env.mac.advance(10)
     assert int(env.heartbeat()[3]) >= first + 4
-    assert abs(os.stat(str(env.box / "heartbeat.txt")).st_mtime - env.clock()) <= 2
+    assert abs(os.stat(str(env.file("heartbeat.txt"))).st_mtime - env.clock()) <= 2
 
 
 def test_a_second_start_does_nothing(env):
@@ -130,7 +147,7 @@ def test_readbacks_answer_like_v94s_readback_lines(env):
     assert ans[-1] == ["END " + NONCE]
     assert [_value(ans, "%04d" % i) for i in range(1, 6)] == ["PRERUN", "2", "42100", "7", "0"]
     assert all(_status(ans, "%04d" % i) == ["OK"] for i in range(1, 6))
-    assert not (env.box / "cmd-000001.run").exists() and not (env.box / "cmd-000001.txt").exists()
+    assert not env.has("cmd-000001.run") and not env.has("cmd-000001.txt")
 
 
 def test_a_command_runs_in_gchub_in_direct_mode(env):
@@ -235,7 +252,7 @@ def test_a_half_written_file_is_never_read(env):
     tmp = env.write(7, ["C RunSequence"], name="cmd-000007.tmp")
     env.mac.advance(6)
     assert tmp.exists() and env.cs.seq_on == 0 and env.mac.ran == []
-    assert not (env.box / "ans-000007.txt").exists()
+    assert not env.has("ans-000007.txt")
 
 
 def test_a_file_cut_short_runs_nothing(env):
@@ -258,7 +275,7 @@ def test_a_file_the_agent_took_back_never_runs(env):
     p = env.write(10, ["C RunSequence"])
     p.rename(env.box / "cmd-000010.gone")
     env.mac.advance(6)
-    assert env.mac.ran == [] and not (env.box / "ans-000010.txt").exists()
+    assert env.mac.ran == [] and not env.has("ans-000010.txt")
 
 
 def test_the_oldest_file_runs_first(env):
@@ -288,14 +305,14 @@ def test_the_stop_file_ends_the_loop_cleanly(env):
     assert env.stopped()[0:3] == ["GCHUB-STOPPED", "1", "the stop file"]
     # phase 0 on GC-2: nothing deleted (ChemStation would echo it): the stop file is
     # renamed, and the heartbeat stays, older than stopped.txt
-    assert not (env.box / "stop.txt").exists() and (env.box / "stop.done").exists()
-    assert os.stat(str(env.box / "stopped.txt")).st_mtime >= \
-        os.stat(str(env.box / "heartbeat.txt")).st_mtime
+    assert not env.has("stop.txt") and env.has("stop.done")
+    assert os.stat(str(env.file("stopped.txt"))).st_mtime >= \
+        os.stat(str(env.file("heartbeat.txt"))).st_mtime
     assert env.mac.files == {}                            # every file it opened is closed
     # GCHUB sits idle; a new start reuses it (CpStart would refuse a second one)
     env.start()
     env.mac.advance(1)
-    assert env.mac.busy("GCHUB") and (env.box / "heartbeat.txt").exists()
+    assert env.mac.busy("GCHUB") and env.has("heartbeat.txt")
     assert not any(cp.errors for cp in env.mac.cps.values())
 
 
@@ -347,11 +364,14 @@ def test_a_file_number_in_use_stops_the_loop_without_touching_it(env):
 
 
 def test_the_heartbeat_number_in_use_stops_the_loop(env):
+    """Five failed Opens in a row (about 10 s: one alone is a passing clash)."""
     env.mac.open_fails = {91}
     env.start()
     env.mac.advance(3)
+    assert env.mac.busy("GCHUB")
+    env.mac.advance(10)
     assert not env.mac.busy("GCHUB")
-    assert not (env.box / "heartbeat.txt").exists()
+    assert not env.has("heartbeat.txt")
 
 
 def test_run_sequence_runs_and_the_loop_keeps_beating(env):
@@ -372,7 +392,7 @@ def test_the_heartbeat_keeps_beating_while_cp_mode_waits_for_chemstation(env):
     ages = []
     for _ in range(12):                                   # 24 s of the 30 s wait
         env.mac.advance(2)
-        ages.append(env.clock() - os.stat(str(env.box / "heartbeat.txt")).st_mtime)
+        ages.append(env.clock() - os.stat(str(env.file("heartbeat.txt"))).st_mtime)
     assert max(ages) <= 3
     assert _status(env.answer(18), "0001") == ["WITHDRAWN"]
 
@@ -399,7 +419,7 @@ def test_a_character_not_allowed_inside_quotes_is_refused(env, text):
 def test_a_line_not_laid_out_tag_kind_text_is_refused(env, line):
     env.start()
     body = ["GCHUB-CMD 1 000021 %s DIRECT 0001" % NONCE, line, "END " + NONCE]
-    (env.box / "cmd-000021.txt").write_bytes(("\r\n".join(body) + "\r\n").encode("ascii"))
+    env.write_raw("cmd-000021.txt", body)
     ans = env.answer(21)
     assert ans[1][0] == "R" and env.mac.ran == [] and env.cs.seq_on == 0
 
@@ -409,11 +429,10 @@ def test_a_line_not_laid_out_tag_kind_text_is_refused(env, line):
 def test_a_header_without_a_hex_nonce_is_refused(env, nonce):
     env.start()
     body = ["GCHUB-CMD 1 000022 %s DIRECT 0001" % nonce, "0001 C RunSequence", "END " + nonce]
-    (env.box / "cmd-000022.txt").write_bytes(("\r\n".join(body) + "\r\n").encode("ascii"))
+    env.write_raw("cmd-000022.txt", body)
     env.mac.advance(6)
-    p = env.box / "ans-000022.txt"
-    if p.exists():
-        rows = [ln.split("\t") for ln in p.read_bytes().decode("cp1252").split("\r\n") if ln]
+    if env.has("ans-000022.txt"):
+        rows = env.answer(22)
         assert rows[1][0] == "R", rows
     assert env.mac.ran == [] and env.cs.seq_on == 0
 
@@ -434,7 +453,7 @@ def test_an_offline_chemstation_session_never_starts_the_loop(env):
     env.mac.offline = 1.0
     env.start()
     env.mac.advance(3)
-    assert "gchub" not in env.mac.cps and not (env.box / "heartbeat.txt").exists()
+    assert "gchub" not in env.mac.cps and not env.has("heartbeat.txt")
     assert any("offline" in t for _cp, t in env.mac.messages)
 
 
@@ -466,7 +485,7 @@ def test_the_loop_checks_offline_itself_not_only_gchubstart(env):
     env.mac.paste('CpRequest "GCHUB", "GCHubLoop"')
     env.mac.advance(4)
     assert not env.mac.busy("GCHUB") and "offline" in env.stopped()[2]
-    assert env.mac.ran == [] and not (env.box / "heartbeat.txt").exists()
+    assert env.mac.ran == [] and not env.has("heartbeat.txt")
 
 
 def test_a_stale_file_the_sweep_cant_set_aside_stops_the_loop(env):
@@ -477,7 +496,7 @@ def test_a_stale_file_the_sweep_cant_set_aside_stops_the_loop(env):
     env.mac.advance(6)
     assert not env.mac.busy("GCHUB") and "could not be set aside" in env.stopped()[2]
     assert env.mac.ran == [] and env.cs.seq_on == 0
-    assert (env.box / "cmd-000005.txt").exists() and (env.box / "cmd-000005.gone").is_dir()
+    assert env.has("cmd-000005.txt") and os.path.isdir(env.file("cmd-000005.gone"))
 
 
 def test_the_heartbeat_carries_chemstations_own_time_gap(env):

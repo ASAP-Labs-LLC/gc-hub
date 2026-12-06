@@ -27,14 +27,16 @@ DEFAULTS = {
 # cs_config.log_enabled; a hub that doesn't send it (v9.0.x) means off.
 # v9.5 (spec §28): the two settings phase 0 decides come from the hub too, with
 # the safe defaults when it sends none: commands run in ChemStation's own
-# processor ("cp"), and the dialog guard (a no-op in CP first) is on.
+# processor ("cp"), the dialog guard (a no-op in CP first) is on, and command
+# files are UTF-16 LE, as ChemStation writes its own (GC-2, phase 0).
 CS_DEFAULTS = {"enabled": False, "instrument": 1, "dde_service": None,
                "control_enabled": False, "poll_seconds": 5, "log_enabled": False,
-               "macro_mode": "cp", "macro_cp_guard": True}
+               "macro_mode": "cp", "macro_cp_guard": True, "macro_cmd_encoding": "utf-16-le"}
 CS_FROM_HUB = ("enabled", "instrument", "dde_service")
 CS_LOG_KEY = "log_enabled"
-CS_MACRO_KEYS = ("macro_mode", "macro_cp_guard")
+CS_MACRO_KEYS = ("macro_mode", "macro_cp_guard", "macro_cmd_encoding")
 MACRO_MODES = ("cp", "direct")
+MACRO_ENCODINGS = ("utf-16-le", "ansi")
 
 
 class ConfigError(Exception):
@@ -139,6 +141,8 @@ def chemstation(cfg):
             bad.append("chemstation.%s (must be true or false)" % key)
     if cs["macro_mode"] not in MACRO_MODES:
         bad.append("chemstation.macro_mode (must be cp or direct)")
+    if cs["macro_cmd_encoding"] not in MACRO_ENCODINGS:
+        bad.append("chemstation.macro_cmd_encoding (must be utf-16-le or ansi)")
     if not rules.valid_instrument_number(cs["instrument"]):
         bad.append("chemstation.instrument (must be a whole number 1-8)")
     if not rules.valid_dde_service(cs["dde_service"]):
@@ -169,7 +173,8 @@ def apply_cs_config(path, cs_config):
     new[CS_LOG_KEY] = cs_config.get(CS_LOG_KEY, False)
     for key in CS_MACRO_KEYS:            # v9.5: missing (an older hub) = the safe default
         new[key] = cs_config.get(key, CS_DEFAULTS[key])
-    if new["macro_mode"] not in MACRO_MODES or not isinstance(new["macro_cp_guard"], bool):
+    if new["macro_mode"] not in MACRO_MODES or not isinstance(new["macro_cp_guard"], bool) or \
+            new["macro_cmd_encoding"] not in MACRO_ENCODINGS:
         raise ConfigError("cs_config has a bad macro setting: %r" % (
             {k: new[k] for k in CS_MACRO_KEYS},))
     if (not isinstance(new["enabled"], bool) or not rules.valid_instrument_number(new["instrument"])

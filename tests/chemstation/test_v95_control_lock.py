@@ -303,6 +303,15 @@ def test_the_block_keeps_the_macro_fields_only_when_sent():
 
 
 # ── settings phase 0 decides (safe defaults) ────────────────────────────────
+def test_the_command_file_encoding_is_a_setting_phase_0_decides():
+    """GC-2 (phase 0): ChemStation writes UTF-16 LE; whether its Input # reads
+    ANSI isn't known. UTF-16 LE until phase 0 says otherwise."""
+    assert cs_settings.clean({})["macro_cmd_encoding"] == "utf-16-le"
+    assert cs_settings.clean({"macro_cmd_encoding": "ansi"})["macro_cmd_encoding"] == "ansi"
+    with pytest.raises(cs_settings.CsSettingsError):
+        cs_settings.clean({"macro_cmd_encoding": "utf-8"})
+
+
 def test_the_macro_settings_default_to_the_safe_choice():
     d = cs_settings.clean({})
     assert d["macro_mode"] == "cp" and d["macro_cp_guard"] is True
@@ -318,6 +327,7 @@ def test_the_heartbeat_answer_sends_the_macro_settings(locked_hub):
     h = locked_hub
     cfg = cs_status.heartbeat_answer("gc2", db=h.db)["cs_config"]
     assert cfg["macro_mode"] == "cp" and cfg["macro_cp_guard"] is True        # never saved
+    assert cfg["macro_cmd_encoding"] == "utf-16-le"
     h.save_settings("gc2", bridge_enabled=False, log_bridge=True, macro_mode="direct",
                     macro_cp_guard=False)
     cfg = cs_status.heartbeat_answer("gc2", db=h.db)["cs_config"]

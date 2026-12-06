@@ -67,6 +67,7 @@ PROCESS_EVERY_S = 30.0
 INI_EVERY_S = 60.0           # ChemStation.ini read at most this often while the log is missing
 LOCATE_EVERY_S = 60.0        # v9.5: whether the macro is installed in CORE, read this often
 MACRO_MODE, MACRO_CP_GUARD = "cp", True   # the safe defaults until phase 0 decides (spec §28)
+MACRO_CMD_ENCODING = "utf-16-le"         # GC-2 writes UTF-16 LE; phase 0 says if ANSI reads too
 CRASH_SLACK_S = 60.0         # a WER report this much older than the last sighting still counts
 
 
@@ -154,10 +155,14 @@ class LogBridge:
         """The hub's settings phase 0 decides, else the safe defaults."""
         mode = cfg.get("macro_mode", MACRO_MODE)
         guard = cfg.get("macro_cp_guard", MACRO_CP_GUARD)
+        enc = cfg.get("macro_cmd_encoding", MACRO_CMD_ENCODING)
         if hasattr(self.cmd, "mode"):
             self.cmd.mode = mode if mode in macrolink.MODES else MACRO_MODE
         if hasattr(self.cmd, "cp_guard"):
             self.cmd.cp_guard = guard if isinstance(guard, bool) else MACRO_CP_GUARD
+        if hasattr(self.cmd, "cmd_encoding"):
+            self.cmd.cmd_encoding = (enc if enc in macrolink.CMD_ENCODINGS
+                                     else MACRO_CMD_ENCODING)
 
     def _setup(self, cs_cfg, path):
         self.cfg = dict(cs_cfg)

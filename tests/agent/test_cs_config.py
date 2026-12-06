@@ -23,7 +23,8 @@ def test_defaults():
     assert config.CS_DEFAULTS == {"enabled": False, "instrument": 1, "dde_service": None,
                                   "control_enabled": False, "poll_seconds": 5,
                                   "log_enabled": False,            # v9.1
-                                  "macro_mode": "cp", "macro_cp_guard": True}   # v9.5
+                                  "macro_mode": "cp", "macro_cp_guard": True,   # v9.5
+                                  "macro_cmd_encoding": "utf-16-le"}            # GC-2
 
 
 def test_validate_fills_and_merges_the_block(tmp_path):
@@ -60,7 +61,8 @@ def test_apply_cs_config_writes_three_keys_only(tmp_path):
     raw = json.loads(p.read_text(encoding="utf-8"))
     assert raw["chemstation"] == {"enabled": True, "instrument": 2, "dde_service": "HPCORE2",
                                   "control_enabled": True, "poll_seconds": 3,
-                                  "log_enabled": False, "macro_mode": "cp", "macro_cp_guard": True}
+                                  "log_enabled": False, "macro_mode": "cp", "macro_cp_guard": True,
+                                  "macro_cmd_encoding": "utf-16-le"}
     assert raw["paused"] is True and raw["token"] == "t"
     assert config.apply_cs_config(p, HUB) is False
 
@@ -101,3 +103,20 @@ def test_v95_macro_settings_from_the_hub_with_safe_defaults(tmp_path):
         with pytest.raises(c.ConfigError):
             c.apply_cs_config(p, dict({"enabled": False, "instrument": 1, "dde_service": None},
                                       **bad))
+
+
+def test_v95_command_file_encoding_from_the_hub(tmp_path):
+    """Phase 0 on GC-2: ChemStation writes UTF-16 LE; whether its Input # reads
+    ANSI isn't known, so the agent writes UTF-16 LE unless the hub says ansi."""
+    import pytest
+    from gc_agent import config as c
+    p = tmp_path / "agent.json"
+    c.save(p, {"hub_url": "https://h", "token": "t", "watch_dir": str(tmp_path)})
+    c.apply_cs_config(p, {"enabled": False, "instrument": 1, "dde_service": None})
+    assert c.chemstation(c.read_raw(p))["macro_cmd_encoding"] == "utf-16-le"
+    c.apply_cs_config(p, {"enabled": False, "instrument": 1, "dde_service": None,
+                          "macro_cmd_encoding": "ansi"})
+    assert c.chemstation(c.read_raw(p))["macro_cmd_encoding"] == "ansi"
+    with pytest.raises(c.ConfigError):
+        c.apply_cs_config(p, {"enabled": False, "instrument": 1, "dde_service": None,
+                              "macro_cmd_encoding": "utf-8"})

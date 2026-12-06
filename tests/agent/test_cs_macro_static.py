@@ -119,11 +119,14 @@ def test_blocks_are_balanced_in_every_macro():
 
 
 # ── files ────────────────────────────────────────────────────────────────
-def test_every_close_names_its_number_and_only_91_to_93_are_used():
+def test_every_close_names_its_number_and_only_91_to_94_are_used():
+    """#94 only for the stop files ChemStation's own processor writes
+    (GCHubStop, closing), so it never meets the loop's #91-#93."""
     closes = [s for _m, s in _statements() if re.match(r"(?i)close\b", s)]
     assert closes
     for s in closes:
-        assert re.fullmatch(r"Close #9[1-3]", s), s
+        assert re.fullmatch(r"Close #9[1-4]", s), s
+    assert {m for m, s in _statements() if "#94" in s} == {"GCHubWriteStop"}
     nums = set()
     for _m, s in _statements():
         for lit in _literals(s):
@@ -133,7 +136,7 @@ def test_every_close_names_its_number_and_only_91_to_93_are_used():
     for _m, s in _statements():
         for lit in _literals(s):
             nums.update(int(n) for n in re.findall(r"#\s*(\d+)", lit))
-    assert nums == {91, 92, 93}
+    assert nums == {91, 92, 93, 94}
     assert not nums & ({3, 4, 5, 6, 7, 8, 9, 10, 20, 33, 42} | set(cb.FILE_NUMBERS))
 
 
@@ -141,14 +144,14 @@ def test_every_open_follows_a_filestat_of_the_same_file():
     for name in {m for m, _s in _statements() if m}:
         body = _macro(name)
         for i, s in enumerate(body):
-            m = re.match(r"(?i)open\s+(\w+\$)\s+for\s+(output|input)\s+as\s+#9[1-3]$", s)
+            m = re.match(r"(?i)open\s+(\w+\$)\s+for\s+(output|input)\s+as\s+#9[1-4]$", s)
             if re.match(r"(?i)open\b", s):
                 assert m, s
                 var = m.group(1)
                 assert any("FileStat(MODE, %s)" % var in b for b in body[:i]), (name, s)
 
 
-FILE_VARS = ("tmp$", "hb$", "rf$", "cf$", "nf$", "ans$", "df$", "sp$", "sf$")
+FILE_VARS = ("tmp$", "hb$", "rf$", "cf$", "nf$", "ans$", "df$", "sp$", "sf$", "sd$", "lf$")
 
 
 def test_nothing_saves_and_no_file_is_written_outside_the_mailbox():
@@ -309,12 +312,17 @@ def test_only_statements_chemstation_knows():
 
 def test_the_trap_is_the_one_gc2s_own_macros_use():
     traps = {s for _m, s in _statements() if s.lower().startswith("on error")}
-    assert traps == {"On Error GCHubE = _Error", "On Error GCHubCpErr = _Error"}
+    # GCHubPcE: what runs in ChemStation's own processor (GCHubStop, closing) never
+    # touches the loop's GCHubE
+    assert traps == {"On Error GCHubE = _Error", "On Error GCHubCpErr = _Error",
+                     "On Error GCHubPcE = _Error"}
 
 
 @pytest.mark.parametrize("name", ["GCHubLoop", "GCHubBeat", "GCHubCheck", "GCHubRunFile",
                                   "GCHubDoFile", "GCHubEnd", "GCHubStart", "GCHubOldest$",
-                                  "GCHubViaCp", "GCHubOnClose"])
+                                  "GCHubViaCp", "GCHubOnClose", "GCHubStop", "GCHubWriteStop",
+                                  "GCHubStopFile$", "GCHubSetStop", "GCHubLostNote",
+                                  "GCHubClearStop"])
 def test_every_macro_that_touches_files_or_processors_traps_errors(name):
     body = _macro(name)
     assert any(s.startswith("On Error ") for s in body[:6]), name
@@ -343,10 +351,12 @@ def test_no_delete_in_the_routine_path():
     stop file it can't rename because the agent left stop.done), and its own
     start line follows it."""
     with_delete = {m for m, s in _statements() if s.lower().startswith("delete")}
-    assert with_delete == {"GCHubStart"}
+    assert with_delete == {"GCHubClearStop"}
+    assert {m for m, s in _statements() if s.startswith("GCHubClearStop ")} == {"GCHubStart"}
     routine = ("GCHubLoop", "GCHubBeat", "GCHubDoFile", "GCHubRunFile", "GCHubCheck",
                "GCHubSweep", "GCHubOldest$", "GCHubEnd", "GCHubViaCp", "GCHubCpRun",
-               "GCHubCpIdle", "GCHubCpPing")
+               "GCHubCpIdle", "GCHubCpPing", "GCHubStopFile$", "GCHubSetStop",
+               "GCHubLostNote", "GCHubNum$")
     called = {m for m, s in _statements() if m in routine}
     assert called == set(routine)                          # every name is still a macro
     for name in routine:

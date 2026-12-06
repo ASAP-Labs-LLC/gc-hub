@@ -86,7 +86,8 @@ def test_the_heartbeat_sends_the_bridge_off_whatever_the_row_says(locked_hub):
     assert cs_status.heartbeat_answer("gc2", db=locked_hub.db)["cs_config"] == {
         "enabled": False, "instrument": 2, "dde_service": None, "stuck_minutes": 15,
         "log_enabled": False,                                   # v9.1
-        "macro_mode": "cp", "macro_cp_guard": True}             # v9.5: until phase 0 says
+        "macro_mode": "cp", "macro_cp_guard": True,
+        "macro_cmd_encoding": "utf-16-le", "macro_install_allowed": False}             # v9.5: until phase 0 says
 
 
 def test_the_heartbeat_guard_holds_on_its_own(locked_hub, monkeypatch):
@@ -229,7 +230,8 @@ def test_the_heartbeat_rewrites_an_on_row_it_reads(locked_hub):
 # ── every GC is told "off", including one never saved (a v9.0.0 agent turns off) ──
 OFF = {"enabled": False, "instrument": 1, "dde_service": None, "stuck_minutes": 10,
        "log_enabled": False,                                    # v9.1
-       "macro_mode": "cp", "macro_cp_guard": True}              # v9.5: the safe defaults
+       "macro_mode": "cp", "macro_cp_guard": True,
+        "macro_cmd_encoding": "utf-16-le", "macro_install_allowed": False}              # v9.5: the safe defaults
 
 
 @pytest.mark.parametrize("iid", ["gc1", "gc2", "gc3"])          # gc3 is disabled

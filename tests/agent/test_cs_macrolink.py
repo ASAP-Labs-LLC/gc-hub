@@ -10,11 +10,12 @@ never says "Allow remote control is off" when the macro isn't running."""
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
 from fakes import fake_cmdline as fk
-from fakes.macro_interp import MacroChemStation
+from fakes.macro_interp import MacroChemStation, on_disk, read_text
 from gc_agent.chemstation import cmdbuild as cb
 from gc_agent.chemstation import cmderrors as ce, macroinstall as mi, macrolink as ml, phase0, seqtable
 
@@ -380,10 +381,10 @@ def test_a_file_the_macros_start_sweep_set_aside_never_ran(kit):
 
 
 def _heartbeat(kit, offline_field):
-    hb = kit.box / "heartbeat.txt"
-    parts = hb.read_text().split("\n")[0].rstrip("\r").split("\t")
+    hb = Path(on_disk(str(kit.box / "heartbeat.txt")))
+    parts = read_text(hb).split("\n")[0].rstrip("\r").split("\t")
     parts = parts[:11] + ([offline_field] if offline_field is not None else [])
-    hb.write_text("\t".join(parts) + "\r\nEND\r\n")
+    hb.write_bytes(b"\xff\xfe" + ("\t".join(parts) + "\r\nEND\r\n").encode("utf-16-le"))
     os.utime(str(hb), (kit.clock(), kit.clock()))
 
 

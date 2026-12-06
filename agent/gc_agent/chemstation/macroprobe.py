@@ -33,8 +33,11 @@ BROKEN = ("Name GCHubBrokenProbe\r\n"
           "  ! deliberately broken (phase 0's --stage --broken): an If with no EndIf\r\n"
           "  If 1 = 1 Then\r\n"
           "EndMacro\r\n\r\n").encode("ascii")
-OPTS = {"--mode": "direct", "--minutes": "60", "--qc-name": None, "--method": None,
-        "--instrument": "1", "--inst-name": None, "--mailbox": None}
+# --mode: the product's default, cp (stage-2 review); --encoding: phase 0 tries both (GC-2
+# writes UTF-16 LE; whether its Input # reads ANSI isn't known)
+OPTS = {"--mode": "cp", "--minutes": "60", "--qc-name": None, "--method": None,
+        "--instrument": "1", "--inst-name": None, "--mailbox": None,
+        "--encoding": "utf-16-le"}
 CLOSE_WINDOWS = ("First close every ChemStation window you opened (Sequence Table, Method "
                  "dialogs, ...) with Cancel: a Sequence Table window left open and then OK'd "
                  "would write its own table over the lab's.")
@@ -75,9 +78,10 @@ With someone at the GC (--i-am-at-the-pc):
   --stop-macro        ask the macro to stop (the stop file in the mailbox)
 Only after phase 0 passed (--yes-install-into-chemstation):
   --install / --uninstall   the real installer
-options: --mode direct|cp  --minutes 60 (--stage's time limit)  --qc-name <the QC sample's name>
-  (needed by the test-table steps)  --method SIMDISTB.M  --instrument 1  --inst-name D7096
-  --mailbox <folder>"""
+options: --mode cp|direct (default cp, as the product)  --encoding utf-16-le|ansi (the command
+  files; default utf-16-le, as ChemStation writes its own)  --minutes 60 (--stage's time limit)
+  --qc-name <the QC sample's name> (needed by the test-table steps)  --method SIMDISTB.M
+  --instrument 1  --inst-name D7096  --mailbox <folder>"""
 
 
 def agent_version():
@@ -139,6 +143,7 @@ def _args(argv):
             return None
         opts[k] = rest.pop(0)
     if len(ops) != 1 or opts["--mode"] not in ml.MODES or not opts["--instrument"].isdigit() \
+            or opts["--encoding"] not in ml.CMD_ENCODINGS \
             or not opts["--minutes"].isdigit():
         return None
     opts["absent"], opts["broken"] = "--absent" in argv, "--broken" in argv
@@ -200,7 +205,8 @@ def main(argv=None, out=None, link_for=None, log_path=None, clock=time.time, sle
 def _run(op, opts, no_follow, say, box, cs_box, link_for, log_path, clock, sleep, clipboard,
          locate_fn, at_pc):
     mode = opts["--mode"]
-    say("GC Hub macro phase 0: %s (mode %s, mailbox %s)" % (op, ml.MODES[mode], box))
+    say("GC Hub macro phase 0: %s (mode %s, encoding %s, mailbox %s)"
+        % (op, ml.MODES[mode], opts["--encoding"], box))
     if op in ("--locate", "--install", "--uninstall"):
         return _installer(op, say, box, cs_box, locate_fn)
     if op == "--stage":
@@ -211,6 +217,7 @@ def _run(op, opts, no_follow, say, box, cs_box, link_for, log_path, clock, sleep
     link = (link_for or (lambda c, m: ml.MacroLink(box, consent_fn=lambda: c, clock=clock,
                                                    sleep=sleep, mode=m)))(consent, mode)
     link.on_sent = sent.append
+    link.cmd_encoding = opts["--encoding"]
     try:
         if op == "--status":
             return _status(say, link)
@@ -483,9 +490,7 @@ def _stop_macro(say, link, clock, sleep):
     if state != "ok":
         say("The GC Hub macro isn't running in ChemStation (%s); no stop file was written." % why)
         return 1
-    path = os.path.join(link.mailbox, ml.STOP)
-    with open(path, "w") as fh:
-        fh.write("stop\r\n")
+    path = link.stop()
     say("Wrote the stop file %s." % path)
     deadline = clock() + 15
     while clock() < deadline:

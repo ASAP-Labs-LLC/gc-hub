@@ -24,7 +24,8 @@ def test_defaults_are_the_contract():
         "tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100,
         "cal_name": None, "default_method": None,
         "stuck_minutes": 10, "verdict_minutes": 20, "qc_columns": {},
-        "macro_mode": "cp", "macro_cp_guard": True}             # v9.5: phase 0 decides
+        "macro_mode": "cp", "macro_cp_guard": True,
+        "macro_cmd_encoding": "utf-16-le", "macro_install_allowed": False}             # v9.5: phase 0 decides
 
 
 def test_result_columns_are_distills_26_numeric_columns():

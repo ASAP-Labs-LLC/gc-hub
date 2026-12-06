@@ -36,8 +36,17 @@ DEFAULTS = {"bridge_enabled": False, "cs_instrument": 1, "dde_service": None,
             # v9.5 (spec §28): what phase 0 decides, safe until it does. "cp": a command
             # runs in ChemStation's own processor (CPMAIN) only after a no-op there
             # answered (the dialog guard); "direct": in the macro's own processor
-            "macro_mode": "cp", "macro_cp_guard": True}
+            "macro_mode": "cp", "macro_cp_guard": True,
+            # GC-2 (phase 0): ChemStation writes its files in UTF-16 LE; whether its Input #
+            # reads ANSI isn't known, so the agent's command files are UTF-16 LE until then
+            "macro_cmd_encoding": "utf-16-le",
+            # stage-2 review: installing the GC Hub macro from the hub is off until an admin
+            # allows it for this GC (the tray's own Install is a person at the PC)
+            "macro_install_allowed": False}
 MACRO_MODES = ("cp", "direct")
+MACRO_ENCODINGS = ("utf-16-le", "ansi")
+# what phase 0 decides: four steps recorded with other values are asked for again
+PHASE0_SETTINGS = ("macro_mode", "macro_cp_guard", "macro_cmd_encoding")
 RESULT_COLUMNS = (
     "2887 IBP", "2887 T5", "2887 T10", "2887 T20", "2887 T30", "2887 T40",
     "2887 T50", "2887 T60", "2887 T70", "2887 T80", "2887 T90", "2887 T95", "2887 FBP",
@@ -141,6 +150,12 @@ def clean(raw: Mapping | None, *, base: Mapping | None = None) -> dict:
                                             "(ChemStation's own processor) or \"direct\".")
     if not isinstance(out["macro_cp_guard"], bool):
         raise CsSettingsError("macro_cp_guard", "The dialog check must be true or false.")
+    if out["macro_cmd_encoding"] not in MACRO_ENCODINGS:
+        raise CsSettingsError("macro_cmd_encoding", 'The command files\' encoding must be '
+                                                    '"utf-16-le" or "ansi".')
+    if not isinstance(out["macro_install_allowed"], bool):
+        raise CsSettingsError("macro_install_allowed",
+                              "Allow installing the GC Hub macro must be true or false.")
     columns = out["qc_columns"]
     if not isinstance(columns, Mapping):
         raise CsSettingsError("qc_columns", "The QC column pairing must be an object.")

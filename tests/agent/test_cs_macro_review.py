@@ -39,8 +39,7 @@ def _forbidden(env, seq=6):
 def _answer_or_none(env, seq):
     """The answer, or None when the macro never took the file (also closed)."""
     env.mac.advance(10)
-    p = env.box / ("ans-%06d.txt" % seq)
-    return env.answer(seq) if p.exists() else None
+    return env.answer(seq) if env.has("ans-%06d.txt" % seq) else None
 
 
 def _nothing_ran(env):
@@ -111,7 +110,7 @@ def test_a_three_day_old_command_never_runs_when_a_loop_starts(tmp_path, clock):
     env.start()                                    # e.g. user.mac at ChemStation's next start
     env.mac.advance(5)
     assert env.mac.ran == [] and env.cs.seq_on == 0
-    assert not p.exists() and (env.box / "cmd-000005.gone").exists()
+    assert not p.exists() and env.has("cmd-000005.gone")
 
 
 def test_a_fresh_one_left_before_the_loop_started_never_runs_either(tmp_path, clock):
@@ -119,7 +118,7 @@ def test_a_fresh_one_left_before_the_loop_started_never_runs_either(tmp_path, cl
     env.write(5, ["C RunSequence"])
     env.start()
     env.mac.advance(5)
-    assert env.mac.ran == [] and (env.box / "cmd-000005.gone").exists()
+    assert env.mac.ran == [] and env.has("cmd-000005.gone")
 
 
 def test_a_run_left_by_a_stopped_loop_is_marked_lost(tmp_path, clock):
@@ -127,7 +126,7 @@ def test_a_run_left_by_a_stopped_loop_is_marked_lost(tmp_path, clock):
     (env.box / "cmd-000004.run").write_text("x")
     env.start()
     env.mac.advance(3)
-    assert (env.box / "cmd-000004.lost").exists() and not (env.box / "cmd-000004.run").exists()
+    assert env.has("cmd-000004.lost") and not env.has("cmd-000004.run")
     assert env.mac.ran == []
 
 
@@ -138,7 +137,7 @@ def test_the_agent_takes_its_orphans_back_when_it_starts(tmp_path, clock):
     os.utime(str(p), (old, old))
     ml.MacroLink(str(env.box), clock=clock)
     assert not p.exists()
-    assert (env.box / "cmd-000005.gone").exists()
+    assert env.has("cmd-000005.gone")
 
 
 def test_a_file_written_seconds_ago_is_left_for_its_writer(tmp_path, clock):

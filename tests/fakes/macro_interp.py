@@ -22,6 +22,7 @@ do), so a line with a ``;`` would run two statements."""
 from __future__ import annotations
 
 import fnmatch
+import math
 import ntpath
 import os
 import re
@@ -206,6 +207,49 @@ def _tokens(text):
     return out
 
 
+def val_s(v):
+    """Val$ as ChemStation B.04.03 formats a number: six significant digits,
+    a three-digit exponent (GC-2's heartbeat: Time() as "1.79653e+009")."""
+    s = "%.6g" % v
+    m = re.fullmatch(r"(.*e[+-])(\d+)", s)
+    return m.group(1) + m.group(2).zfill(3) if m else s
+
+
+def on_disk(local):
+    """``local`` as it is on disk, its name matched without regard to case as
+    Windows does (any test's file system), or ``local`` itself when it isn't there."""
+    folder, name = os.path.split(local)
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return local
+    for n in names:
+        if n.lower() == name.lower():
+            return os.path.join(folder, n)
+    return local
+
+
+def created(local):
+    """A file ChemStation creates (Open, Rename) gets its name in capitals (GC-2:
+    HEARTBEAT.TXT, STOPPED.TXT)."""
+    folder, name = os.path.split(local)
+    return os.path.join(folder, name.upper())
+
+
+def chemstation_bytes(text):
+    """What ChemStation (B.04.03 SP1, GC-2) writes: UTF-16 LE."""
+    return text.encode("utf-16-le")
+
+
+def read_text(path):
+    """A file ChemStation wrote, as text (its BOM dropped), found in any case."""
+    with open(on_disk(str(path)), "rb") as fh:
+        data = fh.read()
+    if data.startswith(b"\xff\xfe"):
+        return data[2:].decode("utf-16-le")
+    return data.decode("cp1252")
+
+
 def fmt(v):
     """How Print and Val$ show a value (as the v9.4 fake prints TabVal)."""
     if isinstance(v, float):
@@ -271,6 +315,11 @@ class MacroChemStation:
         #                          (once: the entry goes when used)
         self.lost = {}           # command -> seconds busy, then dropped unrun (once)
         self.time_offset = 0.0   # ChemStation's Time() against the file system's clock
+        # GC-2 (B.04.03 SP1): Print # writes UTF-16 LE with a BOM and Input # reads it;
+        # whether Input # also reads an ANSI file isn't known, so it doesn't unless a test
+        # says so (no test passes on that assumption)
+        self.input_reads_ansi = False
+        self.findfile_upper = False      # FindFile$ gives the names in capitals
 
     @property
     def message_line(self):
@@ -483,7 +532,7 @@ class MacroChemStation:
             if len(args) != 2 or args[1].upper() != "DONTASK":
                 raise AssertionError("Delete without DONTASK asks the person: %s" % s)
             name = str(self._eval(f, args[0]))
-            path = self.local(name)
+            path = on_disk(self.local(name))
             self.messages.append((f.cp.name, "Deleted " + name))    # GC-2, A4: echoed
             if os.path.isdir(path):                 # help: Delete.htm removes a folder too
                 self.deleted_dirs.append(path)
@@ -495,12 +544,12 @@ class MacroChemStation:
             return
         if low == "rename":
             a, b = (self._eval(f, x) for x in _split_args(rest))
-            la, lb = self.local(a), self.local(b)
-            if not os.path.exists(la) or os.path.exists(lb):
+            la, lb = on_disk(self.local(a)), self.local(b)
+            if not os.path.exists(la) or os.path.exists(on_disk(lb)):
                 raise MacroError("cannot rename %s to %s" % (a, b))
             if ntpath.dirname(a).lower() != ntpath.dirname(b).lower():
                 raise MacroError("Rename does not move a file")
-            os.rename(la, lb)
+            os.rename(la, created(lb))                # GC-2: the new name in capitals
             return
         if low == "cpstart":
             name = str(self._eval(f, rest))
@@ -585,7 +634,7 @@ class MacroChemStation:
             if len(parts) > 1 and re.match(r'"L\d{4}"', parts[1]):
                 self.cs.typed.append("Print #%d, %s" % (n, ", ".join(parts[1:])))   # a readback
             with open(h.local, "ab") as fh:
-                fh.write((" ".join(vals) + "\r\n").encode("cp1252"))
+                fh.write(chemstation_bytes(" ".join(vals) + "\r\n"))
             t = self.clock()
             os.utime(h.local, (t, t))
             return
@@ -614,12 +663,18 @@ class MacroChemStation:
         n = self._filenum(f, m.group(3))
         if n in self.files or n in self.open_fails:
             raise MacroError("file number #%d is in use" % n)
-        local = self.local(path)
+        local = on_disk(self.local(path))
         if mode == "input":
             if not os.path.isfile(local):
                 raise MacroError("file not found: %s" % path)
             with open(local, "rb") as fh:
-                data = fh.read().decode("cp1252")
+                raw = fh.read()
+            if raw.startswith(b"\xff\xfe"):
+                data = raw[2:].decode("utf-16-le", "replace")
+            elif self.input_reads_ansi:
+                data = raw.decode("cp1252")
+            else:                                    # an ANSI file read as UTF-16: garbage
+                data = raw.decode("utf-16-le", "replace")
             lines = data.split("\n")
             if lines and lines[-1] == "":
                 lines.pop()
@@ -629,8 +684,12 @@ class MacroChemStation:
             raise MacroError("no such folder: %s" % path)
         if os.path.isdir(local):
             raise MacroError("%s is a folder" % path)
-        with open(local, "wb" if mode == "output" else "ab"):
-            pass
+        new = not os.path.exists(local)
+        if new:
+            local = created(local)                  # GC-2: the name in capitals
+        with open(local, "wb" if mode == "output" else "ab") as fh:
+            if mode == "output" or new:
+                fh.write(b"\xff\xfe")             # GC-2: UTF-16 LE with a BOM
         t = self.clock()
         os.utime(local, (t, t))
         self.files[n] = _File(path, local, "output")
@@ -710,7 +769,9 @@ class MacroChemStation:
             except ValueError:
                 return 0.0
         if low == "val$":
-            return fmt(self._num(args[0]))
+            return val_s(self._num(args[0]))
+        if low == "floor":
+            return float(math.floor(self._num(args[0])))
         if low == "time":
             return float(self.clock() + self.time_offset)
         if low == "cpname$":
@@ -726,6 +787,8 @@ class MacroChemStation:
                 return ""
             local = self.local(folder)
             names = sorted(n for n in os.listdir(local) if fnmatch.fnmatch(n.lower(), pat.lower()))
+            if self.findfile_upper:
+                names = [n.upper() for n in names]
             if self.findfile_reverse:
                 names.reverse()
             return (sep if sep is not None else "|").join(names)
@@ -929,7 +992,7 @@ class _Parser:
 
 def _filestat(self, sel, path):
     """help: FileStat.htm: MODE -1 none, 1 file, 2 folder; TIME the time in seconds."""
-    local = self.local(str(path))
+    local = on_disk(self.local(str(path)))
     if sel == "mode":
         if os.path.isdir(local):
             return 2.0

@@ -153,7 +153,7 @@ def test_ping_times_three_round_trips_and_shows_the_error_coming_back(env):
     assert len(re.findall(r"\d+\.\d s", out)) >= 3
     assert "empty" in out and "(1 = 1)" in out and "row 200" in out
     assert "out of range" in out                         # ChemStation's own words came back
-    assert "mode DIRECT" in out
+    assert "mode CPMAIN" in out                          # the product's default (review)
     assert env.mac.ran == []
 
 
@@ -401,3 +401,26 @@ def test_stage_broken_proves_the_blocks_on_error_on_gc2(env):
     code, out = env.run("--stage")                       # a good copy again
     assert code == 0 and b"GCHubBrokenProbe" not in (env.agent / "gchub-probe.mac").read_bytes()
     assert env.run("--stage", "--broken", "--absent")[0] == 2
+
+
+def test_mode_defaults_to_cp_like_the_product_and_encoding_is_chosen(env):
+    """Stage-2 review: --mode defaults to cp (the product's); phase 0 on GC-2:
+    --encoding utf-16-le (default) or ansi, said in every op's first line."""
+    env.start()
+    code, out = env.run("--ping")
+    assert code == 0 and "mode CPMAIN" in out and "encoding utf-16-le" in out, out
+    seen = []
+    real = ml.MacroLink._encode_cmd
+
+    def spy(self, lines):
+        data = real(self, lines)
+        seen.append(data[:2])
+        return data
+    ml.MacroLink._encode_cmd = spy
+    try:
+        env.mac.input_reads_ansi = True                  # this ChemStation reads ANSI too
+        code, out = env.run("--ping", "--encoding", "ansi")
+    finally:
+        ml.MacroLink._encode_cmd = real
+    assert code == 0 and "encoding ansi" in out and seen and seen[-1] == b"GC", out
+    assert env.run("--ping", "--encoding", "utf-8")[0] == 2

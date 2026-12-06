@@ -63,6 +63,55 @@ MAX_TEXT = 200               # "0001 Q " + the text: at most 207, so the macro's
 MODES = {"direct": "DIRECT", "cp": "CPMAIN"}
 LEFTOVER_S = 600.0           # leftovers older than this are cleared when a link starts
 HB_RETRY_S = 0.2             # a heartbeat caught mid-write (no END line) is read again after this
+HB_TRIES = 3                 # ...at most this many reads in all (an unreadable one too)
+LOCK_NAME = "agent.lock"     # one writer at a time across processes (the agent, the phase-0 tool)
+LOCK_WAIT_S = 90.0           # the longest one command file takes (pickup + answer), and a margin
+# phase 0 decides (GC-2 writes UTF-16 LE; whether its Input # reads ANSI isn't known)
+CMD_ENCODINGS = ("utf-16-le", "ansi")
+
+
+def decode(data):
+    """A mailbox file's text, whatever ChemStation wrote it in. GC-2 (B.04.03
+    SP1) writes UTF-16 LE with a BOM; an ANSI file reads as cp1252."""
+    if data.startswith(b"\xff\xfe"):
+        return data[2:].decode("utf-16-le", "replace")
+    if data.startswith(b"\xfe\xff"):
+        return data[2:].decode("utf-16-be", "replace")
+    if data.startswith(b"\xef\xbb\xbf"):
+        return data[3:].decode("utf-8", "replace")
+    odd = data[1::2]
+    if odd and odd.count(0) * 2 >= len(odd):              # no BOM, but NULs in the odd bytes
+        return data.decode("utf-16-le", "replace")
+    return data.decode("cp1252", "replace")
+
+
+def _try_lock(fh):
+    """An exclusive, non-blocking lock on an open file (released when it closes,
+    or when the process ends)."""
+    try:
+        if os.name == "nt":
+            import msvcrt
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+def _unlock(fh):
+    try:
+        if os.name == "nt":
+            import msvcrt
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
 
 
 def answer_wait(lines):
@@ -70,10 +119,15 @@ def answer_wait(lines):
     return ANSWER_TIMEOUT_S + PER_LINE_S * lines
 NOT_RUNNING = "the GC Hub macro isn't running in ChemStation (%s)"
 HB_NAME, STOPPED, STOP, STOP_DONE = "heartbeat.txt", "stopped.txt", "stop.txt", "stop.done"
-SEQ_RE = re.compile(r"(?:cmd|ans)-(\d{6})\.(?:txt|tmp|run|done|gone|lost)\Z")
-CMD_EXTS = (".txt", ".tmp", ".run", ".done", ".gone", ".lost")
-HALF_WRITTEN = ("its heartbeat file was only half written, twice %d ms apart (ChemStation may be "
-                "stuck writing it)" % int(HB_RETRY_S * 1000))
+# ChemStation writes its file names in capitals (GC-2: HEARTBEAT.TXT): every name is
+# matched without regard to case
+SEQ_RE = re.compile(r"(?:cmd|ans)-(\d{6})\.(?:txt|tmp|run|done|gone|lost|why)\Z", re.I)
+CMD_EXTS = (".txt", ".tmp", ".run", ".done", ".gone", ".lost", ".why")
+STOP_DONES = ("stop.done", "stop-pc.done", "stop-close.done")
+HALF_WRITTEN = ("its heartbeat file was only half written, %d times %d ms apart (ChemStation may "
+                "be stuck writing it)" % (HB_TRIES, int(HB_RETRY_S * 1000)))
+UNREADABLE = ("its heartbeat file couldn't be read (another program, an antivirus perhaps, had it "
+              "open: %s)")
 
 # the macro's own line check (gchub.mac GCHubLineWhy$, GCHubCWhy$, GCHubQWhy$)
 C_EXACT = ("RunSequence", "PauseSequence", "ResumeSequence", "StopMethod",
@@ -138,8 +192,9 @@ class Heartbeat:
     FIELDS = ("tag", "protocol", "kind", "counter", "cs_time", "cp", "inst_name", "deadline",
               "cps", "mode", "version", "offline", "skew")
 
-    def __init__(self, age, text, mtime):
+    def __init__(self, age, text, mtime, unreadable=None):
         self.age, self.mtime = age, mtime
+        self.unreadable = unreadable      # why it couldn't be read (an OS error), else None
         lines = [ln.rstrip("\r") for ln in text.split("\n")]
         # written in place: whole only once its END line is there
         self.complete = len(lines) >= 2 and "END" in [ln.strip() for ln in lines[1:]]
@@ -200,9 +255,12 @@ class MacroLink:
     def __init__(self, mailbox=None, consent_fn=None, clock=time.time, sleep=time.sleep,
                  mode="direct", fresh_s=FRESH_S, pickup_s=PICKUP_S,
                  answer_timeout_s=ANSWER_TIMEOUT_S, ask_total_s=ASK_TOTAL_S, answers_dir=None,
-                 on_sent=None, cp_guard=True):
+                 on_sent=None, cp_guard=True, cmd_encoding="utf-16-le"):
         if mode not in MODES:
             raise ValueError("mode is one of %s" % ", ".join(MODES))
+        if cmd_encoding not in CMD_ENCODINGS:
+            raise ValueError("cmd_encoding is one of %s" % ", ".join(CMD_ENCODINGS))
+        self.cmd_encoding = cmd_encoding
         self.mailbox = mailbox or default_mailbox()
         # phase0 keeps the lab's tables beside this folder (cs-table-backups)
         self.answers_dir = answers_dir or self.mailbox
@@ -223,6 +281,54 @@ class MacroLink:
     def _path(self, name):
         return os.path.join(self.mailbox, name)
 
+    def _names(self):
+        """The mailbox's files by lower-case name -> the name on disk."""
+        try:
+            return {n.lower(): n for n in os.listdir(self.mailbox)}
+        except OSError:
+            return {}
+
+    def _actual(self, name, names=None):
+        """The path of ``name`` as it is on disk (any case), or None."""
+        found = (self._names() if names is None else names).get(name.lower())
+        return self._path(found) if found is not None else None
+
+    def _encode_cmd(self, lines):
+        """A command file's bytes: UTF-16 LE with a BOM, as ChemStation writes
+        its own files (GC-2), or ANSI (``cmd_encoding``: phase 0 decides)."""
+        text = "".join(ln + "\r\n" for ln in lines)
+        if self.cmd_encoding == "ansi":
+            return text.encode("ascii")
+        return b"\xff\xfe" + text.encode("utf-16-le")
+
+    def stop(self):
+        """Ask the loop to end at its next pass (the stop file); the path written."""
+        path = self._path(STOP)
+        with open(path, "wb") as fh:
+            fh.write(self._encode_cmd(["stop"]))
+        return path
+
+    @contextlib.contextmanager
+    def _one_writer(self):
+        """One command file at a time across processes (the agent and the phase-0
+        tool on the same PC): an exclusive lock on ``agent.lock`` in the mailbox,
+        held for the whole round trip. Unavailable after ``LOCK_WAIT_S``."""
+        fh = open(self._path(LOCK_NAME), "a+b")
+        try:
+            deadline = self.clock() + LOCK_WAIT_S
+            while not _try_lock(fh):
+                if self.clock() >= deadline:
+                    raise Unavailable("another program on this PC (the agent or the phase-0 tool) "
+                                      "has been sending to the GC Hub macro for %d s; nothing was "
+                                      "sent" % LOCK_WAIT_S)
+                self.sleep(POLL_S * 4)
+            try:
+                yield
+            finally:
+                _unlock(fh)
+        finally:
+            fh.close()
+
     def _tidy(self):
         """The highest file number in the mailbox. An unclaimed command file
         older than ``ORPHAN_S`` has no writer waiting (a live one takes its file
@@ -241,9 +347,10 @@ class MacroLink:
             if not m:
                 continue
             top = max(top, int(m.group(1)))
-            if n.endswith(".run"):
+            low = n.lower()
+            if low.endswith(".run"):
                 continue
-            if n.startswith("cmd-") and n.endswith(".txt"):
+            if low.startswith("cmd-") and low.endswith(".txt"):
                 try:
                     if now - os.stat(self._path(n)).st_mtime > ORPHAN_S:
                         os.rename(self._path(n), self._path(n[:-4] + ".gone"))
@@ -251,7 +358,7 @@ class MacroLink:
                 except OSError:
                     pass
                 continue
-            if n.startswith("ans-") or n.endswith((".tmp", ".lost")):
+            if low.startswith("ans-") or low.endswith((".tmp", ".lost", ".why")):
                 try:
                     if now - os.stat(self._path(n)).st_mtime > LEFTOVER_S:
                         os.remove(self._path(n))
@@ -270,40 +377,58 @@ class MacroLink:
             except OSError:
                 return
         for n in names:
-            if n == STOP_DONE or (SEQ_RE.match(n) and n.endswith((".done", ".gone"))):
+            low = n.lower()
+            if low in STOP_DONES or (SEQ_RE.match(n) and low.endswith((".done", ".gone"))):
                 try:
                     os.remove(self._path(n))
                 except OSError:
                     pass
 
     def heartbeat(self):
-        """The heartbeat (``Heartbeat``) or None. The macro writes it in place,
-        so a read may catch it half written (no ``END`` line): it is read once
-        more after ``HB_RETRY_S`` before it is judged; its age is always the
-        file's time."""
-        hb = self._read_heartbeat()
-        if hb is not None and not hb.complete:
-            self.sleep(HB_RETRY_S)
+        """The heartbeat (``Heartbeat``) or None (no heartbeat file). The macro
+        writes it in place, in UTF-16 LE (GC-2), its name in capitals, so a
+        read may catch it half written (no ``END`` line) or held by another
+        program (an OS error): it is read again after ``HB_RETRY_S``,
+        ``HB_TRIES`` times in all, before it is judged; its age is always the
+        file's time. A file that is there is never taken for one that isn't."""
+        hb = None
+        for i in range(HB_TRIES):
+            if i:
+                self.sleep(HB_RETRY_S)
             hb = self._read_heartbeat()
+            if hb is None or (hb.complete and hb.unreadable is None):
+                return hb
         return hb
 
     def _read_heartbeat(self):
-        p = self._path(HB_NAME)
+        p = self._actual(HB_NAME)
+        if p is None:
+            return None
         try:
             st = os.stat(p)
-            with open(p, "rb") as fh:
-                text = fh.read(4096).decode("cp1252", "replace")
-        except OSError:
+        except FileNotFoundError:
             return None
+        except OSError as exc:
+            return Heartbeat(0.0, "", None, unreadable=str(exc))
+        try:
+            with open(p, "rb") as fh:
+                text = decode(fh.read(4096))
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            return Heartbeat(self.clock() - st.st_mtime, "", st.st_mtime, unreadable=str(exc))
         return Heartbeat(self.clock() - st.st_mtime, text, st.st_mtime)
 
     def stopped(self):
         """``(why, when)`` from the macro's stopped.txt, or None."""
+        p = self._actual(STOPPED)
+        if p is None:
+            return None
         try:
-            with open(self._path(STOPPED), "rb") as fh:
-                first = fh.read(4096).decode("cp1252", "replace").split("\n")[0]
+            with open(p, "rb") as fh:
+                first = decode(fh.read(4096)).split("\n")[0]
             parts = first.rstrip("\r").split("\t")
-            mtime = os.stat(self._path(STOPPED)).st_mtime
+            mtime = os.stat(p).st_mtime
         except OSError:
             return None
         if len(parts) < 3 or parts[0] != "GCHUB-STOPPED":
@@ -314,6 +439,8 @@ class MacroLink:
     def status(self):
         hb = self.heartbeat()
         stop = self.stopped()
+        if hb is not None and hb.unreadable is not None:
+            return "not-running", UNREADABLE % hb.unreadable
         if hb is not None and stop is not None and stop[1] >= hb.mtime:
             hb = None
         if hb is None:
@@ -449,49 +576,62 @@ class MacroLink:
             raise Refused(CONSENT_OFF)
 
     def _next_seq(self):
+        names = self._names()
         for _ in range(1000):
             self.last_seq = self.last_seq % 999999 + 1
             stem = "cmd-%06d" % self.last_seq
-            # never a number whose files are still there: the macro then never finds
-            # an answer's name taken (it doesn't delete)
-            if not any(os.path.exists(self._path(stem + ext)) for ext in CMD_EXTS) and not any(
-                    os.path.exists(self._path("ans-%06d%s" % (self.last_seq, ext)))
-                    for ext in (".txt", ".tmp")):
+            # never a number whose files are still there (any case): the macro then never
+            # finds an answer's name taken (it doesn't delete)
+            if not any(stem + ext in names for ext in CMD_EXTS) and not any(
+                    "ans-%06d%s" % (self.last_seq, ext) in names for ext in (".txt", ".tmp")):
                 return "%06d" % self.last_seq
         raise CmdError("the mailbox has no free file number")
 
     def _roundtrip(self, lines, changes, cap=None):
         with self._lock:
-            self._clear()
-            self._ready(changes)
-            seq, nonce = self._next_seq(), secrets.token_hex(8)
-            tags = ["%04d" % i for i in range(1, len(lines) + 1)]
-            body = ["GCHUB-CMD %d %s %s %s %04d" % (PROTOCOL, seq, nonce, MODES[self.mode],
-                                                    len(lines))]
-            body += ["%s %s %s" % (t, k, text) for t, (k, text) in zip(tags, lines)]
-            body.append("END %s" % nonce)
-            tmp, txt = self._path("cmd-%s.tmp" % seq), self._path("cmd-%s.txt" % seq)
-            with open(tmp, "wb") as fh:
-                fh.write(("\r\n".join(body) + "\r\n").encode("ascii"))
-            os.replace(tmp, txt)
-            t0 = self.clock()
-            self.in_flight = None
-            commands = [text for k, text in lines if k == "C"]
-            for c in commands:
-                log.info("GC Hub macro: %s (%s)", c, MODES[self.mode])
-            try:
-                ans = self._wait(seq, nonce, txt, t0, cap, len(lines))
-            except BaseException:
-                # review A4: whatever stops the wait (a timeout, Ctrl+C, an error),
-                # a file the macro hasn't claimed is taken back: it never runs
-                self.in_flight = "taken-back" if self._take_back(seq, txt) else "claimed"
-                raise
-            finally:
-                self._note(seq, lines, commands, t0)
-            if ans.refused is not None:
-                tag, why = ans.refused
-                raise Refused("the GC Hub macro refused line %s (%s); nothing was run" % (tag, why))
-            return ans, tags
+            with self._one_writer():
+                self._clear()
+                self._ready(changes)
+                commands = [text for k, text in lines if k == "C"]
+                if commands and self.mode == "direct" and self.cp_guard:
+                    # stage-2 review: in DIRECT mode the macro runs a command in its own
+                    # processor without asking CP, so the dialog check goes first, per file
+                    # (v9.4 checked the window before every command)
+                    ans, _t = self._file([("P", "CPIDLE")], None)
+                    if (ans.status.get("0001") or ["?"])[0] != "OK":
+                        raise Busy("%s; %s was not sent" % (CP_BUSY, ", ".join(commands)))
+                return self._file(lines, cap)
+
+    def _file(self, lines, cap):
+        """One command file there and back (the caller holds both locks)."""
+        seq, nonce = self._next_seq(), secrets.token_hex(8)
+        tags = ["%04d" % i for i in range(1, len(lines) + 1)]
+        body = ["GCHUB-CMD %d %s %s %s %04d" % (PROTOCOL, seq, nonce, MODES[self.mode],
+                                                len(lines))]
+        body += ["%s %s %s" % (t, k, text) for t, (k, text) in zip(tags, lines)]
+        body.append("END %s" % nonce)
+        tmp, txt = self._path("cmd-%s.tmp" % seq), self._path("cmd-%s.txt" % seq)
+        with open(tmp, "wb") as fh:
+            fh.write(self._encode_cmd(body))
+        os.replace(tmp, txt)
+        t0 = self.clock()
+        self.in_flight = None
+        commands = [text for k, text in lines if k == "C"]
+        for c in commands:
+            log.info("GC Hub macro: %s (%s)", c, MODES[self.mode])
+        try:
+            ans = self._wait(seq, nonce, txt, t0, cap, len(lines))
+        except BaseException:
+            # review A4: whatever stops the wait (a timeout, Ctrl+C, an error),
+            # a file the macro hasn't claimed is taken back: it never runs
+            self.in_flight = "taken-back" if self._take_back(seq, txt) else "claimed"
+            raise
+        finally:
+            self._note(seq, lines, commands, t0)
+        if ans.refused is not None:
+            tag, why = ans.refused
+            raise Refused("the GC Hub macro refused line %s (%s); nothing was run" % (tag, why))
+        return ans, tags
 
     def _take_back(self, seq, txt):
         """True when the unclaimed file was renamed ``.gone`` (it never runs);
@@ -512,18 +652,23 @@ class MacroLink:
                 log.exception("on_sent failed")
 
     def _wait(self, seq, nonce, txt, t0, cap, nlines):
-        ans_path = self._path("ans-%s.txt" % seq)
-        gone = self._path("cmd-%s.gone" % seq)
         wait = self.answer_timeout_s + PER_LINE_S * nlines
         claimed = False
         deadline = t0 + self.pickup_s
         while True:
-            if os.path.exists(ans_path):
+            names = self._names()                    # ChemStation's names are in capitals
+            ans_path = self._actual("ans-%s.txt" % seq, names)
+            if ans_path is not None:
                 got = self._read_answer(ans_path, seq, nonce)
                 if got is not None:
                     return got
+            lost = self._actual("cmd-%s.lost" % seq, names)
+            if claimed and lost is not None:
+                # the macro claimed it but set it aside unrun (its answer's name was taken)
+                raise Unavailable("the GC Hub macro set the command aside without running it (%s)"
+                                  % self._note_why(seq))
             if not claimed and not os.path.exists(txt):
-                if os.path.exists(gone):
+                if self._actual("cmd-%s.gone" % seq, names) is not None:
                     # the macro's start sweep set it aside: a loop (re)started
                     raise Unavailable("the GC Hub macro started again and set the command aside; "
                                       "it never ran")
@@ -567,14 +712,30 @@ class MacroLink:
                 ans.values[tag[1:]] = parts[1].strip()
         return ans
 
+    def _note_why(self, seq):
+        p = self._actual("cmd-%s.why" % seq)
+        if p is None:
+            return "no note"
+        try:
+            with open(p, "rb") as fh:
+                first = decode(fh.read(1024)).split("\n")[0].rstrip("\r")
+        except OSError:
+            return "no note"
+        parts = first.split("\t")                  # GCHUB-WHY, 1, the number, why
+        return (parts[3] if len(parts) > 3 and parts[0] == "GCHUB-WHY" else first).strip() or \
+            "no note"
+
     def _read_answer(self, path, seq, nonce):
         try:
             with open(path, "rb") as fh:
-                text = fh.read().decode("cp1252", "replace")
+                text = decode(fh.read())
         except OSError:
             return None
         ans = self._parse(text, seq, nonce)
-        for p in (path, self._path("cmd-%s.done" % seq)):     # read: the agent clears them
+        done = self._actual("cmd-%s.done" % seq)
+        for p in (path, done):                       # read: the agent clears them
+            if p is None:
+                continue
             try:
                 os.remove(p)
             except OSError:

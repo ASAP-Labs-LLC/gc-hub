@@ -19,6 +19,7 @@ import os
 
 from fakes.macro_pc import MacroPC
 from gc_agent.chemstation import cmdbuild as cb
+from fakes.macro_interp import read_text
 from test_cs_macro_loop import BOX, env  # noqa: F401 (fixture)
 
 START = "GC Hub macro started (probe) - mailbox"
@@ -64,18 +65,18 @@ def test_the_mailbox_after_routine_work(env):
     env.write(7, ["Q ACQSTATUS$"])
     env.answer(7)
     env.mac.advance(3)
-    names = sorted(os.listdir(str(env.box)))
+    names = sorted(n.lower() for n in os.listdir(str(env.box)))      # ChemStation: capitals
     assert "cmd-000007.done" in names and "cmd-000007.run" not in names
     assert "ans-000007.txt" in names and not any(n.endswith(".tmp") for n in names)
-    hb = (env.box / "heartbeat.txt").read_text().split("\n")
+    hb = read_text(env.file("heartbeat.txt")).split("\n")
     assert hb[0].startswith("GCHUB-HB\t1\t") and hb[1].strip() == "END"   # written in place
     (env.box / "stop.txt").write_text("stop")
     env.mac.advance(3)
-    assert (env.box / "stop.done").exists() and not (env.box / "stop.txt").exists()
+    assert env.has("stop.done") and not env.has("stop.txt")
     # the heartbeat stays (no Delete); stopped.txt, written after it, says the loop ended
-    assert (env.box / "heartbeat.txt").exists()
-    assert os.stat(str(env.box / "stopped.txt")).st_mtime >= \
-        os.stat(str(env.box / "heartbeat.txt")).st_mtime
+    assert env.has("heartbeat.txt")
+    assert os.stat(str(env.file("stopped.txt"))).st_mtime >= \
+        os.stat(str(env.file("heartbeat.txt"))).st_mtime
     assert env.stopped()[0:3] == ["GCHUB-STOPPED", "1", "the stop file"]
 
 
@@ -84,7 +85,7 @@ def test_the_start_sweep_renames_and_never_deletes(env):
     (env.box / "cmd-000004.run").write_text("left by a stopped loop")
     env.start()
     env.mac.advance(3)
-    assert (env.box / "cmd-000005.gone").exists() and (env.box / "cmd-000004.lost").exists()
+    assert env.has("cmd-000005.gone") and env.has("cmd-000004.lost")
     assert not any(t.startswith("Deleted") for t in _said(env)) and env.mac.ran == []
 
 
@@ -92,7 +93,7 @@ def test_a_stop_file_left_from_before_is_set_aside_at_start(env):
     (env.box / "stop.txt").write_text("an old stop")
     env.start()
     env.mac.advance(6)
-    assert env.mac.busy("GCHUB") and (env.box / "stop.done").exists()
+    assert env.mac.busy("GCHUB") and env.has("stop.done")
     assert not any(t.startswith("Deleted") for t in _said(env))
 
 
@@ -103,7 +104,7 @@ def test_the_one_delete_left_is_the_rare_stop_file_at_start(env):
     (env.box / "stop.done").write_text("an older one")
     env.start()
     env.mac.advance(6)
-    assert env.mac.busy("GCHUB") and not (env.box / "stop.txt").exists()
+    assert env.mac.busy("GCHUB") and not env.has("stop.txt")
     assert [t.startswith("Deleted") for t in _said(env)] == [True, False]
     assert env.mac.message_line.startswith(START)
 

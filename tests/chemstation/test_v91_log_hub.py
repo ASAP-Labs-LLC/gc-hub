@@ -49,7 +49,8 @@ def test_the_heartbeat_sends_log_enabled(hub):
     run_setup.save_settings("gc2", {"settings": {"log_bridge": True}}, by="Ryan", db=hub.db)
     assert cs_status.heartbeat_answer("gc2", db=hub.db)["cs_config"] == {
         "enabled": False, "instrument": 1, "dde_service": None, "stuck_minutes": 10,
-        "log_enabled": True, "macro_mode": "cp", "macro_cp_guard": True}     # v9.5
+        "log_enabled": True, "macro_mode": "cp", "macro_cp_guard": True,
+        "macro_cmd_encoding": "utf-16-le", "macro_install_allowed": False}     # v9.5
     run_setup.save_settings("gc2", {"settings": {"log_bridge": False}}, by="Ryan", db=hub.db)
     assert cs_status.heartbeat_answer("gc2", db=hub.db)["cs_config"]["log_enabled"] is False
 

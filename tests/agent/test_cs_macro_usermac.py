@@ -11,10 +11,12 @@ present, absent and broken. Phase 0 proves the same block on GC-2 (the kit's
 ``gchub-start.mac`` is it, pointed at the probe copy)."""
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from fakes import fake_cmdline as fk
-from fakes.macro_interp import MacroChemStation
+from fakes.macro_interp import MacroChemStation, on_disk
 from gc_agent.chemstation import macroinstall as mi
 from test_cs_macroinstall import GC2_USER_MAC
 
@@ -64,7 +66,7 @@ def test_gc2s_lines_still_run_first_and_the_macro_starts(tmp_path, clock):
     assert said[1].startswith("GC Hub macro started (installed) - mailbox ")
     assert len(said) == 2 and pc.uncaught() == []
     assert "asapaia" in pc.mac.macros                  # AsapAIA.mac still loaded
-    assert pc.mac.busy("GCHUB") and (pc.box / "heartbeat.txt").exists()
+    assert pc.mac.busy("GCHUB") and os.path.exists(on_disk(str(pc.box / "heartbeat.txt")))
 
 
 def test_no_gchub_mac_says_one_line_and_nothing_else(tmp_path, clock):
