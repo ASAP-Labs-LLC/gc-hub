@@ -25,9 +25,8 @@ LAB = [{"Vial": 1, "SampleName": "Blank", "Method": "SIMDISTB", "LimsKField1": "
 def k(tmp_path, hub, clock):
     kit = Kit(tmp_path, hub, clock)
     cs = fk.FakeCmdChemStation(clock, log_path=tmp_path / "c.log", rows=LAB, columns=COLS,
-                               numeric=NUMS, answers=(fk.CS_ANSWERS, str(tmp_path / "a")))
-    kit.cs, kit.win = cs, fk.FakeWin32(cs)
-    kit.cl._win = kit.win
+                               numeric=NUMS)
+    kit.cs = kit.pc.cs = kit.pc.mac.cs = cs              # the macro runs on GC-2's columns
     return kit
 
 

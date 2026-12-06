@@ -12,7 +12,7 @@ log; ChemStation also refuses, which the read-back shows).
 
 The table's column names and SampleType's value for an ordinary sample are
 from GC-2's DEF_GC1.S and are confirmed by phase 0's read-only ``--read-
-table`` (``cmdline`` CLI) before anything is written."""
+table`` (``macroprobe`` CLI; v9.4: ``cmdline``) before anything is written."""
 from __future__ import annotations
 
 from . import cmdbuild as cb

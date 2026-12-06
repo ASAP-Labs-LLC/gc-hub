@@ -266,6 +266,8 @@ class MacroChemStation:
         self.autopath = "C:\\Chem32\\CORE\\"   # _AUTOPATH$: where Macro finds a bare name
         self.deleted_dirs = []   # folders a Delete removed (it removes them, help: Delete.htm)
         self.slow = {}           # command (lower case) -> seconds its processor is busy first
+        #                          (once: the entry goes when used)
+        self.lost = {}           # command -> seconds busy, then dropped unrun (once)
         self.time_offset = 0.0   # ChemStation's Time() against the file system's clock
 
     # ── paths ──
@@ -526,9 +528,15 @@ class MacroChemStation:
             self.hooks.setdefault(str(self._eval(f, a)).lower(), []).append(str(self._eval(f, b)))
             return
         if low in CS_COMMANDS:
+            if self.lost.get(low):
+                yield self.lost.pop(low)              # busy with it, then it never runs
+                return
             if self.slow.get(low):
-                yield self.slow[low]                  # the processor is busy with it meanwhile
+                yield self.slow.pop(low)              # the processor is busy with it meanwhile
             self.ran.append((f.cp.name, s))
+            if self.cs.on_command is not None:        # a test's hook, as v9.4's box called it
+                self.cs.on_command(s)
+            self.cs.typed.append(s)                   # what reached ChemStation, as v9.4's fake
             try:
                 self.cs.execute(s)
             except _CsError as e:
@@ -564,7 +572,9 @@ class MacroChemStation:
             h = self.files.get(n)
             if h is None or h.mode != "output":
                 raise MacroError("file #%d is not open for output" % n)
-            vals = [fmt(self._eval(f, p)) for p in parts[1:]]
+            vals = [self._printed(f, p) for p in parts[1:]]
+            if len(parts) > 1 and re.match(r'"L\d{4}"', parts[1]):
+                self.cs.typed.append("Print #%d, %s" % (n, ", ".join(parts[1:])))   # a readback
             with open(h.local, "ab") as fh:
                 fh.write((" ".join(vals) + "\r\n").encode("cp1252"))
             t = self.clock()
@@ -572,6 +582,19 @@ class MacroChemStation:
             return
         vals = [fmt(self._eval(f, p)) for p in _split_args(rest)] if rest else []
         self.messages.append((f.cp.name, " ".join(vals)))
+
+    _COMPARE = re.compile(r'\(1 = [12]\)|\(TabVal\(.*\) = -?[\d.]+\)')
+
+    def _printed(self, f, part):
+        """A value as Print writes it. ChemStation's own comparison of a stored
+        number (the kept table's check) is the fake ChemStation's, as in v9.4:
+        exact against the stored double, and its broken_compare switch."""
+        if self._COMPARE.fullmatch(part.strip()):
+            try:
+                return self.cs._value(part.strip())
+            except _CsError as e:
+                raise MacroError(str(e), 3)
+        return fmt(self._eval(f, part))
 
     def _open(self, f, rest):
         m = re.fullmatch(r"(?i)(.+?)\s+for\s+(output|input|append)\s+as\s+(#.+)", rest)

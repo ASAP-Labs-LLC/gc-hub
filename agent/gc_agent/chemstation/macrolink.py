@@ -3,8 +3,9 @@ Python 3.9. No DDE, no window messages: the agent and ``gchub.mac`` (running
 inside ChemStation, in its own command processor GCHUB) talk only through
 files in a mailbox folder.
 
-``MacroLink`` has ``cmdline.CmdLine``'s surface, so ``seqtable``, ``phase0``
-and ``seqrunner`` run on it unchanged, and raises its exceptions:
+``MacroLink`` has the surface v9.4's command line had (``CmdLine``, gone in
+v9.5), so ``seqtable``, ``phase0`` and ``seqrunner`` run on it unchanged,
+and raises ``cmderrors``' exceptions:
 
 * ``send(cmd)``: one ``cmdbuild`` command in one command file;
 * ``ask(exprs, tolerant)``: the values, one ``Q`` line each, up to
@@ -184,7 +185,7 @@ class MacroLink:
     def __init__(self, mailbox=None, consent_fn=None, clock=time.time, sleep=time.sleep,
                  mode="direct", fresh_s=FRESH_S, pickup_s=PICKUP_S,
                  answer_timeout_s=ANSWER_TIMEOUT_S, ask_total_s=ASK_TOTAL_S, answers_dir=None,
-                 on_sent=None):
+                 on_sent=None, cp_guard=True):
         if mode not in MODES:
             raise ValueError("mode is one of %s" % ", ".join(MODES))
         self.mailbox = mailbox or default_mailbox()
@@ -196,6 +197,9 @@ class MacroLink:
         self.fresh_s, self.pickup_s = fresh_s, pickup_s
         self.answer_timeout_s, self.ask_total_s = answer_timeout_s, ask_total_s
         self.on_sent = on_sent
+        # stage 2: a setting phase 0 decides (the safe default on): find() asks
+        # ChemStation's own processor to run a no-op (the dialog guard)
+        self.cp_guard = cp_guard
         self._lock = threading.Lock()
         self.in_flight = None        # after a wait stopped: "taken-back" (never runs) or "claimed"
         self.last_seq = self._tidy()
@@ -296,6 +300,8 @@ class MacroLink:
         state, why = self.status()
         if state != "ok":
             raise Unavailable(NOT_RUNNING % why)
+        if not self.cp_guard:
+            return MacroFound(self.heartbeat(), enabled=True)
         try:
             idle = self.cp_idle()
         except Refused as exc:

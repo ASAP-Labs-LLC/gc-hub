@@ -77,12 +77,11 @@ def test_stop_after_the_block_starts_nothing_and_stops_asking(kit):
 
 
 def test_a_table_that_reads_back_wrong_refuses_the_go(kit):
-    real = kit.cs.enter
+    real = kit.cs.execute
 
-    def enter():
-        kit.cs.box_text = kit.cs.box_text.replace('"AF26"', '"AF2"')
-        real()
-    kit.cs.enter = enter
+    def execute(text):                      # ChemStation takes a different name than sent
+        real(text.replace('"AF26"', '"AF2"'))
+    kit.cs.execute = execute
     _seq(kit, go(BLANK, [QC]))
     kit.step(2)
     assert (1, "refused") in kit.reports()
@@ -263,7 +262,6 @@ def test_a_table_edited_at_the_pc_during_the_block_stops_it(kit):
     PC, the agent stops it after the run in progress and says why."""
     _seq(kit, go(S1, [S2, QC]))
     assert kit.run_until(lambda: (3, "running") in kit.reports())
-    kit.cs.box_text = ""
     kit.cs._set_text("2", "SampleName", "26-9999")          # a person, in ChemStation's editor
     kit.step()
     assert kit.typed("PauseSequence") == ["PauseSequence"]

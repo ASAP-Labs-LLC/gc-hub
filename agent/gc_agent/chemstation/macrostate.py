@@ -30,7 +30,7 @@ HELP_ANCHOR = {
     "installed-not-running": "lock-not-restarted",
     "stopped": "lock-stopped",
     "offline": "lock-offline",
-    "stale": "lock-not-reporting",
+    "stale": "lock-stopped",            # stopped or not answering: one Help entry
     "closed": "lock-closed",
 }
 

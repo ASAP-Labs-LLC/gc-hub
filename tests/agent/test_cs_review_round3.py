@@ -1,6 +1,6 @@
-"""The third review's scenarios, ported: a fresh v9.4 agent beside a lab
-sequence types nothing that changes ChemStation (consent off: not one
-window message), and the lab's table is never put back over a table a
+"""The third review's scenarios, ported (v9.5: over the GC Hub macro): a
+fresh agent beside a lab sequence sends nothing that changes ChemStation
+(consent off: not one command to the macro), and the lab's table is never put back over a table a
 person loaded after step 2's write stopped part-way (B7): only an empty
 table, or one whose rows are the leading rows of the test table being
 written, counts as the agent's."""
@@ -40,6 +40,7 @@ def test_release_state_types_nothing(tmp_path, hub, clock, consent, answer):
     """Fresh v9.4 agent: no block in the ledger, no kept copy, a lab sequence running,
     an active hub sequence answering go or hold; then an agent restart mid-sequence."""
     kit = TableKit(tmp_path, hub, clock, consent=consent)
+    first = kit.cl.last_seq
     kit.runner.set_sequence(7)
     kit.hub.cs_next_script = []
     kit.hub.cs_next_default = (200, go(BLANK, [QC]) if answer == "go" else hold("control-off"))
@@ -50,9 +51,8 @@ def test_release_state_types_nothing(tmp_path, hub, clock, consent, answer):
     kit.runner.set_sequence(7)
     p0 = _p0(kit)
     _run(kit, p0, 400)
-    msgs = [(w, p) for _h, w, p in kit.win.messages]
     if not consent:
-        assert msgs == []                     # not one window message to ChemStation
+        assert kit.cl.last_seq == first       # not one command to the macro
     assert kit.cs.typed == [] or all(t.startswith(("Open ", "Print #", "Close #"))
                                      for t in kit.cs.typed)
     assert [r["SampleName"] for r in kit.cs.table] == ["lab-11", "lab-12", "lab-13"]
@@ -68,13 +68,14 @@ def _interrupt_step_2(k, after_sets=2):
         if text.startswith(("SetTabText", "SetTabVal")):
             n["set"] += 1
             if n["set"] == after_sets:
-                cs.busy = True
+                k.pc.freeze()               # the macro stops answering mid-write
     cs.on_command = hook
-    k.cl.sleep = lambda s: k.clock.advance(max(s, 0.5))
+    k.cl.pickup_s = 3
     assert k.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M") \
         == "failed"
-    cs.busy, cs.on_command = False, None
-    cs.box_text = ""
+    cs.on_command = None
+    k.pc.freeze(False)
+    k.pc.advance(3)                         # it beats again once ChemStation is free
 
 
 def test_b7_interrupted_write_then_someones_two_row_sequence(gc2):

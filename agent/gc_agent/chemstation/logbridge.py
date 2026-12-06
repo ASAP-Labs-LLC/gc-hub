@@ -24,19 +24,26 @@ It has the DDE bridge's surface that ``core`` uses (``snapshot``,
 ``set_sequence``, ``set_stuck_minutes``, ``configure``, ``busy``,
 ``hold_starts``, ``start``, ``stop``, ``close``).
 
-v9.4 (spec §27): it also carries ChemStation's command line. Every
-``PROCESS_EVERY_S`` it looks for the box (``cmdline.CmdLine.status``: the
-window list only, nothing sent) and the block says ``cmdline`` ("ok" or
-"not-found") with ``cmdline_detail`` (why); ``abort_supported`` is the box
-being found (abort is StopMethod), ``vial_supported`` stays false (no
-run-vial without DDE). The table runner (``seqrunner.SeqRunner``) runs on
-this thread: ``set_sequence`` passes the hub's sequence and state,
-``submit`` the control requests (an abort first), and the block names the
-row in progress. The four phase-0 steps (``phase0``: read-table,
-write-test-table, run-test, abort-test, restore-table) arrive the same way, from
-the hub's Setup page. A command reaches ChemStation only with the tray's
-Allow remote control on AND the box found (``cmd_consent``), asked again
-right before each command. DDE stays locked."""
+v9.5 (spec §28): it carries the GC Hub macro (``macrolink.MacroLink``),
+which runs inside ChemStation and talks to the agent only through files in
+its mailbox: nothing is typed into ChemStation's windows (v9.4's
+command-line box is gone). Every step it reads the macro's state
+(``macrostate``: the heartbeat, stopped.txt, whether it is installed in
+CORE, ChemMain.exe running) and the block says it (``macro``: ok /
+not-installed / installed-not-running / stopped / offline / stale / closed,
+``macro_detail``, ``macro_version``); ``abort_supported`` is the macro
+running (abort is StopMethod), ``vial_supported`` stays false (no run-vial
+without DDE). The table runner (``seqrunner.SeqRunner``) runs on this
+thread: ``set_sequence`` passes the hub's sequence and state, ``submit`` the
+control requests (an abort first), and the block names the row in
+progress. The four phase-0 steps (``phase0``) and the hub's macro requests
+(``macrosetup``: check, install) arrive the same way, from the hub's Setup
+page. A command reaches ChemStation only with the tray's Allow remote
+control on AND the macro running (``cmd_consent``), asked again right
+before each command; a refusal names the real cause (``consent_why``). The
+mode and the dialog guard are the hub's settings (``macro_mode``,
+``macro_cp_guard``), which phase 0 decides; until then the safe defaults
+(ChemStation's own processor, the guard on). DDE stays locked."""
 from __future__ import annotations
 
 import logging
@@ -46,7 +53,9 @@ from datetime import datetime
 
 import queue
 
-from . import cmdline, corelog, logrules, phase0, poller
+from . import (corelog, logrules, macroinstall, macrolink, macrosetup, macrostate, phase0,
+               poller)
+from .cmderrors import CONSENT_OFF
 from .bridge import INVENTORY_EVERY_S, INVENTORY_RETRY_S
 from .outbox import Outbox
 from .seqrunner import SeqRunner
@@ -56,6 +65,8 @@ log = logging.getLogger("gc_agent.chemstation.logbridge")
 POLL_S = 2.0
 PROCESS_EVERY_S = 30.0
 INI_EVERY_S = 60.0           # ChemStation.ini read at most this often while the log is missing
+LOCATE_EVERY_S = 60.0        # v9.5: whether the macro is installed in CORE, read this often
+MACRO_MODE, MACRO_CP_GUARD = "cp", True   # the safe defaults until phase 0 decides (spec §28)
 CRASH_SLACK_S = 60.0         # a WER report this much older than the last sighting still counts
 
 
@@ -67,7 +78,8 @@ def _epoch(dt):
 class LogBridge:
     def __init__(self, ledger, client_fn, cs_cfg, clock=time.time, path=None, ini_path=None,
                  running_fn=None, consent_fn=None, wer_roots=None, cmd_factory=None,
-                 answers_dir=None, request_heartbeat=None):
+                 answers_dir=None, request_heartbeat=None, locate_fn=None, mailbox=None,
+                 version_fn=None, cs_mailbox=None):
         self.client_fn = client_fn
         self.clock = clock
         self.ini_path = ini_path
@@ -84,30 +96,68 @@ class LogBridge:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread = None
-        # v9.4: the command line (found every PROCESS_EVERY_S) and the table runner
-        self.cmdline_state, self.cmdline_why = None, None
-        self.cmd = (cmd_factory(clock, self.cmd_consent) if cmd_factory else
-                    cmdline.CmdLine(clock=clock, consent_fn=self.cmd_consent,
-                                    answers_dir=str(answers_dir) if answers_dir else None))
+        # v9.5: the GC Hub macro. MacroLink asks the tray itself (it checks the macro
+        # first, so its refusal names the real cause); the logic asks cmd_consent.
+        self.mailbox = str(mailbox) if mailbox else macrolink.default_mailbox()
+        self.cs_mailbox = cs_mailbox or self.mailbox      # ChemStation's name for it (the same)
+        self.locate_fn = locate_fn or (lambda: macroinstall.locate(ini_path=self.ini_path))
+        self.version_fn = version_fn or (lambda: "dev")
+        self.macro = macrostate.State("not-installed")
+        self._running = None
+        self._found = None
+        self._next_locate = 0.0
+        self.cmd = (cmd_factory(clock, self.consent_fn) if cmd_factory else
+                    macrolink.MacroLink(self.mailbox, consent_fn=self.consent_fn, clock=clock))
         self._setup(cs_cfg, path)
+        self._apply_macro_settings(self.cfg)
         self.runner = SeqRunner(self.outbox, ledger, client_fn=client_fn, cmd=self.cmd,
                                 consent_fn=self.cmd_consent, block_fn=lambda: self._block,
                                 inst_name_fn=lambda: self.inst_name, clock=clock,
-                                request_heartbeat=request_heartbeat)
+                                request_heartbeat=request_heartbeat,
+                                consent_why_fn=self.consent_why)
         self.outbox.on_try = self.runner.note_try
-        # v9.4: the four phase-0 steps, as control requests from the hub's Setup page
+        # the four phase-0 steps, as control requests from the hub's Setup page
         self.phase0 = phase0.Phase0(self.cmd, self.outbox, client_fn=client_fn,
                                     consent_fn=self.cmd_consent, block_fn=lambda: self._block,
                                     busy_fn=lambda: (self.runner.busy()
                                                      or self.runner.seq_id is not None),
-                                    inst_name_fn=lambda: self.inst_name, clock=clock)
+                                    inst_name_fn=lambda: self.inst_name, clock=clock,
+                                    consent_why_fn=self.consent_why)
+        # v9.5: the hub's macro requests (check, install): the tray's consent only
+        self.macro_setup = macrosetup.MacroSetup(
+            self.outbox, client_fn, consent_fn=self.consent_fn, block_fn=lambda: self._block,
+            locate_fn=self.locate_fn, mailbox=self.cs_mailbox, version_fn=self.version_fn,
+            after=self.refresh_install, local_mailbox=self.mailbox)
 
     def cmd_ok(self):
-        return self.cmdline_state == "ok"
+        return self.macro.state == "ok"
 
     def cmd_consent(self):
-        """A command may reach ChemStation: the tray's Allow remote control and the box found."""
+        """A command may reach ChemStation: the tray's Allow remote control and the macro
+        running."""
         return bool(self.consent_fn()) and self.cmd_ok()
+
+    def consent_why(self):
+        """Why a command may not reach ChemStation now, the real cause first (the macro,
+        then the tray), or None."""
+        if not self.cmd_ok():
+            return macrolink.NOT_RUNNING % (self.macro.detail or macrostate.WORDS[self.macro.state])
+        if not self.consent_fn():
+            return CONSENT_OFF
+        return None
+
+    def refresh_install(self):
+        """Read again at the next step whether the macro is installed (after an install)."""
+        self._next_locate = 0.0
+
+    def _apply_macro_settings(self, cfg):
+        """The hub's settings phase 0 decides, else the safe defaults."""
+        mode = cfg.get("macro_mode", MACRO_MODE)
+        guard = cfg.get("macro_cp_guard", MACRO_CP_GUARD)
+        if hasattr(self.cmd, "mode"):
+            self.cmd.mode = mode if mode in macrolink.MODES else MACRO_MODE
+        if hasattr(self.cmd, "cp_guard"):
+            self.cmd.cp_guard = guard if isinstance(guard, bool) else MACRO_CP_GUARD
 
     def _setup(self, cs_cfg, path):
         self.cfg = dict(cs_cfg)
@@ -130,7 +180,7 @@ class LogBridge:
         self._methods_unread = None
         self._block = self.rules.block(log_found=False, inst_name=None,
                                        control_enabled=False, polled_at=None)
-        self._block.update(cmdline=None, cmdline_detail=None)
+        self._block.update(macro=None, macro_detail=None, macro_version=None)
 
     # ── from other threads ────────────────────────────────────────────────
     def snapshot(self):
@@ -183,6 +233,7 @@ class LogBridge:
                 log.info("ChemStation log: now %s", self.path)
             else:
                 self.cfg = cs_cfg
+            self._apply_macro_settings(self.cfg)
         if stuck is not None:
             self.rules.set_stuck_minutes(stuck)
         now = self.clock()
@@ -219,11 +270,8 @@ class LogBridge:
             self.found = self.tail.found
         if now >= self._next_process:
             self._next_process = now + PROCESS_EVERY_S
-            state, why = self.cmd.status()                 # the window list only: nothing sent
-            if state != self.cmdline_state:
-                log.info("ChemStation's command line: %s%s", state, (" (%s)" % why) if why else "")
-            self.cmdline_state, self.cmdline_why = state, why
             running = self.running_fn()
+            self._running = running
             crashed = None
             if running is False and self._seen_running_at is not None:
                 crashed = corelog.chemstation_crashed(self._seen_running_at - CRASH_SLACK_S,
@@ -233,6 +281,7 @@ class LogBridge:
                 self._seen_running_at = now
             events.extend(self.rules.process(running, local, crashed=crashed))
         events.extend(self.rules.tick(local, t=now))
+        self._read_macro(now)
         if events:
             for e in events:
                 e["at"] = _epoch(e["at"])
@@ -246,12 +295,28 @@ class LogBridge:
         self.polled_at = local
         b = self.rules.block(log_found=bool(self.tail.found), inst_name=self.inst_name,
                              control_enabled=self.consent_fn(), polled_at=local)
-        b["cmdline"], b["cmdline_detail"] = self.cmdline_state, self.cmdline_why
+        b.update(self.macro.block())                       # v9.5: the GC Hub macro's state
         b["table_note"] = self.phase0.note                 # the lab's table not put back: why
-        b["abort_supported"] = self.cmd_ok()               # abort is StopMethod (v9.4)
+        b["abort_supported"] = self.cmd_ok()               # abort is StopMethod
         b["run"] = self.runner.run_block()
         with self._lock:
             self._block = b
+
+    def _read_macro(self, now):
+        """The macro's state (files only: nothing sent to ChemStation); whether it is
+        installed is read every LOCATE_EVERY_S, and right after an install."""
+        if now >= self._next_locate:
+            self._next_locate = now + LOCATE_EVERY_S
+            try:
+                self._found = self.locate_fn()
+            except (OSError, ValueError) as exc:
+                log.warning("could not look for the GC Hub macro in ChemStation: %s", exc)
+                self._found = None
+        state = macrostate.read(self.cmd, running=self._running, found=self._found,
+                                cs_started=self.rules.state.started_at)
+        if state.state != self.macro.state:
+            log.info("GC Hub macro: %s", state.words())
+        self.macro = state
 
     def _run_table(self, events):
         """v9.4: the hub's sequence and control requests, then one pass of the
@@ -268,6 +333,8 @@ class LogBridge:
             try:
                 if isinstance(req, dict) and req.get("op") in phase0.OPS:
                     self.phase0.handle(req, self.rules.state)
+                elif isinstance(req, dict) and req.get("op") in macrosetup.OPS:
+                    self.macro_setup.handle(req)
                 else:
                     self.runner.handle_request(req)
             except Exception:

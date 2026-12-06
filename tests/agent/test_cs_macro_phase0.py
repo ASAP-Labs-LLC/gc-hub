@@ -20,7 +20,7 @@ import pytest
 from fakes import fake_cmdline as fk
 from fakes.macro_interp import MacroChemStation
 from gc_agent.chemstation import cmdbuild as cb
-from gc_agent.chemstation import cmdline, corelog, logrules, macroinstall as mi
+from gc_agent.chemstation import corelog, logrules, macroinstall as mi
 from gc_agent.chemstation import macrolink as ml, phase0, seqtable
 from gc_agent.chemstation.outbox import Outbox
 from gc_agent.client import HubClient
@@ -143,16 +143,6 @@ def test_a_put_back_the_macro_cant_finish_is_refused_before_anything_is_deleted(
     assert k.req("restore-table", rid="csr_5") == "failed"
     assert "couldn't put back" in k.final("csr_5")["error"] or ":" in k.final("csr_5")["error"]
     assert k.cs.table == before                           # nothing deleted, nothing written
-
-
-def test_the_command_line_still_keeps_a_colon(tmp_path, clock):
-    """v9.4's transport is unchanged: it types a ':' in a quoted text."""
-    cs = fk.FakeCmdChemStation(clock, rows=[
-        {"Vial": 1, "SampleName": "Blank", "Method": "SIMDISTB", "Comment": "12:30"}],
-        answers=(fk.CS_ANSWERS, str(tmp_path / "a")))
-    cl = cmdline.CmdLine(fk.FakeWin32(cs), answers_dir=str(tmp_path / "a"), clock=clock,
-                         sleep=clock.advance, consent_fn=lambda: True, cs_answers_dir=fk.CS_ANSWERS)
-    assert "kept" in phase0.keep_lab_table(cl, "AF26", "D7096")
 
 
 def test_a_refused_step_says_the_macro_isnt_running(tmp_path, hub, clock):

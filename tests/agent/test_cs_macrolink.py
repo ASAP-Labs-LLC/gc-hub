@@ -2,7 +2,7 @@
 Hub macro, end to end against the REAL ``gchub.mac`` (``fakes/macro_interp``)
 and the v9.4 fake ChemStation.
 
-It has ``cmdline.CmdLine``'s surface (send, ask, same_window, find, status)
+It has v9.4's command-line transport's surface (send, ask, same_window, find, status)
 and raises its exceptions, so seqtable, phase0 and seqrunner run on it
 unchanged. Liveness is the heartbeat (under 15 s); consent is asked before
 every command file; the refusal names the real cause, the macro first: it
@@ -16,7 +16,7 @@ import pytest
 from fakes import fake_cmdline as fk
 from fakes.macro_interp import MacroChemStation
 from gc_agent.chemstation import cmdbuild as cb
-from gc_agent.chemstation import cmdline, macroinstall as mi, macrolink as ml, phase0, seqtable
+from gc_agent.chemstation import cmderrors as ce, macroinstall as mi, macrolink as ml, phase0, seqtable
 
 AGENT = "C:\\Users\\lab\\AppData\\Local\\ASAPLabs\\gc-agent"
 BOX = AGENT + "\\cs-mailbox"
@@ -101,7 +101,7 @@ def test_status_says_why_the_macro_isnt_running(tmp_path, clock):
     k.mac.advance(3)
     state, why = k.link.status()
     assert state == "not-running" and "stopped" in why and "the stop file" in why
-    with pytest.raises(cmdline.Unavailable) as e:
+    with pytest.raises(ce.Unavailable) as e:
         k.link.find()
     assert e.value.reason == ml.NOT_RUNNING % why
 
@@ -119,7 +119,7 @@ def test_ask_reads_values_back_in_order(kit):
 def test_a_value_chemstation_cant_read(kit):
     exprs = [cb.cell(1, "SampleName"), cb.cell(1, "NoSuchColumn"), cb.var("ACQSTATUS$")]
     assert kit.link.ask(exprs, tolerant=True) == ["Blank", None, "PRERUN"]
-    with pytest.raises(cmdline.AnswerMissing) as e:
+    with pytest.raises(ce.AnswerMissing) as e:
         kit.link.ask(exprs)
     assert "NoSuchColumn" in e.value.reason
 
@@ -151,10 +151,10 @@ def test_cp_mode_runs_it_in_chemstations_own_processor(tmp_path, clock):
 
 
 def test_chemstations_error_comes_back_as_a_cmderror(kit):
-    with pytest.raises(cmdline.CmdError) as e:
+    with pytest.raises(ce.CmdError) as e:
         kit.link.send(cb.set_text(9, "SampleName", "AF26"))
     assert "out of range" in e.value.reason and "SetTabText" in e.value.reason
-    assert not isinstance(e.value, (cmdline.Refused, cmdline.Unavailable, cmdline.NotTaken))
+    assert not isinstance(e.value, (ce.Refused, ce.Unavailable, ce.NotTaken))
 
 
 def test_seqtable_writes_and_reads_back_over_the_macro(kit):
@@ -178,7 +178,7 @@ def test_consent_off_is_asked_before_every_file_reads_too(kit):
     kit.consent = False
     for call in (lambda: kit.link.send(cb.run_sequence()),
                  lambda: kit.link.ask([cb.var("ACQSTATUS$")])):
-        with pytest.raises(cmdline.Refused) as e:
+        with pytest.raises(ce.Refused) as e:
             call()
         assert e.value.reason == ml.CONSENT_OFF == "Allow remote control is off at this PC (tray)"
     assert kit.cs.seq_on == 0 and not [f for f in kit.files() if f.startswith("cmd-")]
@@ -189,12 +189,12 @@ def test_a_stopped_macro_is_never_called_consent(tmp_path, clock):
     k.consent = False                                   # both are true: the macro is named
     for call in (lambda: k.link.send(cb.run_sequence()),
                  lambda: k.link.ask([cb.var("ACQSTATUS$")])):
-        with pytest.raises(cmdline.Unavailable) as e:
+        with pytest.raises(ce.Unavailable) as e:
             call()
         assert e.value.reason.startswith("the GC Hub macro isn't running in ChemStation (")
         assert "remote control" not in e.value.reason
     k.consent = True
-    with pytest.raises(cmdline.Unavailable):
+    with pytest.raises(ce.Unavailable):
         k.link.send(cb.run_sequence())
 
 
@@ -203,27 +203,27 @@ def test_without_a_consent_function_reads_go_and_changes_dont(tmp_path, clock):
     k.link.consent_fn = None
     k.start()
     assert k.link.ask([cb.var("ACQSTATUS$")]) == ["PRERUN"]
-    with pytest.raises(cmdline.Refused):
+    with pytest.raises(ce.Refused):
         k.link.send(cb.run_sequence())
 
 
 def test_a_line_the_macro_would_refuse_is_never_written(kit):
     cmd = cb.put_back_text(1, "Comment", "12:30")          # cmdbuild takes it; the macro won't
     assert kit.link.carries(cmd) is not None
-    with pytest.raises(cmdline.Refused) as e:
+    with pytest.raises(ce.Refused) as e:
         kit.link.send(cmd)
     assert "':'" in e.value.reason or "colon" in e.value.reason
     assert not [f for f in kit.files() if f.startswith("cmd-")]
     for c in (cb.cmdline_on(), cb.load_method("D2887.M")):
-        with pytest.raises(cmdline.Refused):
+        with pytest.raises(ce.Refused):
             kit.link.send(c)
-    with pytest.raises(cmdline.Refused):
+    with pytest.raises(ce.Refused):
         kit.link.send("RunSequence")
 
 
 def test_the_macros_own_refusal_runs_nothing(kit, monkeypatch):
     monkeypatch.setattr(ml, "carried", lambda kind, text: None)    # the agent's check skipped
-    with pytest.raises(cmdline.Refused) as e:
+    with pytest.raises(ce.Refused) as e:
         kit.link.send(cb.put_back_text(1, "Comment", "12:30"))
     assert "the GC Hub macro refused" in e.value.reason and "nothing was run" in e.value.reason
     assert kit.mac.ran == []
@@ -231,7 +231,7 @@ def test_the_macros_own_refusal_runs_nothing(kit, monkeypatch):
 
 def test_a_file_the_macro_doesnt_pick_up_is_taken_back_and_never_runs(kit):
     kit.mac.cps["gchub"].blocked = True
-    with pytest.raises(cmdline.Unavailable) as e:
+    with pytest.raises(ce.Unavailable) as e:
         kit.link.send(cb.run_sequence())
     assert "didn't pick up" in e.value.reason and "never runs" in e.value.reason
     assert [f for f in kit.files() if f.startswith("cmd-")] == ["cmd-000001.gone"]
@@ -244,7 +244,7 @@ def test_cp_mode_sends_nothing_while_cp_is_busy(tmp_path, clock):
     k = Kit(tmp_path, clock, mode="cp")
     k.start()
     k.mac.cps["cp"].blocked = True
-    with pytest.raises(cmdline.Busy) as e:
+    with pytest.raises(ce.Busy) as e:
         k.link.send(cb.set_text(1, "SampleName", "AF26"))
     assert "was not sent" in e.value.reason
     k.mac.cps["cp"].blocked = False
@@ -256,7 +256,7 @@ def test_a_command_cp_never_started_is_withdrawn_and_never_runs(tmp_path, clock)
     k = Kit(tmp_path, clock, mode="cp")
     k.start()
     k.mac.cps["cp"].hold = {"GCHubCpRun"}
-    with pytest.raises(cmdline.Busy) as e:
+    with pytest.raises(ce.Busy) as e:
         k.link.send(cb.set_text(1, "SampleName", "AF26"))
     assert "withdrew it" in e.value.reason and "never runs" in e.value.reason
     k.mac.cps["cp"].hold = set()
@@ -268,7 +268,7 @@ def test_a_claimed_command_with_no_answer_in_time_is_unknown(tmp_path, clock):
     k = Kit(tmp_path, clock, mode="cp", answer_timeout_s=5)
     k.start()
     k.mac.cps["cp"].hold = {"GCHubCpRun"}                  # the macro waits 30 s for CP
-    with pytest.raises(cmdline.NotTaken) as e:
+    with pytest.raises(ce.NotTaken) as e:
         k.link.send(cb.run_sequence())
     assert "didn't answer within 5 s" in e.value.reason
 
@@ -370,7 +370,7 @@ def test_a_file_the_macros_start_sweep_set_aside_never_ran(kit):
         if p.exists():
             p.rename(kit.box / "cmd-000001.gone")          # a loop (re)started meanwhile
     kit.link.sleep = swept
-    with pytest.raises(cmdline.Unavailable) as e:
+    with pytest.raises(ce.Unavailable) as e:
         kit.link.send(cb.run_sequence())
     assert "set the command aside" in e.value.reason and "never ran" in e.value.reason
 
@@ -389,7 +389,7 @@ def test_an_offline_or_unstated_session_is_refused(kit, field, why):
     _heartbeat(kit, field)
     state, reason = kit.link.status()
     assert state == "not-running" and why in reason
-    with pytest.raises(cmdline.Unavailable):
+    with pytest.raises(ce.Unavailable):
         kit.link.send(cb.run_sequence())
 
 
@@ -398,7 +398,7 @@ def test_a_cp_command_that_started_in_time_and_runs_long_is_still_running(tmp_pa
     k.mac.slow = {"runsequence": 45}
     k.start()
     k.cs.table = k.cs.table[:1]
-    with pytest.raises(cmdline.NotTaken) as e:
+    with pytest.raises(ce.NotTaken) as e:
         k.link.send(cb.run_sequence())
     assert "still running" in e.value.reason and "never ran" not in e.value.reason
 
@@ -417,3 +417,13 @@ def test_status_reads_the_time_gap_the_macro_measured(kit):
     kit.mac.time_offset = 0
     kit.mac.advance(5)
     assert kit.link.heartbeat().skew is not None and abs(kit.link.heartbeat().skew) <= 1
+
+
+def test_without_the_cp_guard_find_doesnt_ask_cp(tmp_path, clock):
+    """A setting phase 0 decides: the guard on is the default."""
+    k = Kit(tmp_path, clock, cp_guard=False)
+    k.start()
+    k.mac.cps["cp"].blocked = True
+    n = len(k.sent)
+    assert k.link.find().enabled is True and len(k.sent) == n
+    assert ml.MacroLink(str(k.box)).cp_guard is True

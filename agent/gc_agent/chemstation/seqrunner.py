@@ -1,6 +1,7 @@
 """The table runner (v9.4, spec §27; the coordinator's ruling: blocks, as
 D17's lease): the hub's sequence runs as ChemStation's own sequence, one
-block at a time, driven through the command line (``cmdline``) and watched
+block at a time, driven through the GC Hub macro (``macrolink``; v9.4's
+command line is gone) and watched
 through ChemStation's log (``logrules``). No DDE.
 
 * **A block** is the hub's go run and the runs after it up to and including
@@ -64,10 +65,10 @@ ABORT_WAIT_S = STOP_WAIT_S * STOP_TRIES + 30     # an abort's report waits for e
 STOP_STUCK = ("StopMethod was typed %d times and ChemStation's log still shows its sequence on: "
               "stop it at the PC; the agent types nothing more for this block")
 PAUSE_RECHECK_S = 30     # PauseSequence not seen taken: tried again after this
-UNSURE = ("the command line's box didn't clear, so ChemStation may or may not have taken "
-          "%s")
+UNSURE = ("the GC Hub macro took it but didn't answer in time, so ChemStation may or may not "
+          "have taken %s")
 RUNNING = ("RUN", "POSTRUN", "INJECTING")
-CONSENT_OFF = "remote control is off at this PC (tray: Allow remote control)"
+CONSENT_OFF = CONSENT_LOST                # one wording: cmderrors.CONSENT_OFF
 STOPPED_AT_PC = "ChemStation's sequence was stopped at the PC before this run"
 ABORTED_GAP = ("aborted from the hub (%s) between the block's runs: ChemStation's sequence "
                "stopped before this run; nothing more ran")
@@ -110,12 +111,14 @@ def _iso(dt):
 
 class SeqRunner:
     def __init__(self, outbox, ledger, client_fn, cmd, consent_fn, block_fn, inst_name_fn,
-                 clock=time.time, next_timeout=NEXT_TIMEOUT, request_heartbeat=None):
+                 clock=time.time, next_timeout=NEXT_TIMEOUT, request_heartbeat=None,
+                 consent_why_fn=None):
         self.outbox, self.ledger = outbox, ledger
         self.client_fn, self.cmd = client_fn, cmd
         self.consent_fn, self.block_fn, self.inst_name_fn = consent_fn, block_fn, inst_name_fn
         self.clock, self.next_timeout = clock, next_timeout
         self.request_heartbeat = request_heartbeat
+        self.consent_why_fn = consent_why_fn     # v9.5: the real cause (the macro, then the tray)
         self.seq_id = None
         self.seq_state = None
         self.stopped_seq = None
@@ -186,8 +189,8 @@ class SeqRunner:
                 (" (%s)" % error) if error else "")
 
     def _type(self, cmd):
-        """Type one command: "taken", "unsure" (review fix 6: NotTaken, the box
-        didn't clear; it may have run, the log decides) or None (nothing was
+        """Send one command: "taken", "unsure" (review fix 6: NotTaken, the macro
+        took it but didn't answer; it may have run, the log decides) or None (nothing was
         typed; logged)."""
         try:
             self.cmd.send(cmd)
@@ -324,9 +327,14 @@ class SeqRunner:
             log.info("the hub said stop for sequence %s", seq)
 
     # ── starting a table ─────────────────────────────────────────────────
+    def _consent_words(self, default=CONSENT_LOST):
+        """v9.5: the real cause (the macro, then the tray), else ``default``."""
+        why = self.consent_why_fn() if self.consent_why_fn is not None else None
+        return why or default
+
     def _refusal(self, st, run):
         if not self.consent_fn():
-            return CONSENT_OFF
+            return self._consent_words(CONSENT_OFF)
         inst = self.inst_name_fn()
         if not isinstance(inst, str) or inst.strip().casefold() != \
                 run["instrument_name"].strip().casefold():
@@ -361,7 +369,7 @@ class SeqRunner:
                 self._clear("the block was not started")   # nothing half-written is left
             return self._report(run, "refused", exc.reason)
         if not self.consent_fn():
-            return self._report(run, "refused", CONSENT_LOST)
+            return self._report(run, "refused", self._consent_words())
         unsure = False
         try:
             self.cmd.send(cb.run_sequence())
@@ -466,7 +474,9 @@ class SeqRunner:
         got = self._type(cb.pause_sequence())
         if got:
             t["pause_sent"] = True
-            t["pause_unsure_at"] = now if got == "unsure" else None
+            # v9.5: the macro may wait up to 30 s for ChemStation's answer, so the
+            # recheck counts from when the send returned, not from the pass's start
+            t["pause_unsure_at"] = self.clock() if got == "unsure" else None
             self._save()
             log.info("sequence %s: ChemStation stops after the run in progress (%s)", t["seq"], why)
 
@@ -477,7 +487,7 @@ class SeqRunner:
         if t["stopping"] or t.get("stop_stuck"):
             return
         if self._type(cb.stop_method()):
-            t["stopping"], t["stop_at"] = True, now
+            t["stopping"], t["stop_at"] = True, self.clock()     # from the send's return
             t["stop_tries"] = t.get("stop_tries", 0) + 1
             self._save()
             log.info("sequence %s: StopMethod (%s)", t["seq"], why)
@@ -661,7 +671,7 @@ class SeqRunner:
                 self.request_heartbeat()
             return self._final(rid, "done", detail="asking the hub for the next run")
         if not self.consent_fn():
-            return self._final(rid, "refused", error=CONSENT_OFF)
+            return self._final(rid, "refused", error=self._consent_words(CONSENT_OFF))
         if self.t is None:
             # review fix 7: never stop a run or a sequence a person started at the PC
             return self._final(rid, "refused", error=NOT_HUBS)

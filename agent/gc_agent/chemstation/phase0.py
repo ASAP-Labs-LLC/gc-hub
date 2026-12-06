@@ -1,5 +1,6 @@
-"""Phase 0 for the command line (v9.4, spec §27), as control requests from the
-hub's Setup page (part 3) and as the CLI's steps (``cmdline`` main). The hub
+"""Phase 0 for remote control (v9.4, spec §27; v9.5: over the GC Hub macro, §28),
+as control requests from the hub's Setup page (part 3) and as the CLI's
+steps (``macroprobe`` main; v9.4: ``cmdline``). The hub
 sends an op and fields, never command text:
 
 * ``read-table``: read the variables and every column of the sequence table
@@ -28,7 +29,7 @@ type back exactly stops the write. It is written back and read back to
 compare after the last step and on request. Nothing saves a sequence file:
 no save command is in the allowlist, so DEF_GC1.S on disk is never touched.
 
-Refusals (the CLI's): the tray's Allow remote control on, the box found, no
+Refusals (the CLI's): the tray's Allow remote control on, the macro running, no
 hub sequence on this GC, an idle GC per the log for every step (the read
 too; an unknown state is not idle), the test table in ChemStation to run,
 and running to pause. The outcome
@@ -261,7 +262,7 @@ def _put_back_cmds(k):
 def _carried(cl, cmds):
     """v9.5 (spec §28): a transport that can't carry a command says so before
     any is sent (the GC Hub macro never runs a line with ':'); BadArgument
-    names it. v9.4's command line has no ``carries``: it carries them all."""
+    names it. A transport without ``carries`` carries them all."""
     carries = getattr(cl, "carries", None)
     if carries is not None:
         for c in cmds:
@@ -443,9 +444,11 @@ class Phase0:
     """The four steps as control requests, on the log bridge's thread."""
 
     def __init__(self, cmd, outbox, client_fn, consent_fn, block_fn, busy_fn, inst_name_fn,
-                 clock=time.time, ledger=None):
+                 clock=time.time, ledger=None, consent_why_fn=None):
         self.cmd, self.outbox, self.client_fn = cmd, outbox, client_fn
         self.consent_fn, self.block_fn, self.busy_fn = consent_fn, block_fn, busy_fn
+        # v9.5: why consent is off, the real cause first (the macro, then the tray)
+        self.consent_why_fn = consent_why_fn
         self.inst_name_fn, self.clock = inst_name_fn, clock
         self.ledger = ledger if ledger is not None else getattr(outbox, "ledger", None)
         self._pending = None
@@ -529,9 +532,13 @@ class Phase0:
                     o["why"], n)
 
     # ── a request ────────────────────────────────────────────────────────
+    def _consent_words(self):
+        why = self.consent_why_fn() if self.consent_why_fn is not None else None
+        return why or CONSENT_LOST
+
     def _checks(self, op, args, st):
         if not self.consent_fn():
-            raise Refusal(CONSENT_LOST)
+            raise Refusal(self._consent_words())
         if self.pending is not None:
             raise Refusal("another phase-0 step is still running")
         if self.busy_fn():                 # review fix 8: not even a read
@@ -670,7 +677,7 @@ class Phase0:
                 self.pending = None
                 why = "ChemStation did not start the test table within %d s" % START_WAIT_S
                 if p["unsure"]:
-                    why += " (the command line's box didn't clear after RunSequence)"
+                    why += " (the GC Hub macro took RunSequence but didn't answer in time)"
                 self._owe("the test run did not start")
                 self._final(rid, "failed", error=why + PUT_BACK_SOON)
             if p["stage"] == "start":

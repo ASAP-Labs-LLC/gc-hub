@@ -1,9 +1,7 @@
-"""A fake ChemStation behind the command line (v9.4, spec §27), for tests on
-any OS: ``FakeWin32`` is the window side the transport sees (the online
-window, its 241-odd children reduced to the ones that matter, the command
-line box, CpWndClass/CpDDEWndClass windows that must never get a message);
-``FakeCmdChemStation`` takes what is typed into the box, parses ONLY the
-allowlisted grammar (anything else is an error on the message line), keeps
+"""A fake ChemStation's command processor (v9.4, spec §27; since v9.5 driven
+by the GC Hub macro, ``macro_interp``, v9.4's command-line window side is
+gone), for tests on any OS: ``FakeCmdChemStation.execute`` parses ONLY the
+allowlisted grammar (anything else is an error), keeps
 ``_SEQUENCE[1]`` "SeqTable1", writes readback files, runs the table on the
 test's clock and appends ChemStation's own log lines (UTF-16 LE, CRLF), so
 ``corelog``/``logrules`` see RUN, POSTRUN, PRERUN as on GC-2."""
@@ -13,9 +11,6 @@ import os
 import re
 from datetime import datetime
 
-TOP, BOX, OTHER_EDIT, STRIP, CP, CPDDE, OTHER_TOP = 100, 200, 201, 202, 300, 301, 400
-EDIT = "WindowsForms10.EDIT.app.0.378734a"
-FORM = "WindowsForms10.Window.8.app.0.378734a"
 COLUMNS = {"Vial": 1, "SampleName": "", "Method": "D2887", "Inj": 1, "SampleType": 1,
            "DataFile": "", "Comment": ""}
 NUM = ("Vial", "Inj", "SampleType")
@@ -26,95 +21,6 @@ GC2_COLUMNS = {"Vial": 1, "SampleName": "", "Method": "SIMDISTB", "InjVial": 1, 
 GC2_NUM = ("Vial", "InjVial", "SampleType", "InjVolume", "Amount", "Multiplier", "Dilution",
            "CalLevel")
 _T = r'_SEQUENCE\[1\], "SeqTable1"'
-
-
-class FakeWin32:
-    """The Win32 seam (``cmdwin.Win32``) over one fake ChemStation."""
-
-    def __init__(self, cs, windows=None):
-        self.cs = cs
-        self.messages = []           # (hwnd, what, payload): every message sent anywhere
-        self.windows = windows or self.default_windows()
-
-    def default_windows(self):
-        return {
-            TOP: {"cls": FORM, "title": "D7096 (online): Method and Run Control ", "exe": "ChemMain.exe",
-                  "rect": (-8, -8, 1928, 1048), "visible": True, "iconic": False, "parent": None},
-            BOX: {"cls": EDIT, "title": "", "rect": (9, 995, 1911, 1009), "visible": True,
-                  "parent": TOP},
-            OTHER_EDIT: {"cls": EDIT, "title": "", "rect": (100, 100, 1300, 120), "visible": True,
-                         "parent": TOP},
-            STRIP: {"cls": FORM, "title": "", "rect": (0, 1016, 1920, 1040), "visible": True,
-                    "parent": TOP},
-            CP: {"cls": "CpWndClass", "title": "", "rect": (0, 1000, 1920, 1040), "visible": True,
-                 "parent": TOP},
-            CPDDE: {"cls": "CpDDEWndClass", "title": "", "rect": (0, 1000, 1920, 1040),
-                    "visible": True, "parent": TOP},
-            OTHER_TOP: {"cls": "Notepad", "title": "notes (online)", "exe": "notepad.exe",
-                        "rect": (0, 0, 800, 600), "visible": True, "iconic": False, "parent": None},
-        }
-
-    # ── reads (no message to ChemStation) ──
-    def top_windows(self):
-        return [h for h, w in self.windows.items() if w["parent"] is None]
-
-    def children(self, hwnd):
-        return [h for h, w in self.windows.items() if w["parent"] == hwnd]
-
-    def class_name(self, hwnd):
-        return self.windows[hwnd]["cls"]
-
-    def title(self, hwnd):
-        return self.windows[hwnd]["title"]
-
-    def rect(self, hwnd):
-        return self.windows[hwnd]["rect"]
-
-    def visible(self, hwnd):
-        if hwnd == BOX:
-            return self.cs.cmdline_visible and self.windows[hwnd]["visible"]
-        return self.windows[hwnd]["visible"]
-
-    def iconic(self, hwnd):
-        return self.windows[hwnd].get("iconic", False)
-
-    def enabled(self, hwnd):
-        return self.windows[hwnd].get("enabled", True)
-
-    def exe(self, hwnd):
-        return (self.windows[hwnd].get("exe") or "").lower()
-
-    # ── messages ──
-    def _note(self, hwnd, what, payload=None):
-        self.messages.append((hwnd, what, payload))
-        if self.windows[hwnd]["cls"].startswith("Cp"):
-            raise AssertionError("a message to %s" % self.windows[hwnd]["cls"])
-
-    def get_text(self, hwnd, timeout_ms=1000):
-        self._note(hwnd, "gettext")
-        if self.cs.hung:
-            return None
-        return self.cs.box_text if hwnd == BOX else ""
-
-    def set_text(self, hwnd, text, timeout_ms=1000):
-        self._note(hwnd, "settext", text)
-        if self.cs.hung:
-            return False
-        if hwnd == BOX:
-            self.cs.box_text = text
-        return True
-
-    def post_enter(self, hwnd):
-        self._note(hwnd, "enter")
-        if hwnd == BOX and not self.cs.busy:
-            text = self.cs.box_text
-            self.cs.enter()
-            if self.cs.sticky_box:               # it ran, but the box didn't clear
-                self.cs.box_text = text
-        return True
-
-    def sent_to(self):
-        return {h for h, _what, _p in self.messages}
 
 
 class FakeCmdChemStation:
@@ -138,10 +44,6 @@ class FakeCmdChemStation:
         self.log_path = str(log_path) if log_path else None
         self.inst_name = inst_name
         self.cmdline_visible = True
-        self.box_text = ""
-        self.busy = False            # takes nothing typed (the box keeps the text)
-        self.sticky_box = False      # runs what is typed, but the box keeps the text
-        self.hung = False            # SendMessageTimeout fails
         self.typed = []              # every command executed, in order
         self.errors = []             # what the message line would show in red
         self.on_command = None       # a hook: called with each command before it runs
@@ -180,17 +82,7 @@ class FakeCmdChemStation:
             self.acq = state
             self.log("ACQ", "AcqSetNewAcqCpStatus: %s" % state)
 
-    # ── the command line ──
-    def enter(self):
-        text, self.box_text = self.box_text, ""
-        if self.on_command is not None:
-            self.on_command(text)
-        self.typed.append(text)
-        try:
-            self.execute(text)
-        except _CsError as exc:
-            self.errors.append("%s: %s" % (text, exc))
-
+    # ── the command processor ──
     def execute(self, text):
         for rx, fn in self._grammar():
             m = re.fullmatch(rx, text)

@@ -229,7 +229,8 @@ def block(r, **kw):
 def test_block_keys_are_the_bridge_block_and_a_detail():
     from gc_agent.chemstation import bridge
     b = block(logrules.Rules())
-    assert tuple(b) == bridge.BLOCK_KEYS + ("detail", "cmdline", "cmdline_detail")    # v9.4
+    assert tuple(b) == bridge.BLOCK_KEYS + ("detail", "macro", "macro_detail",
+                                            "macro_version")    # v9.5 (v9.4: cmdline)
 
 
 def test_block_reading_the_log():
@@ -241,7 +242,8 @@ def test_block_reading_the_log():
                  "inst_name": "D7096", "control_enabled": False, "run": None,
                  "abort_supported": False, "vial_supported": False,
                  "polled_at": "2026-12-01T08:00:02", "detail": None,
-                 "cmdline": None, "cmdline_detail": None}        # v9.4: the log bridge fills them
+                 "macro": None, "macro_detail": None,
+                 "macro_version": None}                 # v9.5: the log bridge fills them
 
 
 @pytest.mark.parametrize("state,on,method_on", [

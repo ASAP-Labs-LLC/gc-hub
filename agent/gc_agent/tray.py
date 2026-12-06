@@ -8,6 +8,14 @@ log, Settings…, Pause/Resume, Allow remote control (only while the bridge is
 on; it writes agent.json chemstation.control_enabled through the agent's
 tray-only actions), Retry rejected, Restart, Quit.
 
+v9.5 (spec §28): a status line for the GC Hub macro ("ChemStation macro:
+running / installed, restart ChemStation once / not installed / ..."),
+"Install the GC Hub macro into ChemStation…" (a confirm dialog in plain
+words naming what changes: the installer's own dry run, then the result),
+"Remove the GC Hub macro", and "Why is remote control locked?" (the hub's
+Help page, at the entry for the macro's state). The installer finds
+ChemStation by itself.
+
 v9.3 (spec §26): while remote control is locked
 (``chemstation.rules.BRIDGE_LOCKED``, read at call time; the snapshot's
 ``remote_control_locked``) the remote control item is always shown, greyed
@@ -26,6 +34,7 @@ import threading
 import webbrowser
 from pathlib import Path
 
+from .chemstation import macrostate
 from .chemstation import rules as cs_rules
 
 log = logging.getLogger("gc_agent.tray")
@@ -40,7 +49,7 @@ _STATE_COLOUR = {
     "idle": "green", "sending": "green", "hub-unreachable": "amber",
     "auth-error": "red", "config-error": "red", "paused": "grey",
 }
-STATUS_LINES = 7
+STATUS_LINES = 8
 REMOTE_CONTROL_LABEL = "Allow remote control"
 REMOTE_CONTROL_LOCKED_LABEL = "Remote control: locked (not available yet)"
 
@@ -73,6 +82,43 @@ def cs_status_line(snap):
         parts.append("run %s %s" % (r.get("id"), r.get("state")))
     parts.append("remote control %s" % ("on" if snap.get("control_enabled") else "off"))
     return ", ".join(parts)
+
+
+def macro_status_line(snap):
+    """v9.5: "ChemStation macro: <state>", or None while the log isn't read."""
+    b = snap.get("chemstation") or {}
+    state = b.get("macro")
+    if not snap.get("log_enabled") or state not in macrostate.WORDS:
+        return None
+    line = "ChemStation macro: %s" % macrostate.WORDS[state]
+    detail = b.get("macro_detail")
+    if state in ("stopped", "stale", "not-installed") and detail:
+        line += " (%s)" % (detail if len(detail) <= 60 else detail[:57] + "...")
+    return line
+
+
+def help_url(snap):
+    """The hub's Help page at the entry for the macro's state, or None."""
+    hub = (snap.get("hub_url") or "").rstrip("/")
+    if not hub:
+        return None
+    state = (snap.get("chemstation") or {}).get("macro")
+    return "%s/help#%s" % (hub, macrostate.HELP_ANCHOR.get(state, "lock-remote-control"))
+
+
+def install_prompt(found, mailbox, version):
+    """The confirm dialog's words: what installing would change (the dry run)."""
+    from .chemstation import macrosetup
+    return "\n".join(["Install the GC Hub macro into ChemStation?", ""]
+                     + macrosetup.check_lines(found, mailbox, version)
+                     + ["", "Afterwards, restart ChemStation once."])
+
+
+def remove_prompt(found):
+    core = found.core if found is not None and found.core else "ChemStation's CORE folder"
+    return ("Remove the GC Hub macro from ChemStation?\n\nOnly the GC Hub lines are taken out "
+            "of user.mac (after a backup), and GC Hub's gchub.mac is removed from %s. "
+            "Afterwards, restart ChemStation once." % core)
 
 
 def remote_control_locked(snap):
@@ -121,6 +167,9 @@ def status_lines(snap):
     cs_line = cs_status_line(snap)
     if cs_line:
         lines.append(cs_line)
+    macro_line = macro_status_line(snap)
+    if macro_line:
+        lines.append(macro_line)
     if snap.get("last_error"):
         err = str(snap["last_error"])
         lines.append("Error: " + (err if len(err) <= 90 else err[:87] + "..."))
@@ -145,6 +194,50 @@ def _open_path(path):  # pragma: no cover - desktop only
         os.startfile(path)  # noqa: S606
     else:
         webbrowser.open(Path(path).resolve().as_uri())
+
+
+def _ask(text, title="GC agent"):  # pragma: no cover - a Windows dialog
+    """Yes/No in a Windows message box (the agent's own dialog, never ChemStation's)."""
+    import ctypes
+    return ctypes.windll.user32.MessageBoxW(None, text, title, 0x4 | 0x20 | 0x40000) == 6
+
+
+def _tell(text, title="GC agent"):  # pragma: no cover - a Windows dialog
+    import ctypes
+    ctypes.windll.user32.MessageBoxW(None, text, title, 0x0 | 0x40 | 0x40000)
+
+
+def _install_macro(agent, root):  # pragma: no cover - desktop only
+    from .chemstation import macroinstall, macrosetup
+    found = macroinstall.locate()
+    mailbox = str(Path(root) / "cs-mailbox")
+    version = agent.snapshot().get("version") or "dev"
+    if found.problem:
+        _tell("The GC Hub macro can't be installed: %s." % found.problem)
+        return
+    if not _ask(install_prompt(found, mailbox, version)):
+        return
+    try:
+        lines = macrosetup.install_lines(found, mailbox, version)
+    except (macroinstall.InstallError, OSError) as exc:
+        _tell("The GC Hub macro wasn't installed: %s" % getattr(exc, "reason", exc))
+        return
+    agent.request("macro-refresh")
+    _tell("\n".join(lines))
+
+
+def _remove_macro(agent):  # pragma: no cover - desktop only
+    from .chemstation import macroinstall, macrosetup
+    found = macroinstall.locate()
+    if not _ask(remove_prompt(found)):
+        return
+    try:
+        lines = macrosetup.remove_lines(found)
+    except (macroinstall.InstallError, OSError) as exc:
+        _tell("The GC Hub macro wasn't removed: %s" % getattr(exc, "reason", exc))
+        return
+    agent.request("macro-refresh")
+    _tell("\n".join(lines))
 
 
 def run_with_tray(agent, agent_main, root):  # pragma: no cover - needs a desktop session
@@ -195,6 +288,20 @@ def run_with_tray(agent, agent_main, root):  # pragma: no cover - needs a deskto
         if action:
             agent.request(action)
 
+    def macro_item_visible(_item):
+        return bool(agent.snapshot().get("log_enabled"))
+
+    def install_macro(_icon, _item):
+        threading.Thread(target=_install_macro, args=(agent, root), daemon=True).start()
+
+    def remove_macro(_icon, _item):
+        threading.Thread(target=_remove_macro, args=(agent,), daemon=True).start()
+
+    def open_help(_icon, _item):
+        url = help_url(agent.snapshot())
+        if url:
+            webbrowser.open(url)
+
     menu = Menu(
         *[status_item(i) for i in range(STATUS_LINES)],
         Menu.SEPARATOR,
@@ -206,6 +313,12 @@ def run_with_tray(agent, agent_main, root):  # pragma: no cover - needs a deskto
              enabled=lambda _item: remote_control_enabled(agent.snapshot()),
              checked=lambda _item: remote_control_checked(agent.snapshot()),
              visible=lambda _item: remote_control_visible(agent.snapshot())),
+        Item("Install the GC Hub macro into ChemStation…", install_macro,
+             visible=macro_item_visible),
+        Item("Remove the GC Hub macro", remove_macro, visible=macro_item_visible),
+        Item("Why is remote control locked?", open_help,
+             visible=lambda _item: bool(agent.snapshot().get("log_enabled"))
+             and (agent.snapshot().get("chemstation") or {}).get("macro") != "ok"),
         Item("Retry rejected", lambda _i, _t: agent.request("retry-rejected")),
         Item("Restart", lambda _i, _t: agent.request("restart")),
         Item("Quit", lambda _i, _t: agent.request("quit")),

@@ -91,6 +91,32 @@ def agent_version():
     return v if mi.VERSION_RE.fullmatch(v or "") else "dev"
 
 
+def _log_state(log_path, instrument):
+    """ChemStation's log read once (its tail): ``(LogState, None)`` or ``(None, why)``."""
+    from . import corelog
+    path = log_path or corelog.log_path(int(instrument))
+    st = corelog.LogState()
+    try:
+        for line in corelog.LogTail(path).start():
+            st.feed(line)
+    except OSError as exc:
+        return None, "ChemStation's log can't be read (%s): %s" % (path, exc)
+    return st, None
+
+
+def _say_table(say, t):
+    say("ChemStation: %s, ACQSTATUS$ %s, sequence on %s, method %s"
+        % (t["inst_name"], t["acq_status"], t["sequence_on"], t["method"]))
+    say("ChemStation's sequence table (_SEQUENCE[1] SeqTable1): %d rows" % t["count"])
+    for i, row in enumerate(t["rows"], 1):
+        say("  row %d: %s" % (i, ", ".join("%s=%s" % kv for kv in row.items())))
+    say("Columns (TabColType): %s" % ", ".join("%s %s" % kv for kv in t["columns"].items()))
+    for c in t["missing_columns"]:
+        say("ChemStation's table has no %s column (the hub needs one)" % c)
+    for c in t.get("uncopyable", []):
+        say("Not read, and the lab's table can't be kept while it is there: %s" % c)
+
+
 def set_clipboard(text):
     """The text on Windows' clipboard (clip.exe); False when it can't."""
     if os.name != "nt":
@@ -291,7 +317,6 @@ def _stage(say, box, cs_box, minutes, clipboard, link_for, clock, absent=False, 
     user.mac's own GC Hub block pointed at the probe, exactly as ChemStation
     loads user.mac; --absent renames the probe away first."""
     from . import phase0
-    from .cmdline import _log_state
     link = (link_for or (lambda c, m: ml.MacroLink(box, clock=clock)))(True, "direct")
     st, why = _log_state(log_path, instrument)
     hb = _loop_may_live(link, st)
@@ -478,7 +503,6 @@ def _stop_macro(say, link, clock, sleep):
 # ── the sequence table (phase0's own functions over the macro) ───────────
 def _table_op(op, opts, no_follow, say, link, sent, log_path, clock, sleep):
     from . import phase0, seqtable
-    from .cmdline import _log_state, _say_table
     qc = opts["--qc-name"]
     state, why = link.status()
     if state != "ok":
@@ -582,7 +606,6 @@ def _follow(say, link, opts, log_path, clock, sleep, no_follow):
     ``PING_EVERY_S`` the macro's heartbeat age and an empty round trip (does the loop
     keep beating and answering during a run?); the ping also renews the
     probe's time limit, which a 40-minute test run would outlast."""
-    from .cmdline import _log_state
     start = clock()
     seen, beat_at, on = None, 0.0, False
     while clock() - start < FOLLOW_S:

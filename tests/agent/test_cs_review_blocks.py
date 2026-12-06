@@ -136,12 +136,11 @@ def test_the_hubs_own_last_block_may_be_written_over(kit):
 
 
 def test_a_write_that_fails_part_way_is_cleared(kit):
-    real = kit.cs.enter
+    real = kit.cs.execute
 
-    def enter():
-        kit.cs.box_text = kit.cs.box_text.replace('"AF26"', '"AF2"')
-        real()
-    kit.cs.enter = enter
+    def execute(text):                      # ChemStation takes a different name than sent
+        real(text.replace('"AF26"', '"AF2"'))
+    kit.cs.execute = execute
     _seq(kit, go(S1, [S2, QC]))
     kit.step(2)
     assert _refusal(kit, 3) and kit.typed("RunSequence") == []

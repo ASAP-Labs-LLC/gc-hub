@@ -97,6 +97,9 @@ def test_not_installed(tmp_path, clock):
 def test_every_state_has_words_and_a_help_anchor():
     for state in ms.STATES:
         assert ms.WORDS[state] and ms.HELP_ANCHOR[state].startswith("lock-")
+    # the hub's Help page has one entry per reason; a stuck macro shares "stopped"'s
+    assert ms.HELP_ANCHOR["stale"] == ms.HELP_ANCHOR["stopped"] == "lock-stopped"
+    assert ms.HELP_ANCHOR["installed-not-running"] == "lock-not-restarted"
 
 
 def test_installed_reads_the_block_the_file_and_the_version(tmp_path):
