@@ -738,12 +738,13 @@ Each step runs from the Setup page's part 3 (or the CLI at the PC) and is record
 |---|---|---|
 | `cmd-NNNNNN.tmp` → `cmd-NNNNNN.txt` | agent | one command file; renamed when complete, so the macro never reads a half-written one |
 | `cmd-NNNNNN.run` | macro | the macro's claim: it renames the `.txt` before reading it, so a file is run once |
-| `cmd-NNNNNN.gone` | agent or macro | set aside, never run: a file the agent took back (not claimed within 10 s, any error or Ctrl+C while waiting, or an orphan older than 30 s when an agent starts), or one the macro found already there when its loop started (however old: review A4) |
+| `cmd-NNNNNN.done` | macro | the claim, renamed when the answer is written; the agent deletes it |
+| `cmd-NNNNNN.gone` | agent or macro | set aside, never run: a file the agent took back (not claimed within 10 s, any error or Ctrl+C while waiting, or an orphan older than 30 s when an agent starts), or one the macro found already there when its loop started (however old: review A4); the agent deletes it |
 | `cmd-NNNNNN.lost` | macro | a `.run` a stopped loop left behind (it may or may not have run), marked when the next loop starts |
-| `ans-NNNNNN.tmp` → `ans-NNNNNN.txt` | macro | the answer, renamed when complete; read and deleted by the agent |
-| `heartbeat.tmp` → `heartbeat.txt` | macro | every 2 s: protocol, kind (probe/installed), a counter, ChemStation's time, the processor running the loop (`CpName$(0)`), `_InstName$`, the probe's deadline, the processors started, the last mode used, the version, `_Offline`, and `Time() - FileStat(TIME, <the heartbeat it last wrote>)` measured by the macro itself (so the gap never depends on how B.04.03's `Val$` formats `Time()`) |
-| `stop.txt` | agent | ends the loop at its next pass; the macro deletes it |
-| `stopped.txt` | macro | why the loop ended (the stop file, the time limit, `GCHubStop`, ChemStation closing, a file number it couldn't use) |
+| `ans-NNNNNN.tmp` → `ans-NNNNNN.txt` | macro | the answer, renamed when complete (neither name is ever there before: the agent never reuses a number whose files remain); read and deleted by the agent |
+| `heartbeat.txt` | macro | written in place every 2 s (`Open … For Output` empties it), its last line `END`, never deleted: protocol, kind (probe/installed), a counter, ChemStation's time, the processor running the loop (`CpName$(0)`), `_InstName$`, the probe's deadline, the processors started, the last mode used, the version, `_Offline`, and `Time() - FileStat(TIME, <the heartbeat it last wrote>)` measured by the macro itself (so the gap never depends on how B.04.03's `Val$` formats `Time()`) |
+| `stop.txt` → `stop.done` | agent, then macro | ends the loop at its next pass; the macro renames it `stop.done`, which the agent deletes |
+| `stopped.txt` | macro | why the loop ended (the stop file, the time limit, `GCHubStop`, ChemStation closing, a file number it couldn't use), written in place after the last heartbeat, so it is the newer of the two |
 
 **A command file:**
 ```
@@ -776,14 +777,14 @@ The header is fixed-width (47 characters): protocol 1, the file's number, a fres
 
 **Files the macro opens.**
 - Only `#91` (heartbeat and stopped), `#92` (the command file, read) and `#93` (the answer). GC-2's macros use #3–#10, #20, #33 and #42; v9.4 used #71–#79.
-- Before each `Open` the macro checks with `FileStat` that the file is as expected: an output file it is about to write isn't there (its own leftover `.tmp` is deleted first), a command file is.
+- Before each `Open` the macro checks with `FileStat` that the file is as expected: an answer's `.tmp` isn't there, the heartbeat's and stopped.txt's names aren't folders, a command file is.
 - An `Open` that fails (the number in use) is caught by the trap. Nothing is then printed or closed with that number, and the loop stops, saying why.
 - Every `Close` names its number. A bare `Close` closes every file in ChemStation and is never written.
-- Every `Delete` is right after `FileStat(MODE, <the same path>) = 1`: `Delete` removes a folder with everything in it (help: Delete.htm), so a folder where the macro expects its own temp file stops the loop instead.
+- **No `Delete` while it runs** (phase 0 on GC-2, 2026-12-05: ChemStation echoes every `Delete` on its message line, even with `DONTASK`; the loop's delete of the old heartbeat took the line over every 2 s). It renames instead (silent) and writes the heartbeat and stopped.txt in place; the agent deletes what was renamed for it. The one `Delete` left is in `GCHubStart`, for a rare leftover (a `stop.txt` it can't rename because `stop.done` is still there), right after `FileStat(MODE, <the same path>) = 1` (`Delete` removes a folder with everything in it, help: Delete.htm), and its start line follows the echo. After its start line the loop prints nothing until it stops.
 
 **Ending.**
 - `stop.txt`, the probe's time limit (`--stage --minutes N`, default 60; each command file renews it), `GCHubStop` typed at the PC, or ChemStation closing all end the loop at its next pass. A `CloseApp` hook sets the flag, waits 3 s and tries `CpTerminate "GCHUB"` under a trap, as Agilent's `OfflineDA_CloseOffline` does.
-- The loop writes `stopped.txt`, deletes the heartbeat and returns. The help says a busy processor can't be terminated, and GCHUB is busy until the loop returns, so the loop never terminates its own processor. GCHUB then sits idle, and `GCHubStart` reuses it.
+- The loop writes `stopped.txt` (after the last heartbeat, which stays: `GCHubStart` and the agent treat a heartbeat that a newer `stopped.txt` explains as stopped) and returns. The help says a busy processor can't be terminated, and GCHUB is busy until the loop returns, so the loop never terminates its own processor. GCHUB then sits idle, and `GCHubStart` reuses it.
 - When the loop starts, before its first heartbeat, it sets aside every command file already in the mailbox (`.gone`) and marks a leftover `.run` (`.lost`): a command written for a loop that is gone never runs at the next start, however old (review A4). One it can't set aside stops the loop. The loop polls every 2 s, and every 0.2 s for 10 s after a command file, so a table write's commands follow each other quickly.
 
 **MacroLink (`macrolink.py`), the agent's transport.**
@@ -793,7 +794,7 @@ The header is fixed-width (47 characters): protocol 1, the file's number, a fres
   - `NotTaken` (unknown, the log decides): claimed but no answer in time, or `RUNNING`. `Busy` (nothing ran): CP didn't run the no-op (a CP-mode command wasn't sent), or `WITHDRAWN`.
   - `CmdError`: ChemStation's own error.
   - `AnswerMissing`: a value it couldn't read.
-- **Liveness** is the heartbeat's age (under 15 s, from the file's time on the same PC), checked before every command file. **Consent** (`consent_fn`) is asked before every command file, reads too.
+- **Liveness** is the heartbeat's age (under 15 s, from the file's time on the same PC), checked before every command file. A heartbeat read without its `END` line (caught mid-write) is read again after 200 ms; still half written, the macro is judged not running and the words say so. **Consent** (`consent_fn`) is asked before every command file, reads too.
 - **The refusal words name the real cause, checked in this order.** First the macro: "the GC Hub macro isn't running in ChemStation (no heartbeat for 47 s: …)" or "(it stopped: the stop file)". Only then consent: "Allow remote control is off at this PC (tray)". The first is never said when the second is true.
 - One command file at a time (a lock). Any exception while waiting (a timeout, an error, Ctrl+C) takes an unclaimed file back, and `in_flight` says whether it did; an agent that starts takes back unclaimed files older than 30 s. A readback goes in files of at most 100 lines: a full one costs the macro about 15,500 statements (its two passes; 155 a line), and the wait grows by 0.25 s a line on 45 s. A readback is capped at 2 minutes, like v9.4.
 
@@ -876,5 +877,7 @@ The header is fixed-width (47 characters): protocol 1, the file's number, a fres
 - *The hub's lock.* `cs_status` keeps the macro keys only when sent (as `table_note`) and still takes v9.4's `cmdline` keys, which unlock nothing. `run_setup_rules.control_lock(f)` → `{reason, text, help}`: not-reporting (no block, or stale: "its agent may be updating"), agent-old (a log block without `macro`), log-off, the macro's own state (not-installed, not-restarted, closed, offline, stopped incl. stale, with the agent's detail), then remote-control (the tray). `control_ok` needs `macro_running` AND the four steps, recorded afresh over the macro (checklist items 95-98; v9.4's 91-94 proved the command line and don't count; a rollback still reads them); `sequences._in_table` keeps a v9.5 agent's leased runs put while its macro doesn't answer for a moment. Part 3's lock line ("Remote control is locked: …") links `/help#lock-<reason>`; the fold opens by itself on the locks the page can fix.
 - *Help.* "Why is remote control locked?" (`/help#remote-control`) in the existing Help page, one entry per reason incl. "Why not DDE?"; `tests/test_help_lock_entries.py` holds every hub and tray link to an entry.
 - *Tests.* `tests/fakes/macro_pc.MacroPC` (the real macro over the fake ChemStation; `dialog()`, `freeze()`, `stop()`, `closed()` stand in for the window states v9.4's tests used) carries every v9.4 logic test that drove the box; `test_v95_e2e_table.py` runs a block end to end through the hub's routes over the macro; `test_ui_v95_setup_macro.py` drives part 3 and Help in Chrome.
+
+**Phase 0 finding, fixed before PART B (GC-2, 2026-12-05, step A4, on 92d582e).** After the start line was pasted, ChemStation's message line said "Deleted C:\Users\user\AppData\Local\ASAPLabs\gc-agent\cs-mailbox\heartbeat.txt" and stayed on it; "GC Hub macro started (probe)…" never showed; no dialog, ChemStation stayed Ready. A3 and A3b (the guarded start block with the macro absent and broken) worked as designed, so the block is proven on B.04.03. Every beat's `Delete hb$, DONTASK` had printed over the start line. Fixed as above (no `Delete` while it runs; the files table). The interpreter fake now echoes every `Delete` on the message line as ChemStation does, `test_cs_macro_message_line.py` holds the line to the start line after many beats, commands and a stop, and the static test allows `Delete` only in `GCHubStart`.
 
 **Release.** Nothing ships to production until phase 0 passes on GC-2 (from a test copy). The switch-over is v9.5.0 (release notes drafted in `docs/release-notes/v9.5.0.md`).
