@@ -3,7 +3,9 @@
     every line (run_setup_rules); GCRunSetupLogic words it plainly and
     static/js/setup_live.js draws it, with the old page's switches, pairing,
     ticks and trial. Changes need the admin password (the page's one unlock).
-    Text only; no inline script. -#}
+    v9.5 (spec §28): part 3's lock links its Help entry (#control-help), and
+    part 3 opens with the GC Hub macro's state and "Install on GC-x"
+    (#control-macro). Text only; no inline script. -#}
 <section class="setup-part" id="live" data-testid="part-live" aria-labelledby="live-title" hidden>
   <div class="part-head">
     <h2 id="live-title"><span class="part-n">2</span>Live status and alerts</h2>
@@ -23,8 +25,10 @@
         <span class="part-line" data-testid="part-line"></span>
       </span>
       <span class="part-reason" id="control-reason" data-testid="control-reason"></span>
+      <a class="part-help" id="control-help" data-testid="control-help" href="/help#remote-control" hidden>Why, and what to do</a>
       <span class="part-more" aria-hidden="true"></span>
     </summary>
+    <div class="card rs-macro" id="control-macro" data-testid="control-macro" data-key="macro" hidden></div>
     <ol class="steps" id="control-list" data-testid="control-items" aria-label="Run from the hub, line by line"></ol>
   </details>
 </section>

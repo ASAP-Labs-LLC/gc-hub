@@ -520,13 +520,15 @@ def test_setup_parts_settings_ticks_trial_switch(hub):
     assert _js(drv, "return document.querySelector('[data-testid=control-switch]').disabled;") is True
     assert _text(drv, "control-text") == "Off · waits for the supervised test at the GC's computer"
     if cs_rules.BRIDGE_LOCKED:
-        # v9.4 (spec §27): the line is the four command-line steps (not v9.0's trial); they
-        # wait, greyed out, until GC-2's computer finds ChemStation's command line
+        # v9.4 (spec §27), v9.5 (§28): the line is the four phase-0 steps (not v9.0's trial);
+        # they wait, greyed out, until the GC Hub macro runs on GC-2's computer
         assert _js(drv, "return document.querySelectorAll('[data-testid=cs-step] button').length;") == 4
         assert all(_js(drv, "return Array.from(document.querySelectorAll('[data-testid=cs-step] button, "
                             "[data-testid=restore-table]')).map(b => b.disabled);"))
         assert _js(drv, "return !!document.querySelector('[data-testid=start-trial]');") is False
-        assert "command line" in _text(drv, "control-reason")
+        assert _text(drv, "control-reason").startswith("Remote control is locked: ")
+        assert _js(drv, "return document.getElementById('control-help').getAttribute('href');") \
+            .startswith("/help#lock-")                     # its real reason's Help entry
     else:
         assert _js(drv, "return document.querySelector('[data-testid=start-trial]').disabled;") is True
         assert _text(drv, "trial-why") == "Waits for the supervised test at the GC's computer"

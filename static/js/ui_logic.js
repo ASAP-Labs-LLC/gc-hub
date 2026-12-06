@@ -236,9 +236,9 @@
         const view = rs && rs.view && typeof rs.view === 'object' ? rs.view : {};
         const doneOf = (n) => !!(rs && rs.items.find(i => i.item === n && i.done === true));
         const locked = !rs || !!rs.bridge_locked;
-        // v9.4 (spec §27): part 3 opens once the GC's agent found ChemStation's command
-        // line (the hub's control_locked, plain words, null when open); an older hub
-        // has none, so DDE's lock keeps it closed as before
+        // v9.4 (spec §27), v9.5 (§28): part 3 opens once the GC Hub macro runs on the GC's
+        // PC (the hub's control_locked, plain words, null when open; control_lock adds the
+        // Help page's entry); an older hub has none, so DDE's lock keeps it closed as before
         const ctlHub = !!rs && Object.prototype.hasOwnProperty.call(rs, 'control_locked');
         const ctlLock = !rs ? true : (ctlHub ? rs.control_locked : rs.bridge_locked);
         const shown = (spec, prefix, n) => {
@@ -274,11 +274,13 @@
         let p3;
         if (ctlLock || !agentIn) {
             const why = ctlHub && typeof ctlLock === 'string' && ctlLock ? ctlLock : CONTROL_LOCKED;
+            const lk = ctlLock && rs && rs.control_lock && typeof rs.control_lock === 'object' ? rs.control_lock : null;
+            const help = lk && typeof lk.help === 'string' && /^\/help#lock-[a-z-]{1,40}$/.test(lk.help) ? lk.help : null;
             p3 = { key: 'control', title: PART_TITLES.control, anchor: '#control', available: false, items: controlItems,
                    done: 0, total: 0, complete: false, line: 'Not available yet', next: null,
-                   reason: ctlLock ? why : 'After the agent checks in (part 1)' };
+                   reason: ctlLock ? why : 'After the agent checks in (part 1)', help };
         } else {
-            p3 = Object.assign(partOf('control', controlItems), { reason: '' });
+            p3 = Object.assign(partOf('control', controlItems), { reason: '', help: null });
         }
 
         const parts = [p1, p2, p3];

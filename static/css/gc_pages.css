@@ -137,6 +137,17 @@ details.more[open] > summary { margin-bottom: var(--s2); }
 .part-fold[open] > summary { margin-bottom: var(--s4); }
 .part-reason { font-size: var(--fs-sm); color: var(--text-muted); }
 .part-reason[hidden] { display: none; }
+.part-help { font-size: var(--fs-sm); color: var(--text); justify-self: start; }
+.part-help[hidden] { display: none; }
+/* v9.5: part 3's GC Hub macro block (its state, Check / Install on the GC, the agent's words) */
+.rs-macro { padding: var(--s4) var(--s5); margin-bottom: var(--s4); display: grid; gap: var(--s3); }
+.rs-macro[hidden] { display: none; }
+.rs-macro .rs-macro-line { margin: 0; font-weight: 600; }
+.rs-macro .item-do { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s3); }
+.rs-macro .rs-lines { margin: 0; padding: var(--s3); list-style: none; background: var(--bg-sunken); border-radius: var(--radius-md);
+    font-family: var(--mono); font-size: var(--fs-sm); color: var(--text); overflow-wrap: anywhere; white-space: pre-wrap; }
+.rs-macro .rs-lines li { min-height: 1em; }
+.rs-macro .rs-fields { margin-top: var(--s2); }
 .part-more::before { content: "Show what it will need"; font-size: var(--fs-sm); color: var(--text); text-decoration: underline; }
 .part-fold[open] .part-more::before { content: "Hide"; }
 .part-fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

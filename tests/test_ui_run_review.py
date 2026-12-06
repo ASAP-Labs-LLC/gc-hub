@@ -536,14 +536,14 @@ def test_typed_confirms_wait_for_the_gc_name(hub):
     assert _js(drv, "return window.__posts;") == []
     assert _seq(port, demo)["sequence"]["state"] in ("running", "paused")
     if cs_rules.BRIDGE_LOCKED:
-        # v9.4 (spec §27): the trial is the four command-line steps; step 3 waits for the
+        # v9.4 (spec §27), v9.5: the trial is the four phase-0 steps; step 3 waits for the
         # name of who is at the GC and the vials box, and sends nothing on Cancel
         _open(drv, port, "/setup?instrument=gc2#control-tried")
         assert _setup_ready(drv)
         assert _wait(lambda: _js(drv, "return !!document.querySelector('[data-testid=step-3]');"))
         _js(drv, "window.__posts = []; const f1 = window.fetch; window.fetch = function (u, o) {"
                  " if (o && o.method === 'POST') window.__posts.push(String(u)); return f1(u, o); };")
-        assert _js(drv, "const st = window.GCSetupPage.live.state; st.cl.controlLocked = null;"   # the box found
+        assert _js(drv, "const st = window.GCSetupPage.live.state; st.cl.controlLocked = null;"   # the macro runs
                         "window.GCSetupPage.live.render();"
                         "const b = document.querySelector('[data-testid=step-3]'); const off = b.disabled;"
                         "b.click(); return off;") is False

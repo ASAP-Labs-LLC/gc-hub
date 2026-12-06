@@ -96,11 +96,87 @@
             settings: b.settings && typeof b.settings === 'object' && !Array.isArray(b.settings) ? b.settings : null,
             bridgeLocked: str(b.bridge_locked),       // v9.0.1: the lock's reason, or null
             view: b.view && typeof b.view === 'object' && !Array.isArray(b.view) ? b.view : {},   // v9.2
-            // v9.4 (spec §27): part 3's lock (null: the GC's command line was found), and
-            // whether item 9 is the four command-line steps (a v9.4 hub with DDE locked)
+            // v9.4 (spec §27), v9.5 (§28): part 3's lock (null: the GC Hub macro runs), its
+            // reason and Help entry, and whether item 9 is the four phase-0 steps (DDE locked)
             controlLocked: str(b.control_locked),
-            cmdline: Object.prototype.hasOwnProperty.call(b, 'control_locked') && !!str(b.bridge_locked),
+            controlLock: lockOf(b.control_lock),
+            fourSteps: Object.prototype.hasOwnProperty.call(b, 'control_locked') && !!str(b.bridge_locked),
         };
+    }
+
+    /** The hub's control_lock -> {reason, text, help} (help: the hub's own Help page only), or null. */
+    function lockOf(l) {
+        if (!l || typeof l !== 'object' || !str(l.text)) return null;
+        return { reason: str(l.reason), text: str(l.text), help: helpHref(l.help) };
+    }
+
+    function helpHref(h) {
+        return typeof h === 'string' && /^\/help#lock-[a-z-]{1,40}$/.test(h) ? h : null;
+    }
+
+    // ── v9.5 (spec §28): the GC Hub macro, part 3's first block ─────────────
+    const MACRO_WORDS = { 'ok': 'running', 'not-installed': 'not installed in ChemStation',
+        'installed-not-running': 'installed, restart ChemStation once', 'stopped': 'stopped',
+        'offline': 'in an offline ChemStation session', 'stale': 'not answering', 'closed': 'ChemStation is closed' };
+    // locks installing can't help with: nothing can be asked of the GC's PC then
+    const MACRO_NEEDS = ['not-reporting', 'agent-old', 'log-off'];
+    const MACRO_ACTIONS = { check: 'Checking', install: 'Installing' };
+    const RESTART_TEXT = 'Restart ChemStation once on {gc}: it starts the GC Hub macro from then on.';
+
+    /** The view's macro and its last check/install -> {state, line, canAsk, why, checkLabel,
+        installLabel, status (none|sent|done|refused|failed), text, lines, restart, restartText}. */
+    function macroView(view, lock, gc, nowMs) {
+        const v = view && typeof view === 'object' ? view : {};
+        const state = Object.prototype.hasOwnProperty.call(MACRO_WORDS, v.macro) ? v.macro : null;
+        const ver = str(v.macro_version);
+        const pc = gc + "'s PC";
+        const line = 'GC Hub macro on ' + gc + ': ' + (state ? MACRO_WORDS[state] + (state === 'ok' && ver ? ' (v' + ver + ')' : '')
+                                                         : pc + " hasn't said yet");
+        const out = { state, line, canAsk: true, canInstall: false, why: '', checkLabel: 'Check ' + gc + ' first',
+                      installLabel: (state === 'ok' ? 'Install again on ' : 'Install on ') + gc,
+                      status: 'none', text: '', lines: [], restart: false,
+                      restartText: RESTART_TEXT.replace('{gc}', gc) };
+        if (lock && MACRO_NEEDS.includes(lock.reason)) {
+            out.canAsk = false;
+            out.why = lock.text;
+        }
+        const r = v.macro_setup && typeof v.macro_setup === 'object' ? v.macro_setup : null;
+        if (!r) return out;
+        const st = str(r.state);
+        const doing = MACRO_ACTIONS[r.action] || 'Asking';
+        if (!LIVE_STATES.includes(st)) out.checkLabel = 'Check ' + gc + ' again';
+        out.lines = Array.isArray(r.lines) ? r.lines.map(x => String(x)) : [];
+        if (LIVE_STATES.includes(st)) {
+            out.status = 'sent';
+            out.canAsk = false;
+            out.text = doing + ': sent' + (r.issued_by ? ' by ' + r.issued_by : '') +
+                       (r.issued_at ? ' ' + U.relTime(r.issued_at, nowMs) : '') + ', waiting for ' + pc + '.';
+        } else if (st === 'done') {
+            out.status = 'done';
+            if (r.action === 'install') {
+                out.text = 'Installed on ' + gc + '.';
+                out.restart = state !== 'ok';
+            } else {
+                out.text = pc + ' checked: this is what installing would change.';
+                out.canInstall = out.canAsk && r.installable === true;     // Install after its check
+            }
+        } else if (st === 'refused' || st === 'failed') {
+            out.status = st;
+            out.text = (st === 'refused' ? 'Refused: ' : 'It failed: ') + String(r.error || 'no reason given').replace(/\.$/, '') + '.';
+        }
+        return out;
+    }
+
+    // phase 0 decides these two (spec §28); until then the safe choices stay
+    const MACRO_MODES = [
+        { value: 'cp', text: "ChemStation's own processor, after a no-op shows no dialog is open (safe)" },
+        { value: 'direct', text: "The macro's own processor (only if phase 0 says so)" }];
+
+    /** The settings' macro_mode / macro_cp_guard -> {mode, guard, safe}. */
+    function macroSettingsView(s) {
+        const mode = s && s.macro_mode === 'direct' ? 'direct' : 'cp';
+        const guard = !(s && s.macro_cp_guard === false);
+        return { mode, guard, safe: mode === 'cp' && guard };
     }
 
     // ── v9.4 (spec §27): the four phase-0 steps, run from Setup part 3 ──────
@@ -464,10 +540,11 @@
             return { title, text: 'Someone at ' + pc + " turns on Allow remote control in the agent's tray icon." +
                                   (v.consent === false ? '' : ' ' + pc + " hasn't said yet.") };
         case 'tried':
-            if (c.cmdline === true) {              // v9.4: the four command-line steps, from here
-                const t9 = 'The four command-line steps, with someone at the GC';
+            if (c.fourSteps === true) {            // v9.4/v9.5: the four phase-0 steps, from here
+                const t9 = 'The four remote-control steps, with someone at the GC';
                 if (done) return { title: t9, text: 'Done: all four steps worked on ' + gc + '.' };
-                return { title: t9, text: 'Run these four steps from here, in order. Steps 3 and 4 need someone at ' + gc +
+                return { title: t9, text: 'Run these four steps from here, in order, once the GC Hub macro runs on ' + gc +
+                                          '. Steps 3 and 4 need someone at ' + gc +
                                           ' with vials 1 and 2 loaded (the Blank and the QC sample), named when you press them.' };
             }
             if (done) return { title, text: 'Done: each control was tried once.' };
@@ -485,6 +562,7 @@
         TITLES, CONTROL_ITEMS, TRIAL_NEEDS, SWITCH_NEEDS, TRY_OPS, CS_NAME_LABEL, PHASE0_WHY, phase0Ok, tickView,
         itemTitle, listText, lowerFirst, typedMatches, fromChecklist, bridgeSwitchView, logSwitchView, LOG_EXPLAIN,
         itemStates, STEP_BUTTONS, BEFORE_STEP_2, stepsView, restoreView,
+        macroView, macroSettingsView, MACRO_MODES, MACRO_WORDS, lockOf, helpHref,
         whoText, trialCountdown, trialView, controlView, tryRows, pairingRows, csNameView,
     };
     root.GCRunSetupLogic = api;

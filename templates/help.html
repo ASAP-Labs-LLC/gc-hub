@@ -1,9 +1,10 @@
 {% extends "_layout.html" %}
 {#- v5.0 lane R: a short, plain-language help page (the classic Help modal,
-    brought up to date: per-GC correction factors, the hub, no hijacked keys). -#}
+    brought up to date: per-GC correction factors, the hub, no hijacked keys).
+    v9.5: "Why is remote control locked?" (#remote-control, an entry per reason). -#}
 {% block title %}Help{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/gc_pages.css') }}?v=5">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/settings.css') }}?v=5">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/gc_pages.css') }}?v=6">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/settings.css') }}?v=6">{% endblock %}
 {% block topbar %}<h1>Help</h1>{% endblock %}
 {% block content %}
 <main class="content help" id="main" data-testid="help-page">
@@ -71,6 +72,55 @@
     <p>Changes that affect every result (calibration, correction factors, best fit and findings settings,
       standards) ask for the admin password. It is asked once and kept in that browser tab for 15 minutes,
       never saved. <a class="link" href="/settings">Settings</a> shows which sections need it.</p>
+  </section>
+
+  <section aria-labelledby="remote-control" class="help-locks" data-testid="help-locks">
+    {#- v9.5 (spec §28): one entry per reason part 3 of a GC's Setup page (and the agent's
+        tray, "Why is remote control locked?") can give; their ids are run_setup_rules.LOCK_HELP's. -#}
+    <h2 id="remote-control">Why is remote control locked?</h2>
+    <p>The hub starts a GC's runs through the <b>GC Hub macro</b>, a small macro that runs inside
+      ChemStation on the GC's computer and takes the hub's commands from a folder there. Until it runs,
+      and until the four steps on the GC's Setup page (part 3) have each worked once with someone at
+      the GC, the hub starts nothing. The Setup page says which of these is the reason; its
+      <b>Why, and what to do</b> link opens the entry here.</p>
+    <dl class="help-reasons">
+      <dt id="lock-not-installed">The GC Hub macro isn't installed</dt>
+      <dd>On the GC's Setup page, part 3: <b>Check GC-x first</b> shows what installing changes, then
+        <b>Install on GC-x</b> installs it. Or, at the GC's computer, use the agent's tray icon:
+        <b>Install the GC Hub macro into ChemStation…</b>. Either way someone must be at the computer with
+        <b>Allow remote control</b> on in the tray. It adds a few lines to ChemStation's start-up macro
+        (a copy is kept first) and the file gchub.mac beside it; nothing else changes.</dd>
+      <dt id="lock-not-restarted">Installed, but ChemStation hasn't been restarted</dt>
+      <dd>ChemStation starts the macro when it starts. Close ChemStation on the GC's computer and open it
+        again, once, when no run is going. From then on it starts by itself. If ChemStation was restarted and
+        the macro still didn't start, install it again from the Setup page or the tray.</dd>
+      <dt id="lock-closed">ChemStation is closed</dt>
+      <dd>The GC's computer reports that ChemStation isn't running. Open ChemStation (online) at the GC;
+        the macro starts with it.</dd>
+      <dt id="lock-offline">ChemStation is an offline (data analysis) session</dt>
+      <dd>The macro runs only in the online ChemStation that drives the GC. Close the offline copy if it
+        isn't needed and open the online one.</dd>
+      <dt id="lock-stopped">The GC Hub macro stopped, or isn't answering</dt>
+      <dd>The lock line says why it stopped, in the macro's own words (for example someone stopped it, or
+        ChemStation found a problem with its folder). Restart ChemStation once to start it again. "Not
+        answering" means ChemStation may be busy or stuck: look at the GC's computer for an open dialog or
+        a frozen window.</dd>
+      <dt id="lock-remote-control">Allow remote control is off at the GC's computer</dt>
+      <dd>Someone at the GC turns on <b>Allow remote control</b> in the agent's tray icon. Turning it off
+        there stops the hub starting anything on that GC at once; it's the PC's own off switch.</dd>
+      <dt id="lock-not-reporting">The GC's computer hasn't reported</dt>
+      <dd>The hub hasn't heard from the GC's agent for a while: the computer may be off or asleep, the agent
+        may be updating itself (a minute or two), or it isn't reading ChemStation's log yet (turn on
+        <b>Read ChemStation's log</b> in part 2). It unlocks by itself once the agent reports again.</dd>
+      <dt id="lock-agent-old">The GC's agent is older than v9.5</dt>
+      <dd>Remote control now goes through the GC Hub macro, which an agent from v9.5 on knows about; v9.4
+        typed into ChemStation's command line, which is no longer used. Update the agent on the GC's
+        computer; nothing else changes.</dd>
+      <dt id="lock-dde">Why not DDE?</dt>
+      <dd>Asking ChemStation for its status directly over DDE made it crash on GC-2 in testing, so that
+        route stays locked for good, whatever the settings say. The GC Hub macro runs inside ChemStation
+        instead and only exchanges files with the agent.</dd>
+    </dl>
   </section>
 
   <section aria-labelledby="h-notes">
