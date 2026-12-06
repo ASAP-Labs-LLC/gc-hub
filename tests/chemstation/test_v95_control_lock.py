@@ -43,7 +43,8 @@ def items(**over):
     return {i["item"]: i for i in rsr.items(facts(**over))}
 
 
-ALL_STEPS = {91: STEP, 92: STEP, 93: STEP, 94: STEP}
+ALL_STEPS = {95: STEP, 96: STEP, 97: STEP, 98: STEP}       # v9.5: over the macro
+V94_STEPS = {91: STEP, 92: STEP, 93: STEP, 94: STEP}       # v9.4: over the command line
 
 
 # ── the rules (pure) ────────────────────────────────────────────────────────
@@ -119,11 +120,20 @@ def test_all_four_steps_recorded_with_a_person():
     assert nine["done"] is True
     assert "Ana Ruiz" in nine["detail"] and "Ryan" in nine["detail"]
     assert rsr.steps_done(facts(ticks=ALL_STEPS)) is True
-    assert rsr.steps_done(facts(ticks={91: STEP, 92: STEP, 93: STEP})) is False
+    assert rsr.steps_done(facts(ticks={95: STEP, 96: STEP, 97: STEP})) is False
+
+
+def test_v94s_steps_proved_the_command_line_not_the_macro():
+    """The four steps prove the route on that GC: v9.4's records (items 91-94,
+    over the command line) don't count for the macro, which records its own
+    (95-98); a rollback to v9.4 still reads 91-94."""
+    assert rsr.STEP_ITEMS == {1: 95, 2: 96, 3: 97, 4: 98}
+    assert rsr.steps_done(facts(ticks=V94_STEPS)) is False
+    assert items(ticks=V94_STEPS)[9]["done"] is False
 
 
 def test_a_step_without_a_person_does_not_count():
-    assert rsr.steps_done(facts(ticks={**ALL_STEPS, 94: dict(STEP, note=None)})) is False
+    assert rsr.steps_done(facts(ticks={**ALL_STEPS, 98: dict(STEP, note=None)})) is False
 
 
 def test_the_view_carries_the_macro_and_the_steps():
@@ -131,7 +141,7 @@ def test_the_view_carries_the_macro_and_the_steps():
     assert v["macro"] == "installed-not-running"
     assert v["lock"]["reason"] == "not-restarted" and v["lock"]["help"] == "/help#lock-not-restarted"
     assert rsr.view(facts(block=V94_BLOCK))["macro"] is None
-    v = rsr.view(facts(ticks={91: STEP}))
+    v = rsr.view(facts(ticks={95: STEP}))
     assert v["macro"] == "ok" and v["macro_version"] == "9.5.0" and v["lock"] is None
     assert [s["done"] for s in v["steps"]] == [True, False, False, False]
     assert v["steps"][0]["person"] == "Ana Ruiz" and v["steps"][0]["flag"] == "--read-table"

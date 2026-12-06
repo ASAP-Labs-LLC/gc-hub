@@ -58,9 +58,9 @@ def hub(tmp_path_factory):
         cs_store.sequences.update(seq["id"], state="cancelled",
                                   ended_at=_now().isoformat(timespec="seconds"), db=demo.db)
     # step 1 was done from the hub: its record and the table it read back
-    cs_store.checklist.set("gc3", 91, done=True, by="Ryan", at=_now().isoformat(timespec="seconds"),
+    cs_store.checklist.set("gc3", 95, done=True, by="Ryan", at=_now().isoformat(timespec="seconds"),
                            db=demo.db)
-    cs_store.checklist.set("gc3", 92, done=True, by="Ryan", at=_now().isoformat(timespec="seconds"),
+    cs_store.checklist.set("gc3", 96, done=True, by="Ryan", at=_now().isoformat(timespec="seconds"),
                            db=demo.db)
     store.settings_kv.set("cs_steps:gc3", json.dumps({"2": {
         "request_id": "csr_seed2", "op": "write-test-table", "issued_by": "Ryan", "issued_at": None,

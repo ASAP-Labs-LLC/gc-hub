@@ -65,8 +65,10 @@ BRIDGE_WORDS = {
 # goes through the GC Hub macro in ChemStation (v9.4: its command line, gone).
 # Part 3 opens once the GC's agent says the macro runs (the block's ``macro``
 # "ok", fresh); item 9 is then the four phase-0 steps, each recorded with the
-# person who was at the GC (cs_checklist items 91-94, ``note`` = that
-# person); it is done when all four are.
+# person who was at the GC (cs_checklist items 95-98, ``note`` = that
+# person); it is done when all four are. The steps prove the route on that GC:
+# v9.4's records (91-94, over the command line) don't count for the macro (a
+# rollback to v9.4 still reads them).
 PHASE0_STEPS = (
     ("Read the sequence table", "--read-table"),
     ("Write a 2-line test table and read it back, without running it", "--write-test-table"),
@@ -75,7 +77,7 @@ PHASE0_STEPS = (
     ("Start it again and abort it during the blank, then put the lab's table back",
      "--run-test, then --stop-test during the blank"),
 )
-STEP_ITEMS = {1: 91, 2: 92, 3: 93, 4: 94}
+STEP_ITEMS = {1: 95, 2: 96, 3: 97, 4: 98}        # v9.4's were 91-94
 STEPS_TITLE = "The four remote-control steps, with someone at the GC"
 LOCK_TEXT = "Remote control is locked: {why}."
 # v9.5: each reason the lock can give, and its entry on the Help page (/help#<anchor>,
