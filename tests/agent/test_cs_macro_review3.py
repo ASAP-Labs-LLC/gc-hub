@@ -90,3 +90,34 @@ def test_direct_mode_checks_for_a_dialog_before_every_command_file(pc):
     except ce.CmdError:
         pass
     assert "RunSequence" in pc.cs.typed
+
+
+# ── the re-review: an OS error around the mailbox is the transport's error ──
+def _deny(monkeypatch, name):
+    real = builtins.open
+
+    def guarded(path, *a, **kw):
+        if os.path.basename(str(path)).lower().startswith(name):
+            raise PermissionError(13, "Access is denied")
+        return real(path, *a, **kw)
+    monkeypatch.setattr(builtins, "open", guarded)
+
+
+@pytest.mark.parametrize("name", ["agent.lock", "cmd-"])
+def test_a_lock_or_command_file_that_cant_be_opened_is_unavailable(pc, monkeypatch, name):
+    """seqtable, seqrunner and phase0 catch CmdError (a block write then takes its
+    "cleared part-way" path); an OSError would have escaped them."""
+    link = pc.link()
+    _deny(monkeypatch, name)
+    with pytest.raises(ce.Unavailable) as e:
+        link.send(cb.run_sequence())
+    assert isinstance(e.value, ce.CmdError) and "nothing was sent" in e.value.reason
+    assert "Access is denied" in e.value.reason and "RunSequence" not in pc.cs.typed
+
+
+def test_a_mailbox_folder_gone_says_the_macro_isnt_running(pc, tmp_path):
+    link = pc.link()
+    os.rename(str(pc.box), str(tmp_path / "moved-away"))
+    with pytest.raises(ce.Unavailable) as e:
+        link.send(cb.run_sequence())
+    assert "isn't running" in e.value.reason

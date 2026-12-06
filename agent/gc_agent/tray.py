@@ -97,11 +97,19 @@ def macro_status_line(snap):
     return line
 
 
-def macro_items_visible(snap):
-    """Install/Remove in the menu: the log bridge runs and an admin allowed
-    installing on this GC in the hub (stage-2 review: off by default). The
-    person clicking the item is the one at the PC, so nothing else is asked."""
+def install_item_visible(snap):
+    """Install in the menu: the log bridge runs and an admin allowed installing
+    on this GC in the hub (stage-2 review: off by default). The person clicking
+    the item is the one at the PC, so nothing else is asked."""
     return bool(snap.get("log_enabled")) and snap.get("macro_install_allowed") is True
+
+
+def remove_item_visible(snap):
+    """Remove in the menu: whenever the macro is (or may be) installed, switch or
+    not (the re-review: removing is the safe direction)."""
+    state = (snap.get("chemstation") or {}).get("macro")
+    return bool(snap.get("log_enabled")) and state in macrostate.WORDS and \
+        state != "not-installed"
 
 
 def help_url(snap):
@@ -299,8 +307,11 @@ def run_with_tray(agent, agent_main, root):  # pragma: no cover - needs a deskto
         if action:
             agent.request(action)
 
-    def macro_item_visible(_item):
-        return macro_items_visible(agent.snapshot())
+    def install_visible(_item):
+        return install_item_visible(agent.snapshot())
+
+    def remove_visible(_item):
+        return remove_item_visible(agent.snapshot())
 
     def install_macro(_icon, _item):
         threading.Thread(target=_install_macro, args=(agent, root), daemon=True).start()
@@ -325,8 +336,8 @@ def run_with_tray(agent, agent_main, root):  # pragma: no cover - needs a deskto
              checked=lambda _item: remote_control_checked(agent.snapshot()),
              visible=lambda _item: remote_control_visible(agent.snapshot())),
         Item("Install the GC Hub macro into ChemStation…", install_macro,
-             visible=macro_item_visible),
-        Item("Remove the GC Hub macro", remove_macro, visible=macro_item_visible),
+             visible=install_visible),
+        Item("Remove the GC Hub macro", remove_macro, visible=remove_visible),
         Item("Why is remote control locked?", open_help,
              visible=lambda _item: bool(agent.snapshot().get("log_enabled"))
              and (agent.snapshot().get("chemstation") or {}).get("macro") != "ok"),

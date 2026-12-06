@@ -222,7 +222,7 @@ def _run(op, opts, no_follow, say, box, cs_box, link_for, log_path, clock, sleep
         if op == "--status":
             return _status(say, link)
         if op == "--stop-macro":
-            return _stop_macro(say, link, clock, sleep)
+            return _stop_macro(say, link, clock, sleep, log_path, opts["--instrument"])
         if op == "--ping":
             return _ping(say, link, sent)
         if op == "--probe-refusal":
@@ -485,7 +485,17 @@ def _ready(say, link, opts):
     return 0
 
 
-def _stop_macro(say, link, clock, sleep):
+SEQUENCE_ON = ("Not stopped: a sequence is running in ChemStation (its log says so). If it is "
+               "the hub's block, ChemStation stops by itself after the block's QC; to stop it "
+               "sooner, use Abort or Pause on the hub's run page, which need the GC Hub macro "
+               "running. Stop the macro once the sequence is over.")
+
+
+def _stop_macro(say, link, clock, sleep, log_path=None, instrument="1"):
+    st, _why = _log_state(log_path, instrument)
+    if st is not None and st.sequence_on == 1:
+        say(SEQUENCE_ON)
+        return 1
     state, why = link.status()
     if state != "ok":
         say("The GC Hub macro isn't running in ChemStation (%s); no stop file was written." % why)

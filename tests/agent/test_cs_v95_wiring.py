@@ -474,13 +474,31 @@ def test_the_trays_install_words_name_what_changes(tmp_path):
     assert "Install the GC Hub macro into ChemStation?" in text
 
 
-def test_the_tray_offers_install_and_remove_only_where_the_hub_allows_it():
+def test_the_tray_offers_install_only_where_the_hub_allows_it():
     """Stage-2 review: off until an admin allows it for this GC (cs_config)."""
     from gc_agent import tray
-    assert tray.macro_items_visible({"log_enabled": True, "macro_install_allowed": True})
-    assert not tray.macro_items_visible({"log_enabled": True, "macro_install_allowed": False})
-    assert not tray.macro_items_visible({"log_enabled": True})
-    assert not tray.macro_items_visible({"log_enabled": False, "macro_install_allowed": True})
+    assert tray.install_item_visible({"log_enabled": True, "macro_install_allowed": True})
+    assert not tray.install_item_visible({"log_enabled": True, "macro_install_allowed": False})
+    assert not tray.install_item_visible({"log_enabled": True})
+    assert not tray.install_item_visible({"log_enabled": False, "macro_install_allowed": True})
+
+
+@pytest.mark.parametrize("state", ["ok", "installed-not-running", "stopped", "offline", "stale",
+                                   "closed"])
+def test_the_tray_offers_remove_whenever_the_macro_is_there(state):
+    """The re-review: removing is the safe direction, so Remove doesn't wait on the
+    hub's switch; it shows whenever the macro is (or may be) installed."""
+    from gc_agent import tray
+    snap = {"log_enabled": True, "macro_install_allowed": False, "chemstation": {"macro": state}}
+    assert tray.remove_item_visible(snap) and not tray.install_item_visible(snap)
+
+
+def test_the_tray_hides_remove_when_there_is_nothing_to_remove():
+    from gc_agent import tray
+    assert not tray.remove_item_visible({"log_enabled": True,
+                                         "chemstation": {"macro": "not-installed"}})
+    assert not tray.remove_item_visible({"log_enabled": True, "chemstation": {}})
+    assert not tray.remove_item_visible({"log_enabled": False, "chemstation": {"macro": "ok"}})
 
 
 # ── the re-review: user.mac edited while the person decides ─────────────────
@@ -537,3 +555,25 @@ def test_the_trays_install_and_remove_never_lose_an_edit(tmp_path, parts, op):
     assert "user.mac changed since the check: check again" in told[-1]
     assert (parts.gc2.core / "user.mac").read_bytes() == before + EDIT
     assert agent.requests == []
+
+
+def test_the_bridge_clears_what_the_macro_renamed_even_while_idle(tmp_path, hub, clock, parts):
+    """The re-review: with remote control idle nothing is sent, so stop-close.done
+    (left by each ChemStation close) stayed until the next start, where the
+    macro's one Delete then flashed "Deleted ...STOP-CLOSE.TXT". The bridge's
+    state read clears it; a fresh .gone stays a minute for a sender that may be
+    waiting on it (the phase-0 tool, in another process)."""
+    import os
+    lb = _bridge(tmp_path, hub, clock, parts)
+    lb.step()
+    box = parts.pc.box
+    for n in ("STOP-CLOSE.DONE", "STOP-PC.DONE", "STOP.DONE", "CMD-000041.DONE",
+              "CMD-000042.GONE", "CMD-000043.GONE"):
+        (box / n).write_bytes(b"x")
+        os.utime(str(box / n), (clock(), clock()))
+    old = clock() - 120
+    os.utime(str(box / "CMD-000043.GONE"), (old, old))
+    _steps(lb, parts)
+    left = sorted(n.upper() for n in os.listdir(str(box)))
+    assert not any(n.startswith("STOP") or n.endswith(".DONE") for n in left), left
+    assert "CMD-000042.GONE" in left and "CMD-000043.GONE" not in left

@@ -135,7 +135,7 @@ def test_the_agent_takes_its_orphans_back_when_it_starts(tmp_path, clock):
     p = env.write(5, ["C RunSequence"])
     old = clock() - 3 * 86400
     os.utime(str(p), (old, old))
-    ml.MacroLink(str(env.box), clock=clock)
+    ml.MacroLink(str(env.box), clock=clock, sleep=clock.advance)
     assert not p.exists()
     assert env.has("cmd-000005.gone")
 
@@ -144,7 +144,7 @@ def test_a_file_written_seconds_ago_is_left_for_its_writer(tmp_path, clock):
     env = Env(tmp_path, clock)
     p = env.write(5, ["Q ACQSTATUS$"])
     os.utime(str(p), (clock() - 5, clock() - 5))
-    ml.MacroLink(str(env.box), clock=clock)
+    ml.MacroLink(str(env.box), clock=clock, sleep=clock.advance)
     assert p.exists()
 
 

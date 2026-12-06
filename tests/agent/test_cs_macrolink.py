@@ -297,7 +297,7 @@ def test_old_leftovers_are_cleared_at_start(tmp_path, clock):
     for n in ("cmd-000005.gone", "cmd-000006.done", "stop.done", "cmd-000007.lost"):
         (k.box / n).write_text("fresh")
         os.utime(str(k.box / n), (clock(), clock()))
-    ml.MacroLink(str(k.box), clock=clock)
+    ml.MacroLink(str(k.box), clock=clock, sleep=clock.advance)
     assert k.files() == ["cmd-000007.lost"]
 
 

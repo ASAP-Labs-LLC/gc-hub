@@ -13,6 +13,7 @@ the rules here (``fakes/macro_interp.py`` then runs it):
   short lines, and only statements GC-2's own macros or the help use."""
 from __future__ import annotations
 
+import os
 import re
 from pathlib import Path
 
@@ -374,3 +375,25 @@ def test_cp_runs_a_line_only_while_gchub_still_waits_for_it():
     via = _macro("GCHubViaCp")
     assert via.index("GCHubCpIdle") < via.index('CpRequest "CP", "GCHubCpRun"')
     assert via.index("If GCHubIdle <> 1 Then") < via.index("GCHubCpLine$ = bd$")
+
+
+def test_no_test_gives_macrolink_the_fake_clock_but_the_real_sleep():
+    """The re-review: a link on the test's clock that sleeps for real loops forever
+    (under a mutant) instead of failing. Every MacroLink(...) a test builds with
+    ``clock=`` also passes ``sleep=``."""
+    import glob
+    root = REPO / "tests"
+    bad = []
+    for path in glob.glob(str(root / "**" / "*.py"), recursive=True):
+        text = open(path, encoding="utf-8").read()
+        for m in re.finditer(r"MacroLink\(", text):
+            depth, i = 0, m.end() - 1
+            while i < len(text):
+                depth += {"(": 1, ")": -1}.get(text[i], 0)
+                if depth == 0:
+                    break
+                i += 1
+            call = text[m.start():i + 1]
+            if "clock=" in call and "sleep=" not in call:
+                bad.append("%s: %s" % (os.path.relpath(path, str(REPO)), call.splitlines()[0]))
+    assert bad == []

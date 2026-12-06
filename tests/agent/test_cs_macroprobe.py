@@ -424,3 +424,17 @@ def test_mode_defaults_to_cp_like_the_product_and_encoding_is_chosen(env):
         ml.MacroLink._encode_cmd = real
     assert code == 0 and "encoding ansi" in out and seen and seen[-1] == b"GC", out
     assert env.run("--ping", "--encoding", "utf-8")[0] == 2
+
+
+def test_stop_macro_refuses_while_a_sequence_runs(env):
+    """The re-review: stopping the macro mid-block leaves the hub unable to follow
+    or abort it. ChemStation stops by itself at the block's QC; Abort or Pause on
+    the hub's run page stop it sooner."""
+    env.start()
+    env.cs.run_sequence()
+    env.mac.advance(2)
+    code, out = env.run("--stop-macro", "--i-am-at-the-pc")
+    assert code == 1 and "a sequence is running" in out
+    assert "stops by itself after the block's QC" in out and "Abort" in out
+    assert env.mac.busy("GCHUB") and not (env.box / "stop.txt").exists()
+    assert env.run("--stop-macro")[0] == 2                   # --i-am-at-the-pc still required

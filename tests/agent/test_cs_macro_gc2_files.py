@@ -41,7 +41,8 @@ def test_gc2s_heartbeat_reads_as_a_heartbeat(box, clock):
     hb = link.heartbeat()
     assert (hb.protocol, hb.kind, hb.counter, hb.inst_name) == ("1", "probe", 26.0, "D7096")
     assert hb.cps[-1] == "GCHUB" and "CPRC" in hb.cps and hb.offline == 0
-    assert ml.MacroLink(str(box), clock=clock, cp_guard=False).find().inst_name == "D7096"
+    assert ml.MacroLink(str(box), clock=clock, sleep=clock.advance,
+                        cp_guard=False).find().inst_name == "D7096"
 
 
 def test_gc2s_exact_92d582e_heartbeat_is_half_written_not_another_protocol(box, clock):

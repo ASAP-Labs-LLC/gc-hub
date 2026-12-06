@@ -320,6 +320,8 @@ class LogBridge:
             except (OSError, ValueError) as exc:
                 log.warning("could not look for the GC Hub macro in ChemStation: %s", exc)
                 self._found = None
+        if hasattr(self.cmd, "clear_renamed"):
+            self.cmd.clear_renamed()             # also while idle (stop-close.done after a close)
         state = macrostate.read(self.cmd, running=self._running, found=self._found,
                                 cs_started=self.rules.state.started_at)
         if state.state != self.macro.state:

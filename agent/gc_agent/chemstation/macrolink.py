@@ -64,6 +64,7 @@ MODES = {"direct": "DIRECT", "cp": "CPMAIN"}
 LEFTOVER_S = 600.0           # leftovers older than this are cleared when a link starts
 HB_RETRY_S = 0.2             # a heartbeat caught mid-write (no END line) is read again after this
 HB_TRIES = 3                 # ...at most this many reads in all (an unreadable one too)
+GONE_KEEP_S = 60.0           # a .gone file outside a round trip is kept this long (a waiter)
 LOCK_NAME = "agent.lock"     # one writer at a time across processes (the agent, the phase-0 tool)
 LOCK_WAIT_S = 90.0           # the longest one command file takes (pickup + answer), and a margin
 # phase 0 decides (GC-2 writes UTF-16 LE; whether its Input # reads ANSI isn't known)
@@ -312,8 +313,14 @@ class MacroLink:
     def _one_writer(self):
         """One command file at a time across processes (the agent and the phase-0
         tool on the same PC): an exclusive lock on ``agent.lock`` in the mailbox,
-        held for the whole round trip. Unavailable after ``LOCK_WAIT_S``."""
-        fh = open(self._path(LOCK_NAME), "a+b")
+        held for the whole round trip. Unavailable after ``LOCK_WAIT_S``, or when
+        the lock file can't be opened (an antivirus holding it, the folder gone):
+        the logic catches CmdError, never an OSError (the re-review)."""
+        try:
+            fh = open(self._path(LOCK_NAME), "a+b")
+        except OSError as exc:
+            raise Unavailable("the GC Hub macro's mailbox can't be used (%s: %s); nothing was "
+                              "sent" % (LOCK_NAME, exc.strerror or exc))
         try:
             deadline = self.clock() + LOCK_WAIT_S
             while not _try_lock(fh):
@@ -367,22 +374,36 @@ class MacroLink:
         self._clear(names)
         return top
 
-    def _clear(self, names=None):
+    def _clear(self, names=None, gone_after=None):
         """Remove what the macro renamed for the agent to clear (it never
         deletes, phase 0 on GC-2): claims it finished (``.done``), files set
-        aside (``.gone``) and a stop it acted on (``stop.done``)."""
+        aside (``.gone``) and a stop it acted on (``stop.done``,
+        ``stop-pc.done``, ``stop-close.done``). ``gone_after``: only a
+        ``.gone`` at least this old (a sender in another process may still be
+        waiting on a fresh one; under the lock, none is)."""
         if names is None:
             try:
                 names = os.listdir(self.mailbox)
             except OSError:
                 return
+        now = self.clock()
         for n in names:
             low = n.lower()
             if low in STOP_DONES or (SEQ_RE.match(n) and low.endswith((".done", ".gone"))):
                 try:
+                    if gone_after is not None and low.endswith(".gone") and \
+                            now - os.stat(self._path(n)).st_mtime < gone_after:
+                        continue
                     os.remove(self._path(n))
                 except OSError:
                     pass
+
+    def clear_renamed(self):
+        """The bridge's regular read: clear what the macro renamed, also while
+        nothing is sent (re-review: else each ChemStation close left
+        stop-close.done, and the next start's one Delete flashed on the message
+        line). Files only; fresh ``.gone`` files wait ``GONE_KEEP_S``."""
+        self._clear(gone_after=GONE_KEEP_S)
 
     def heartbeat(self):
         """The heartbeat (``Heartbeat``) or None (no heartbeat file). The macro
@@ -589,6 +610,7 @@ class MacroLink:
 
     def _roundtrip(self, lines, changes, cap=None):
         with self._lock:
+            self._ready(changes)                 # the real cause first (no macro, no mailbox)
             with self._one_writer():
                 self._clear()
                 self._ready(changes)
@@ -611,9 +633,13 @@ class MacroLink:
         body += ["%s %s %s" % (t, k, text) for t, (k, text) in zip(tags, lines)]
         body.append("END %s" % nonce)
         tmp, txt = self._path("cmd-%s.tmp" % seq), self._path("cmd-%s.txt" % seq)
-        with open(tmp, "wb") as fh:
-            fh.write(self._encode_cmd(body))
-        os.replace(tmp, txt)
+        try:
+            with open(tmp, "wb") as fh:
+                fh.write(self._encode_cmd(body))
+            os.replace(tmp, txt)
+        except OSError as exc:
+            raise Unavailable("the command file couldn't be written in the GC Hub macro's "
+                              "mailbox (%s); nothing was sent" % (exc.strerror or exc))
         t0 = self.clock()
         self.in_flight = None
         commands = [text for k, text in lines if k == "C"]
