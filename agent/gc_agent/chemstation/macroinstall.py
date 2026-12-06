@@ -403,6 +403,25 @@ def _without_block(data):
     return b"".join(lines[:first]) + b"".join(lines[last + 1:])
 
 
+def installed(found):
+    """``(the GC Hub block is in user.mac, CORE's gchub.mac is GC Hub's, its
+    agent version or None)`` from ``locate()``'s answer."""
+    if found is None or found.core is None:
+        return False, False, None
+    block = False
+    if found.user_mac_text is not None:
+        try:
+            block = _block_span(found.user_mac_text.splitlines()) is not None
+        except InstallError:
+            block = False
+    ours = found.macro_bytes is not None and OURS in found.macro_bytes[:200]
+    version = None
+    if ours:
+        m = re.search(rb"! gchub\.mac for GC Hub agent (\S+) \(", found.macro_bytes[:600])
+        version = m.group(1).decode("ascii") if m else None
+    return block, ours, version
+
+
 # ── install, dry run, uninstall ──────────────────────────────────────────
 class Result:
     def __init__(self):
