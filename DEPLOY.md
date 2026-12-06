@@ -1210,6 +1210,13 @@ Remove.
   plain words what will change; OK installs, and a second dialog gives the
   result.
 
+Either way, `user.mac` is read again right before it is written: if anyone
+changed it while the question was on screen, nothing is written ("user.mac
+changed since the check: check again"). Turning the switch on or off is in
+the GC's event history (who, when) and the Activity feed. The tray's
+**Remove the GC Hub macro** shows whenever the macro is installed, switch or
+not (removing is the safe direction).
+
 What changes: `user.mac` in ChemStation's CORE folder is copied first
 (`user.mac.gchub-<time>.bak`, never over an earlier copy), then a marked
 block (`! --- GC Hub (do not edit) ---` … `! --- end GC Hub ---`) is added
@@ -1276,7 +1283,9 @@ Hub macro stopping - ..."; the loop ends within 2 s.
 
 **For diagnosis at the GC PC:** `python -B -m gc_agent.chemstation.macroprobe`
 (`--locate`, `--status`, `--ping`, `--ready`, `--read-table`; the table steps
-with `--i-am-at-the-pc`; the phase-0 handoff lists them).
+with `--i-am-at-the-pc`; the phase-0 handoff lists them). `--stop-macro`
+refuses while ChemStation's log shows a sequence on: the hub's block stops by
+itself at its QC, and Abort or Pause on the run page stop it sooner.
 
 **Rolling back:** to v9.4 (hub and agent): the macro stays installed and
 harmless (it only reads its mailbox); remove it from the tray first if v9.4
