@@ -477,15 +477,18 @@ def test_a_folder_where_the_macro_expects_a_file_is_never_deleted(env, name):
 
 # ── re-review: the last two mutants, the time gap, data-file names, CP ───
 def test_the_loop_checks_offline_itself_not_only_gchubstart(env):
-    """X6: a loop started without GCHubStart (by hand) in an offline session."""
+    """X6: a loop started without GCHubStart (by hand) in an offline session. It
+    ends at once and, since the af938e3 re-review, touches no file (the mailbox
+    may be an online session's): it says why on the message line only."""
     env.mac.offline = 1.0
     env.write(30, ["C RunSequence"])
     env.mac.paste('Macro "%s\\gchub-probe.mac"' % AGENT)       # loaded, not started
     env.mac.paste('CpStart "GCHUB"')
     env.mac.paste('CpRequest "GCHUB", "GCHubLoop"')
     env.mac.advance(4)
-    assert not env.mac.busy("GCHUB") and "offline" in env.stopped()[2]
-    assert env.mac.ran == [] and not env.has("heartbeat.txt")
+    assert not env.mac.busy("GCHUB") and "offline" in env.mac.message_line
+    assert env.mac.ran == [] and not env.has("heartbeat.txt") and not env.has("stopped.txt")
+    assert sorted(p.name for p in env.box.iterdir()) == ["cmd-000030.txt"]
 
 
 def test_a_stale_file_the_sweep_cant_set_aside_stops_the_loop(env):
