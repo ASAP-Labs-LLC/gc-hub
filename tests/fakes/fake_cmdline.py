@@ -186,7 +186,7 @@ class FakeCmdChemStation:
             out.append(self._value(p))
         self.files[n][1].append(" ".join(out))      # Print: a space between expressions
 
-    def _value(self, expr):
+    def _value(self, expr, raw=False):
         m = re.fullmatch(r'"([^"]*)"', expr)
         if m:
             return m.group(1)
@@ -224,6 +224,8 @@ class FakeCmdChemStation:
             v = self._cell_row(row, read=True)[col]
             if fn != "Val":
                 return str(v)
+            if raw:
+                return float(v)                   # the stored number (the macro's own read)
             return "%d" % v if isinstance(v, int) else "%.6f" % v
         variables = {"ACQSTATUS$": self.acq, "_SequenceOn": str(self.seq_on),
                      "_MethodOn": "1" if self.phase in ("run", "postrun") else "0",

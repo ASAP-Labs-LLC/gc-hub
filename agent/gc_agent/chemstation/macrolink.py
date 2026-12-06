@@ -134,12 +134,14 @@ UNREADABLE = ("its heartbeat file couldn't be read (another program, an antiviru
 C_EXACT = ("RunSequence", "PauseSequence", "ResumeSequence", "StopMethod",
            'DelTabRow _SEQUENCE[1], "SeqTable1", -1', 'InsTabRow _SEQUENCE[1], "SeqTable1"')
 C_STARTS = ('SetTabVal _SEQUENCE[1], "SeqTable1", ', 'SetTabText _SEQUENCE[1], "SeqTable1", ')
-Q_EXACT = tuple(cb.READ_VARIABLES) + ("(1 = 1)", "(1 = 2)")
+# (GC-2's B0: a comparison is read through the macro's GCHubEq, never as "(a = b)")
+Q_EXACT = tuple(cb.READ_VARIABLES) + ("GCHubEq(1, 1)", "GCHubEq(1, 2)", "1")
 Q_STARTS = ("TabHdrVal(_SEQUENCE[1], ", 'TabVal(_SEQUENCE[1], "SeqTable1", ',
             'TabText$(_SEQUENCE[1], "SeqTable1", ', 'TabColName$(_SEQUENCE[1], "SeqTable1", ',
-            'TabColType(_SEQUENCE[1], "SeqTable1", ', '(TabVal(_SEQUENCE[1], "SeqTable1", ')
+            'TabColType(_SEQUENCE[1], "SeqTable1", ',
+            'GCHubEq(TabVal(_SEQUENCE[1], "SeqTable1", ')
 C_OUTSIDE = set("0123456789 ,-.")
-Q_OUTSIDE = set("0123456789 ,-.)=")
+Q_OUTSIDE = set("0123456789 ,-.)")
 INSIDE = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 _.,/()#+%&-")
 NEVER = {";": "a ';' (a statement separator)", ":": "a ':' (a label mark)",
          "!": "a '!' (a comment mark)"}
@@ -735,7 +737,8 @@ class MacroLink:
             elif re.fullmatch(r"S\d{4}", tag):
                 ans.status[tag[1:]] = parts[1:]
             elif re.fullmatch(r"L\d{4}", tag) and len(parts) >= 2:
-                ans.values[tag[1:]] = parts[1].strip()
+                # one exact string since GC-2's B0 (no Print padding): kept as read
+                ans.values[tag[1:]] = raw.split("\t", 1)[1]
         return ans
 
     def _note_why(self, seq):

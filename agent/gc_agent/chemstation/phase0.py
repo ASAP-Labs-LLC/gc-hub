@@ -273,7 +273,7 @@ def _carried(cl, cmds):
 
 
 def _trust_compare(cl):
-    """ChemStation must print 1 for (1 = 1) and 0 for (1 = 2) before its
+    """GCHubEq(1, 1) must read 1 and GCHubEq(1, 2) 0 before the macro's
     comparison of a kept number is trusted."""
     if [x.strip() for x in cl.ask([cb.compare_probe(1), cb.compare_probe(2)])] != ["1", "0"]:
         raise seqtable.TableError("ChemStation didn't compare two numbers as expected, so the "

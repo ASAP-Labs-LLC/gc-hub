@@ -151,7 +151,7 @@ def test_ping_times_three_round_trips_and_shows_the_error_coming_back(env):
     code, out = env.run("--ping")
     assert code == 0, out
     assert len(re.findall(r"\d+\.\d s", out)) >= 3
-    assert "empty" in out and "(1 = 1)" in out and "row 200" in out
+    assert "empty" in out and "GCHubEq(1, 1)" in out and "row 200" in out
     assert "out of range" in out                         # ChemStation's own words came back
     assert "mode CPMAIN" in out                          # the product's default (review)
     assert env.mac.ran == []
@@ -438,3 +438,74 @@ def test_stop_macro_refuses_while_a_sequence_runs(env):
     assert "stops by itself after the block's QC" in out and "Abort" in out
     assert env.mac.busy("GCHUB") and not (env.box / "stop.txt").exists()
     assert env.run("--stop-macro")[0] == 2                   # --i-am-at-the-pc still required
+
+
+# ── GC-2's B0: every read shape the product uses, one file each ───────────
+def test_read_shapes_reads_each_shape_in_its_own_file_and_says_pass_or_fail(env):
+    """Phase 0 learns them all in one visit: one failure never hides the rest."""
+    env.start()
+    code, out = env.run("--read-shapes")
+    assert code == 0, out
+    for shape in ("1", "GCHubEq(1, 1)", "GCHubEq(1, 2)", "ACQSTATUS$", "_InstName$",
+                  "StartSequenceAllowed()", '"NumberOfRows"', '"NumberOfCol"', "TabColName$(",
+                  "TabColType(", 'TabVal(_SEQUENCE[1], "SeqTable1", 1, ',
+                  'TabText$(_SEQUENCE[1], "SeqTable1", 1, '):
+        assert shape in out, shape
+    assert "pass  GCHubEq(1, 1) -> 1" in out and "pass  GCHubEq(1, 2) -> 0" in out
+    assert "pass  _InstName$ -> D7096" in out
+    assert "All 21 read shapes passed" in out
+    assert env.mac.ran == [] and env.cs.typed and all(t.startswith("Print #")
+                                                      for t in env.cs.typed)   # reads only
+
+
+def test_read_shapes_goes_on_past_a_failure_and_names_chemstations_words(env, monkeypatch):
+    env.start()
+    real = env.cs._value
+
+    def broken(expr, raw=False):
+        if expr == "_MethFile$":                    # (the heartbeat reads _InstName$)
+            from fakes.fake_cmdline import _CsError
+            raise _CsError("Undefined variable _MethFile$")
+        return real(expr, raw=raw) if raw else real(expr)
+    monkeypatch.setattr(env.cs, "_value", broken)
+    code, out = env.run("--read-shapes")
+    assert code == 1
+    line = next(ln for ln in out.splitlines() if ln.startswith("FAIL  _MethFile$ -> "))
+    assert "Undefined variable _MethFile$" in line
+    assert "pass  StartSequenceAllowed() -> " in out             # read after the failure
+    assert "1 of 21 read shapes failed" in out
+
+
+def test_read_shapes_reads_row_0_when_the_table_is_empty(env):
+    env.cs.table = []
+    env.start()
+    code, out = env.run("--read-shapes")
+    assert code == 0 and 'TabVal(_SEQUENCE[1], "SeqTable1", 0, ' in out
+
+
+def test_read_shapes_only_on_an_idle_gc(env):
+    env.start()
+    env.cs.run_sequence()
+    env.mac.advance(2)
+    code, out = env.run("--read-shapes")
+    assert code == 1 and "idle" in out and env.cs.typed == []
+
+
+def test_read_shapes_runs_under_either_encoding(env, monkeypatch):
+    """Phase 0 runs it twice: --encoding utf-16-le (the default) and ansi."""
+    env.start()
+    seen = []
+    real = ml.MacroLink._encode_cmd
+
+    def spy(self, lines):
+        data = real(self, lines)
+        seen.append(data[:2])
+        return data
+    monkeypatch.setattr(ml.MacroLink, "_encode_cmd", spy)
+    code, out = env.run("--read-shapes")
+    assert code == 0 and "encoding utf-16-le" in out and set(seen) == {b"\xff\xfe"}, out
+    seen.clear()
+    env.mac.input_reads_ansi = True
+    code, out = env.run("--read-shapes", "--encoding", "ansi")
+    assert code == 0 and "encoding ansi" in out and set(seen) == {b"GC"}, out
+    assert "All 21 read shapes passed" in out

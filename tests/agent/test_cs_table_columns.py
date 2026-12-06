@@ -3,7 +3,7 @@ enumeration only (``TabHdrVal(…, "NumberOfCol")``, ``TabColName$``,
 ``TabColType``: 99 = none, never a provoked error), every name checked
 against a strict pattern before any command uses it; the lab's table is kept
 complete (every column) and exactly (ChemStation itself says each number
-reads back equal to the text kept: ``(TabVal(…) = <value>)`` prints 1);
+reads back equal to the text kept: ``GCHubEq(TabVal(…), <value>)`` reads 1);
 link and internal columns refuse the copy; SeqTable2 must be empty before
 any RunSequence."""
 from __future__ import annotations
@@ -57,7 +57,7 @@ def test_the_kept_table_is_complete_and_goes_back_exactly(k):
     saved = phase0._kept(k.cl)
     assert set(saved["columns"]) == set(COLS)
     assert saved["rows"][0]["LimsKField1"] == "K-1" and float(saved["rows"][1]["Amount"]) == 2.5
-    assert any(t.startswith("Print #") and "(TabVal(" in t and ") = " in t for t in k.cs.typed)
+    assert any(t.startswith("Print #") and "GCHubEq(TabVal(" in t for t in k.cs.typed)
     assert phase0.restore(k.cl, "D7096") == 2
     assert k.cs.table == before
 
@@ -109,7 +109,7 @@ def test_the_builder_takes_any_safe_name_and_nothing_else():
     assert cb.table_dim("SeqTable2", "NumberOfRows").text == \
         'TabHdrVal(_SEQUENCE[1], "SeqTable2", "NumberOfRows")'
     assert cb.same_number(2, "Amount", "2.500000").text == \
-        '(TabVal(_SEQUENCE[1], "SeqTable1", 2, "Amount") = 2.500000)'
+        'GCHubEq(TabVal(_SEQUENCE[1], "SeqTable1", 2, "Amount"), 2.500000)'
     for bad in ("Bad Name", "a;b", 'x"', "1abc", "", "x" * 33, None):
         with pytest.raises(cb.BadArgument):
             cb.col_type(bad)

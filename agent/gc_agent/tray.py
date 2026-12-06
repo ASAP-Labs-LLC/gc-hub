@@ -236,7 +236,10 @@ def _install_macro(agent, root, locate=None, ask=None, tell=None, mailbox=None):
     if not ask(install_prompt(found, mailbox, version)):
         return
     try:
-        lines = macrosetup.install_lines(found, mailbox, version)
+        # the mailbox as ChemStation names it, and where it is on this PC (the agent's own
+        # folder: the same on the GC PC, but never a C:\Users\... a test can't make)
+        lines = macrosetup.install_lines(found, mailbox, version,
+                                         local_mailbox=str(Path(root) / "cs-mailbox"))
     except (macroinstall.InstallError, OSError) as exc:
         tell("The GC Hub macro wasn't installed: %s" % getattr(exc, "reason", exc))
         return

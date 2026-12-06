@@ -68,6 +68,16 @@ def _never_the_real_chemstation(monkeypatch, tmp_path_factory):
                 raise AssertionError("%s: %s" % (path, real_pc.REAL_LOG_TEXT))
             return _real(path, *a)
         monkeypatch.setattr(macroinstall, name, copies_only)
+    # GC-2's B0: install() makes the mailbox as ChemStation names it (C:\Users\lab\...)
+    # on Windows when it isn't told where that is on this PC, and a test PC has no such
+    # folder (PermissionError on GC-2): a test that names none gets one in its temp folder
+    real_install = macroinstall.install
+
+    def install_in_temp(found, mailbox, version="dev", now=None, local_mailbox=None):
+        if local_mailbox is None:
+            local_mailbox = str(tmp_path_factory.mktemp("cs-mailbox"))
+        return real_install(found, mailbox, version=version, now=now, local_mailbox=local_mailbox)
+    monkeypatch.setattr(macroinstall, "install", install_in_temp)
     monkeypatch.setattr(macroprobe, "set_clipboard", lambda text: False)
     monkeypatch.setattr(macrolink, "default_mailbox", lambda env=None: str(
         windows / "LocalAppData" / "ASAPLabs" / "gc-agent" / "cs-mailbox"))

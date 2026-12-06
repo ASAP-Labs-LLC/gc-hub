@@ -95,6 +95,54 @@ Name GCHubNum$
   Return Val$(h) + lo$
 EndMacro
 
+Name GCHubEq
+  ! 1 when a equals b, else 0 - a comparison read back. ChemStation compares
+  ! only in If and While conditions (help: If.htm), never as a value (GC-2:
+  ! (1 = 1) printed is "Syntax Error in cmd/fct Evaluate.")
+  Parameter a, b
+  Local r
+  r = 0
+  If a = b Then
+    r = 1
+  EndIf
+  Return r
+EndMacro
+
+Name GCHubDec$
+  ! x as text a readback can trust - every digit of its whole part and up to
+  ! six decimals, trailing zeros dropped (Print and Val$ give only six
+  ! significant digits). A value with more decimals reads rounded, which the
+  ! agent's GCHubEq check of a kept value then finds
+  Parameter x
+  Local s$, w, fr, fr$
+  s$ = ""
+  If x < 0 Then
+    s$ = "-"
+    x = 0 - x
+  EndIf
+  w = Floor(x)
+  fr = Floor((x - w) * 1000000 + 0.5)
+  If fr >= 1000000 Then
+    w = w + 1
+    fr = 0
+  EndIf
+  s$ = s$ + GCHubNum$(w)
+  If fr > 0 Then
+    fr$ = GCHubNum$(fr)
+    While Len(fr$) < 6
+      fr$ = "0" + fr$
+    EndWhile
+    While fr$[Len(fr$):Len(fr$)] = "0"
+      fr$ = fr$[1:Len(fr$) - 1]
+    EndWhile
+    s$ = s$ + "." + fr$
+  EndIf
+  If s$ = "-0" Then
+    s$ = "0"
+  EndIf
+  Return s$
+EndMacro
+
 Name GCHubRest
   ! 1 when r$ holds only quoted text (letters, digits, space, _ . , / ( ) # + % & -)
   ! and, outside quotes, only the characters in os$ - no names, so no call, no
@@ -189,7 +237,7 @@ Name GCHubQWhy$
   ! allowlist), else why not
   Parameter bd$
   Local pf$, os$
-  os$ = "0123456789 ,-.)="
+  os$ = "0123456789 ,-.)"
   If bd$ = "ACQSTATUS$" Then
     Return ""
   EndIf
@@ -223,10 +271,13 @@ Name GCHubQWhy$
   If bd$ = "StartSequenceAllowed()" Then
     Return ""
   EndIf
-  If bd$ = "(1 = 1)" Then
+  If bd$ = "GCHubEq(1, 1)" Then
     Return ""
   EndIf
-  If bd$ = "(1 = 2)" Then
+  If bd$ = "GCHubEq(1, 2)" Then
+    Return ""
+  EndIf
+  If bd$ = "1" Then
     Return ""
   EndIf
   pf$ = "TabHdrVal(_SEQUENCE[1], "
@@ -249,7 +300,7 @@ Name GCHubQWhy$
   If GCHubAfter(bd$, pf$, os$) = 1 Then
     Return ""
   EndIf
-  pf$ = "(TabVal(_SEQUENCE[1], ""SeqTable1"", "
+  pf$ = "GCHubEq(TabVal(_SEQUENCE[1], ""SeqTable1"", "
   If GCHubAfter(bd$, pf$, os$) = 1 Then
     Return ""
   EndIf
@@ -511,19 +562,19 @@ EndMacro
 
 Name GCHubCpRun
   ! Runs in CP - the line GCHubViaCp passed on (checked in GCHUB first), only
-  ! while GCHUB still waits for it
-  If GCHubCpGo <> 1 Then
-    Return
+  ! while GCHUB still waits for it. CpRequest starts it with no calling macro,
+  ! where a Return does nothing (help: Return.htm), so no Return here
+  If GCHubCpGo = 1 Then
+    GCHubCpStarted = 1
+    GCHubCpGo = 0
+    GCHubCpErr = 0
+    On Error GCHubCpErr = _Error
+    Evaluate GCHubCpLine$
+    If GCHubCpErr <> 0 Then
+      GCHubCpMsg$ = _ErrMsg$
+    EndIf
+    GCHubCpDone = 1
   EndIf
-  GCHubCpStarted = 1
-  GCHubCpGo = 0
-  GCHubCpErr = 0
-  On Error GCHubCpErr = _Error
-  Evaluate GCHubCpLine$
-  If GCHubCpErr <> 0 Then
-    GCHubCpMsg$ = _ErrMsg$
-  EndIf
-  GCHubCpDone = 1
 EndMacro
 
 Name GCHubRunFile
@@ -531,7 +582,7 @@ Name GCHubRunFile
   ! right before it runs, and writes the answer (renamed whole). Sets
   ! GCHubFatal$ when a file number can't be used
   Parameter rf$, sq$
-  Local tmp$, ans$, ln$, wy$, tg$, kd$, bd$, st$, ix, opened
+  Local tmp$, ans$, ln$, wy$, tg$, kd$, bd$, st$, ix, opened, bad
   On Error GCHubE = _Error
   tmp$ = GCHubBox$ + "ans-" + sq$ + ".tmp"
   ans$ = GCHubBox$ + "ans-" + sq$ + ".txt"
@@ -551,8 +602,10 @@ Name GCHubRunFile
   EndIf
   st$ = "GCHUB-ANS" + Chr$(9) + "1" + Chr$(9) + sq$ + Chr$(9) + GCHubNonce$
   Print #93, st$ + Chr$(9) + GCHubMode$
+  bad = 0
   If GCHubOk <> 1 Then
     Print #93, "R" + Chr$(9) + GCHubBad$
+    bad = 1
   Else
     GCHubE = 0
     If FileStat(MODE, rf$) = 1 Then
@@ -582,6 +635,7 @@ Name GCHubRunFile
         EndIf
         If wy$ <> "" Then
           Print #93, "S0000" + Chr$(9) + "REFUSED" + Chr$(9) + wy$
+          bad = 1
         Else
           tg$ = ln$[1:4]
           kd$ = ln$[6:6]
@@ -597,7 +651,22 @@ Name GCHubRunFile
             GCHubE = 0
           EndIf
           If kd$ = "Q" Then
-            Evaluate "Print #93, ""L" + tg$ + """, Chr$(9), " + bd$
+            ! a value read back - one assignment, then one string printed (Print puts a
+            ! space between items, help: Print.htm); a comparison is GCHubEq's (If.htm).
+            ! A line with a $ in it is a string (no $ can be inside its quotes)
+            If Instr(bd$, "$") > 0 Then
+              GCHubA$ = ""
+              Evaluate "GCHubA$ = " + bd$
+              If GCHubE = 0 Then
+                Print #93, "L" + tg$ + Chr$(9) + GCHubA$
+              EndIf
+            Else
+              GCHubA = 0
+              Evaluate "GCHubA = " + bd$
+              If GCHubE = 0 Then
+                Print #93, "L" + tg$ + Chr$(9) + GCHubDec$(GCHubA)
+              EndIf
+            EndIf
           EndIf
           If kd$ = "C" Then
             If GCHubMode$ = "CPMAIN" Then
@@ -612,6 +681,7 @@ Name GCHubRunFile
           st$ = "OK"
           If GCHubE <> 0 Then
             st$ = "ERR" + Chr$(9) + Val$(GCHubE) + Chr$(9) + GCHubM$
+            bad = 1
           EndIf
           If GCHubPending = 1 Then
             st$ = "WITHDRAWN"
@@ -636,6 +706,11 @@ Name GCHubRunFile
   Rename tmp$, ans$
   If GCHubE <> 0 Then
     GCHubFatal$ = "the answer file could not be renamed (" + _ErrMsg$ + ")"
+  EndIf
+  ! after a line ChemStation or the macro refused, one plain line over
+  ! ChemStation's red "GCHUB: ..." (a routine answer prints nothing)
+  If bad = 1 Then
+    Print "GC Hub - ChemStation refused a remote command - the hub has the details"
   EndIf
 EndMacro
 
@@ -993,17 +1068,44 @@ Name GCHubWriteStop
   GCHubPcE = 0
 EndMacro
 
+Name GCHubStopPc
+  ! GCHubStop's steps - writes the stop file stop-pc.txt, which the loop
+  ! checks every pass, and sets the flag; a step that fails says which, and
+  ! ChemStation's words. Called by GCHubStop, so its Returns return
+  Local sf$
+  On Error GCHubPcE = _Error
+  GCHubPcE = 0
+  GCHubSettings
+  If GCHubPcE <> 0 Then
+    Print "GC Hub macro stop - reading its settings failed - " + _ErrMsg$
+    Return
+  EndIf
+  GCHubWhyOff$ = "GCHubStop was typed at the PC"
+  GCHubPcE = 0
+  sf$ = GCHubBox$ + "stop-pc.txt"
+  If FileStat(MODE, sf$) = -1 Then
+    Open sf$ For Output As #94
+    If GCHubPcE = 0 Then
+      Print #94, GCHubWhyOff$
+      Close #94
+    EndIf
+  EndIf
+  If GCHubPcE <> 0 Then
+    Print "GC Hub macro stop - writing stop-pc.txt failed - " + _ErrMsg$
+    GCHubPcE = 0
+    GCHubRun = 0
+    Return
+  EndIf
+  GCHubRun = 0
+  Print "GC Hub macro stopping - stop-pc.txt written, the loop ends within 2 s"
+EndMacro
 Name GCHubStop
   ! Ends the loop at its next pass (type GCHubStop on the command line). It
-  ! writes the stop file stop-pc.txt, which the loop checks every pass, as
-  ! well as setting the flag (GC-2, phase 0: the flag alone didn't stop it),
-  ! and says so on the message line
-  On Error GCHubPcE = _Error
-  GCHubSettings
-  GCHubWhyOff$ = "GCHubStop was typed at the PC"
-  GCHubWriteStop "stop-pc", GCHubWhyOff$
-  GCHubRun = 0
-  Print "GC Hub macro stopping - " + GCHubWhyOff$
+  ! says so first (GC-2 twice: nothing showed, so whether it ran at all is
+  ! the question), then GCHubStopPc does the rest. Typed, it has no calling
+  ! macro, where a Return does nothing (help: Return.htm), so no Return here
+  Print "GC Hub macro stopping - typed at the PC"
+  GCHubStopPc
 EndMacro
 
 Name GCHubOnClose
@@ -1038,10 +1140,8 @@ Name GCHubClearStop
   GCHubE = 0
 EndMacro
 
-Name GCHubStart
-  ! Starts the loop in a processor of its own, once. Nothing happens when
-  ! the loop already runs (a heartbeat under 15 s old that no newer
-  ! stopped.txt explains, or GCHUB busy)
+Name GCHubStartGo
+  ! GCHubStart's steps - called by it, so its Returns return
   Local hb$, sp$, age, isup
   On Error GCHubE = _Error
   GCHubSettings
@@ -1109,4 +1209,12 @@ Name GCHubStart
     Return
   EndIf
   Print "GC Hub macro started (" + GCHubKind$ + ") - mailbox " + GCHubDir$
+EndMacro
+Name GCHubStart
+  ! Starts the loop in a processor of its own, once. Nothing happens when
+  ! the loop already runs (a heartbeat under 15 s old that no newer
+  ! stopped.txt explains, or GCHUB busy). Macro ..., go runs it (the file's
+  ! last macro) with no calling macro, where a Return does nothing (help:
+  ! Return.htm), so GCHubStartGo does the steps
+  GCHubStartGo
 EndMacro

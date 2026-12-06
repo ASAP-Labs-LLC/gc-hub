@@ -20,7 +20,8 @@ from .cmderrors import CmdError
 
 AT_PC = "--i-am-at-the-pc"
 INSTALL_FLAG = "--yes-install-into-chemstation"
-READS = ("--locate", "--stage", "--status", "--ping", "--read-table", "--ready")
+READS = ("--locate", "--stage", "--status", "--ping", "--read-table", "--ready",
+         "--read-shapes")
 CHANGES = ("--write-test-table", "--run-test", "--stop-test", "--restore-table", "--stop-macro",
            "--probe-refusal")
 INSTALLS = ("--install", "--uninstall")
@@ -63,7 +64,9 @@ Read-only (no flag):
                       untouched), and the line to paste on the clipboard; --absent: the same
                       with the probe renamed away; --broken: with a deliberately broken probe
   --status            the macro's heartbeat: age, count, processor, mode, time limit
-  --ping              three round trips: an empty file, (1 = 1), and a read that must fail
+  --ping              three round trips: an empty file, GCHubEq(1, 1), and a read that must fail
+  --read-shapes       every read shape the product uses, each in a command file of its own,
+                      pass or fail with the value or ChemStation's words (idle GC only)
   --ready             whether ChemStation may start a sequence now, guard by guard
   --read-table        ChemStation's sequence table, read back through the macro (idle GC only)
 With someone at the GC (--i-am-at-the-pc):
@@ -225,6 +228,8 @@ def _run(op, opts, no_follow, say, box, cs_box, link_for, log_path, clock, sleep
             return _stop_macro(say, link, clock, sleep, log_path, opts["--instrument"])
         if op == "--ping":
             return _ping(say, link, sent)
+        if op == "--read-shapes":
+            return _read_shapes(say, link, log_path, opts["--instrument"])
         if op == "--probe-refusal":
             return _probe_refusal(say, link)
         return _table_op(op, opts, no_follow, say, link, sent, log_path, clock, sleep)
@@ -429,7 +434,7 @@ def _ping(say, link, sent):
     say("1. An empty command file there and back: %.1f s (nothing ran in ChemStation)." % secs)
     t0 = link.clock()
     got = link.ask([cb.compare_probe(1)])
-    say("2. Read (1 = 1): %r, %.1f s." % (got[0], link.clock() - t0))
+    say("2. Read GCHubEq(1, 1): %r, %.1f s." % (got[0], link.clock() - t0))
     say("3. If ChemStation shows a dialog for the next read, press OK and copy its words.")
     t0 = link.clock()
     bad = cb.cell(200, "SampleName")
@@ -489,6 +494,65 @@ SEQUENCE_ON = ("Not stopped: a sequence is running in ChemStation (its log says 
                "the hub's block, ChemStation stops by itself after the block's QC; to stop it "
                "sooner, use Abort or Pause on the hub's run page, which need the GC Hub macro "
                "running. Stop the macro once the sequence is over.")
+
+
+def _shape_read(link, expr, expect=None):
+    """One read shape in a command file of its own: ``(ok, words)``."""
+    try:
+        got = link.ask([expr])[0]
+    except CmdError as exc:
+        return False, exc.reason
+    if expect is not None and got != expect:
+        return False, "read %r, expected %r" % (got, expect)
+    return True, got
+
+
+def _read_shapes(say, link, log_path, instrument):
+    """GC-2's B0: every readback failed at once ("(1 = 1)" isn't a value in
+    ChemStation). Each shape the product reads goes in a command file of its
+    own, so one failure never hides the rest; read only, idle GC only."""
+    from . import phase0
+    st, why = _log_state(log_path, instrument)
+    if st is None:
+        say(why + ". Nothing was sent.")
+        return 1
+    if not phase0.idle(st):
+        say(phase0.NOT_IDLE + ". Nothing was sent.")
+        return 1
+    state, why = link.status()
+    if state != "ok":
+        say("The GC Hub macro isn't running in ChemStation (%s). Nothing was sent." % why)
+        return 1
+    shapes = [(cb.number_probe(), "1"), (cb.compare_probe(1), "1"),
+              (cb.compare_probe(2), "0")]
+    shapes += [(cb.var(name), None) for name in cb.READ_VARIABLES]
+    shapes += [(cb.table_dim("SeqTable1", "NumberOfRows"), None),
+               (cb.table_dim("SeqTable1", "NumberOfCol"), None),
+               (cb.col_name(1), None), (cb.col_type("SampleName"), None)]
+    results = []
+    for expr, expect in shapes:
+        ok, words = _shape_read(link, expr, expect)
+        results.append((expr.text, ok, words))
+    rows = next((w for text, ok, w in results if ok and '"NumberOfRows"' in text), "0")
+    row = 1 if rows not in ("0", "") else 0
+    vial = cb.cell(row, "Vial", number=True)
+    ok, words = _shape_read(link, vial)
+    results.append((vial.text, ok, words))
+    results.append((cb.cell(row, "SampleName", number=False).text,)
+                   + _shape_read(link, cb.cell(row, "SampleName", number=False)))
+    if row:                                      # a kept number's comparison needs a row
+        same = cb.same_number(row, "Vial", words if ok else "0")
+        results.append((same.text,) + _shape_read(link, same, "1" if ok else None))
+    else:
+        say("ChemStation's table has no row 1: the kept-number comparison isn't read.")
+    say("Each read shape the product uses, in a command file of its own (row %d):" % row)
+    for text, ok, words in results:
+        say("%s  %s -> %s" % ("pass" if ok else "FAIL", text, words))
+    failed = sum(1 for _t, ok, _w in results if not ok)
+    say("All %d read shapes passed." % len(results) if not failed else
+        "%d of %d read shapes failed." % (failed, len(results)))
+    say("Only read: nothing in ChemStation was changed.")
+    return 1 if failed else 0
 
 
 def _stop_macro(say, link, clock, sleep, log_path=None, instrument="1"):

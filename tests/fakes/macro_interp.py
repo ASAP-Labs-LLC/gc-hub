@@ -79,6 +79,7 @@ class Macro:
         self.params = []         # [(name, default expr or None)]
         self.locals = []
         self.lines = []          # statements
+        self.returns_value = False   # a "Return <expression>": a function (help: Return.htm)
         self.jump = {}           # If -> Else|EndIf, Else -> EndIf, While -> EndWhile, EndWhile -> While
 
 
@@ -115,6 +116,12 @@ def parse_file(text):
         if w == "local" and not cur.lines:
             cur.locals.extend(p.strip() for p in s.split(None, 1)[1].split(","))
             continue
+        if w in ("parameter", "local"):
+            # help (Parameter.htm, Local.htm): only first, right after Name (Local
+            # also right after Parameter)
+            raise MacroError("%s must come first in macro %s" % (s.split()[0], cur.name))
+        if w == "return" and s.split(None, 1)[1:]:
+            cur.returns_value = True
         cur.lines.append(s)
     if cur is not None:
         raise MacroError("macro %s has no EndMacro" % cur.name)
@@ -230,8 +237,9 @@ def on_disk(local):
 
 
 def created(local):
-    """A file ChemStation creates (Open, Rename) gets its name in capitals (GC-2:
-    HEARTBEAT.TXT, STOPPED.TXT)."""
+    """A file ChemStation renames gets its new name in capitals (GC-2: 92d582e's
+    heartbeat.tmp and stopped.tmp became HEARTBEAT.TXT and STOPPED.TXT; a file
+    Open makes keeps the case given, fcf3745's heartbeat.txt)."""
     folder, name = os.path.split(local)
     return os.path.join(folder, name.upper())
 
@@ -251,9 +259,10 @@ def read_text(path):
 
 
 def fmt(v):
-    """How Print and Val$ show a value (as the v9.4 fake prints TabVal)."""
+    """How Print shows a value: a number as Val$ does, six significant digits
+    (help: Print.htm "free format"; GC-2: Time() as 1.79653e+009)."""
     if isinstance(v, float):
-        return "%d" % v if v == int(v) else "%.6f" % v
+        return val_s(v)
     if isinstance(v, Reg):
         return v.text()
     return str(v)
@@ -273,10 +282,18 @@ class _Cp:
 
 
 class _Frame:
-    def __init__(self, macro, cp):
-        self.macro, self.cp = macro, cp
+    def __init__(self, macro, cp, nested=False):
+        # nested: called by another macro. Help (Return.htm): "If there is no
+        # calling macro, the Return does nothing" - a macro typed or pasted on a
+        # command line, started by CpRequest or by Macro ..., go has none
+        self.macro, self.cp, self.nested = macro, cp, nested
         self.vars = {}
         self.trap = None
+
+
+def _in_macro(f):
+    """The frame is a macro's (not a command line's, nor a file's own lines)."""
+    return f.macro is not None and f.macro.name != "(file)"
 
 
 class _File:
@@ -364,7 +381,7 @@ class MacroChemStation:
         if go:
             if not order:
                 raise MacroError("no macro to run in %s" % path)
-            yield from self._call(order[-1], [], f.cp)
+            yield from self._call(order[-1], [], f.cp, nested=_in_macro(f), statement=True)
 
     def close_app(self):
         """ChemStation closing: its CloseApp hooks run in CP (CORE_top.mac)."""
@@ -423,9 +440,17 @@ class MacroChemStation:
             pass
 
     # ── macros ──
-    def _call(self, name, args, cp):
+    def _call(self, name, args, cp, nested=True, statement=False):
+        if name.lower() == "gchubeq" and getattr(self.cs, "broken_compare", False):
+            return 1.0                       # a ChemStation whose comparison can't be trusted
+            yield                            # (a generator, like every call)
         m = self.macros[name.lower()]
-        f = _Frame(m, cp)
+        if statement and m.returns_value:
+            # help (Return.htm): it "acts like a function ... and therefore, like a
+            # function, cannot be called by its name alone"
+            raise MacroError("%s returns a value: it cannot be called by its name alone"
+                             % m.name)
+        f = _Frame(m, cp, nested)
         if len(args) > len(m.params):
             raise MacroError("too many parameters for %s" % m.name)
         for i, (p, default) in enumerate(m.params):
@@ -457,7 +482,7 @@ class MacroChemStation:
             w = s.split()[0].lower()
             try:
                 if w == "if":
-                    cond = self._eval(f, re.sub(r"(?i)\s+then$", "", s[2:].strip()))
+                    cond = self._eval(f, re.sub(r"(?i)\s+then$", "", s[2:].strip()), cond=True)
                     if not _true(cond):
                         j = m.jump[pc]
                         pc = j + 1
@@ -468,7 +493,7 @@ class MacroChemStation:
                 elif w == "endif":
                     pass
                 elif w == "while":
-                    cond = self._eval(f, re.sub(r"(?i)\s+do$", "", s[5:].strip()))
+                    cond = self._eval(f, re.sub(r"(?i)\s+do$", "", s[5:].strip()), cond=True)
                     if not _true(cond):
                         pc = m.jump[pc] + 1
                         continue
@@ -499,6 +524,8 @@ class MacroChemStation:
             self._assign(f, word, self._eval(f, rest[1:]))
             return
         if low == "return":
+            if not rest and not f.nested:
+                return                       # no calling macro: it does nothing (Return.htm)
             raise _Return(self._eval(f, rest) if rest else None)
         if low == "on":
             m = re.match(r"(?i)error\b\s*(.*)$", rest)
@@ -509,8 +536,19 @@ class MacroChemStation:
             return
         if low == "evaluate":
             text = self._eval(f, rest)
-            for part in _split_semicolons(str(text)):
-                yield from self._stmt(f, part)
+            m = re.fullmatch(r"(?i)GCHubA\$?\s*=\s*(.+)", str(text).strip())
+            if m:                                     # a readback, counted as v9.4's tests do
+                self.cs.typed.append("Print #93, %s" % m.group(1))
+            try:
+                for part in _split_semicolons(str(text)):
+                    yield from self._stmt(f, part)
+            except MacroError as e:
+                # GC-2: an Evaluate that fails leaves "<processor>: <its text>" on the
+                # message line (red), trap or not; a syntax error is ChemStation's words
+                self.messages.append((f.cp.name, "%s: %s" % (f.cp.name, text)))
+                if "syntax" in e.msg.lower():
+                    raise MacroError("Syntax Error in cmd/fct Evaluate.", e.num)
+                raise
             return
         if low == "print":
             return self._print(f, rest)
@@ -602,7 +640,7 @@ class MacroChemStation:
             return
         if low in self.macros:
             args = [self._eval(f, a) if a else None for a in _split_args(rest)] if rest else []
-            yield from self._call(word, args, f.cp)
+            yield from self._call(word, args, f.cp, nested=_in_macro(f), statement=True)
             return
         raise MacroError("unknown command %s" % word)
 
@@ -630,9 +668,7 @@ class MacroChemStation:
             h = self.files.get(n)
             if h is None or h.mode != "output":
                 raise MacroError("file #%d is not open for output" % n)
-            vals = [self._printed(f, p) for p in parts[1:]]
-            if len(parts) > 1 and re.match(r'"L\d{4}"', parts[1]):
-                self.cs.typed.append("Print #%d, %s" % (n, ", ".join(parts[1:])))   # a readback
+            vals = [fmt(self._eval(f, p)) for p in parts[1:]]
             with open(h.local, "ab") as fh:
                 fh.write(chemstation_bytes(" ".join(vals) + "\r\n"))
             t = self.clock()
@@ -640,19 +676,6 @@ class MacroChemStation:
             return
         vals = [fmt(self._eval(f, p)) for p in _split_args(rest)] if rest else []
         self.messages.append((f.cp.name, " ".join(vals)))
-
-    _COMPARE = re.compile(r'\(1 = [12]\)|\(TabVal\(.*\) = -?[\d.]+\)')
-
-    def _printed(self, f, part):
-        """A value as Print writes it. ChemStation's own comparison of a stored
-        number (the kept table's check) is the fake ChemStation's, as in v9.4:
-        exact against the stored double, and its broken_compare switch."""
-        if self._COMPARE.fullmatch(part.strip()):
-            try:
-                return self.cs._value(part.strip())
-            except _CsError as e:
-                raise MacroError(str(e), 3)
-        return fmt(self._eval(f, part))
 
     def _open(self, f, rest):
         m = re.fullmatch(r"(?i)(.+?)\s+for\s+(output|input|append)\s+as\s+(#.+)", rest)
@@ -684,9 +707,8 @@ class MacroChemStation:
             raise MacroError("no such folder: %s" % path)
         if os.path.isdir(local):
             raise MacroError("%s is a folder" % path)
-        new = not os.path.exists(local)
-        if new:
-            local = created(local)                  # GC-2: the name in capitals
+        new = not os.path.exists(local)            # GC-2: a new file keeps the case given
+                                                    # (heartbeat.txt); Rename gives capitals
         with open(local, "wb" if mode == "output" else "ab") as fh:
             if mode == "output" or new:
                 fh.write(b"\xff\xfe")             # GC-2: UTF-16 LE with a BOM
@@ -711,9 +733,12 @@ class MacroChemStation:
         self._assign(f, m.group(2), line)
 
     # ── expressions ──
-    def _eval(self, f, text):
+    def _eval(self, f, text, cond=False):
+        """A value, or (``cond``) an If/While condition: help (If.htm, While.htm)
+        defines =, <>, <, >, <=, >= and AND, OR, NOT only there, never as a value
+        (GC-2: "(1 = 1)" printed was "Syntax Error in cmd/fct Evaluate.")."""
         toks = _tokens(text)
-        p = _Parser(self, f, toks)
+        p = _Parser(self, f, toks, cond)
         v = p.expr()
         if p.i != len(toks):
             raise MacroError("syntax error in %r" % text)
@@ -747,7 +772,10 @@ class MacroChemStation:
                      "_methfile$": "_MethFile$"}.get(key)
             if canon is None:
                 return "" if key.endswith("$") else 0.0
-            v = self.cs._value(canon)
+            try:
+                v = self.cs._value(canon)
+            except _CsError as e:                    # ChemStation's own error: trapped
+                raise MacroError(str(e), 3)
             return float(v) if key in NUMERIC_VARS else v
         raise MacroError("undefined variable %s" % name)
 
@@ -813,7 +841,7 @@ class MacroChemStation:
                 parts.append('"%s"' % a)
         text = "%s(%s)" % (canon, ", ".join(parts))
         try:
-            v = self.cs._value(text)
+            v = self.cs._value(text, raw=True)   # a number as stored, never pre-printed
         except _CsError as e:
             raise MacroError(str(e), 3)
         return v if canon in ("TabText$", "TabColName$") else float(v)
@@ -824,8 +852,9 @@ def _true(v):
 
 
 class _Parser:
-    def __init__(self, cs, f, toks):
+    def __init__(self, cs, f, toks, cond=False):
         self.cs, self.f, self.t, self.i = cs, f, toks, 0
+        self.cond = cond                 # an If/While condition: comparisons allowed
 
     def peek(self, kind=None, value=None):
         if self.i >= len(self.t):
@@ -845,6 +874,8 @@ class _Parser:
         return tok
 
     def expr(self):
+        if not self.cond:
+            return self.add()            # a value: no comparison, no AND/OR/NOT
         v = self.and_()
         while self.peek("id", "or"):
             self.take()

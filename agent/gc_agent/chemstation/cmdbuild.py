@@ -297,22 +297,29 @@ def col_type(column):
 
 
 def same_number(row, column, text):
-    """``(TabVal(...) = <text>)``: ChemStation prints 1 when the cell equals the
-    number exactly, else 0 (the kept copy's check)."""
+    """``GCHubEq(TabVal(...), <text>)``: 1 when the cell equals the number
+    exactly, else 0 (the kept copy's check). ChemStation compares only in If
+    and While conditions (help: If.htm), so the GC Hub macro's GCHubEq does it
+    (GC-2: ``(a = b)`` as a value is "Syntax Error in cmd/fct Evaluate.")."""
     _row(row)
     _any_column(column)
     if not isinstance(text, str) or NUM_TEXT_RE.fullmatch(text.strip()) is None:
         raise BadArgument("not a number the agent compares: %r" % (text,))
-    return Expr(_TOKEN, "(TabVal(%s, %d, %s) = %s)" % (_table(), row, quote(column),
-                                                       text.strip()), True)
+    return Expr(_TOKEN, "GCHubEq(TabVal(%s, %d, %s), %s)" % (_table(), row, quote(column),
+                                                             text.strip()), True)
 
 
 def compare_probe(b):
-    """``(1 = 1)`` or ``(1 = 2)``: ChemStation must print 1 then 0 before its
-    comparison is trusted."""
+    """``GCHubEq(1, 1)`` or ``GCHubEq(1, 2)``: they must read 1 then 0 before
+    the comparison is trusted."""
     if b not in (1, 2):
-        raise BadArgument("probe is (1 = 1) or (1 = 2)")
-    return Expr(_TOKEN, "(1 = %d)" % b, True)
+        raise BadArgument("probe is GCHubEq(1, 1) or GCHubEq(1, 2)")
+    return Expr(_TOKEN, "GCHubEq(1, %d)" % b, True)
+
+
+def number_probe():
+    """A number literal, ``1`` (phase 0's --read-shapes: the plainest read)."""
+    return Expr(_TOKEN, "1", True)
 
 
 # ── the answer file ───────────────────────────────────────────────────────
@@ -373,7 +380,7 @@ _EXPR = (r"(?:%s|TabHdrVal\(%s, \"NumberOfRows\"\)|TabVal\(%s, %s, \"(?:%s)\"\)"
          r"|TabText\$\(%s, %s, \"(?:%s)\"\)"
          r"|TabHdrVal\(_SEQUENCE\[1\], \"SeqTable[12]\", \"Number(?:OfRows|OfCol)\"\)"
          r"|TabColName\$\(%s, [1-9][0-9]?\)|TabColType\(%s, \"%s\"\)"
-         r"|\(TabVal\(%s, %s, \"%s\"\) = %s\)|\(1 = [12]\))"
+         r"|GCHubEq\(TabVal\(%s, %s, \"%s\"\), %s\)|GCHubEq\(1, [12]\)|1)"
          % (_VARS, _T, _T, _ROW0, _ANY_COL, _T, _ROW0, _ANY_COL, _T, _T, _ANY_COL, _T, _ROW,
             _ANY_COL, _NUM))
 _FILE_N = r"#7[1-9]"

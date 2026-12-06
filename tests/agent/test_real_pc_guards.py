@@ -130,3 +130,30 @@ def test_the_phase0_kit_never_touches_the_clipboard_or_the_live_mailbox():
     from gc_agent.chemstation import macrolink, macroprobe
     assert macroprobe.set_clipboard("Macro \"x\", go") is False
     assert _in_temp(macrolink.default_mailbox())
+
+
+def test_an_install_in_a_test_never_makes_the_mailbox_chemstation_names(tmp_path):
+    """GC-2's B0: two tests called install() with the fake PC's C:\\Users\\lab\\...
+    mailbox, and on a real Windows PC it tried to make that folder (PermissionError).
+    Every install in a test makes its mailbox in a temp folder."""
+    import os
+    import tempfile
+    from gc_agent.chemstation import macroinstall as mi
+    from test_cs_macroinstall import GC2
+    made = []
+    real = os.makedirs
+
+    def spy(path, *a, **kw):
+        made.append(str(path))
+        return real(path, *a, **kw)
+    os.makedirs = spy
+    try:
+        g = GC2(tmp_path)
+        real_name = mi.install.__name__
+        mi.install(g.locate(), "C:\\Users\\lab\\AppData\\Local\\ASAPLabs\\gc-agent\\cs-mailbox",
+                   version="9.5.0")
+    finally:
+        os.makedirs = real
+    assert real_name == "install_in_temp"
+    temp = os.path.realpath(tempfile.gettempdir())
+    assert all(os.path.realpath(p).startswith(temp) for p in made), made

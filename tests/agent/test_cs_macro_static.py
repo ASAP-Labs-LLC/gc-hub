@@ -127,7 +127,7 @@ def test_every_close_names_its_number_and_only_91_to_94_are_used():
     assert closes
     for s in closes:
         assert re.fullmatch(r"Close #9[1-4]", s), s
-    assert {m for m, s in _statements() if "#94" in s} == {"GCHubWriteStop"}
+    assert {m for m, s in _statements() if "#94" in s} == {"GCHubWriteStop", "GCHubStopPc"}
     nums = set()
     for _m, s in _statements():
         for lit in _literals(s):
@@ -215,19 +215,22 @@ def test_its_commands_are_a_subset_of_cmdbuilds_and_never_a_save():
 
 def test_its_readbacks_are_a_subset_of_cmdbuilds():
     exact, starts, sets = _allowlist("GCHubQWhy$")
-    assert sorted(exact) == sorted(list(cb.READ_VARIABLES) + ["(1 = 1)", "(1 = 2)"])
-    assert sets == ["0123456789 ,-.)="]
+    # GC-2's B0: a comparison is read through GCHubEq, never "(a = b)" (help: If.htm)
+    assert sorted(exact) == sorted(list(cb.READ_VARIABLES) + ["GCHubEq(1, 1)", "GCHubEq(1, 2)",
+                                                              "1"])
+    assert sets == ["0123456789 ,-.)"]
     samples = {
         "TabHdrVal(_SEQUENCE[1], ": '"SeqTable2", "NumberOfRows")',
         'TabVal(_SEQUENCE[1], "SeqTable1", ': '3, "Vial")',
         'TabText$(_SEQUENCE[1], "SeqTable1", ': '0, "SampleName")',
         'TabColName$(_SEQUENCE[1], "SeqTable1", ': "12)",
         'TabColType(_SEQUENCE[1], "SeqTable1", ': '"DataFilename")',
-        '(TabVal(_SEQUENCE[1], "SeqTable1", ': '2, "Vial") = 7)',
+        'GCHubEq(TabVal(_SEQUENCE[1], "SeqTable1", ': '2, "Vial"), 7)',
     }
     assert sorted(starts) == sorted(samples)
+    from gc_agent.chemstation import macrolink as ml
     for start, rest in samples.items():
-        assert cb.allowed('Print #71, "L1", Chr$(9), %s%s' % (start, rest)), start
+        assert ml.carried("Q", start + rest) is None, start
 
 
 def test_inside_quotes_only_what_cmdbuilds_values_hold():
@@ -261,8 +264,12 @@ def test_evaluate_runs_only_a_line_gchublinewhy_just_passed():
     assert sets == [("GCHubViaCp", "GCHubCpLine$ = bd$")]
     calls = [(m, s) for m, s in _statements() if s.startswith("GCHubViaCp ")]
     assert calls == [("GCHubRunFile", "GCHubViaCp bd$")]
-    q = next(s for s in run if s.startswith("Evaluate "))
-    assert q == 'Evaluate "Print #93, ""L" + tg$ + """, Chr$(9), " + bd$'
+    # GC-2's B0: a readback is one assignment, then one string printed (never a
+    # comparison as a value, never Print's space-separated items)
+    q = [s for s in run if s.startswith("Evaluate ")]
+    assert q == ['Evaluate "GCHubA$ = " + bd$', 'Evaluate "GCHubA = " + bd$', "Evaluate bd$"]
+    assert 'Print #93, "L" + tg$ + Chr$(9) + GCHubA$' in run
+    assert 'Print #93, "L" + tg$ + Chr$(9) + GCHubDec$(GCHubA)' in run
 
 
 # ── review B2: the checks fail closed ────────────────────────────────────
@@ -320,8 +327,8 @@ def test_the_trap_is_the_one_gc2s_own_macros_use():
 
 
 @pytest.mark.parametrize("name", ["GCHubLoop", "GCHubBeat", "GCHubCheck", "GCHubRunFile",
-                                  "GCHubDoFile", "GCHubEnd", "GCHubStart", "GCHubOldest$",
-                                  "GCHubViaCp", "GCHubOnClose", "GCHubStop", "GCHubWriteStop",
+                                  "GCHubDoFile", "GCHubEnd", "GCHubStartGo", "GCHubOldest$",
+                                  "GCHubViaCp", "GCHubOnClose", "GCHubStopPc", "GCHubWriteStop",
                                   "GCHubStopFile$", "GCHubSetStop", "GCHubLostNote",
                                   "GCHubClearStop"])
 def test_every_macro_that_touches_files_or_processors_traps_errors(name):
@@ -353,7 +360,7 @@ def test_no_delete_in_the_routine_path():
     start line follows it."""
     with_delete = {m for m, s in _statements() if s.lower().startswith("delete")}
     assert with_delete == {"GCHubClearStop"}
-    assert {m for m, s in _statements() if s.startswith("GCHubClearStop ")} == {"GCHubStart"}
+    assert {m for m, s in _statements() if s.startswith("GCHubClearStop ")} == {"GCHubStartGo"}
     routine = ("GCHubLoop", "GCHubBeat", "GCHubDoFile", "GCHubRunFile", "GCHubCheck",
                "GCHubSweep", "GCHubOldest$", "GCHubEnd", "GCHubViaCp", "GCHubCpRun",
                "GCHubCpIdle", "GCHubCpPing", "GCHubStopFile$", "GCHubSetStop",
@@ -362,7 +369,12 @@ def test_no_delete_in_the_routine_path():
     assert called == set(routine)                          # every name is still a macro
     for name in routine:
         assert not any(re.match(r"(?i)print\s+[^#\s]", s) for s in _macro(name)
-                       if name != "GCHubEnd"), name           # nothing on the message line
+                       if name not in ("GCHubEnd", "GCHubRunFile")), name   # nothing on the line
+    # ...but GCHubRunFile's one plain line after a refused line (GC-2's B0: ChemStation's red
+    # "GCHUB: ..." stayed for the lab to see), only after an error
+    plain = [s for s in _macro("GCHubRunFile") if re.match(r"(?i)print\s+[^#]", s)]
+    assert plain == ['Print "GC Hub - ChemStation refused a remote command - the hub has '
+                     'the details"']
     assert [s for s in _macro("GCHubEnd") if re.match(r"(?i)print\s+[^#]", s)] == [
         'Print "GC Hub macro stopped - " + wy$']
 
@@ -370,7 +382,10 @@ def test_no_delete_in_the_routine_path():
 def test_cp_runs_a_line_only_while_gchub_still_waits_for_it():
     """Review: a CP-mode line GCHUB gave up on is withdrawn, never run late."""
     run = _macro("GCHubCpRun")
-    assert run[1:4] == ["If GCHubCpGo <> 1 Then", "Return", "EndIf"]
+    # all of it inside the one If (CpRequest starts it with no calling macro, where a
+    # Return does nothing: help Return.htm)
+    assert run[1] == "If GCHubCpGo = 1 Then"
+    assert run[-3:] == ["GCHubCpDone = 1", "EndIf", "EndMacro"]
     assert run.index("GCHubCpGo = 0") < run.index("Evaluate GCHubCpLine$")
     via = _macro("GCHubViaCp")
     assert via.index("GCHubCpIdle") < via.index('CpRequest "CP", "GCHubCpRun"')
@@ -397,3 +412,24 @@ def test_no_test_gives_macrolink_the_fake_clock_but_the_real_sleep():
             if "clock=" in call and "sleep=" not in call:
                 bad.append("%s: %s" % (os.path.relpath(path, str(REPO)), call.splitlines()[0]))
     assert bad == []
+
+
+# ── GC-2's B0 and help Return.htm: "If there is no calling macro, the Return does nothing"
+ENTRY_MACROS = ("GCHubStart", "GCHubStop", "GCHubCpRun", "GCHubLoop", "GCHubOnClose",
+                "GCHubCpPing")
+
+
+def test_the_macros_run_with_no_calling_macro_have_no_return():
+    """Typed or pasted (GCHubStop), Macro ..., go (GCHubStart, the file's last
+    macro), CpRequest (GCHubLoop, GCHubCpRun, GCHubCpPing) or a hook
+    (GCHubOnClose): none has a calling macro, so none ends early with Return;
+    the steps that do are in macros they call."""
+    names = [n for n in re.findall(r"(?m)^Name (\S+)", _text())]
+    assert names[-1] == "GCHubStart"
+    started = set(re.findall(r'(?:CpRequest "\w+", |SetHook "\w+", )"(\w+\$?)"', _text()))
+    assert started <= set(ENTRY_MACROS) and "GCHubCpRun" in started
+    for name in ENTRY_MACROS:
+        assert not any(re.match(r"(?i)return\b", s) for s in _macro(name)), name
+    assert _macro("GCHubStart")[1:-1] == ["GCHubStartGo"]
+    assert _macro("GCHubStop")[1:-1] == ['Print "GC Hub macro stopping - typed at the PC"',
+                                         "GCHubStopPc"]

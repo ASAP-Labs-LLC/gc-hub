@@ -141,7 +141,7 @@ def test_readbacks_answer_like_v94s_readback_lines(env):
     env.start()
     env.write(1, ["Q ACQSTATUS$", 'Q TabHdrVal(_SEQUENCE[1], "SeqTable1", "NumberOfRows")',
                   'Q TabText$(_SEQUENCE[1], "SeqTable1", 2, "SampleName")',
-                  'Q TabVal(_SEQUENCE[1], "SeqTable1", 2, "Vial")', "Q (1 = 2)"])
+                  'Q TabVal(_SEQUENCE[1], "SeqTable1", 2, "Vial")', "Q GCHubEq(1, 2)"])
     ans = env.answer(1)
     assert ans[0] == ["GCHUB-ANS", "1", "000001", NONCE, "DIRECT"]
     assert ans[-1] == ["END " + NONCE]
