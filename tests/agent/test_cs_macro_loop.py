@@ -59,10 +59,11 @@ class Env:
         return [ln.split("\t") for ln in p.read_bytes().decode("cp1252").split("\r\n") if ln]
 
     def heartbeat(self):
-        return (self.box / "heartbeat.txt").read_text().rstrip("\r\n").split("\t")
+        """The heartbeat's fields (its first line; the second is END)."""
+        return (self.box / "heartbeat.txt").read_text().split("\n")[0].rstrip("\r").split("\t")
 
     def stopped(self):
-        return (self.box / "stopped.txt").read_text().rstrip("\r\n").split("\t")
+        return (self.box / "stopped.txt").read_text().split("\n")[0].rstrip("\r").split("\t")
 
 
 @pytest.fixture
@@ -285,7 +286,11 @@ def test_the_stop_file_ends_the_loop_cleanly(env):
     env.mac.advance(3)
     assert not env.mac.busy("GCHUB")
     assert env.stopped()[0:3] == ["GCHUB-STOPPED", "1", "the stop file"]
-    assert not (env.box / "heartbeat.txt").exists() and not (env.box / "stop.txt").exists()
+    # phase 0 on GC-2: nothing deleted (ChemStation would echo it): the stop file is
+    # renamed, and the heartbeat stays, older than stopped.txt
+    assert not (env.box / "stop.txt").exists() and (env.box / "stop.done").exists()
+    assert os.stat(str(env.box / "stopped.txt")).st_mtime >= \
+        os.stat(str(env.box / "heartbeat.txt")).st_mtime
     assert env.mac.files == {}                            # every file it opened is closed
     # GCHUB sits idle; a new start reuses it (CpStart would refuse a second one)
     env.start()
@@ -438,7 +443,8 @@ def test_the_heartbeat_says_online(env):
     assert env.heartbeat()[11] == "0"
 
 
-@pytest.mark.parametrize("name", ["heartbeat.tmp", "ans-000025.tmp", "stopped.tmp"])
+@pytest.mark.parametrize("name", ["heartbeat.txt", "ans-000025.tmp", "ans-000025.txt",
+                                  "stopped.txt", "cmd-000025.done", "stop.done"])
 def test_a_folder_where_the_macro_expects_a_file_is_never_deleted(env, name):
     (env.box / name).mkdir()
     (env.box / name / "keep.txt").write_text("a person's file")

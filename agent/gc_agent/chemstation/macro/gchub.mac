@@ -5,8 +5,12 @@
 ! The GC PC's agent and this macro talk only through files in one
 ! mailbox folder (GCHubDir$ below, written by the GC Hub installer).
 ! The agent writes cmd-NNNNNN.txt. The loop claims it (renamed .run),
-! checks every line, runs it and writes ans-NNNNNN.txt. It sends
-! nothing anywhere else and never saves a sequence or a method.
+! checks every line, runs it, writes ans-NNNNNN.txt and renames the
+! claim .done. It sends nothing anywhere else and never saves a
+! sequence or a method. It never deletes a file as it runs (ChemStation
+! shows every Delete on its message line) - it renames, and the agent
+! clears what it renamed. After its start line it prints nothing until
+! it stops, so the message line stays ChemStation's.
 !
 !   Start   GCHubStart    (user.mac   Macro "gchub.mac", go)
 !   Stop    GCHubStop     (or the agent's stop.txt in the mailbox)
@@ -506,11 +510,9 @@ Name GCHubRunFile
   ans$ = GCHubBox$ + "ans-" + sq$ + ".txt"
   opened = 0
   GCHubE = 0
-  If FileStat(MODE, tmp$) = 1 Then
-    Delete tmp$, DONTASK
-  EndIf
-  If FileStat(MODE, tmp$) <> -1 Then
-    GCHubFatal$ = "an old answer file could not be removed (" + tmp$ + ")"
+  ! the agent never reuses a number whose files are there, so neither name is
+  If (FileStat(MODE, tmp$) <> -1) Or (FileStat(MODE, ans$) <> -1) Then
+    GCHubFatal$ = "an answer file for command " + sq$ + " is already there"
     Return
   EndIf
   GCHubE = 0
@@ -603,9 +605,6 @@ Name GCHubRunFile
   Close #93
   GCHubLastMode$ = GCHubMode$
   GCHubE = 0
-  If FileStat(MODE, ans$) = 1 Then
-    Delete ans$, DONTASK
-  EndIf
   Rename tmp$, ans$
   If GCHubE <> 0 Then
     GCHubFatal$ = "the answer file could not be renamed (" + _ErrMsg$ + ")"
@@ -614,18 +613,18 @@ EndMacro
 
 Name GCHubDoFile
   ! One command file fl$ - claim it (renamed .run, so it runs once and the
-  ! agent can no longer take it back), check it, run it, answer, remove it
+  ! agent can no longer take it back), check it, run it, answer, and rename
+  ! the claim .done (the agent clears it). A .run already there (never, as
+  ! the agent doesn't reuse a number) leaves the file unclaimed - the agent
+  ! takes it back
   Parameter fl$
-  Local sq$, cf$, rf$
+  Local sq$, cf$, rf$, df$
   On Error GCHubE = _Error
   GCHubFatal$ = ""
   sq$ = fl$[5:10]
   cf$ = GCHubBox$ + fl$
   rf$ = GCHubBox$ + "cmd-" + sq$ + ".run"
-  GCHubE = 0
-  If FileStat(MODE, rf$) = 1 Then
-    Delete rf$, DONTASK
-  EndIf
+  df$ = GCHubBox$ + "cmd-" + sq$ + ".done"
   GCHubE = 0
   Rename cf$, rf$
   If GCHubE <> 0 Then
@@ -637,8 +636,8 @@ Name GCHubDoFile
   GCHubCheck rf$, sq$
   GCHubRunFile rf$, sq$
   GCHubE = 0
-  If FileStat(MODE, rf$) = 1 Then
-    Delete rf$, DONTASK
+  If FileStat(MODE, df$) = -1 Then
+    Rename rf$, df$
   EndIf
 EndMacro
 
@@ -686,7 +685,8 @@ Name GCHubSweep
   ! At the loop's start, before its first heartbeat - a command file already
   ! in the mailbox is stale (its agent gave up on it, however long ago) and is
   ! renamed .gone, never run. A .run a stopped loop left (it may or may not
-  ! have run) is renamed .lost. One that can't be set aside stops the loop
+  ! have run) is renamed .lost. One that can't be set aside (the new name is
+  ! taken) stops the loop - never a Delete
   Parameter ex$, nw$
   Local lst$, fl$, k, cf$, nf$
   On Error GCHubE = _Error
@@ -711,9 +711,6 @@ Name GCHubSweep
     If Len(fl$) > 4 Then
       cf$ = GCHubBox$ + fl$
       nf$ = GCHubBox$ + fl$[1:Len(fl$) - Len(ex$)] + nw$
-      If FileStat(MODE, nf$) = 1 Then
-        Delete nf$, DONTASK
-      EndIf
       GCHubE = 0
       Rename cf$, nf$
       If FileStat(MODE, cf$) <> -1 Then
@@ -744,72 +741,59 @@ Name GCHubCpList$
 EndMacro
 
 Name GCHubBeat
-  ! The heartbeat - written whole and renamed, every 2 s (the agent reads
-  ! its age from the file's time). Its count, GCHubBeats, and the probe's
-  ! deadline, GCHubDl, are the loop's. GCHubSkew$ is Time() less the time on
-  ! the file it last wrote (FileStat TIME), sent with the next one
-  Local tmp$, hb$, s$
+  ! The heartbeat, every 2 s - written in place (Open For Output empties
+  ! it first), its last line END, so the agent knows a whole one from one
+  ! caught mid-write, and its age from the file's time. Never deleted.
+  ! Its count, GCHubBeats, and the probe's deadline, GCHubDl, are the loop's.
+  ! GCHubSkew$ is Time() less the time on the file it last wrote (FileStat
+  ! TIME), sent with the next one
+  Local hb$, s$
   On Error GCHubE = _Error
   GCHubBeats = GCHubBeats + 1
   GCHubBeatAt = Time()
-  tmp$ = GCHubBox$ + "heartbeat.tmp"
   hb$ = GCHubBox$ + "heartbeat.txt"
   s$ = "GCHUB-HB" + Chr$(9) + "1" + Chr$(9) + GCHubKind$ + Chr$(9) + Val$(GCHubBeats)
   s$ = s$ + Chr$(9) + Val$(Time()) + Chr$(9) + CpName$(0) + Chr$(9) + _InstName$
   s$ = s$ + Chr$(9) + Val$(GCHubDl) + Chr$(9) + GCHubCps$ + Chr$(9) + GCHubLastMode$
   s$ = s$ + Chr$(9) + GCHubVer$ + Chr$(9) + Val$(GCHubOff) + Chr$(9) + GCHubSkew$
   GCHubE = 0
-  If FileStat(MODE, tmp$) = 1 Then
-    Delete tmp$, DONTASK
-  EndIf
-  If FileStat(MODE, tmp$) <> -1 Then
-    GCHubFatal$ = "an old heartbeat file could not be removed"
+  If FileStat(MODE, hb$) = 2 Then
+    GCHubFatal$ = "a folder has the heartbeat file's name"
     Return
   EndIf
   GCHubE = 0
-  Open tmp$ For Output As #91
+  Open hb$ For Output As #91
   If GCHubE <> 0 Then
     GCHubFatal$ = "file #91 could not be opened (" + _ErrMsg$ + ")"
     Return
   EndIf
   Print #91, s$
+  Print #91, "END"
   Close #91
   GCHubE = 0
-  If FileStat(MODE, hb$) = 1 Then
-    Delete hb$, DONTASK
-  EndIf
-  Rename tmp$, hb$
   GCHubSkew$ = Val$(Time() - FileStat(TIME, hb$))
 EndMacro
 
 Name GCHubEnd
-  ! The loop ended - stopped.txt says why, and the heartbeat goes
+  ! The loop ended - stopped.txt says why, written in place after the last
+  ! heartbeat, so it is the newer of the two (the heartbeat stays: a loop
+  ! that runs again writes it again)
   Parameter wy$
-  Local tmp$, hb$, s$
+  Local sp$, s$
   On Error GCHubE = _Error
-  tmp$ = GCHubBox$ + "stopped.tmp"
-  hb$ = GCHubBox$ + "heartbeat.txt"
+  sp$ = GCHubBox$ + "stopped.txt"
   s$ = "GCHUB-STOPPED" + Chr$(9) + "1" + Chr$(9) + wy$ + Chr$(9) + Val$(Time())
   GCHubE = 0
-  If FileStat(MODE, tmp$) = 1 Then
-    Delete tmp$, DONTASK
-  EndIf
-  If FileStat(MODE, tmp$) = -1 Then
+  If FileStat(MODE, sp$) <> 2 Then
     GCHubE = 0
-    Open tmp$ For Output As #91
+    Open sp$ For Output As #91
     If GCHubE = 0 Then
       Print #91, s$
+      Print #91, "END"
       Close #91
-      If FileStat(MODE, GCHubBox$ + "stopped.txt") = 1 Then
-        Delete GCHubBox$ + "stopped.txt", DONTASK
-      EndIf
-      Rename tmp$, GCHubBox$ + "stopped.txt"
     EndIf
   EndIf
   GCHubE = 0
-  If FileStat(MODE, hb$) = 1 Then
-    Delete hb$, DONTASK
-  EndIf
   Print "GC Hub macro stopped - " + wy$
 EndMacro
 
@@ -851,8 +835,11 @@ Name GCHubLoop
     If wy$ = "" Then
       GCHubE = 0
       If FileStat(MODE, GCHubBox$ + "stop.txt") = 1 Then
-        Delete GCHubBox$ + "stop.txt", DONTASK
         wy$ = "the stop file"
+        If FileStat(MODE, GCHubBox$ + "stop.done") = -1 Then
+          Rename GCHubBox$ + "stop.txt", GCHubBox$ + "stop.done"
+        EndIf
+        GCHubE = 0
       EndIf
     EndIf
     If (wy$ = "") And (GCHubRun <> 1) Then
@@ -905,8 +892,9 @@ EndMacro
 
 Name GCHubStart
   ! Starts the loop in a processor of its own, once. Nothing happens when
-  ! the loop already runs (a heartbeat under 15 s old, or GCHUB busy)
-  Local hb$, age, isup
+  ! the loop already runs (a heartbeat under 15 s old that no newer
+  ! stopped.txt explains, or GCHUB busy)
+  Local hb$, sp$, sf$, age, isup
   On Error GCHubE = _Error
   GCHubSettings
   If Check(Variable, GCHubRun) = 0 Then
@@ -921,12 +909,19 @@ Name GCHubStart
     Return
   EndIf
   hb$ = GCHubBox$ + "heartbeat.txt"
+  sp$ = GCHubBox$ + "stopped.txt"
+  sf$ = GCHubBox$ + "stop.txt"
   If FileStat(MODE, GCHubDir$) <> 2 Then
     Print "GC Hub macro not started - its mailbox folder is missing - " + GCHubDir$
     Return
   EndIf
   If FileStat(MODE, hb$) = 1 Then
     age = Time() - FileStat(TIME, hb$)
+    If FileStat(MODE, sp$) = 1 Then
+      If FileStat(TIME, sp$) >= FileStat(TIME, hb$) Then
+        age = 99
+      EndIf
+    EndIf
     If age < 15 Then
       Print "GC Hub macro is already running"
       Return
@@ -940,9 +935,18 @@ Name GCHubStart
     Print "GC Hub macro not started - its loop is busy and has not beaten for 15 s"
     Return
   EndIf
+  ! a stop file left for an earlier loop is set aside (stop.done) - the
+  ! macro's one Delete is for when that name is still taken (the agent
+  ! clears stop.done), and the start line below follows its echo
   GCHubE = 0
-  If FileStat(MODE, GCHubBox$ + "stop.txt") = 1 Then
-    Delete GCHubBox$ + "stop.txt", DONTASK
+  If FileStat(MODE, sf$) = 1 Then
+    If FileStat(MODE, GCHubBox$ + "stop.done") = -1 Then
+      Rename sf$, GCHubBox$ + "stop.done"
+    EndIf
+  EndIf
+  GCHubE = 0
+  If FileStat(MODE, sf$) = 1 Then
+    Delete sf$, DONTASK
   EndIf
   If isup = 0 Then
     GCHubE = 0

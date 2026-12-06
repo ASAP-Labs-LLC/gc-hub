@@ -148,6 +148,9 @@ def test_every_open_follows_a_filestat_of_the_same_file():
                 assert any("FileStat(MODE, %s)" % var in b for b in body[:i]), (name, s)
 
 
+FILE_VARS = ("tmp$", "hb$", "rf$", "cf$", "nf$", "ans$", "df$", "sp$", "sf$")
+
+
 def test_nothing_saves_and_no_file_is_written_outside_the_mailbox():
     for _m, s in _statements():
         code = s
@@ -161,11 +164,11 @@ def test_nothing_saves_and_no_file_is_written_outside_the_mailbox():
         if m:
             args = m.group(2)
             for v in re.findall(r"\b(\w+\$)", args):
-                assert v in ("tmp$", "hb$", "rf$", "cf$", "nf$", "ans$", "GCHubBox$"), s
+                assert v in FILE_VARS + ("GCHubBox$",), s
     for name in {m for m, _s in _statements() if m}:
         for s in _macro(name):
             m = re.match(r"(\w+\$) = (.*)$", s)
-            if m and m.group(1) in ("tmp$", "hb$", "rf$", "cf$", "nf$", "ans$"):
+            if m and m.group(1) in FILE_VARS:
                 assert m.group(2).startswith("GCHubBox$ + "), s
 
 
@@ -328,9 +331,29 @@ def test_every_delete_is_right_after_a_check_that_it_is_a_file():
             assert m, s
             deletes += 1
             assert stmts[i - 1] == "If FileStat(MODE, %s) = 1 Then" % m.group(1), (stmts[i - 1], s)
-    assert deletes >= 8
+    assert deletes == 1
     assert not any("<> -1 Then" in s and i + 1 < len(stmts) and stmts[i + 1].startswith("Delete")
                    for i, s in enumerate(stmts))
+
+
+def test_no_delete_in_the_routine_path():
+    """Phase 0 on GC-2: ChemStation echoes every Delete on its message line,
+    even with DONTASK, so the loop's Delete of the old heartbeat took the
+    line over every 2 s. Only GCHubStart keeps one, for a rare leftover (a
+    stop file it can't rename because the agent left stop.done), and its own
+    start line follows it."""
+    with_delete = {m for m, s in _statements() if s.lower().startswith("delete")}
+    assert with_delete == {"GCHubStart"}
+    routine = ("GCHubLoop", "GCHubBeat", "GCHubDoFile", "GCHubRunFile", "GCHubCheck",
+               "GCHubSweep", "GCHubOldest$", "GCHubEnd", "GCHubViaCp", "GCHubCpRun",
+               "GCHubCpIdle", "GCHubCpPing")
+    called = {m for m, s in _statements() if m in routine}
+    assert called == set(routine)                          # every name is still a macro
+    for name in routine:
+        assert not any(re.match(r"(?i)print\s+[^#\s]", s) for s in _macro(name)
+                       if name != "GCHubEnd"), name           # nothing on the message line
+    assert [s for s in _macro("GCHubEnd") if re.match(r"(?i)print\s+[^#]", s)] == [
+        'Print "GC Hub macro stopped - " + wy$']
 
 
 def test_cp_runs_a_line_only_while_gchub_still_waits_for_it():

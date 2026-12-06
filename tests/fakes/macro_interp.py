@@ -257,7 +257,9 @@ class MacroChemStation:
             self.cps[n.lower()] = _Cp(n)
         self.files = {}
         self.hooks = {}
-        self.messages = []       # (processor, text) of every Print to the message line
+        self.messages = []       # (processor, text) of everything on the message line: every
+        #                          Print, and every Delete's "Deleted <path>" (phase 0 on GC-2:
+        #                          ChemStation echoes each Delete there, even with DONTASK)
         self.ran = []            # (processor, statement) of every ChemStation command run
         self.findfile_reverse = False
         self.open_fails = set()  # file numbers ChemStation already uses (Open is an error)
@@ -269,6 +271,11 @@ class MacroChemStation:
         #                          (once: the entry goes when used)
         self.lost = {}           # command -> seconds busy, then dropped unrun (once)
         self.time_offset = 0.0   # ChemStation's Time() against the file system's clock
+
+    @property
+    def message_line(self):
+        """What ChemStation's message line shows now: the last thing put there."""
+        return self.messages[-1][1] if self.messages else ""
 
     # ── paths ──
     def local(self, path):
@@ -475,7 +482,9 @@ class MacroChemStation:
             args = _split_args(rest)
             if len(args) != 2 or args[1].upper() != "DONTASK":
                 raise AssertionError("Delete without DONTASK asks the person: %s" % s)
-            path = self.local(self._eval(f, args[0]))
+            name = str(self._eval(f, args[0]))
+            path = self.local(name)
+            self.messages.append((f.cp.name, "Deleted " + name))    # GC-2, A4: echoed
             if os.path.isdir(path):                 # help: Delete.htm removes a folder too
                 self.deleted_dirs.append(path)
                 shutil.rmtree(path)
@@ -618,6 +627,8 @@ class MacroChemStation:
             return
         if not os.path.isdir(os.path.dirname(local)):
             raise MacroError("no such folder: %s" % path)
+        if os.path.isdir(local):
+            raise MacroError("%s is a folder" % path)
         with open(local, "wb" if mode == "output" else "ab"):
             pass
         t = self.clock()

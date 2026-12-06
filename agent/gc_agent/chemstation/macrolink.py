@@ -24,7 +24,15 @@ written whole and renamed (``cmd-N.tmp`` → ``cmd-N.txt``); one the macro
 doesn't claim within ``PICKUP_S`` is taken back (renamed ``.gone``: it then
 never runs, ``Unavailable``); one claimed but not answered in time is
 ``NotTaken`` (it may have run: ChemStation's log decides). ``carried`` is the
-macro's own line check, so a line it would refuse is never written."""
+macro's own line check, so a line it would refuse is never written.
+
+The macro never deletes a file as it runs (phase 0 on GC-2: ChemStation shows
+every ``Delete`` on its message line, even with ``DONTASK``). It writes its
+heartbeat in place (its last line ``END``: one read without it is read again
+after ``HB_RETRY_S``), renames a claim ``.run`` → ``.done``, sets stale files
+aside as ``.gone``/``.lost`` and acts on ``stop.txt`` by renaming it
+``stop.done``. The agent clears those: ``.done``, ``.gone``, ``stop.done`` and
+every answer it read, and never reuses a number whose files are still there."""
 from __future__ import annotations
 
 import contextlib
@@ -54,14 +62,18 @@ MAX_TEXT = 200               # "0001 Q " + the text: at most 207, so the macro's
                              # string (26 more) stays under 255 characters
 MODES = {"direct": "DIRECT", "cp": "CPMAIN"}
 LEFTOVER_S = 600.0           # leftovers older than this are cleared when a link starts
+HB_RETRY_S = 0.2             # a heartbeat caught mid-write (no END line) is read again after this
 
 
 def answer_wait(lines):
     """Seconds to wait for an answer once the macro claimed a file of ``lines``."""
     return ANSWER_TIMEOUT_S + PER_LINE_S * lines
 NOT_RUNNING = "the GC Hub macro isn't running in ChemStation (%s)"
-HB_NAME, HB_TMP, STOPPED, STOP = "heartbeat.txt", "heartbeat.tmp", "stopped.txt", "stop.txt"
-SEQ_RE = re.compile(r"(?:cmd|ans)-(\d{6})\.(?:txt|tmp|run|gone|lost)\Z")
+HB_NAME, STOPPED, STOP, STOP_DONE = "heartbeat.txt", "stopped.txt", "stop.txt", "stop.done"
+SEQ_RE = re.compile(r"(?:cmd|ans)-(\d{6})\.(?:txt|tmp|run|done|gone|lost)\Z")
+CMD_EXTS = (".txt", ".tmp", ".run", ".done", ".gone", ".lost")
+HALF_WRITTEN = ("its heartbeat file was only half written, twice %d ms apart (ChemStation may be "
+                "stuck writing it)" % int(HB_RETRY_S * 1000))
 
 # the macro's own line check (gchub.mac GCHubLineWhy$, GCHubCWhy$, GCHubQWhy$)
 C_EXACT = ("RunSequence", "PauseSequence", "ResumeSequence", "StopMethod",
@@ -128,7 +140,10 @@ class Heartbeat:
 
     def __init__(self, age, text, mtime):
         self.age, self.mtime = age, mtime
-        parts = text.rstrip("\r\n").split("\t")
+        lines = [ln.rstrip("\r") for ln in text.split("\n")]
+        # written in place: whole only once its END line is there
+        self.complete = len(lines) >= 2 and "END" in [ln.strip() for ln in lines[1:]]
+        parts = (lines[0] if lines else "").split("\t")
         self.ok = len(parts) >= 3 and parts[0] == "GCHUB-HB"
         vals = dict(zip(self.FIELDS, parts))
         self.protocol = vals.get("protocol", "")
@@ -236,33 +251,58 @@ class MacroLink:
                 except OSError:
                     pass
                 continue
-            if n.endswith(".gone") or n.startswith("ans-") or n.endswith(".tmp"):
+            if n.startswith("ans-") or n.endswith((".tmp", ".lost")):
                 try:
                     if now - os.stat(self._path(n)).st_mtime > LEFTOVER_S:
                         os.remove(self._path(n))
                 except OSError:
                     pass
+        self._clear(names)
         return top
 
-    def heartbeat(self):
-        """The heartbeat (``Heartbeat``) or None. Between the macro's delete and
-        rename only the ``.tmp`` is there: it counts."""
-        for name in (HB_NAME, HB_TMP):
-            p = self._path(name)
+    def _clear(self, names=None):
+        """Remove what the macro renamed for the agent to clear (it never
+        deletes, phase 0 on GC-2): claims it finished (``.done``), files set
+        aside (``.gone``) and a stop it acted on (``stop.done``)."""
+        if names is None:
             try:
-                st = os.stat(p)
-                with open(p, "rb") as fh:
-                    text = fh.read(4096).decode("cp1252", "replace")
+                names = os.listdir(self.mailbox)
             except OSError:
-                continue
-            return Heartbeat(self.clock() - st.st_mtime, text, st.st_mtime)
-        return None
+                return
+        for n in names:
+            if n == STOP_DONE or (SEQ_RE.match(n) and n.endswith((".done", ".gone"))):
+                try:
+                    os.remove(self._path(n))
+                except OSError:
+                    pass
+
+    def heartbeat(self):
+        """The heartbeat (``Heartbeat``) or None. The macro writes it in place,
+        so a read may catch it half written (no ``END`` line): it is read once
+        more after ``HB_RETRY_S`` before it is judged; its age is always the
+        file's time."""
+        hb = self._read_heartbeat()
+        if hb is not None and not hb.complete:
+            self.sleep(HB_RETRY_S)
+            hb = self._read_heartbeat()
+        return hb
+
+    def _read_heartbeat(self):
+        p = self._path(HB_NAME)
+        try:
+            st = os.stat(p)
+            with open(p, "rb") as fh:
+                text = fh.read(4096).decode("cp1252", "replace")
+        except OSError:
+            return None
+        return Heartbeat(self.clock() - st.st_mtime, text, st.st_mtime)
 
     def stopped(self):
         """``(why, when)`` from the macro's stopped.txt, or None."""
         try:
             with open(self._path(STOPPED), "rb") as fh:
-                parts = fh.read(4096).decode("cp1252", "replace").rstrip("\r\n").split("\t")
+                first = fh.read(4096).decode("cp1252", "replace").split("\n")[0]
+            parts = first.rstrip("\r").split("\t")
             mtime = os.stat(self._path(STOPPED)).st_mtime
         except OSError:
             return None
@@ -282,6 +322,8 @@ class MacroLink:
                 return "not-running", "it stopped: %s, %d min ago" % (stop[0], ago)
             return "not-running", ("no heartbeat in %s: it was never started in ChemStation, or "
                                    "ChemStation was closed" % self.mailbox)
+        if not hb.complete:
+            return "not-running", HALF_WRITTEN
         if not hb.ok or hb.protocol != str(PROTOCOL):
             return "not-running", ("its heartbeat isn't protocol %d (install the GC Hub macro "
                                    "again and restart ChemStation)" % PROTOCOL)
@@ -410,14 +452,17 @@ class MacroLink:
         for _ in range(1000):
             self.last_seq = self.last_seq % 999999 + 1
             stem = "cmd-%06d" % self.last_seq
-            if not any(os.path.exists(self._path(stem + ext))
-                       for ext in (".txt", ".tmp", ".run", ".gone")) and not os.path.exists(
-                    self._path("ans-%06d.txt" % self.last_seq)):
+            # never a number whose files are still there: the macro then never finds
+            # an answer's name taken (it doesn't delete)
+            if not any(os.path.exists(self._path(stem + ext)) for ext in CMD_EXTS) and not any(
+                    os.path.exists(self._path("ans-%06d%s" % (self.last_seq, ext)))
+                    for ext in (".txt", ".tmp")):
                 return "%06d" % self.last_seq
         raise CmdError("the mailbox has no free file number")
 
     def _roundtrip(self, lines, changes, cap=None):
         with self._lock:
+            self._clear()
             self._ready(changes)
             seq, nonce = self._next_seq(), secrets.token_hex(8)
             tags = ["%04d" % i for i in range(1, len(lines) + 1)]
@@ -529,10 +574,11 @@ class MacroLink:
         except OSError:
             return None
         ans = self._parse(text, seq, nonce)
-        try:
-            os.remove(path)
-        except OSError:
-            pass
+        for p in (path, self._path("cmd-%s.done" % seq)):     # read: the agent clears them
+            try:
+                os.remove(p)
+            except OSError:
+                pass
         if ans is None:
             log.warning("GC Hub macro: an answer file for %s wasn't this command's; ignored", seq)
         return ans

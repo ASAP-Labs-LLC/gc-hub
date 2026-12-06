@@ -62,7 +62,8 @@ def test_offline(kit):
     kit.mac.paste("GCHubStop")
     kit.mac.advance(3)
     p = kit.box / "stopped.txt"
-    p.write_text("GCHUB-STOPPED\t1\tthis is an offline ChemStation session\t1\r\n")
+    p.write_text("GCHUB-STOPPED\t1\tthis is an offline ChemStation session\t1\r\nEND\r\n")
+    os.utime(str(p), (kit.clock(), kit.clock()))           # the macro's write, on its clock
     s = ms.read(kit.link, running=True)
     assert s.state == "offline" and "offline" in s.detail
 

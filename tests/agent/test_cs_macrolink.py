@@ -285,15 +285,19 @@ def test_numbers_continue_after_files_already_there(tmp_path, clock):
 
 
 def test_old_leftovers_are_cleared_at_start(tmp_path, clock):
+    """Old leftovers go; what the macro renamed for the agent to clear (it never
+    deletes: phase 0 on GC-2) goes at once, however fresh."""
     k = Kit(tmp_path, clock)
-    for n in ("cmd-000001.gone", "ans-000002.txt", "cmd-000003.tmp", "ans-000004.tmp"):
+    for n in ("cmd-000001.gone", "ans-000002.txt", "cmd-000003.tmp", "ans-000004.tmp",
+              "cmd-000009.lost"):
         p = k.box / n
         p.write_text("x")
         os.utime(str(p), (clock() - 3600, clock() - 3600))
-    (k.box / "cmd-000005.gone").write_text("fresh")
-    os.utime(str(k.box / "cmd-000005.gone"), (clock(), clock()))
+    for n in ("cmd-000005.gone", "cmd-000006.done", "stop.done", "cmd-000007.lost"):
+        (k.box / n).write_text("fresh")
+        os.utime(str(k.box / n), (clock(), clock()))
     ml.MacroLink(str(k.box), clock=clock)
-    assert k.files() == ["cmd-000005.gone"]
+    assert k.files() == ["cmd-000007.lost"]
 
 
 # ── what the macro carries: everything the logic builds, nothing else ────
@@ -377,9 +381,9 @@ def test_a_file_the_macros_start_sweep_set_aside_never_ran(kit):
 
 def _heartbeat(kit, offline_field):
     hb = kit.box / "heartbeat.txt"
-    parts = hb.read_text().rstrip("\r\n").split("\t")
+    parts = hb.read_text().split("\n")[0].rstrip("\r").split("\t")
     parts = parts[:11] + ([offline_field] if offline_field is not None else [])
-    hb.write_text("\t".join(parts) + "\r\n")
+    hb.write_text("\t".join(parts) + "\r\nEND\r\n")
     os.utime(str(hb), (kit.clock(), kit.clock()))
 
 
