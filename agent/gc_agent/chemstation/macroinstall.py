@@ -464,6 +464,30 @@ def _write(path, data):
     os.replace(tmp, path)
 
 
+CHANGED = "%s changed since the check: check again; nothing was changed"
+
+
+def _read_now(path):
+    """A file's bytes as they are now (None: not there), read as ``locate`` reads them."""
+    try:
+        with open(path, "rb") as fh:
+            return fh.read(MAX_USER_MAC + 1)
+    except FileNotFoundError:
+        return None
+
+
+def _unchanged_since_check(found):
+    """The re-review: a person may take minutes over the Yes/No box (the hub's) or
+    the dialog (the tray's), and someone may edit user.mac meanwhile. Right
+    before anything is written, user.mac and gchub.mac must still be exactly
+    what the check saw; else InstallError (nothing written)."""
+    seen_user = found.user_mac_bytes if found.user_mac_exists else None
+    if _read_now(found.user_mac) != seen_user:
+        raise InstallError(CHANGED % "user.mac")
+    if _read_now(found.macro) != found.macro_bytes:
+        raise InstallError(CHANGED % "gchub.mac")
+
+
 def _plan(found, mailbox, version):
     if found.problem:
         raise InstallError(found.problem)
@@ -515,6 +539,7 @@ def install(found, mailbox, version="dev", now=None, local_mailbox=None):
         return r
     if not _can_write(found.core):
         raise InstallError(NO_WRITE % found.core + "; nothing was changed")
+    _unchanged_since_check(found)
     if box:
         os.makedirs(box, exist_ok=True)
     if user_changes and found.user_mac_exists:
@@ -557,6 +582,7 @@ def uninstall(found, now=None):
         return r
     if not _can_write(found.core):
         raise InstallError(NO_WRITE % found.core + "; nothing was changed")
+    _unchanged_since_check(found)
     if new_user != found.user_mac_bytes:
         r.backup = _backup_path(found.user_mac, (now or _stamp)())
         with open(r.backup, "xb") as fh:

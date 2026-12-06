@@ -214,37 +214,41 @@ def _tell(text, title="GC agent"):  # pragma: no cover - a Windows dialog
     ctypes.windll.user32.MessageBoxW(None, text, title, 0x0 | 0x40 | 0x40000)
 
 
-def _install_macro(agent, root):  # pragma: no cover - desktop only
+def _install_macro(agent, root, locate=None, ask=None, tell=None, mailbox=None):
+    """The tray's Install: locate, ask (the dry run's words), install. A user.mac
+    edited while the dialog was up is refused by macroinstall (nothing written)."""
     from .chemstation import macroinstall, macrosetup
-    found = macroinstall.locate()
-    mailbox = str(Path(root) / "cs-mailbox")
+    ask, tell = ask or _ask, tell or _tell
+    found = (locate or macroinstall.locate)()
+    mailbox = mailbox or str(Path(root) / "cs-mailbox")
     version = agent.snapshot().get("version") or "dev"
     if found.problem:
-        _tell("The GC Hub macro can't be installed: %s." % found.problem)
+        tell("The GC Hub macro can't be installed: %s." % found.problem)
         return
-    if not _ask(install_prompt(found, mailbox, version)):
+    if not ask(install_prompt(found, mailbox, version)):
         return
     try:
         lines = macrosetup.install_lines(found, mailbox, version)
     except (macroinstall.InstallError, OSError) as exc:
-        _tell("The GC Hub macro wasn't installed: %s" % getattr(exc, "reason", exc))
+        tell("The GC Hub macro wasn't installed: %s" % getattr(exc, "reason", exc))
         return
     agent.request("macro-refresh")
-    _tell("\n".join(lines))
+    tell("\n".join(lines))
 
 
-def _remove_macro(agent):  # pragma: no cover - desktop only
+def _remove_macro(agent, locate=None, ask=None, tell=None):
     from .chemstation import macroinstall, macrosetup
-    found = macroinstall.locate()
-    if not _ask(remove_prompt(found)):
+    ask, tell = ask or _ask, tell or _tell
+    found = (locate or macroinstall.locate)()
+    if not ask(remove_prompt(found)):
         return
     try:
         lines = macrosetup.remove_lines(found)
     except (macroinstall.InstallError, OSError) as exc:
-        _tell("The GC Hub macro wasn't removed: %s" % getattr(exc, "reason", exc))
+        tell("The GC Hub macro wasn't removed: %s" % getattr(exc, "reason", exc))
         return
     agent.request("macro-refresh")
-    _tell("\n".join(lines))
+    tell("\n".join(lines))
 
 
 def run_with_tray(agent, agent_main, root):  # pragma: no cover - needs a desktop session

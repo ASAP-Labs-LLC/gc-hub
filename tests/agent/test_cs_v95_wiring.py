@@ -481,3 +481,59 @@ def test_the_tray_offers_install_and_remove_only_where_the_hub_allows_it():
     assert not tray.macro_items_visible({"log_enabled": True, "macro_install_allowed": False})
     assert not tray.macro_items_visible({"log_enabled": True})
     assert not tray.macro_items_visible({"log_enabled": False, "macro_install_allowed": True})
+
+
+# ── the re-review: user.mac edited while the person decides ─────────────────
+EDIT = b"Macro \"lab-extra.mac\", go\r\n"
+
+
+def test_a_hub_install_never_loses_an_edit_made_while_the_box_is_up(tmp_path, hub, clock,
+                                                                    parts):
+    parts.found = parts.gc2.locate()
+    person = PersonAtThePC(None)                     # the box stays up
+    lb = _bridge(tmp_path, hub, clock, parts, cfg=ALLOWED, person=person)
+    lb.step()
+    _install(lb, "csr_26")
+    with open(str(parts.gc2.core / "user.mac"), "ab") as fh:   # someone edits user.mac
+        fh.write(EDIT)
+    person.done("yes")
+    lb.step()
+    f = _final(hub, "csr_26")
+    assert f["state"] == "failed" and "user.mac changed since the check: check again" in f["error"]
+    assert (parts.gc2.core / "user.mac").read_bytes() == GC2_USER_MAC + EDIT
+    assert not (parts.gc2.core / "gchub.mac").exists()
+
+
+class _Agent:
+    def __init__(self):
+        self.requests = []
+
+    def snapshot(self):
+        return {"version": "9.5.0"}
+
+    def request(self, action):
+        self.requests.append(action)
+
+
+@pytest.mark.parametrize("op", ["install", "remove"])
+def test_the_trays_install_and_remove_never_lose_an_edit(tmp_path, parts, op):
+    """The tray locates, asks, then acts: an edit made while its dialog is up wins."""
+    from gc_agent import tray
+    from gc_agent.chemstation import macroinstall as mi
+    if op == "remove":
+        mi.install(parts.gc2.locate(), BOX, version="9.5.0")
+    before = (parts.gc2.core / "user.mac").read_bytes()
+    told, agent = [], _Agent()
+
+    def ask(_text):                                  # the person reads, someone edits meanwhile
+        with open(str(parts.gc2.core / "user.mac"), "ab") as fh:
+            fh.write(EDIT)
+        return True
+    kw = dict(locate=parts.gc2.locate, ask=ask, tell=told.append)
+    if op == "install":
+        tray._install_macro(agent, str(tmp_path / "root"), mailbox=BOX, **kw)
+    else:
+        tray._remove_macro(agent, **kw)
+    assert "user.mac changed since the check: check again" in told[-1]
+    assert (parts.gc2.core / "user.mac").read_bytes() == before + EDIT
+    assert agent.requests == []

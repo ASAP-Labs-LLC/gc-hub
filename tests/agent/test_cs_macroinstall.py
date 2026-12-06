@@ -335,3 +335,49 @@ def test_uninstall_keeps_lines_after_the_block(tmp_path):
 def test_install_makes_the_mailbox_folder(gc2):
     mi.install(gc2.locate(), MAILBOX, version="9.5.0", local_mailbox=str(gc2.mailbox))
     assert gc2.mailbox.is_dir()
+
+
+# ── the re-review: an install never loses an edit made while the person decided ─
+EDIT = b"Macro \"lab-extra.mac\", go\r\n"
+
+
+def test_install_refuses_when_user_mac_changed_since_the_check(gc2):
+    """The hub's Yes/No box and the tray's dialog stay up while a person decides:
+    a line added to user.mac meanwhile is never written over (and nothing else
+    changes: no backup, no gchub.mac)."""
+    found = gc2.locate()
+    with open(found.user_mac, "ab") as fh:
+        fh.write(EDIT)
+    before = gc2.snapshot()
+    with pytest.raises(mi.InstallError) as e:
+        mi.install(found, MAILBOX, version="9.5.0")
+    assert e.value.reason == "user.mac changed since the check: check again; nothing was changed"
+    assert gc2.snapshot() == before
+    assert (gc2.core / "user.mac").read_bytes() == GC2_USER_MAC + EDIT
+
+
+def test_install_refuses_a_user_mac_made_since_the_check(tmp_path):
+    g = GC2(tmp_path, user_mac=None)
+    found = g.locate()
+    (g.core / "user.mac").write_bytes(EDIT)
+    with pytest.raises(mi.InstallError) as e:
+        mi.install(found, MAILBOX, version="9.5.0")
+    assert "user.mac changed since the check" in e.value.reason
+    assert (g.core / "user.mac").read_bytes() == EDIT
+
+
+def test_uninstall_refuses_when_user_mac_changed_since_the_check(gc2):
+    mi.install(gc2.locate(), MAILBOX, version="9.5.0")
+    found = gc2.locate()
+    with open(found.user_mac, "ab") as fh:
+        fh.write(EDIT)
+    installed = (gc2.core / "user.mac").read_bytes()
+    with pytest.raises(mi.InstallError) as e:
+        mi.uninstall(found)
+    assert e.value.reason == "user.mac changed since the check: check again; nothing was changed"
+    assert (gc2.core / "user.mac").read_bytes() == installed and (gc2.core / "gchub.mac").exists()
+
+
+def test_an_unchanged_user_mac_installs_as_before(gc2):
+    r = mi.install(gc2.locate(), MAILBOX, version="9.5.0")
+    assert r.changed and (gc2.core / "user.mac").read_bytes().startswith(GC2_USER_MAC)
