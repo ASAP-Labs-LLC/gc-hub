@@ -186,3 +186,62 @@ def test_a_bare_return_does_nothing_in_a_macro_with_no_caller(tmp_path, clock):
     assert "cannot be called by its name alone" in mac.cps["cp"].err_msg
     with pytest.raises(MacroError):
         parse_file('Name T4\n  Print "x"\n  Local a\nEndMacro\n')
+
+
+# ── the coordinator's re-review of af938e3 ────────────────────────────────
+TOO_LARGE = "number too large to read exactly"
+
+
+@pytest.mark.parametrize("value,text", [
+    (9999999999.0, "9999999999"), (-9999999999.0, "-9999999999"), (0.0, "0"),
+    (9999999999.5, "9999999999.5"), (99999.0, "99999"), (100000.0, "100000"),
+    (1000000000.0, "1000000000")])
+def test_a_number_below_ten_billion_reads_with_every_digit(env, value, text):
+    """GCHubNum$ prints two parts of up to five digits each through Val$ (six
+    significant digits), so every whole number below 10^10 is exact."""
+    _amount(env, value)
+    env.start()
+    vals, stats = _read(env, 8, ['TabVal(_SEQUENCE[1], "SeqTable1", 2, "Amount")'])
+    assert vals["0001"] == text and stats["0001"] == ["OK"]
+
+
+@pytest.mark.parametrize("value", [10000000000.0, -10000000000.0, 123456789012.0, 1e300])
+def test_a_number_of_ten_billion_or_more_is_an_error_never_wrong_digits(env, value):
+    """Re-review: 123456789012 read back "1.23457e+00689012" with status OK (Val$ of
+    the upper part). From 10^10 up a read answers ERR and prints nothing."""
+    _amount(env, value)
+    env.start()
+    vals, stats = _read(env, 9, ['TabVal(_SEQUENCE[1], "SeqTable1", 2, "Amount")'])
+    assert "0001" not in vals
+    assert stats["0001"][0] == "ERR" and stats["0001"][-1] == TOO_LARGE
+    assert env.mac.message_line == PLAIN
+
+
+def test_a_too_large_number_is_refused_by_the_agent_with_the_macros_words(tmp_path, clock):
+    from fakes.macro_pc import MacroPC
+    from gc_agent.chemstation.cmderrors import CmdError
+    pc = MacroPC(tmp_path, clock, rows=[{"Vial": 123456789012}])
+    with pytest.raises(CmdError) as exc:
+        pc.link().ask([cb.cell(1, "Vial", number=True)])
+    assert TOO_LARGE in exc.value.reason
+
+
+def test_a_loop_started_in_an_offline_session_touches_nothing(env):
+    """Re-review: GCHubStart refuses offline, but a loop started another way
+    (CpRequest typed in an offline session sharing the mailbox) swept the
+    mailbox first - renaming the online loop's waiting and claimed files - and
+    wrote stopped.txt over it. Offline, the loop only says so."""
+    env.mac.offline = 1.0
+    env.start()                                          # GCHubStart refuses
+    waiting = env.write(11, ["Q ACQSTATUS$"])
+    claimed = env.write(10, ["Q ACQSTATUS$"], name="cmd-000010.run")
+    before = sorted(p.name for p in env.box.iterdir())
+    env.mac.paste('CpStart "GCHUB"')
+    env.mac.paste('CpRequest "GCHUB", "GCHubLoop"')
+    env.mac.advance(6)
+    assert sorted(p.name for p in env.box.iterdir()) == before
+    assert waiting.exists() and claimed.exists()
+    assert not env.has("stopped.txt") and not env.has("heartbeat.txt")
+    assert env.mac.message_line == ("GC Hub macro not started - this is an offline "
+                                    "ChemStation session")
+    assert not env.mac.busy("GCHUB")

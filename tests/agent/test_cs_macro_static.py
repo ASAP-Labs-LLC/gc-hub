@@ -369,7 +369,15 @@ def test_no_delete_in_the_routine_path():
     assert called == set(routine)                          # every name is still a macro
     for name in routine:
         assert not any(re.match(r"(?i)print\s+[^#\s]", s) for s in _macro(name)
-                       if name not in ("GCHubEnd", "GCHubRunFile")), name   # nothing on the line
+                       if name not in ("GCHubEnd", "GCHubRunFile", "GCHubLoop")), name
+    # GCHubLoop prints only when it never ran (an offline session: it ends at once, in place
+    # of GCHubEnd, which would write stopped.txt into a mailbox an online session may use)
+    loop = _macro("GCHubLoop")
+    assert [s for s in loop if re.match(r"(?i)print\s+[^#]", s)] == [
+        'Print "GC Hub macro not started - " + wy$']
+    i = loop.index('Print "GC Hub macro not started - " + wy$')
+    assert loop[i - 1] == "If GCHubOff <> 0 Then" and loop[i + 1:i + 4] == [
+        "Else", "GCHubEnd wy$", "EndIf"]
     # ...but GCHubRunFile's one plain line after a refused line (GC-2's B0: ChemStation's red
     # "GCHUB: ..." stayed for the lab to see), only after an error
     plain = [s for s in _macro("GCHubRunFile") if re.match(r"(?i)print\s+[^#]", s)]

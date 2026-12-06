@@ -71,7 +71,8 @@ EndMacro
 Name GCHubNum$
   ! x (0 or more) as a whole number with every digit. Val$ prints only six
   ! significant digits (GC-2: Time() as 1.79653e+009), so x goes out as two
-  ! parts of up to five digits each, each printed whole
+  ! parts of up to five digits each, each printed whole - exact below 10^10
+  ! (a read of a larger number answers ERR in GCHubRunFile)
   Parameter x
   Local h, lo, lo$
   If x < 0 Then
@@ -664,7 +665,14 @@ Name GCHubRunFile
               GCHubA = 0
               Evaluate "GCHubA = " + bd$
               If GCHubE = 0 Then
-                Print #93, "L" + tg$ + Chr$(9) + GCHubDec$(GCHubA)
+                ! GCHubNum$ is exact below 10^10 only (two parts of five digits, each
+                ! through Val$), so a larger number is an error, never wrong digits
+                If (GCHubA >= 100000 * 100000) Or (GCHubA <= 0 - 100000 * 100000) Then
+                  GCHubE = 1
+                  GCHubM$ = "number too large to read exactly"
+                Else
+                  Print #93, "L" + tg$ + Chr$(9) + GCHubDec$(GCHubA)
+                EndIf
               EndIf
             EndIf
           EndIf
@@ -954,11 +962,14 @@ Name GCHubLoop
   If Check(Variable, _Offline) = 1 Then
     GCHubOff = _Offline
   EndIf
+  ! offline, the loop touches nothing - the mailbox may be an online
+  ! session's (no sweep, no rename, no stopped.txt)
   If GCHubOff <> 0 Then
     GCHubFatal$ = "this is an offline ChemStation session"
+  Else
+    GCHubSweep "txt", "gone"
+    GCHubSweep "run", "lost"
   EndIf
-  GCHubSweep "txt", "gone"
-  GCHubSweep "run", "lost"
   GCHubHbFails = 0
   GCHubBeats = 0
   GCHubBeatAt = 0
@@ -1005,7 +1016,11 @@ Name GCHubLoop
     EndIf
   EndWhile
   GCHubRun = 0
-  GCHubEnd wy$
+  If GCHubOff <> 0 Then
+    Print "GC Hub macro not started - " + wy$
+  Else
+    GCHubEnd wy$
+  EndIf
 EndMacro
 
 Name GCHubStopFile$
