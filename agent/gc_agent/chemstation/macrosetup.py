@@ -80,16 +80,23 @@ def windows_confirm(text, timeout_s, done):  # pragma: no cover - a Windows dial
     "yes", "no", "timeout" (MessageBoxTimeoutW gave up) or "no-session" (no
     interactive desktop, or the PC is locked)."""
     def ask():
-        import ctypes
-        user32 = ctypes.windll.user32
-        desk = user32.OpenInputDesktop(0, False, 0x0100)       # DESKTOP_SWITCHDESKTOP
-        if not desk:
-            return done("no-session")
-        user32.CloseDesktop(desk)
-        # MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SYSTEMMODAL | MB_SETFOREGROUND | MB_TOPMOST
-        flags = 0x4 | 0x30 | 0x100 | 0x1000 | 0x10000 | 0x40000
-        r = user32.MessageBoxTimeoutW(None, text, CONFIRM_TITLE, flags, 0, int(timeout_s * 1000))
-        done({6: "yes", 7: "no", 32000: "timeout"}.get(r, "no-session"))
+        try:
+            import ctypes
+            user32 = ctypes.windll.user32
+            desk = user32.OpenInputDesktop(0, False, 0x0100)   # DESKTOP_SWITCHDESKTOP
+            if not desk:
+                return done("no-session")
+            user32.CloseDesktop(desk)
+            # MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SYSTEMMODAL | MB_SETFOREGROUND |
+            # MB_TOPMOST; MessageBoxTimeoutW (user32, undocumented but there since XP) gives
+            # 32000 when the time is up
+            flags = 0x4 | 0x30 | 0x100 | 0x1000 | 0x10000 | 0x40000
+            r = user32.MessageBoxTimeoutW(None, text, CONFIRM_TITLE, flags, 0,
+                                          int(timeout_s * 1000))
+            done({6: "yes", 7: "no", 32000: "timeout"}.get(r, "no-session"))
+        except Exception:                 # no box could be shown: nobody could say Yes
+            log.exception("the Yes/No box for the GC Hub macro's install couldn't be shown")
+            done("no-session")
     threading.Thread(target=ask, name="gchub-confirm", daemon=True).start()
 
 
