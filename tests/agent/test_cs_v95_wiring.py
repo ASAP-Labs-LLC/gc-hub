@@ -577,3 +577,54 @@ def test_the_bridge_clears_what_the_macro_renamed_even_while_idle(tmp_path, hub,
     left = sorted(n.upper() for n in os.listdir(str(box)))
     assert not any(n.startswith("STOP") or n.endswith(".DONE") for n in left), left
     assert "CMD-000042.GONE" in left and "CMD-000043.GONE" not in left
+
+
+OTHER_MAC = b"! someone else's gchub.mac\r\nName Other\r\nEndMacro\r\n"
+
+
+def _backups(core):
+    import os
+    return sorted(n for n in os.listdir(str(core)) if n.lower().startswith("user.mac.gchub-"))
+
+
+def test_a_hub_install_refuses_a_gchub_mac_changed_while_the_box_is_up(tmp_path, hub, clock,
+                                                                       parts):
+    """The re-review's mutant N3, the hub's Yes/No path."""
+    parts.found = parts.gc2.locate()
+    person = PersonAtThePC(None)
+    lb = _bridge(tmp_path, hub, clock, parts, cfg=ALLOWED, person=person)
+    lb.step()
+    _install(lb, "csr_27")
+    (parts.gc2.core / "gchub.mac").write_bytes(OTHER_MAC)        # put there meanwhile
+    person.done("yes")
+    lb.step()
+    f = _final(hub, "csr_27")
+    assert f["state"] == "failed" and "gchub.mac changed since the check: check again" in f["error"]
+    assert (parts.gc2.core / "gchub.mac").read_bytes() == OTHER_MAC
+    assert (parts.gc2.core / "user.mac").read_bytes() == GC2_USER_MAC
+    assert _backups(parts.gc2.core) == []
+
+
+@pytest.mark.parametrize("op", ["install", "remove"])
+def test_the_trays_install_and_remove_refuse_a_gchub_mac_changed_meanwhile(tmp_path, parts, op):
+    """The re-review's mutant N3, the tray's path."""
+    from gc_agent import tray
+    from gc_agent.chemstation import macroinstall as mi
+    if op == "remove":
+        mi.install(parts.gc2.locate(), BOX, version="9.5.0")
+    user_before = (parts.gc2.core / "user.mac").read_bytes()
+    backups_before = _backups(parts.gc2.core)
+    told, agent = [], _Agent()
+
+    def ask(_text):
+        (parts.gc2.core / "gchub.mac").write_bytes(OTHER_MAC)
+        return True
+    kw = dict(locate=parts.gc2.locate, ask=ask, tell=told.append)
+    if op == "install":
+        tray._install_macro(agent, str(tmp_path / "root"), mailbox=BOX, **kw)
+    else:
+        tray._remove_macro(agent, **kw)
+    assert "gchub.mac changed since the check: check again" in told[-1]
+    assert (parts.gc2.core / "gchub.mac").read_bytes() == OTHER_MAC
+    assert (parts.gc2.core / "user.mac").read_bytes() == user_before
+    assert _backups(parts.gc2.core) == backups_before and agent.requests == []

@@ -381,3 +381,40 @@ def test_uninstall_refuses_when_user_mac_changed_since_the_check(gc2):
 def test_an_unchanged_user_mac_installs_as_before(gc2):
     r = mi.install(gc2.locate(), MAILBOX, version="9.5.0")
     assert r.changed and (gc2.core / "user.mac").read_bytes().startswith(GC2_USER_MAC)
+
+
+# the re-review's mutant N3: the gchub.mac half of the re-read before writing
+OTHER_MAC = b"! someone else's gchub.mac\r\nName Other\r\nEndMacro\r\n"
+
+
+def _backups(core):
+    return sorted(n for n in os.listdir(str(core)) if n.lower().startswith("user.mac.gchub-"))
+
+
+@pytest.mark.parametrize("older", [False, True])
+def test_install_refuses_when_gchub_mac_changed_since_the_check(gc2, older):
+    """gchub.mac put in CORE (or an older GC Hub one changed) between the check
+    and the install: refused, nothing written, no backup."""
+    if older:
+        (gc2.core / "gchub.mac").write_bytes(
+            mi.render_macro(MAILBOX, kind="installed", version="9.4.9"))
+    found = gc2.locate()
+    (gc2.core / "gchub.mac").write_bytes(OTHER_MAC)
+    snap = gc2.snapshot()
+    with pytest.raises(mi.InstallError) as e:
+        mi.install(found, MAILBOX, version="9.5.0")
+    assert e.value.reason == "gchub.mac changed since the check: check again; nothing was changed"
+    assert gc2.snapshot() == snap and _backups(gc2.core) == []
+    assert (gc2.core / "gchub.mac").read_bytes() == OTHER_MAC
+    assert (gc2.core / "user.mac").read_bytes() == GC2_USER_MAC
+
+
+def test_uninstall_refuses_when_gchub_mac_changed_since_the_check(gc2):
+    mi.install(gc2.locate(), MAILBOX, version="9.5.0")
+    found = gc2.locate()
+    (gc2.core / "gchub.mac").write_bytes(OTHER_MAC)
+    snap = gc2.snapshot()
+    with pytest.raises(mi.InstallError) as e:
+        mi.uninstall(found)
+    assert "gchub.mac changed since the check" in e.value.reason
+    assert gc2.snapshot() == snap
