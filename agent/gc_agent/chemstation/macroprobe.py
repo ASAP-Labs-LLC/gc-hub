@@ -16,7 +16,7 @@ from datetime import datetime
 from . import cmdbuild as cb
 from . import macroinstall as mi
 from . import macrolink as ml
-from .cmdline import CmdError
+from .cmderrors import CmdError
 
 AT_PC = "--i-am-at-the-pc"
 INSTALL_FLAG = "--yes-install-into-chemstation"

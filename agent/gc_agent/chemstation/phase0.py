@@ -45,7 +45,7 @@ from datetime import datetime
 
 from . import cmdbuild as cb
 from . import rules, seqtable
-from .cmdline import CONSENT_LOST, AnswerMissing, CmdError, NotTaken, Unavailable
+from .cmderrors import CONSENT_OFF as CONSENT_LOST, AnswerMissing, CmdError, NotTaken, Unavailable
 
 log = logging.getLogger("gc_agent.chemstation.phase0")
 

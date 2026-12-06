@@ -16,7 +16,7 @@ table`` (``cmdline`` CLI) before anything is written."""
 from __future__ import annotations
 
 from . import cmdbuild as cb
-from .cmdline import CmdError
+from .cmderrors import CmdError
 from .runner import check_run
 
 SAMPLE_TYPE = 1          # "Sample" (to confirm in phase 0: --read-table shows today's rows)

@@ -43,7 +43,7 @@ from .. import util
 from ..client import NetworkError, unreachable
 from . import cmdbuild as cb
 from . import logrules, seqtable
-from .cmdline import CONSENT_LOST, CmdError, NotTaken
+from .cmderrors import CONSENT_OFF as CONSENT_LOST, CmdError, NotTaken
 from .runner import check_run, parse_next
 
 log = logging.getLogger("gc_agent.chemstation.seqrunner")

@@ -61,30 +61,7 @@ DISABLED = ("ChemStation's window isn't taking input (a dialog is open); stopped
 CHANGED = "ChemStation's window or command line changed while the agent was typing; stopped"
 
 
-class CmdError(Exception):
-    def __init__(self, reason):
-        super().__init__(reason)
-        self.reason = reason
-
-
-class Unavailable(CmdError):
-    """The window or the box isn't there (exactly one); nothing was sent."""
-
-
-class Refused(CmdError):
-    """Not a built, allowlisted command, or consent is off; nothing was sent."""
-
-
-class Busy(CmdError):
-    """Someone is typing in ChemStation's command line; nothing was sent."""
-
-
-class NotTaken(CmdError):
-    """ChemStation did not take the command in time; the box was cleared."""
-
-
-class AnswerMissing(CmdError):
-    """A readback did not come back (complete) in time."""
+from .cmderrors import AnswerMissing, Busy, CmdError, NotTaken, Refused, Unavailable  # noqa: E402,F401
 
 
 class FileInUse(CmdError):

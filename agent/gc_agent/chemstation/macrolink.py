@@ -35,7 +35,7 @@ import threading
 import time
 
 from . import cmdbuild as cb
-from .cmdline import AnswerMissing, Busy, CmdError, NotTaken, Refused, Unavailable
+from .cmderrors import CONSENT_OFF, AnswerMissing, Busy, CmdError, NotTaken, Refused, Unavailable
 
 log = logging.getLogger("gc_agent.chemstation.macrolink")
 
@@ -58,7 +58,6 @@ LEFTOVER_S = 600.0           # leftovers older than this are cleared when a link
 def answer_wait(lines):
     """Seconds to wait for an answer once the macro claimed a file of ``lines``."""
     return ANSWER_TIMEOUT_S + PER_LINE_S * lines
-CONSENT_OFF = "Allow remote control is off at this PC (tray)"
 NOT_RUNNING = "the GC Hub macro isn't running in ChemStation (%s)"
 HB_NAME, HB_TMP, STOPPED, STOP = "heartbeat.txt", "heartbeat.tmp", "stopped.txt", "stop.txt"
 SEQ_RE = re.compile(r"(?:cmd|ans)-(\d{6})\.(?:txt|tmp|run|gone|lost)\Z")
