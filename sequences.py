@@ -1108,13 +1108,15 @@ def check_qc_first(before: list, after: list) -> None:
 
 def _in_table(conn, iid: str, seq: dict, rows: list) -> set:
     """v9.4: the waiting runs ChemStation holds in its own sequence table and
-    may start without asking (the GC reads its command line, the sequence
-    runs): leased by a table go. Paused, they may change (the agent compares
-    the hub's runs with its table before it resumes)."""
+    may start without asking (a table-mode agent, the sequence runs): leased
+    by a table go. Paused, they may change (the agent compares the hub's runs
+    with its table before it resumes). v9.5: any macro-driven agent's (its
+    block has ``macro``), whatever the macro says now: the runs are still in
+    ChemStation's table while it doesn't answer for a moment."""
     if seq["state"] not in IN_FLIGHT:
         return set()
     block, _seen = cs_store.agent_cs.get(iid, db=conn)
-    if not block or block.get("cmdline") != "ok":
+    if not block or not ("macro" in block or block.get("cmdline") == "ok"):
         return set()
     return {r["id"] for r in rows if r["state"] == "waiting" and r.get("leased_at")}
 

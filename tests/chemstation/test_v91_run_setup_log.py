@@ -65,9 +65,9 @@ def test_item_2_found_through_the_log():
 
 def test_item_9_carries_the_lock():
     nine = item(9)
-    # v9.4: the lock that is left is ChemStation's command line (test_v94_control_lock.py)
+    # v9.5: the lock that is left is the GC Hub macro's (test_v95_control_lock.py)
     assert nine["done"] is False and nine["action"] is None
-    assert nine["detail"].startswith("Remote control needs ChemStation's command line")
+    assert nine["detail"].startswith("Remote control is locked: ")
 
 
 def test_unlocked_item_1_is_still_the_bridge():

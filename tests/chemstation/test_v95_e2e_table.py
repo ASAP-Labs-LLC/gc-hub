@@ -1,7 +1,9 @@
-"""v9.4 end to end, in one process: the hub's real routes (chemstation_api
-on a Flask test client) and gate, the agent's table runner on the fake
-ChemStation (its log read back by the real reader). DDE stays locked; the
-GC is unlocked by the command line and the four recorded steps. A sequence
+"""v9.5 end to end, in one process (v9.4's, moved onto the macro): the hub's
+real routes (chemstation_api on a Flask test client) and gate, the agent's
+table runner over the GC Hub macro (the real gchub.mac run by the
+interpreter fake on the fake ChemStation, its log read back by the real
+reader). DDE stays locked; the GC is unlocked by the macro running and the
+four recorded steps. A sequence
 of Blank, AF26 and two samples starts as blocks: ChemStation's table holds
 the Blank and the AF26 and stops by itself after the AF26; the hub's
 verdict decides: a pass writes the two samples as the next block, a fail
@@ -30,16 +32,17 @@ import ingest_api  # noqa: E402
 import run_setup  # noqa: E402
 import sequences  # noqa: E402
 import store  # noqa: E402
-from fakes import fake_cmdline as fk  # noqa: E402
-from gc_agent.chemstation import cmdline, corelog, logrules  # noqa: E402
+from fakes.macro_pc import MacroPC  # noqa: E402
+from gc_agent.chemstation import corelog, logrules  # noqa: E402
 from gc_agent.chemstation.outbox import Outbox  # noqa: E402
 from gc_agent.chemstation.seqrunner import SeqRunner  # noqa: E402
 from gc_agent.client import HubClient, HubResponse  # noqa: E402
 from gc_agent.ledger import Ledger  # noqa: E402
 
 BLOCK = dict(OK_BLOCK, service="log", cp_status=None, inst_name="D7096", detail=None,
-             abort_supported=True, vial_supported=False, control_enabled=True, cmdline="ok",
-             cmdline_detail=None, acq_status="PRERUN", sequence_on=0, method_on=0)
+             abort_supported=True, vial_supported=False, control_enabled=True, macro="ok",
+             macro_detail=None, macro_version="9.5.0", acq_status="PRERUN", sequence_on=0,
+             method_on=0)
 
 
 class FlaskClient(HubClient):
@@ -104,11 +107,9 @@ class World:
     def __init__(self, h, client, tmp_path, clock):
         self.h, self.client, self.clock = h, client, clock
         log = tmp_path / "HPCORELOG-ONLINE.TXT"
-        self.cs = fk.FakeCmdChemStation(clock, log_path=log,
-                                        answers=(fk.CS_ANSWERS, str(tmp_path / "a")))
-        self.cl = cmdline.CmdLine(fk.FakeWin32(self.cs), answers_dir=str(tmp_path / "a"),
-                                  clock=clock, sleep=lambda s: None, consent_fn=lambda: True,
-                                  cs_answers_dir=fk.CS_ANSWERS)
+        self.pc = MacroPC(tmp_path, clock, log_path=log)
+        self.cs = self.pc.cs
+        self.cl = self.pc.link()
         ledger = Ledger(tmp_path / "ledger.db")
         self.outbox = Outbox(ledger, clock=clock)
         self.tail = corelog.LogTail(str(log))
@@ -127,8 +128,7 @@ class World:
 
     def step(self, n=1, dt=5.0):
         for _ in range(n):
-            self.clock.advance(dt)
-            self.cs.tick()
+            self.pc.advance(dt, step=1.0)
             events = self.rules.feed(self.tail.poll(), t=self.clock())
             self.h.heartbeat("gc2", block=self.block())
             self.runner.step(self.rules.state, events)

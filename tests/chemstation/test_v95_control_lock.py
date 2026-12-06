@@ -1,9 +1,12 @@
-"""v9.4 (spec §27): remote control on a GC unlocks only when (a) its agent
-found ChemStation's command line (the block's ``cmdline`` is "ok", fresh)
-and (b) the setup page's part 3 recorded the four phase-0 steps, each with a
-named person at the GC. DDE stays locked for good (``cs_rules.BRIDGE_LOCKED``
-and its own refusals are untouched): ``bridge_locked`` keeps the DDE text,
-``control_locked`` is the new part-3 lock."""
+"""v9.5 (spec §28; v9.4's §27 lock, moved onto the macro): remote control on
+a GC unlocks only when (a) the GC Hub macro runs in ChemStation on its PC
+(the block's ``macro`` is "ok", fresh) and (b) the setup page's part 3
+recorded the four phase-0 steps, each with a named person at the GC. A v9.4
+agent's command line (``cmdline`` "ok") unlocks nothing any more. The lock
+says its real reason in plain words, with the Help page's entry for it. DDE
+stays locked for good (``cs_rules.BRIDGE_LOCKED`` and its own refusals are
+untouched): ``bridge_locked`` keeps the DDE text, ``control_locked`` is
+part 3's lock."""
 from __future__ import annotations
 
 import pytest
@@ -21,9 +24,11 @@ from cs_status import BadRequest, Refused
 TEXT = cs_rules.BRIDGE_LOCKED_TEXT
 LOG_BLOCK = dict(OK_BLOCK, service="log", cp_status=None, inst_name="D7096", detail=None,
                  abort_supported=True, vial_supported=False, control_enabled=True,
-                 cmdline="ok", cmdline_detail=None)
-NO_BOX = dict(LOG_BLOCK, cmdline="not-found", abort_supported=False,
-              cmdline_detail="ChemStation's online window isn't open")
+                 macro="ok", macro_detail=None, macro_version="9.5.0")
+NO_BOX = dict(LOG_BLOCK, macro="installed-not-running", abort_supported=False,
+              macro_detail="restart ChemStation once to start it")
+V94_BLOCK = {k: v for k, v in dict(LOG_BLOCK, cmdline="ok", cmdline_detail=None).items()
+             if not k.startswith("macro")}
 STEP = {"done_by": "Ryan", "done_at": "2026-12-05T10:00:00Z", "note": "Ana Ruiz"}
 
 
@@ -42,29 +47,69 @@ ALL_STEPS = {91: STEP, 92: STEP, 93: STEP, 94: STEP}
 
 
 # ── the rules (pure) ────────────────────────────────────────────────────────
-def test_no_box_locks_control_and_says_why():
+def test_a_macro_not_running_locks_control_and_says_why():
     f = facts(block=NO_BOX)
-    assert rsr.control_locked(f).startswith("Remote control needs ChemStation's command line")
-    assert "online window isn't open" in rsr.control_locked(f)
+    assert rsr.control_locked(f).startswith("Remote control is locked: ")
+    assert "restart ChemStation once" in rsr.control_locked(f)
     nine = items(block=NO_BOX)[9]
     assert nine["done"] is False and nine["action"] is None
     assert nine["detail"] == rsr.control_locked(f)
 
 
-@pytest.mark.parametrize("over", [{"block": None}, {"block_age_s": 900},
-                                  {"block": dict(LOG_BLOCK, cmdline=None)},
-                                  {"block": dict(LOG_BLOCK, bridge="no-chemstation")}])
-def test_a_box_not_seen_fresh_is_not_found(over):
-    assert rsr.control_locked(facts(**over)) is not None
-    assert rsr.cmdline_found(facts(**over)) is False
+# every reason: its key, the Help page's entry, and words that name the real cause
+REASONS = [
+    ({"block": None}, "not-reporting", "hasn't reported yet"),
+    ({"block_age_s": 900}, "not-reporting", "hasn't reported for a while"),
+    ({"block": V94_BLOCK}, "agent-old", "older than v9.5"),
+    ({"block": {k: v for k, v in OK_BLOCK.items()}}, "log-off", "isn't reading ChemStation's log"),
+    ({"block": dict(LOG_BLOCK, macro="not-installed", macro_detail=None)}, "not-installed",
+     "isn't installed"),
+    ({"block": dict(LOG_BLOCK, macro="installed-not-running", macro_detail=None)},
+     "not-restarted", "restart ChemStation once"),
+    ({"block": dict(LOG_BLOCK, macro="closed", macro_detail=None)}, "closed",
+     "ChemStation is closed"),
+    ({"block": dict(LOG_BLOCK, macro="offline", macro_detail=None)}, "offline", "offline"),
+    ({"block": dict(LOG_BLOCK, macro="stopped", macro_detail="someone ran GCHubStop")},
+     "stopped", "someone ran GCHubStop"),
+    ({"block": dict(LOG_BLOCK, macro="stale", macro_detail=None)}, "stopped", "isn't answering"),
+    ({"block": dict(LOG_BLOCK, bridge="no-chemstation")}, "log-off", "ChemStation's log"),
+    ({"block": dict(LOG_BLOCK, control_enabled=False)}, "remote-control",
+     "Allow remote control is off"),
+]
 
 
-def test_with_the_box_part_3_opens_and_item_9_is_the_four_steps():
+@pytest.mark.parametrize("over,reason,words", REASONS)
+def test_each_lock_names_its_real_reason_and_its_help_entry(over, reason, words):
+    lock = rsr.control_lock(facts(**over))
+    assert lock["reason"] == reason and words in lock["text"]
+    assert lock["help"] == "/help#" + rsr.LOCK_HELP[reason]
+    assert rsr.control_locked(facts(**over)) == lock["text"]
+    assert rsr.macro_running(facts(**over)) is (reason == "remote-control")
+    assert "remote control is off" not in lock["text"].lower() or reason == "remote-control"
+
+
+def test_the_rules_know_every_macro_state_the_hub_keeps():
+    assert set(rsr.MACRO_STATES) == set(cs_status.MACRO_STATES)
+
+
+def test_every_reason_has_a_help_entry():
+    assert set(rsr.LOCK_HELP) == {"not-reporting", "agent-old", "log-off", "not-installed",
+                                  "not-restarted", "closed", "offline", "stopped",
+                                  "remote-control"}
+    assert all(a.startswith("lock-") for a in rsr.LOCK_HELP.values())
+
+
+def test_a_v94_agents_command_line_unlocks_nothing():
+    assert rsr.macro_running(facts(block=V94_BLOCK)) is False
+    assert "older than v9.5" in rsr.control_locked(facts(block=V94_BLOCK))
+
+
+def test_with_the_macro_part_3_opens_and_item_9_is_the_four_steps():
     f = facts()
-    assert rsr.control_locked(f) is None and rsr.cmdline_found(f) is True
+    assert rsr.control_locked(f) is None and rsr.macro_running(f) is True
     nine = items()[9]
     assert nine["done"] is False and nine["action"] == "steps"
-    for n, (title, flag) in enumerate(rsr.CMDLINE_STEPS, 1):
+    for n, (title, flag) in enumerate(rsr.PHASE0_STEPS, 1):
         assert title in nine["detail"]
     assert "not yet" in nine["detail"]
 
@@ -81,9 +126,13 @@ def test_a_step_without_a_person_does_not_count():
     assert rsr.steps_done(facts(ticks={**ALL_STEPS, 94: dict(STEP, note=None)})) is False
 
 
-def test_the_view_carries_the_box_and_the_steps():
+def test_the_view_carries_the_macro_and_the_steps():
+    v = rsr.view(facts(block=NO_BOX))
+    assert v["macro"] == "installed-not-running"
+    assert v["lock"]["reason"] == "not-restarted" and v["lock"]["help"] == "/help#lock-not-restarted"
+    assert rsr.view(facts(block=V94_BLOCK))["macro"] is None
     v = rsr.view(facts(ticks={91: STEP}))
-    assert v["cmdline"] == "ok"
+    assert v["macro"] == "ok" and v["macro_version"] == "9.5.0" and v["lock"] is None
     assert [s["done"] for s in v["steps"]] == [True, False, False, False]
     assert v["steps"][0]["person"] == "Ana Ruiz" and v["steps"][0]["flag"] == "--read-table"
 
@@ -139,10 +188,12 @@ def test_the_checklist_says_both_locks(locked_hub):
     h.heartbeat("gc2", block=NO_BOX)
     cl = run_setup.checklist("gc2", db=h.db, now=utcnow())
     assert cl["bridge_locked"] == TEXT                           # DDE: untouched
-    assert cl["control_locked"].startswith("Remote control needs ChemStation's command line")
+    assert cl["control_locked"].startswith("Remote control is locked: ")
+    assert cl["control_lock"]["reason"] == "not-restarted"
     h.heartbeat("gc2", block=LOG_BLOCK)
     cl = run_setup.checklist("gc2", db=h.db, now=utcnow())
     assert cl["bridge_locked"] == TEXT and cl["control_locked"] is None
+    assert cl["control_lock"] is None
     b = run_setup.brief("gc2", db=h.db, now=utcnow())
     assert b["control_locked"] is None and b["bridge_locked"] == TEXT
 
@@ -161,13 +212,17 @@ def test_steps_are_recorded_only_from_the_agents_report(locked_hub):
     assert nine["done"] is True and "Ana" in nine["detail"]
 
 
-def test_steps_need_the_box(locked_hub):
+def test_steps_need_the_macro(locked_hub):
     h = locked_hub
     _log_ready(h)
     h.heartbeat("gc2", block=NO_BOX)
     with pytest.raises(Refused) as exc:
         run_setup.run_step("gc2", 1, by="Ryan", db=h.db)
-    assert "command line" in exc.value.message
+    assert "restart ChemStation once" in exc.value.message
+    h.heartbeat("gc2", block=V94_BLOCK)                       # a v9.4 agent: not any more
+    with pytest.raises(Refused) as exc:
+        run_setup.run_step("gc2", 1, by="Ryan", db=h.db)
+    assert "older than v9.5" in exc.value.message
 
 
 def test_control_unlocks_only_with_the_box_and_the_four_steps(locked_hub, monkeypatch):
@@ -177,7 +232,9 @@ def test_control_unlocks_only_with_the_box_and_the_four_steps(locked_hub, monkey
     assert run_setup.control_ok("gc2", db=h.db, now=utcnow()) == (False, 9)
     _do_steps(h)
     assert run_setup.control_ok("gc2", db=h.db, now=utcnow()) == (True, None)
-    h.heartbeat("gc2", block=NO_BOX)                      # the box went away: locked again
+    h.heartbeat("gc2", block=NO_BOX)                      # the macro went away: locked again
+    assert run_setup.control_ok("gc2", db=h.db, now=utcnow()) == (False, 9)
+    h.heartbeat("gc2", block=V94_BLOCK)                   # an older agent's command line
     assert run_setup.control_ok("gc2", db=h.db, now=utcnow()) == (False, 9)
 
 
@@ -205,7 +262,7 @@ def test_a_start_says_what_is_left_not_dde(locked_hub):
                          by="Ryan", db=h.db)
     with pytest.raises(Refused) as exc:
         sequences.start("gc2", by="Ryan", db=h.db)
-    assert "command line" in exc.value.message and "DDE" not in exc.value.message
+    assert "restart ChemStation once" in exc.value.message and "DDE" not in exc.value.message
 
 
 def test_the_dde_lock_is_untouched(locked_hub):
@@ -216,7 +273,43 @@ def test_the_dde_lock_is_untouched(locked_hub):
     assert cs_rules.BRIDGE_LOCKED is True
 
 
-def test_the_block_keeps_the_command_line_fields():
-    b = cs_status.clean_block(dict(LOG_BLOCK, cmdline="ok", cmdline_detail="x" * 300))
+def test_the_block_still_takes_a_v94_agents_command_line_fields():
+    b = cs_status.clean_block(dict(V94_BLOCK, cmdline="ok", cmdline_detail="x" * 300))
     assert b["cmdline"] == "ok" and len(b["cmdline_detail"]) == 200
-    assert cs_status.clean_block(dict(LOG_BLOCK, cmdline="maybe"))["cmdline"] is None
+    assert cs_status.clean_block(dict(V94_BLOCK, cmdline="maybe"))["cmdline"] is None
+    assert "macro" not in b
+
+
+def test_the_block_keeps_the_macro_fields_only_when_sent():
+    b = cs_status.clean_block(dict(LOG_BLOCK, macro_detail="x" * 300))
+    assert b["macro"] == "ok" and len(b["macro_detail"]) == 200 and b["macro_version"] == "9.5.0"
+    for state in ("ok", "not-installed", "installed-not-running", "stopped", "offline", "stale",
+                  "closed"):
+        assert cs_status.clean_block(dict(LOG_BLOCK, macro=state))["macro"] == state
+    bad = cs_status.clean_block(dict(LOG_BLOCK, macro="maybe", macro_version="<b>9</b>" * 20))
+    assert bad["macro"] is None and bad["macro_version"] is None
+    plain = cs_status.clean_block(dict(OK_BLOCK))
+    assert not any(k.startswith("macro") for k in plain) and "cmdline" not in plain
+
+
+# ── settings phase 0 decides (safe defaults) ────────────────────────────────
+def test_the_macro_settings_default_to_the_safe_choice():
+    d = cs_settings.clean({})
+    assert d["macro_mode"] == "cp" and d["macro_cp_guard"] is True
+    s = cs_settings.clean({"macro_mode": "direct", "macro_cp_guard": False})
+    assert s["macro_mode"] == "direct" and s["macro_cp_guard"] is False
+    for bad in ({"macro_mode": "CPMAIN"}, {"macro_mode": None}, {"macro_cp_guard": "yes"}):
+        with pytest.raises(cs_settings.CsSettingsError):
+            cs_settings.clean(bad)
+    assert cs_settings.from_row('{"macro_mode": "sideways"}')["macro_mode"] == "cp"
+
+
+def test_the_heartbeat_answer_sends_the_macro_settings(locked_hub):
+    h = locked_hub
+    cfg = cs_status.heartbeat_answer("gc2", db=h.db)["cs_config"]
+    assert cfg["macro_mode"] == "cp" and cfg["macro_cp_guard"] is True        # never saved
+    h.save_settings("gc2", bridge_enabled=False, log_bridge=True, macro_mode="direct",
+                    macro_cp_guard=False)
+    cfg = cs_status.heartbeat_answer("gc2", db=h.db)["cs_config"]
+    assert cfg["macro_mode"] == "direct" and cfg["macro_cp_guard"] is False
+    assert cfg["enabled"] is False and cfg["dde_service"] is None             # DDE: still locked

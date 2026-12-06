@@ -3,7 +3,9 @@ phase-0 steps run FROM THE HUB. Setup part 3 sends each as an allowlisted
 control request (fields only; admin password; steps 3 and 4 name who is at
 the GC); the agent runs it and reports; the outcome (with the table read
 back) shows on the page, and a step done records who and when. Control
-unlocks only after all four. The lab's table can be put back on request."""
+unlocks only after all four. The lab's table can be put back on request.
+v9.5 (spec §28): the GC's agent runs them over the GC Hub macro (its block
+says ``macro`` "ok"), no longer over ChemStation's command line."""
 from __future__ import annotations
 
 import pytest
@@ -18,8 +20,8 @@ import run_setup_rules as rsr
 from cs_status import BadRequest, Refused
 
 BLOCK = dict(OK_BLOCK, service="log", cp_status=None, inst_name="D7096", detail=None,
-             abort_supported=True, vial_supported=False, control_enabled=True, cmdline="ok",
-             cmdline_detail=None)
+             abort_supported=True, vial_supported=False, control_enabled=True, macro="ok",
+             macro_detail=None, macro_version="9.5.0")
 ROWS = [{"Vial": "1", "SampleName": "Blank", "Method": "SIMDISTB"},
         {"Vial": "2", "SampleName": "AF26", "Method": "SIMDISTB"}]
 
@@ -101,12 +103,12 @@ def test_one_step_at_a_time(hub):
     assert "still" in exc.value.message
 
 
-def test_no_box_no_steps(hub):
-    hub.heartbeat("gc2", block=dict(BLOCK, cmdline="not-found",
-                                    cmdline_detail="ChemStation's online window isn't open"))
+def test_no_macro_no_steps(hub):
+    hub.heartbeat("gc2", block=dict(BLOCK, macro="stopped",
+                                    macro_detail="someone ran GCHubStop at the PC"))
     with pytest.raises(Refused) as exc:
         run_setup.run_step("gc2", 1, by="Ryan", db=hub.db)
-    assert "online window isn't open" in exc.value.message
+    assert "someone ran GCHubStop at the PC" in exc.value.message
 
 
 def test_no_step_while_a_hub_sequence_is_on(hub):

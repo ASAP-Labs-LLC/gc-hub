@@ -1,0 +1,128 @@
+"""v9.5 stage 2 (spec §28): installing the GC Hub macro from the hub's Setup
+page. "Install on GC-x" asks the GC's agent to check (the dry run: what it
+found, what installing would change) and then to install; the agent does
+either only with Allow remote control on at its tray (a person is at the
+PC), and its own words come back to the page, ending with "Restart
+ChemStation once". The hub sends an op only (no paths, no text)."""
+from __future__ import annotations
+
+import pytest
+
+from lane_h_helpers import OK_BLOCK, cshub, set_admin_password, utcnow  # noqa: F401
+
+import cs_control
+import cs_rules
+import cs_store
+import run_setup
+from cs_status import BadRequest, Refused
+
+flask = pytest.importorskip("flask")
+
+BLOCK = dict(OK_BLOCK, service="log", cp_status=None, inst_name="D7096", detail=None,
+             abort_supported=True, vial_supported=False, control_enabled=True,
+             macro="not-installed", macro_detail=None, macro_version=None)
+LINES = ["ChemStation: C:\\Chem32 (from ChemStation.ini)", "",
+         "Installing would add 3 lines to C:\\Chem32\\CORE\\user.mac"]
+
+
+@pytest.fixture()
+def hub(cshub, monkeypatch):                   # noqa: F811
+    monkeypatch.setattr(cs_rules, "BRIDGE_LOCKED", True)
+    run_setup.BRIEFS.clear()
+    cshub.save_settings("gc2", bridge_enabled=False, log_bridge=True, cs_inst_name="D7096")
+    cshub.heartbeat("gc2", block=BLOCK)
+    return cshub
+
+
+def _report(h, rid, state, **body):
+    return cs_control.report("gc2", rid, dict(body, state=state), db=h.db)
+
+
+def test_the_ops_are_control_requests_with_no_arguments():
+    assert {"macro-check", "install-macro"} <= set(cs_store.REQUEST_OPS)
+    for op in ("macro-check", "install-macro"):
+        assert cs_control._clean_args(op, None) == {} and cs_control._clean_args(op, {}) == {}
+        with pytest.raises(BadRequest):
+            cs_control._clean_args(op, {"path": "C:\\Chem32"})
+
+
+def test_check_then_install_shows_the_agents_words(hub):
+    out = run_setup.macro_request("gc2", "check", by="Ryan", db=hub.db)
+    req = out["request"]
+    assert (req["op"], req["args"]) == ("macro-check", {})
+    v = run_setup.checklist("gc2", db=hub.db, now=utcnow())["view"]["macro_setup"]
+    assert v["action"] == "check" and v["state"] == "pending" and v["issued_by"] == "Ryan"
+    _report(hub, req["id"], "accepted")
+    _report(hub, req["id"], "done", detail="\n".join(LINES),
+            result={"lines": LINES, "installable": True})
+    v = run_setup.checklist("gc2", db=hub.db, now=utcnow())["view"]["macro_setup"]
+    assert v["state"] == "done" and v["lines"] == LINES and v["installable"] is True
+    req = run_setup.macro_request("gc2", "install", by="Ryan", db=hub.db)["request"]
+    assert (req["op"], req["args"]) == ("install-macro", {})
+    _report(hub, req["id"], "accepted")
+    done = LINES + ["Restart ChemStation once: it starts the GC Hub macro from then on."]
+    _report(hub, req["id"], "done", result={"lines": done, "installed": True})
+    v = run_setup.checklist("gc2", db=hub.db, now=utcnow())["view"]["macro_setup"]
+    assert v["action"] == "install" and v["installed"] is True and v["lines"][-1] == done[-1]
+
+
+def test_a_failed_install_says_why(hub):
+    req = run_setup.macro_request("gc2", "install", by="Ryan", db=hub.db)["request"]
+    _report(hub, req["id"], "accepted")
+    _report(hub, req["id"], "failed",
+            error="the GC Hub macro wasn't installed: ChemStation wasn't found on this PC")
+    v = run_setup.checklist("gc2", db=hub.db, now=utcnow())["view"]["macro_setup"]
+    assert v["state"] == "failed" and "wasn't found" in v["error"]
+    nine = run_setup.checklist("gc2", db=hub.db, now=utcnow())["items"][8]
+    assert nine["done"] is False                       # nothing is ticked by an install
+
+
+def test_it_needs_allow_remote_control_at_the_pc(hub):
+    hub.heartbeat("gc2", block=dict(BLOCK, control_enabled=False))
+    with pytest.raises(Refused) as exc:
+        run_setup.macro_request("gc2", "install", by="Ryan", db=hub.db)
+    assert "Allow remote control is off" in exc.value.message
+    assert "tray" in exc.value.message
+
+
+@pytest.mark.parametrize("block,words", [
+    (None, "hasn't reported for a while"),
+    ({k: v for k, v in BLOCK.items() if not k.startswith("macro")}, "older than v9.5")])
+def test_it_needs_a_v95_agent_that_reports(hub, block, words):
+    if block is None:                                     # its last word is long ago
+        hub.heartbeat("gc2", block=BLOCK, at=utcnow().replace(year=2025))
+    else:
+        hub.heartbeat("gc2", block=block)
+    with pytest.raises(Refused) as exc:
+        run_setup.macro_request("gc2", "check", by="Ryan", db=hub.db)
+    assert words in exc.value.message
+
+
+def test_one_at_a_time_and_a_known_action(hub):
+    run_setup.macro_request("gc2", "check", by="Ryan", db=hub.db)
+    with pytest.raises(Refused) as exc:
+        run_setup.macro_request("gc2", "install", by="Ryan", db=hub.db)
+    assert exc.value.reason == "busy"
+    with pytest.raises(BadRequest):
+        run_setup.macro_request("gc2", "remove", by="Ryan", db=hub.db)
+
+
+def test_installing_again_while_it_runs_is_allowed(hub):
+    """A newer agent brings a newer gchub.mac: installing again updates it."""
+    hub.heartbeat("gc2", block=dict(BLOCK, macro="ok", macro_version="9.4.9"))
+    req = run_setup.macro_request("gc2", "install", by="Ryan", db=hub.db)["request"]
+    assert req["op"] == "install-macro"
+
+
+def test_the_route(hub, monkeypatch):
+    import sequences_api
+    pw = set_admin_password(hub.db, monkeypatch)
+    app = flask.Flask(__name__)
+    app.register_blueprint(sequences_api.bp)
+    c = app.test_client()
+    path = "/api/admin/instruments/gc2/run-setup/macro"
+    assert c.post(path, json={"action": "check"}).status_code in (401, 403)
+    r = c.post(path, json={"action": "check", "password": pw})
+    assert r.status_code == 200 and r.get_json()["request"]["op"] == "macro-check"
+    r = c.post(path, json={"action": "nonsense", "password": pw})
+    assert r.status_code == 400

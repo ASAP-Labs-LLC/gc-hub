@@ -213,3 +213,21 @@ def test_a_retried_run_gets_a_new_name_in_a_table(cshub):
     sequences.resume(seq_id, by="Ryan", db=cshub.db)
     again = _ask(cshub, seq_id)
     assert again["run"]["id"] == ids[0] and again["run"]["data_file"] != first["run"]["data_file"]
+
+
+def test_a_v95_agents_table_runs_stay_put_while_its_macro_is_away(cshub):
+    """v9.5: the runs in ChemStation's table are the macro-driven agent's too, and
+    stay put while the macro doesn't answer for a moment (they are still in
+    ChemStation's table)."""
+    v95 = dict(OK_BLOCK, service="log", macro="ok", macro_detail=None, macro_version="9.5.0")
+    cshub.ready()
+    cshub.heartbeat("gc2", block=v95)
+    seq_id, ids = make_sequence(cshub.db, [{"name": "26-1183", "kind": "sample", "vial": 3},
+                                           {"name": "26-1184", "kind": "sample", "vial": 4},
+                                           {"name": "AF26", "kind": "qc", "vial": 2}])
+    body = _ask(cshub, seq_id, status=v95)
+    assert [r["id"] for r in body["table"]] == ids[1:3]
+    cshub.heartbeat("gc2", block=dict(v95, macro="stale"))
+    with pytest.raises(Refused) as exc:
+        sequences.edit_runs(seq_id, {"remove": [ids[1]]}, by="Ryan", db=cshub.db)
+    assert "sequence table" in exc.value.message

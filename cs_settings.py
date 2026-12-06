@@ -32,7 +32,12 @@ DEFAULTS = {"bridge_enabled": False, "cs_instrument": 1, "dde_service": None,
             "log_bridge": False, "cs_inst_name": None,
             "tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100,
             "cal_name": None, "default_method": None,
-            "stuck_minutes": 10, "verdict_minutes": 20, "qc_columns": {}}
+            "stuck_minutes": 10, "verdict_minutes": 20, "qc_columns": {},
+            # v9.5 (spec §28): what phase 0 decides, safe until it does. "cp": a command
+            # runs in ChemStation's own processor (CPMAIN) only after a no-op there
+            # answered (the dialog guard); "direct": in the macro's own processor
+            "macro_mode": "cp", "macro_cp_guard": True}
+MACRO_MODES = ("cp", "direct")
 RESULT_COLUMNS = (
     "2887 IBP", "2887 T5", "2887 T10", "2887 T20", "2887 T30", "2887 T40",
     "2887 T50", "2887 T60", "2887 T70", "2887 T80", "2887 T90", "2887 T95", "2887 FBP",
@@ -131,6 +136,11 @@ def clean(raw: Mapping | None, *, base: Mapping | None = None) -> dict:
     if not _whole(out["verdict_minutes"], 5, 240):
         raise CsSettingsError("verdict_minutes",
                               "QC result late after must be a whole number of minutes from 5 to 240.")
+    if out["macro_mode"] not in MACRO_MODES:
+        raise CsSettingsError("macro_mode", 'Where the macro runs commands must be "cp" '
+                                            "(ChemStation's own processor) or \"direct\".")
+    if not isinstance(out["macro_cp_guard"], bool):
+        raise CsSettingsError("macro_cp_guard", "The dialog check must be true or false.")
     columns = out["qc_columns"]
     if not isinstance(columns, Mapping):
         raise CsSettingsError("qc_columns", "The QC column pairing must be an object.")
