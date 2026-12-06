@@ -253,7 +253,7 @@ def _step_record(ticks, n: int) -> dict | None:
 
 
 def steps_done(f: Mapping) -> bool:
-    """v9.4: all four command-line steps recorded; 3 and 4 with who was at the GC."""
+    """v9.4/v9.5: all four phase-0 steps recorded; 3 and 4 with who was at the GC."""
     return all(_step_record(f.get("ticks"), n) is not None for n in STEP_ITEMS)
 
 

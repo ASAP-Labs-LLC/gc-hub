@@ -337,7 +337,7 @@ def _start_refusal(conn, inst: dict, seq: dict, run_rows: list, now: datetime) -
     """Raise ``Refused`` when the sequence must not start now (spec §7); while
     the v9.0.1 bridge lock holds, always, with the lock's reason."""
     iid, name = inst["id"], _name(inst)
-    lock = run_setup.control_lock(iid, db=conn, now=now)     # v9.4: the command line and its steps
+    lock = run_setup.control_lock(iid, db=conn, now=now)     # v9.5: the macro and its steps
     if lock is not None:
         raise Refused("control-locked", f"Remote control isn't available on {name} yet. {lock}")
     if not _agent_live(conn, iid, now):

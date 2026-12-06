@@ -47,7 +47,7 @@ def phase0_open(block) -> bool:
 
 STEPS_TEXT = ("Record the four remote-control steps first (Setup, part 3), each with the "
               "person who was at the GC.")
-ITEM9_STEPS_TEXT = ("The four command-line steps are recorded only from the GC PC's own report: "
+ITEM9_STEPS_TEXT = ("The four remote-control steps are recorded only from the GC PC's own report: "
                     "run each from its button on the Setup page; this line is done when all four "
                     "worked.")
 PERSON_RE = re.compile(r"[A-Za-z][A-Za-z .'\-]{1,59}")
@@ -320,8 +320,8 @@ def _person(step: Any, person: Any) -> Optional[str]:
 
 def tick_item(iid: str, item: Any, *, done: Any, by: str, db=None, step: Any = None,
               person: Any = None) -> dict:
-    """Tick or untick item 7 or 9. v9.4, while DDE is locked: item 9 is the
-    four command-line steps, recorded only from the GC PC's own reports
+    """Tick or untick item 7 or 9. v9.4/v9.5, while DDE is locked: item 9 is
+    the four phase-0 steps, recorded only from the GC PC's own reports
     (``step_reported``); it is never ticked here (``step``/``person`` are
     refused with it)."""
     if isinstance(item, bool) or item not in TICKABLE:
