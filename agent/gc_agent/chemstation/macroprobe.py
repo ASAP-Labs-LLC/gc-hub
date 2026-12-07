@@ -452,6 +452,12 @@ def _status(say, link):
         "version %s." % (hb.age, hb.counter or 0, hb.cp, hb.kind, hb.version))
     say("ChemStation's InstName: %s. Last mode used: %s. Processors: %s."
         % (hb.inst_name, hb.mode, ", ".join(hb.cps)))
+    # the quick-check of b890030: a timing run must know whether table writes go several
+    # commands a file (the macro skips after a failed one) or one a file (an older macro)
+    say("Batching: on (the macro skips the commands after a failed one, so table writes go "
+        "up to %d commands a file)." % ml.BATCH_C if "skip" in hb.caps else
+        "Batching: off (this macro doesn't say it skips the commands after a failed one: an "
+        "older macro, loaded until ChemStation restarts), so table writes go one command a file.")
     if hb.skew is not None:
         say("ChemStation's Time() and the time on the heartbeat file it wrote (FileStat TIME) "
             "differ by %.0f s, as ChemStation measured it (GCHubStart compares the two to see a "

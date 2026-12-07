@@ -92,7 +92,7 @@ def test_rows_left_under_a_window_at_the_blocks_end_are_cleared_once_it_closes(t
     k.step(5)
     assert len(k.cs.table) == 2                          # not under the window
     k.pc.windows.close()
-    k.step(5)
+    k.step(13)                                           # tried at most once a minute
     assert k.cs.table == [] and len(_dels(k)) == 2
 
 
@@ -116,7 +116,7 @@ def test_partial_rows_left_under_a_window_are_the_hubs_own_then_cleared(tmp_path
     assert words != seqrunner.SOMEONES and "hub's own unfinished rows" in words
     k.pc.dialog(False)
     k.pc.windows.close()                                   # the person is done
-    k.step(5)
+    k.step(13)                                             # tried at most once a minute
     assert k.cs.table == [] and k.runner._not_ours() is None
 
 
@@ -198,3 +198,125 @@ def test_a_rename_that_said_error_but_renamed_is_not_tried_again(tmp_path, clock
     env.mac.advance(6)
     assert env.has("ans-000006.txt") and env.mac.busy("GCHUB")
     assert env.mac.rename_calls.count("ans-000006.tmp") == 1
+
+
+# ── the quick-check of b890030: four leftovers ────────────────────────────────
+def _left_after_block(tmp_path, hub, clock):
+    from seqkit import BLANK, QC, go
+    from test_cs_seqrunner import _seq
+    k = _kit2(tmp_path, hub, clock)
+    _seq(k, go(BLANK, [QC]))
+    assert k.run_until(lambda: len(k.cs.injections) == 2 and k.cs.phase == "postrun")
+    k.pc.windows.open("Sequence Table: D7096")
+    assert k.run_until(lambda: k.runner.t is None)
+    return k
+
+
+def test_appended_row_left_alone(tmp_path, hub, clock):
+    """B8: a person's row appended to the hub's left block makes the table theirs."""
+    k = _left_after_block(tmp_path, hub, clock)
+    k.cs.table.append(dict(k.cs.columns, Vial=9, SampleName="theirs"))
+    k.pc.windows.close()
+    k.step(5)
+    assert len(k.cs.table) == 3 and len(_dels(k)) == 1
+
+
+def test_an_edit_back_to_row_0s_value_in_a_whole_block_is_left_alone(tmp_path, hub, clock):
+    """The block was written and read back whole, so only an exact match is the hub's:
+    a person moving the QC to vial 1 (row 0's value) is their edit."""
+    k = _left_after_block(tmp_path, hub, clock)
+    assert k.cs.table[1]["Vial"] != k.cs.columns["Vial"]
+    k.cs.table[1]["Vial"] = k.cs.columns["Vial"]
+    k.pc.windows.close()
+    k.step(5)
+    assert len(k.cs.table) == 2 and len(_dels(k)) == 1
+
+
+def test_a_whole_block_trimmed_to_its_first_row_is_left_alone(tmp_path, hub, clock):
+    k = _left_after_block(tmp_path, hub, clock)
+    del k.cs.table[1:]                                     # the person deletes the QC row
+    k.pc.windows.close()
+    k.step(5)
+    assert len(k.cs.table) == 1 and len(_dels(k)) == 1
+
+
+def test_n3_the_check_under_agent_lock_decides(tmp_path, clock, monkeypatch):
+    """B4: the heartbeat judged before agent.lock says "skip", the one judged under it
+    doesn't: one command a file, and nothing after the failure."""
+    monkeypatch.setattr(mi, "TEMPLATE", str(OLD_MAC))
+    pc = MacroPC(tmp_path, clock, rows=[{"Vial": 1, "SampleName": "lab1"},
+                                        {"Vial": 2, "SampleName": "lab2"}])
+    link = pc.link()
+    real_hb, n = link.heartbeat, {"status": 0}
+    real_status = link.status
+
+    def _skip(h):
+        if h is not None:
+            h.caps = ["skip"]
+        return h
+
+    def status():
+        n["status"] += 1
+        if n["status"] == 1:                       # the _ready before agent.lock
+            link.heartbeat = lambda: _skip(real_hb())
+            try:
+                return real_status()
+            finally:
+                link.heartbeat = real_hb
+        return real_status()
+    link.status = status
+    link.heartbeat = lambda: _skip(real_hb())      # the sizing read says skip too
+    sent = []
+    link.on_sent = sent.append
+    with pytest.raises(ml.CmdError):
+        link.send_many([cb.set_text(1, "SampleName", "A"), cb.set_text(200, "SampleName", "B"),
+                        cb.set_text(2, "SampleName", "C")])
+    assert sent and all(len(s["commands"]) == 1 for s in sent)
+    assert pc.cs.table[1]["SampleName"] == "lab2"   # nothing after the failure
+
+
+def test_a_pending_clear_is_tried_about_once_a_minute_and_warned_once(tmp_path, hub, clock,
+                                                                      caplog):
+    """Item 1: with the clear pending, the sequence off and no window open, but ChemStation
+    not allowing a sequence (a person's single run being set up), the runner read the whole
+    table every pass: about 48 read files a minute, and a warning each time."""
+    import logging
+    k = _left_after_block(tmp_path, hub, clock)
+    k.pc.windows.close()
+    k.cs.dialog_open = True                                # StartSequenceAllowed() 0, seq off
+    sent = []
+    k.runner.cmd.on_sent = sent.append
+    caplog.clear()                                         # the block's own end said once
+    with caplog.at_level(logging.WARNING, logger="gc_agent.chemstation.seqrunner"):
+        k.step(24)                                         # 24 passes of 5 s = 2 min
+    files = [s for s in sent if s["lines"]]
+    assert len(files) <= 3 * 4                              # about once a minute, a few files
+    assert sum(1 for r in caplog.records if "not emptying" in r.getMessage()) == 1
+    k.cs.dialog_open = False
+    k.step(13)                                             # within the next minute
+    assert k.cs.table == []
+
+
+def test_a_pending_clear_waits_while_the_log_shows_chemstation_busy(tmp_path, hub, clock):
+    k = _left_after_block(tmp_path, hub, clock)
+    k.pc.windows.close()
+    k.cs._acq("RUN")                                      # a run started at the PC
+    sent = []
+    k.runner.cmd.on_sent = sent.append
+    k.step(6)
+    assert sent == [] and len(k.cs.table) == 2
+
+
+# ── item 4: --status says whether the macro takes several commands a file ─────
+def test_status_says_whether_the_macro_batches(tmp_path, clock, monkeypatch):
+    from test_cs_macroprobe import Env
+    env = Env(tmp_path, clock)
+    env.start()
+    code, out = env.run("--status")
+    assert code == 0 and "Batching: on" in out
+    monkeypatch.setattr(mi, "TEMPLATE", str(OLD_MAC))
+    (tmp_path / "old").mkdir()
+    env2 = Env(tmp_path / "old", clock)
+    env2.start()
+    code, out = env2.run("--status")
+    assert code == 0 and "Batching: off" in out and "one command a file" in out
