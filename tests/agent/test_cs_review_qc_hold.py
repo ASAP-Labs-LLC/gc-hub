@@ -1,10 +1,10 @@
 """Blind review of v9.4 (ported): the QC hold must not depend on the agent
 typing anything at the QC. With blocks, ChemStation's table ends at the QC,
-so nothing runs past it whether ChemStation's window is minimized, someone
-is typing in the command line, or the agent is down or restarting."""
+so nothing runs past it whether the GC Hub macro stops answering, a dialog
+holds ChemStation's own processor, or the agent is down or restarting (v9.5;
+v9.4's were a minimized window and someone typing in the command line)."""
 import pytest
 
-from fakes import fake_cmdline as fk
 from seqkit import BLANK, QC, S1, S2, TableKit, go, hold
 
 
@@ -20,24 +20,24 @@ def _seq(kit, *answers):
     kit.hub.cs_next_default = (200, hold("qc-only"))       # the QC failed: hold forever
 
 
-def test_window_minimized_when_qc_starts(kit):
+def test_macro_not_answering_when_qc_starts(kit):
     _seq(kit, go(BLANK, [QC, S1, S2]))
     assert kit.run_until(lambda: kit.cs.phase == "prerun" and kit.cs.row == 1)
-    kit.win.windows[fk.TOP]["iconic"] = True            # someone minimized ChemStation
+    kit.pc.freeze()                                     # the macro stops answering
     assert kit.run_until(lambda: (2, "running") in kit.reports())
     kit.step(3)
-    kit.win.windows[fk.TOP]["iconic"] = False           # restored a minute later
+    kit.pc.freeze(False)                                # back a minute later
     kit.step(600)
     assert len(kit.cs.injections) == 2, "ran past the QC: %r" % kit.cs.injections
 
 
-def test_someone_typing_when_qc_starts(kit):
+def test_a_dialog_open_when_qc_starts(kit):
     _seq(kit, go(BLANK, [QC, S1, S2]))
     assert kit.run_until(lambda: kit.cs.phase == "prerun" and kit.cs.row == 1)
-    kit.cs.box_text = "Print _DataFile$"                 # analyst half-way through a command
+    kit.pc.dialog(True)                                 # a dialog holds ChemStation's CP
     assert kit.run_until(lambda: (2, "running") in kit.reports())
     kit.step(3)
-    kit.cs.box_text = ""
+    kit.pc.dialog(False)
     kit.step(600)
     assert len(kit.cs.injections) == 2, "ran past the QC: %r" % kit.cs.injections
 

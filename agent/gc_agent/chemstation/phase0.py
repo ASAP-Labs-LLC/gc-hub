@@ -1,5 +1,6 @@
-"""Phase 0 for the command line (v9.4, spec §27), as control requests from the
-hub's Setup page (part 3) and as the CLI's steps (``cmdline`` main). The hub
+"""Phase 0 for remote control (v9.4, spec §27; v9.5: over the GC Hub macro, §28),
+as control requests from the hub's Setup page (part 3) and as the CLI's
+steps (``macroprobe`` main; v9.4: ``cmdline``). The hub
 sends an op and fields, never command text:
 
 * ``read-table``: read the variables and every column of the sequence table
@@ -28,7 +29,7 @@ type back exactly stops the write. It is written back and read back to
 compare after the last step and on request. Nothing saves a sequence file:
 no save command is in the allowlist, so DEF_GC1.S on disk is never touched.
 
-Refusals (the CLI's): the tray's Allow remote control on, the box found, no
+Refusals (the CLI's): the tray's Allow remote control on, the macro running, no
 hub sequence on this GC, an idle GC per the log for every step (the read
 too; an unknown state is not idle), the test table in ChemStation to run,
 and running to pause. The outcome
@@ -45,7 +46,7 @@ from datetime import datetime
 
 from . import cmdbuild as cb
 from . import rules, seqtable
-from .cmdline import CONSENT_LOST, AnswerMissing, CmdError, NotTaken, Unavailable
+from .cmderrors import CONSENT_OFF as CONSENT_LOST, AnswerMissing, CmdError, NotTaken, Unavailable
 
 log = logging.getLogger("gc_agent.chemstation.phase0")
 
@@ -205,6 +206,17 @@ def _base(name):
     return name[:-2] if name.upper().endswith(".D") else name
 
 
+def _pair_data_file(files, last_inj, st):
+    """B8: a run's data file is the first one ChemStation's log names at or after its
+    injection. GC-2 (6d0b69f, A11c) logs a run's "load Data from file" line after its
+    injection, so the name in the log at the injection is the run before's: never paired."""
+    at = getattr(st, "data_file_at", None)
+    if not files or files[-1] is not None or at is None or not last_inj:
+        return
+    if at >= datetime.fromisoformat(last_inj):
+        files[-1] = st.data_file
+
+
 def _file_words(p):
     """B8: the data files ChemStation's log named against the table's."""
     got, want = p.get("files") or [], list(p.get("names") or [])[:len(p.get("files") or [])]
@@ -242,24 +254,45 @@ def _kept(cl):
     return k
 
 
-def _put_back_cmds(k):
-    """Every command that writes the kept table back (BadArgument: a value
+def _put_back_cells(k):
+    """Per row, the command that sets each kept cell back (BadArgument: a value
     the agent can't type back exactly, or a fixed-length text too long)."""
-    cmds = [cb.clear_rows()] + [cb.add_row() for _ in k["rows"]]
+    out = []
     for i, row in enumerate(k["rows"], 1):
+        cells = []
         for col, v in row.items():
             code = k["columns"].get(col)
             if seqtable.kind(code) == "number":
-                cmds.append(cb.put_back_number(i, col, v))
+                cells.append(cb.put_back_number(i, col, v))
             else:
                 if isinstance(code, int) and code < 0 and len(v) > -code:
                     raise cb.BadArgument("%s %r is longer than its column" % (col, v))
-                cmds.append(cb.put_back_text(i, col, v))
+                cells.append(cb.put_back_text(i, col, v))
+        out.append(cells)
+    return out
+
+
+def _put_back_cmds(k):
+    """Every command that writes the kept table back (all checked before the first)."""
+    return ([cb.clear_rows()] + [cb.add_row() for _ in k["rows"]]
+            + [c for cells in _put_back_cells(k) for c in cells])
+
+
+def _carried(cl, cmds):
+    """v9.5 (spec §28): a transport that can't carry a command says so before
+    any is sent (the GC Hub macro never runs a line with ':'); BadArgument
+    names it. A transport without ``carries`` carries them all."""
+    carries = getattr(cl, "carries", None)
+    if carries is not None:
+        for c in cmds:
+            why = carries(c)
+            if why:
+                raise cb.BadArgument("%s: %s" % (why, c.text))
     return cmds
 
 
 def _trust_compare(cl):
-    """ChemStation must print 1 for (1 = 1) and 0 for (1 = 2) before its
+    """GCHubEq(1, 1) must read 1 and GCHubEq(1, 2) 0 before the macro's
     comparison of a kept number is trusted."""
     if [x.strip() for x in cl.ask([cb.compare_probe(1), cb.compare_probe(2)])] != ["1", "0"]:
         raise seqtable.TableError("ChemStation didn't compare two numbers as expected, so the "
@@ -301,7 +334,7 @@ def keep_lab_table(cl, qc_name, inst_name=None, test_rows=None):
          "rows": rows, "qc_name": qc_name, "inst_name": inst_name, "test_written": False,
          "test_rows": test_rows}
     try:
-        _put_back_cmds(k)
+        _carried(cl, _put_back_cmds(k))
     except cb.BadArgument as exc:
         raise seqtable.TableError("the lab's table has a value the agent couldn't put back "
                                   "exactly (%s); nothing was written" % exc)
@@ -373,8 +406,35 @@ def _restore(cl, expected_inst):
     seqtable.check_ready(cl, expected_inst)
     if not _still_ours(cl, k):
         raise Refusal(NOT_TEST_NOW)
-    for c in _put_back_cmds(k):
-        cl.send(c)
+    try:
+        _carried(cl, _put_back_cmds(k))           # v9.5: all of it, before the first DelTabRow
+        cells = _put_back_cells(k)
+    except cb.BadArgument as exc:
+        raise seqtable.TableError("the lab's table has a value the agent couldn't put back "
+                                  "exactly (%s); nothing was written" % exc)
+    # GC-2 on 6d0b69f (finding 5): only the cells an inserted row doesn't already hold
+    # exactly (read, not assumed), several commands to a file; the compare decides. If it
+    # differs after cells were left, never a rewrite (the review of 25a9af7): readiness
+    # again, then only differing cells this write left are set and compared again
+    left = seqtable.put_rows(cl, k["rows"], cells, k["columns"])
+    try:
+        _check_put_back(cl, k)
+    except seqtable.TableError:
+        if not left:
+            raise
+        order = {i: list(row) for i, row in enumerate(k["rows"], 1)}
+        seqtable.fix_left(
+            cl, k["rows"], k["columns"], left, expected_inst,
+            lambda diffs: seqtable._sender(cl)([cells[i - 1][order[i].index(c)]
+                                                for i, c in diffs]),
+            lambda: _check_put_back(cl, k))
+    k["restored_at"] = datetime.now().isoformat(timespec="seconds")
+    _write_json(k.pop("path"), k)
+    return len(k["rows"])
+
+
+def _check_put_back(cl, k):
+    """The kept table read back as kept: its row count, every text, every number exact."""
     n = seqtable.row_count(cl)
     if n != len(k["rows"]):
         raise seqtable.Mismatch("ChemStation's table has %d rows after putting back the lab's %d"
@@ -391,9 +451,6 @@ def _restore(cl, expected_inst):
         _exact(cl, k, "the lab's table put back")
     except seqtable.TableError as exc:
         raise seqtable.Mismatch(exc.reason)
-    k["restored_at"] = datetime.now().isoformat(timespec="seconds")
-    _write_json(k.pop("path"), k)
-    return len(k["rows"])
 
 
 def write_test(cl, qc_name, method, expected_inst, stamp=None):
@@ -425,9 +482,11 @@ class Phase0:
     """The four steps as control requests, on the log bridge's thread."""
 
     def __init__(self, cmd, outbox, client_fn, consent_fn, block_fn, busy_fn, inst_name_fn,
-                 clock=time.time, ledger=None):
+                 clock=time.time, ledger=None, consent_why_fn=None):
         self.cmd, self.outbox, self.client_fn = cmd, outbox, client_fn
         self.consent_fn, self.block_fn, self.busy_fn = consent_fn, block_fn, busy_fn
+        # v9.5: why consent is off, the real cause first (the macro, then the tray)
+        self.consent_why_fn = consent_why_fn
         self.inst_name_fn, self.clock = inst_name_fn, clock
         self.ledger = ledger if ledger is not None else getattr(outbox, "ledger", None)
         self._pending = None
@@ -511,9 +570,13 @@ class Phase0:
                     o["why"], n)
 
     # ── a request ────────────────────────────────────────────────────────
+    def _consent_words(self):
+        why = self.consent_why_fn() if self.consent_why_fn is not None else None
+        return why or CONSENT_LOST
+
     def _checks(self, op, args, st):
         if not self.consent_fn():
-            raise Refusal(CONSENT_LOST)
+            raise Refusal(self._consent_words())
         if self.pending is not None:
             raise Refusal("another phase-0 step is still running")
         if self.busy_fn():                 # review fix 8: not even a read
@@ -523,7 +586,9 @@ class Phase0:
         if not idle(st):
             raise Refusal(NOT_IDLE)
         try:
-            self.cmd.find()
+            # only "is the macro running": a read never asks ChemStation's own processor
+            # (GC-2's A10), and a write step checks it itself right before writing
+            (getattr(self.cmd, "alive", None) or self.cmd.find)()
         except Unavailable as exc:
             raise Refusal(exc.reason)
         if op == "restore-table" and _kept(self.cmd) is None:
@@ -641,7 +706,8 @@ class Phase0:
         if inj is not None and inj != p["last_inj"]:
             p["last_inj"] = inj
             p["injected"].append(st.vial)
-            p["files"].append(getattr(st, "data_file", None))      # B8: the log's name
+            p["files"].append(None)              # B8: the log's name, once its own line is in
+        _pair_data_file(p["files"], p["last_inj"], st)
         if p["stage"] == "start":
             if st.sequence_on == 1:
                 p["stage"], p["since"] = "running", now
@@ -652,7 +718,7 @@ class Phase0:
                 self.pending = None
                 why = "ChemStation did not start the test table within %d s" % START_WAIT_S
                 if p["unsure"]:
-                    why += " (the command line's box didn't clear after RunSequence)"
+                    why += " (the GC Hub macro took RunSequence but didn't answer in time)"
                 self._owe("the test run did not start")
                 self._final(rid, "failed", error=why + PUT_BACK_SOON)
             if p["stage"] == "start":

@@ -1,0 +1,1263 @@
+!=====================================================================
+! gchub.mac - GC Hub's bridge into ChemStation (spec section 28).
+! gchub.mac protocol 1
+!
+! The GC PC's agent and this macro talk only through files in one
+! mailbox folder (GCHubDir$ below, written by the GC Hub installer).
+! The agent writes cmd-NNNNNN.txt. The loop claims it (renamed .run),
+! checks every line, runs it, writes ans-NNNNNN.txt and renames the
+! claim .done. It sends nothing anywhere else and never saves a
+! sequence or a method. It never deletes a file as it runs (ChemStation
+! shows every Delete on its message line) - it renames, and the agent
+! clears what it renamed. After its start line it prints nothing until
+! it stops, so the message line stays ChemStation's.
+!
+!   Start   GCHubStart    (user.mac   Macro "gchub.mac", go)
+!   Stop    GCHubStop     (or the agent's stop.txt in the mailbox)
+!
+! The loop runs in a command processor of its own (GCHUB), so
+! ChemStation's own processor (CP - the command line, the menus) is
+! never blocked, as CORE_OffLnDA.mac runs its report queue in CP_CTI.
+! Files - #91 the heartbeat, #92 the command file, #93 the answer.
+! Every Close names its number - a bare Close closes every file in
+! ChemStation. A line runs only after GCHubLineWhy$ has passed it.
+!=====================================================================
+
+Name GCHubSettings
+  ! --- settings: written by the GC Hub installer, never edited by hand ---
+  GCHubDir$ = "C:\GCHUB\NOT-INSTALLED"
+  GCHubMaxS = 0
+  GCHubKind$ = "template"
+  GCHubVer$ = "template"
+  ! --- end settings ---
+  GCHubBox$ = GCHubDir$ + "\"
+EndMacro
+
+Name GCHubOnly
+  ! 1 when s$ is one or more characters, each one of allow$
+  Parameter s$, allow$
+  Local ix, ok
+  ok = 1
+  If Len(s$) = 0 Then
+    ok = 0
+  EndIf
+  ix = 1
+  While (ix <= Len(s$)) And (ok = 1)
+    If Instr(allow$, s$[ix:ix]) = 0 Then
+      ok = 0
+    EndIf
+    ix = ix + 1
+  EndWhile
+  Return ok
+EndMacro
+
+Name GCHubTrim$
+  ! s$ without a carriage return at its end (Input Using may keep one)
+  Parameter s$
+  Local nb
+  nb = Len(s$)
+  If nb > 0 Then
+    If Asc(s$[nb:nb]) = 13 Then
+      If nb = 1 Then
+        s$ = ""
+      Else
+        s$ = s$[1:nb - 1]
+      EndIf
+    EndIf
+  EndIf
+  Return s$
+EndMacro
+
+Name GCHubNum$
+  ! x (0 or more) as a whole number with every digit. Val$ prints only six
+  ! significant digits (GC-2: Time() as 1.79653e+009), so x goes out as two
+  ! parts of up to five digits each, each printed whole - exact below 10^10
+  ! (a read of a larger number answers ERR in GCHubRunFile)
+  Parameter x
+  Local h, lo, lo$
+  If x < 0 Then
+    x = 0
+  EndIf
+  h = Floor(x / 100000)
+  lo = Floor(x - h * 100000)
+  If lo < 0 Then
+    lo = 0
+  EndIf
+  If lo > 99999 Then
+    lo = 99999
+  EndIf
+  lo$ = Val$(lo)
+  If h < 1 Then
+    Return lo$
+  EndIf
+  While Len(lo$) < 5
+    lo$ = "0" + lo$
+  EndWhile
+  Return Val$(h) + lo$
+EndMacro
+
+Name GCHubEq
+  ! 1 when a equals b, else 0 - a comparison read back. ChemStation compares
+  ! only in If and While conditions (help: If.htm), never as a value (GC-2:
+  ! (1 = 1) printed is "Syntax Error in cmd/fct Evaluate.")
+  Parameter a, b
+  Local r
+  r = 0
+  If a = b Then
+    r = 1
+  EndIf
+  Return r
+EndMacro
+
+Name GCHubDec$
+  ! x as text a readback can trust - every digit of its whole part and up to
+  ! six decimals, trailing zeros dropped (Print and Val$ give only six
+  ! significant digits). A value with more decimals reads rounded, which the
+  ! agent's GCHubEq check of a kept value then finds
+  Parameter x
+  Local s$, w, fr, fr$
+  s$ = ""
+  If x < 0 Then
+    s$ = "-"
+    x = 0 - x
+  EndIf
+  w = Floor(x)
+  fr = Floor((x - w) * 1000000 + 0.5)
+  If fr >= 1000000 Then
+    w = w + 1
+    fr = 0
+  EndIf
+  s$ = s$ + GCHubNum$(w)
+  If fr > 0 Then
+    fr$ = GCHubNum$(fr)
+    While Len(fr$) < 6
+      fr$ = "0" + fr$
+    EndWhile
+    While fr$[Len(fr$):Len(fr$)] = "0"
+      fr$ = fr$[1:Len(fr$) - 1]
+    EndWhile
+    s$ = s$ + "." + fr$
+  EndIf
+  If s$ = "-0" Then
+    s$ = "0"
+  EndIf
+  Return s$
+EndMacro
+
+Name GCHubRest
+  ! 1 when r$ holds only quoted text (letters, digits, space, _ . , / ( ) # + % & -)
+  ! and, outside quotes, only the characters in os$ - no names, so no call, no
+  ! variable and no second statement can follow a line's fixed start
+  Parameter r$, os$
+  Local ix, nb, c$, q, ok, iq$
+  iq$ = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 _.,/()#+%&-"
+  ok = 1
+  q = 0
+  nb = Len(r$)
+  ix = 1
+  While (ix <= nb) And (ok = 1)
+    c$ = r$[ix:ix]
+    If c$ = Chr$(34) Then
+      q = 1 - q
+    Else
+      If q = 1 Then
+        If Instr(iq$, c$) = 0 Then
+          ok = 0
+        EndIf
+      Else
+        If Instr(os$, c$) = 0 Then
+          ok = 0
+        EndIf
+      EndIf
+    EndIf
+    ix = ix + 1
+  EndWhile
+  If (q = 1) Or (nb = 0) Then
+    ok = 0
+  EndIf
+  Return ok
+EndMacro
+
+Name GCHubAfter
+  ! 1 when bd$ is pf$ followed by a rest GCHubRest takes
+  Parameter bd$, pf$, os$
+  Local nb
+  nb = Len(pf$)
+  If Len(bd$) <= nb Then
+    Return 0
+  EndIf
+  If bd$[1:nb] <> pf$ Then
+    Return 0
+  EndIf
+  Return GCHubRest(bd$[nb + 1:Len(bd$)], os$)
+EndMacro
+
+Name GCHubCWhy$
+  ! "" for a command this macro runs (a subset of the agent's cmdbuild
+  ! allowlist - the sequence table and the sequence), else why not. A
+  ! data-file name never holds / or \ or .. (cmdbuild refuses them first)
+  Parameter bd$
+  Local pf$, os$
+  os$ = "0123456789 ,-."
+  If bd$ = "RunSequence" Then
+    Return ""
+  EndIf
+  If bd$ = "PauseSequence" Then
+    Return ""
+  EndIf
+  If bd$ = "ResumeSequence" Then
+    Return ""
+  EndIf
+  If bd$ = "StopMethod" Then
+    Return ""
+  EndIf
+  If bd$ = "DelTabRow _SEQUENCE[1], ""SeqTable1"", -1" Then
+    Return ""
+  EndIf
+  If bd$ = "InsTabRow _SEQUENCE[1], ""SeqTable1""" Then
+    Return ""
+  EndIf
+  pf$ = "SetTabVal _SEQUENCE[1], ""SeqTable1"", "
+  If GCHubAfter(bd$, pf$, os$) = 1 Then
+    Return ""
+  EndIf
+  pf$ = "SetTabText _SEQUENCE[1], ""SeqTable1"", "
+  If GCHubAfter(bd$, pf$, os$) = 1 Then
+    If Instr(bd$, """DataFile") > 0 Then
+      If (Instr(bd$, "/") > 0) Or (Instr(bd$, Chr$(92)) > 0) Or (Instr(bd$, "..") > 0) Then
+        Return "a data-file name with a folder in it"
+      EndIf
+    EndIf
+    Return ""
+  EndIf
+  Return "not a command the GC Hub macro runs"
+EndMacro
+
+Name GCHubQWhy$
+  ! "" for a value this macro reads back (a subset of the agent's cmdbuild
+  ! allowlist), else why not
+  Parameter bd$
+  Local pf$, os$
+  os$ = "0123456789 ,-.)"
+  If bd$ = "ACQSTATUS$" Then
+    Return ""
+  EndIf
+  If bd$ = "_SequenceOn" Then
+    Return ""
+  EndIf
+  If bd$ = "_MethodOn" Then
+    Return ""
+  EndIf
+  If bd$ = "_InstName$" Then
+    Return ""
+  EndIf
+  If bd$ = "_MethFile$" Then
+    Return ""
+  EndIf
+  If bd$ = "_MethPath$" Then
+    Return ""
+  EndIf
+  If bd$ = "_DataPath$" Then
+    Return ""
+  EndIf
+  If bd$ = "_DataFile$" Then
+    Return ""
+  EndIf
+  If bd$ = "_SeqFile$" Then
+    Return ""
+  EndIf
+  If bd$ = "_SeqPath$" Then
+    Return ""
+  EndIf
+  If bd$ = "StartSequenceAllowed()" Then
+    Return ""
+  EndIf
+  If bd$ = "GCHubEq(1, 1)" Then
+    Return ""
+  EndIf
+  If bd$ = "GCHubEq(1, 2)" Then
+    Return ""
+  EndIf
+  If bd$ = "1" Then
+    Return ""
+  EndIf
+  pf$ = "TabHdrVal(_SEQUENCE[1], "
+  If GCHubAfter(bd$, pf$, os$) = 1 Then
+    Return ""
+  EndIf
+  pf$ = "TabVal(_SEQUENCE[1], ""SeqTable1"", "
+  If GCHubAfter(bd$, pf$, os$) = 1 Then
+    Return ""
+  EndIf
+  pf$ = "TabText$(_SEQUENCE[1], ""SeqTable1"", "
+  If GCHubAfter(bd$, pf$, os$) = 1 Then
+    Return ""
+  EndIf
+  pf$ = "TabColName$(_SEQUENCE[1], ""SeqTable1"", "
+  If GCHubAfter(bd$, pf$, os$) = 1 Then
+    Return ""
+  EndIf
+  pf$ = "TabColType(_SEQUENCE[1], ""SeqTable1"", "
+  If GCHubAfter(bd$, pf$, os$) = 1 Then
+    Return ""
+  EndIf
+  pf$ = "GCHubEq(TabVal(_SEQUENCE[1], ""SeqTable1"", "
+  If GCHubAfter(bd$, pf$, os$) = 1 Then
+    Return ""
+  EndIf
+  Return "not a value the GC Hub macro reads"
+EndMacro
+
+Name GCHubLineWhy$
+  ! "" when ln$ may run, else why not - "<tag> <P, Q or C> <text>", never a
+  ! statement separator or comment mark (; : !), and a text it knows
+  Parameter ln$
+  Local kd$, bd$
+  If Len(ln$) < 8 Then
+    Return "a line is too short"
+  EndIf
+  If Len(ln$) > 207 Then
+    Return "a line is too long"
+  EndIf
+  If GCHubOnly(ln$[1:4], "0123456789") <> 1 Then
+    Return "a line has no tag"
+  EndIf
+  If (ln$[5:5] <> " ") Or (ln$[7:7] <> " ") Then
+    Return "a line is not laid out as tag, kind, text"
+  EndIf
+  If Instr(ln$, Chr$(59)) > 0 Then
+    Return "a statement separator is never run"
+  EndIf
+  If Instr(ln$, Chr$(58)) > 0 Then
+    Return "a label mark is never run"
+  EndIf
+  If Instr(ln$, Chr$(33)) > 0 Then
+    Return "a comment mark is never run"
+  EndIf
+  kd$ = ln$[6:6]
+  bd$ = ln$[8:Len(ln$)]
+  If kd$ = "P" Then
+    If bd$ = "CPIDLE" Then
+      Return ""
+    EndIf
+    Return "not a probe the GC Hub macro runs"
+  EndIf
+  If kd$ = "Q" Then
+    Return GCHubQWhy$(bd$)
+  EndIf
+  If kd$ = "C" Then
+    Return GCHubCWhy$(bd$)
+  EndIf
+  Return "a line is neither P, Q nor C"
+EndMacro
+
+Name GCHubHeadWhy$
+  ! "" when hd$ is a protocol 1 header for file number sq$, else why not
+  Parameter hd$, sq$
+  If Len(hd$) <> 47 Then
+    Return "the header is not 47 characters"
+  EndIf
+  If hd$[1:12] <> "GCHUB-CMD 1 " Then
+    Return "the header is not GC Hub protocol 1"
+  EndIf
+  If hd$[13:18] <> sq$ Then
+    Return "the header names another file number"
+  EndIf
+  If (hd$[19:19] <> " ") Or (hd$[36:36] <> " ") Or (hd$[43:43] <> " ") Then
+    Return "the header is not laid out as expected"
+  EndIf
+  If GCHubOnly(hd$[20:35], "0123456789abcdef") <> 1 Then
+    Return "the header has no nonce"
+  EndIf
+  If (hd$[37:42] <> "DIRECT") And (hd$[37:42] <> "CPMAIN") Then
+    Return "the header's mode is neither DIRECT nor CPMAIN"
+  EndIf
+  If GCHubOnly(hd$[44:47], "0123456789") <> 1 Then
+    Return "the header has no line count"
+  EndIf
+  If Val(hd$[44:47]) > 500 Then
+    Return "more than 500 lines in one file"
+  EndIf
+  Return ""
+EndMacro
+
+Name GCHubCheck
+  ! Pass 1 - reads the claimed file rf$ through and checks every line, so a
+  ! file with one bad line runs nothing. Sets GCHubOk (1 - every line may
+  ! run), GCHubBad$ (the refusal - tag and why), GCHubNonce$, GCHubMode$,
+  ! GCHubCount and GCHubFatal$ (why the loop must stop)
+  Parameter rf$, sq$
+  Local ln$, wy$, tg$, ix, opened, ok
+  On Error GCHubE = _Error
+  GCHubOk = 0
+  GCHubBad$ = ""
+  GCHubNonce$ = "0000000000000000"
+  GCHubMode$ = "DIRECT"
+  GCHubCount = 0
+  opened = 0
+  wy$ = ""
+  If FileStat(MODE, rf$) <> 1 Then
+    GCHubBad$ = "0000" + Chr$(9) + "the command file is not there"
+    Return
+  EndIf
+  GCHubE = 0
+  Open rf$ For Input As #92
+  If GCHubE <> 0 Then
+    GCHubBad$ = "0000" + Chr$(9) + "file #92 could not be opened (" + _ErrMsg$ + ")"
+    GCHubFatal$ = "file #92 could not be opened (" + _ErrMsg$ + ")"
+    Return
+  EndIf
+  opened = 1
+  ln$ = ""
+  GCHubE = 0
+  Input Using #92, "L", ln$
+  If GCHubE <> 0 Then
+    wy$ = "the header could not be read"
+  Else
+    ln$ = GCHubTrim$(ln$)
+    wy$ = "the header check did not finish"
+    GCHubE = 0
+    wy$ = GCHubHeadWhy$(ln$, sq$)
+    If GCHubE <> 0 Then
+      wy$ = "the header check stopped on an error (" + _ErrMsg$ + ")"
+    EndIf
+  EndIf
+  If wy$ = "" Then
+    GCHubNonce$ = ln$[20:35]
+    GCHubMode$ = ln$[37:42]
+    GCHubCount = Val(ln$[44:47])
+  EndIf
+  ix = 1
+  While (wy$ = "") And (ix <= GCHubCount)
+    ln$ = ""
+    GCHubE = 0
+    Input Using #92, "L", ln$
+    If GCHubE <> 0 Then
+      wy$ = "the file ends before its last line"
+    Else
+      ln$ = GCHubTrim$(ln$)
+      wy$ = "the line check did not finish"
+      GCHubE = 0
+      wy$ = GCHubLineWhy$(ln$)
+      If GCHubE <> 0 Then
+        wy$ = "the line check stopped on an error (" + _ErrMsg$ + ")"
+      EndIf
+      If wy$ <> "" Then
+        tg$ = "0000"
+        ok = 0
+        If Len(ln$) >= 4 Then
+          ok = GCHubOnly(ln$[1:4], "0123456789")
+        EndIf
+        If ok = 1 Then
+          tg$ = ln$[1:4]
+        EndIf
+        GCHubBad$ = tg$ + Chr$(9) + wy$
+      EndIf
+    EndIf
+    ix = ix + 1
+  EndWhile
+  If wy$ = "" Then
+    ln$ = ""
+    GCHubE = 0
+    Input Using #92, "L", ln$
+    ln$ = GCHubTrim$(ln$)
+    If (GCHubE <> 0) Or (ln$ <> ("END " + GCHubNonce$)) Then
+      wy$ = "the END line is missing (the file is incomplete)"
+    EndIf
+  EndIf
+  If opened = 1 Then
+    Close #92
+  EndIf
+  If wy$ = "" Then
+    GCHubOk = 1
+  Else
+    If GCHubBad$ = "" Then
+      GCHubBad$ = "0000" + Chr$(9) + wy$
+    EndIf
+  EndIf
+EndMacro
+
+Name GCHubCpIdle
+  ! Is ChemStation's own processor (CP) idle - no dialog open in it, nothing
+  ! running in it? It must run a no-op within 3 s (GCHubIdle 1, else 0).
+  ! GCHUB keeps beating meanwhile; a late no-op is harmless
+  Local t0
+  On Error GCHubE = _Error
+  GCHubIdle = 0
+  GCHubCpPong = 0
+  GCHubE = 0
+  CpRequest "CP", "GCHubCpPing"
+  If GCHubE <> 0 Then
+    Return
+  EndIf
+  t0 = Time()
+  While (GCHubCpPong = 0) And (Time() - t0 < 3)
+    If Time() - GCHubBeatAt >= 2 Then
+      GCHubBeat
+    EndIf
+    Sleep 0.1
+  EndWhile
+  If GCHubCpPong = 1 Then
+    GCHubIdle = 1
+  EndIf
+EndMacro
+
+Name GCHubCpPing
+  ! Runs in CP - the no-op GCHubCpIdle waits for
+  GCHubCpPong = 1
+EndMacro
+
+Name GCHubViaCp
+  ! CP mode - the line runs in ChemStation's own processor (CP), as if typed
+  ! on its command line. Only once CP has run a no-op (it is idle), else it is
+  ! not sent at all (GCHubPending 2). GCHUB waits at most 30 s, still beating;
+  ! then it withdraws the line (GCHubCpGo 0), so a late GCHubCpRun runs
+  ! nothing (GCHubPending 1), unless CP had started it (GCHubPending 3 - it is
+  ! still running)
+  Parameter bd$
+  Local t0
+  On Error GCHubE = _Error
+  GCHubE = 0
+  GCHubM$ = ""
+  GCHubPending = 0
+  GCHubCpIdle
+  If GCHubIdle <> 1 Then
+    GCHubE = 0
+    GCHubPending = 2
+    Return
+  EndIf
+  GCHubCpLine$ = bd$
+  GCHubCpErr = 0
+  GCHubCpMsg$ = ""
+  GCHubCpDone = 0
+  GCHubCpStarted = 0
+  GCHubCpGo = 1
+  GCHubE = 0
+  CpRequest "CP", "GCHubCpRun"
+  If GCHubE <> 0 Then
+    GCHubCpGo = 0
+    GCHubM$ = _ErrMsg$
+    Return
+  EndIf
+  t0 = Time()
+  While (GCHubCpDone = 0) And (Time() - t0 < 30)
+    If Time() - GCHubBeatAt >= 2 Then
+      GCHubBeat
+    EndIf
+    Sleep 0.1
+  EndWhile
+  If GCHubCpDone = 0 Then
+    GCHubCpGo = 0
+    Sleep 0.5
+    If GCHubCpDone = 0 Then
+      GCHubPending = 1
+      If GCHubCpStarted = 1 Then
+        GCHubPending = 3
+      EndIf
+      Return
+    EndIf
+  EndIf
+  GCHubE = GCHubCpErr
+  GCHubM$ = GCHubCpMsg$
+EndMacro
+
+Name GCHubCpRun
+  ! Runs in CP - the line GCHubViaCp passed on (checked in GCHUB first), only
+  ! while GCHUB still waits for it. CpRequest starts it with no calling macro,
+  ! where a Return does nothing (help: Return.htm), so no Return here
+  If GCHubCpGo = 1 Then
+    GCHubCpStarted = 1
+    GCHubCpGo = 0
+    GCHubCpErr = 0
+    On Error GCHubCpErr = _Error
+    Evaluate GCHubCpLine$
+    If GCHubCpErr <> 0 Then
+      GCHubCpMsg$ = _ErrMsg$
+    EndIf
+    GCHubCpDone = 1
+  EndIf
+EndMacro
+
+Name GCHubRunFile
+  ! Pass 2 - runs the claimed file rf$ line by line, each line checked again
+  ! right before it runs, and writes the answer (renamed whole). Sets
+  ! GCHubFatal$ when a file number can't be used
+  Parameter rf$, sq$
+  Local tmp$, ans$, ln$, wy$, tg$, kd$, bd$, st$, ix, opened, bad, skip, tries
+  On Error GCHubE = _Error
+  tmp$ = GCHubBox$ + "ans-" + sq$ + ".tmp"
+  ans$ = GCHubBox$ + "ans-" + sq$ + ".txt"
+  opened = 0
+  GCHubE = 0
+  ! the agent never reuses a number whose files are there, so neither name is;
+  ! if one is (another writer), the claim is set aside unrun and the loop goes on
+  If (FileStat(MODE, tmp$) <> -1) Or (FileStat(MODE, ans$) <> -1) Then
+    GCHubSetAside$ = "its answer's name ans-" + sq$ + " is already taken (another program used number " + sq$ + ")"
+    Return
+  EndIf
+  GCHubE = 0
+  Open tmp$ For Output As #93
+  If GCHubE <> 0 Then
+    GCHubFatal$ = "file #93 could not be opened (" + _ErrMsg$ + ")"
+    Return
+  EndIf
+  st$ = "GCHUB-ANS" + Chr$(9) + "1" + Chr$(9) + sq$ + Chr$(9) + GCHubNonce$
+  Print #93, st$ + Chr$(9) + GCHubMode$
+  bad = 0
+  If GCHubOk <> 1 Then
+    Print #93, "R" + Chr$(9) + GCHubBad$
+    bad = 1
+  Else
+    GCHubE = 0
+    If FileStat(MODE, rf$) = 1 Then
+      Open rf$ For Input As #92
+      If GCHubE = 0 Then
+        opened = 1
+      EndIf
+    EndIf
+    If opened = 0 Then
+      Print #93, "R" + Chr$(9) + "0000" + Chr$(9) + "file #92 could not be opened again"
+      GCHubFatal$ = "file #92 could not be opened again"
+    Else
+      ln$ = ""
+      GCHubE = 0
+      Input Using #92, "L", ln$
+      ix = 1
+      While ix <= GCHubCount
+        ln$ = ""
+        GCHubE = 0
+        Input Using #92, "L", ln$
+        ln$ = GCHubTrim$(ln$)
+        wy$ = "the line check did not finish"
+        GCHubE = 0
+        wy$ = GCHubLineWhy$(ln$)
+        If GCHubE <> 0 Then
+          wy$ = "the line check stopped on an error (" + _ErrMsg$ + ")"
+        EndIf
+        If wy$ <> "" Then
+          Print #93, "S0000" + Chr$(9) + "REFUSED" + Chr$(9) + wy$
+          bad = 1
+          skip = 1
+        Else
+          tg$ = ln$[1:4]
+          kd$ = ln$[6:6]
+          bd$ = ln$[8:Len(ln$)]
+          If (skip = 1) And (kd$ = "C") Then
+            ! a command before it in this file failed - no command after it runs
+            Print #93, "S" + tg$ + Chr$(9) + "SKIPPED"
+          Else
+            GCHubE = 0
+            GCHubM$ = ""
+            GCHubPending = 0
+            If kd$ = "P" Then
+              GCHubCpIdle
+              If GCHubIdle <> 1 Then
+                GCHubPending = 2
+              EndIf
+              GCHubE = 0
+            EndIf
+            If kd$ = "Q" Then
+              ! a value read back - one assignment, then one string printed (Print puts a
+              ! space between items, help: Print.htm); a comparison is GCHubEq's (If.htm).
+              ! A line with a $ in it is a string (no $ can be inside its quotes)
+              If Instr(bd$, "$") > 0 Then
+                GCHubA$ = ""
+                Evaluate "GCHubA$ = " + bd$
+                If GCHubE = 0 Then
+                  Print #93, "L" + tg$ + Chr$(9) + GCHubA$
+                EndIf
+              Else
+                GCHubA = 0
+                Evaluate "GCHubA = " + bd$
+                If GCHubE = 0 Then
+                  ! GCHubNum$ is exact below 10^10 only (two parts of five digits, each
+                  ! through Val$), so a larger number is an error, never wrong digits
+                  If (GCHubA >= 100000 * 100000) Or (GCHubA <= 0 - 100000 * 100000) Then
+                    GCHubE = 1
+                    GCHubM$ = "number too large to read exactly"
+                  Else
+                    Print #93, "L" + tg$ + Chr$(9) + GCHubDec$(GCHubA)
+                  EndIf
+                EndIf
+              EndIf
+            EndIf
+            If kd$ = "C" Then
+              If GCHubMode$ = "CPMAIN" Then
+                GCHubViaCp bd$
+              Else
+                Evaluate bd$
+              EndIf
+            EndIf
+            If (GCHubE <> 0) And (GCHubM$ = "") Then
+              GCHubM$ = _ErrMsg$
+            EndIf
+            st$ = "OK"
+            If GCHubE <> 0 Then
+              st$ = "ERR" + Chr$(9) + Val$(GCHubE) + Chr$(9) + GCHubM$
+              bad = 1
+            EndIf
+            If GCHubPending = 1 Then
+              st$ = "WITHDRAWN"
+            EndIf
+            If GCHubPending = 3 Then
+              st$ = "RUNNING"
+            EndIf
+            If GCHubPending = 2 Then
+              st$ = "BUSY"
+            EndIf
+            Print #93, "S" + tg$ + Chr$(9) + st$
+            If (kd$ <> "Q") And (st$ <> "OK") Then
+              skip = 1
+            EndIf
+          EndIf
+        EndIf
+        ix = ix + 1
+      EndWhile
+      Close #92
+    EndIf
+  EndIf
+  Print #93, "END " + GCHubNonce$
+  Close #93
+  GCHubLastMode$ = GCHubMode$
+  ! another program may hold the half-written answer a moment (an antivirus,
+  ! the agent reading how far it got) - up to 5 tries, 0.2 s apart, until the
+  ! answer's name is there (a Rename may say it failed yet have renamed it)
+  GCHubE = 0
+  Rename tmp$, ans$
+  tries = 1
+  While (GCHubE <> 0) And (tries < 5)
+    If FileStat(MODE, ans$) = 1 Then
+      ! it was renamed, whatever the error said - never again over it
+      GCHubE = 0
+    Else
+      Sleep 0.2
+      GCHubE = 0
+      Rename tmp$, ans$
+      tries = tries + 1
+    EndIf
+  EndWhile
+  If GCHubE <> 0 Then
+    GCHubFatal$ = "the answer file could not be renamed (" + _ErrMsg$ + ")"
+  EndIf
+  ! after a line ChemStation or the macro refused, one plain line over
+  ! ChemStation's red "GCHUB: ..." (a routine answer prints nothing)
+  If bad = 1 Then
+    Print "GC Hub - ChemStation refused a remote command - the hub has the details"
+  EndIf
+EndMacro
+
+Name GCHubDoFile
+  ! One command file fl$ - claim it (renamed .run, so it runs once and the
+  ! agent can no longer take it back), check it, run it, answer, and rename
+  ! the claim .done (the agent clears it). A .run already there (never, as
+  ! the agent doesn't reuse a number) leaves the file unclaimed - the agent
+  ! takes it back
+  Parameter fl$
+  Local sq$, cf$, rf$, df$, lf$
+  On Error GCHubE = _Error
+  GCHubFatal$ = ""
+  GCHubSetAside$ = ""
+  sq$ = fl$[5:10]
+  cf$ = GCHubBox$ + fl$
+  rf$ = GCHubBox$ + "cmd-" + sq$ + ".run"
+  df$ = GCHubBox$ + "cmd-" + sq$ + ".done"
+  lf$ = GCHubBox$ + "cmd-" + sq$ + ".lost"
+  GCHubE = 0
+  Rename cf$, rf$
+  If GCHubE <> 0 Then
+    Return
+  EndIf
+  If FileStat(MODE, rf$) <> 1 Then
+    Return
+  EndIf
+  GCHubCheck rf$, sq$
+  GCHubRunFile rf$, sq$
+  GCHubE = 0
+  If GCHubSetAside$ <> "" Then
+    GCHubLostNote sq$, GCHubSetAside$
+    If FileStat(MODE, lf$) = -1 Then
+      Rename rf$, lf$
+    EndIf
+    GCHubE = 0
+    Return
+  EndIf
+  If FileStat(MODE, df$) = -1 Then
+    Rename rf$, df$
+  EndIf
+EndMacro
+
+Name GCHubLostNote
+  ! Why a claim was set aside unrun - cmd-NNNNNN.why beside it (the agent reads
+  ! it and clears it)
+  Parameter sq$, wy$
+  Local nf$
+  On Error GCHubE = _Error
+  nf$ = GCHubBox$ + "cmd-" + sq$ + ".why"
+  GCHubE = 0
+  If FileStat(MODE, nf$) = -1 Then
+    Open nf$ For Output As #93
+    If GCHubE = 0 Then
+      Print #93, "GCHUB-WHY" + Chr$(9) + "1" + Chr$(9) + sq$ + Chr$(9) + wy$
+      Close #93
+    EndIf
+  EndIf
+  GCHubE = 0
+EndMacro
+
+Name GCHubOldest$
+  ! The oldest command file's name (cmd-NNNNNN.txt, the lowest number), or ""
+  Parameter bx$
+  Local lst$, fl$, best$, bestn, k, ok
+  On Error GCHubE = _Error
+  GCHubE = 0
+  lst$ = FindFile$(bx$ + "cmd-*.txt",,"|")
+  If GCHubE <> 0 Then
+    Return ""
+  EndIf
+  lst$ = lst$ + "|"
+  best$ = ""
+  bestn = 0
+  While Len(lst$) > 1
+    k = Instr(lst$, "|")
+    fl$ = ""
+    If k > 1 Then
+      fl$ = lst$[1:k - 1]
+    EndIf
+    If Len(lst$) > k Then
+      lst$ = lst$[k + 1:Len(lst$)]
+    Else
+      lst$ = ""
+    EndIf
+    ok = 0
+    If Len(fl$) = 14 Then
+      ! as the agent wrote it, or in capitals (ChemStation may list them so)
+      If ((fl$[1:4] = "cmd-") Or (fl$[1:4] = "CMD-")) And ((fl$[11:14] = ".txt") Or (fl$[11:14] = ".TXT")) Then
+        ok = GCHubOnly(fl$[5:10], "0123456789")
+      EndIf
+    EndIf
+    If ok = 1 Then
+      If (best$ = "") Or (Val(fl$[5:10]) < bestn) Then
+        best$ = fl$
+        bestn = Val(fl$[5:10])
+      EndIf
+    EndIf
+  EndWhile
+  Return best$
+EndMacro
+
+Name GCHubSweep
+  ! At the loop's start, before its first heartbeat - a command file already
+  ! in the mailbox is stale (its agent gave up on it, however long ago) and is
+  ! renamed .gone, never run. A .run a stopped loop left (it may or may not
+  ! have run) is renamed .lost. One that can't be set aside (the new name is
+  ! taken) stops the loop - never a Delete
+  Parameter ex$, nw$
+  Local lst$, fl$, k, cf$, nf$
+  On Error GCHubE = _Error
+  GCHubE = 0
+  lst$ = FindFile$(GCHubBox$ + "cmd-*." + ex$,,"|")
+  If GCHubE <> 0 Then
+    GCHubFatal$ = "the mailbox could not be listed (" + _ErrMsg$ + ")"
+    Return
+  EndIf
+  lst$ = lst$ + "|"
+  While Len(lst$) > 1
+    k = Instr(lst$, "|")
+    fl$ = ""
+    If k > 1 Then
+      fl$ = lst$[1:k - 1]
+    EndIf
+    If Len(lst$) > k Then
+      lst$ = lst$[k + 1:Len(lst$)]
+    Else
+      lst$ = ""
+    EndIf
+    If Len(fl$) > 4 Then
+      cf$ = GCHubBox$ + fl$
+      nf$ = GCHubBox$ + fl$[1:Len(fl$) - Len(ex$)] + nw$
+      GCHubE = 0
+      Rename cf$, nf$
+      If FileStat(MODE, cf$) <> -1 Then
+        GCHubFatal$ = "a stale command file could not be set aside (" + fl$ + ")"
+      EndIf
+    EndIf
+  EndWhile
+EndMacro
+
+Name GCHubCpList$
+  ! The command processors started, by name, joined with commas
+  Parameter i0
+  Local ix, nm$, s$
+  On Error GCHubE = _Error
+  s$ = ""
+  ix = i0
+  nm$ = CpName$(ix)
+  While (nm$ <> "") And (ix < 50)
+    If s$ = "" Then
+      s$ = nm$
+    Else
+      s$ = s$ + "," + nm$
+    EndIf
+    ix = ix + 1
+    nm$ = CpName$(ix)
+  EndWhile
+  Return s$
+EndMacro
+
+Name GCHubBeat
+  ! The heartbeat, every 2 s - written in place (Open For Output empties
+  ! it first), its last line END, so the agent knows a whole one from one
+  ! caught mid-write, and its age from the file's time. Never deleted.
+  ! Its count, GCHubBeats, and the probe's deadline, GCHubDl, are the loop's.
+  ! GCHubSkew$ is Time() less the time on the file it last wrote (FileStat
+  ! TIME), sent with the next one
+  Local hb$, s$
+  On Error GCHubE = _Error
+  GCHubBeats = GCHubBeats + 1
+  GCHubBeatAt = Time()
+  hb$ = GCHubBox$ + "heartbeat.txt"
+  s$ = "GCHUB-HB" + Chr$(9) + "1" + Chr$(9) + GCHubKind$ + Chr$(9) + Val$(GCHubBeats)
+  s$ = s$ + Chr$(9) + GCHubNum$(Time()) + Chr$(9) + CpName$(0) + Chr$(9) + _InstName$
+  s$ = s$ + Chr$(9) + GCHubNum$(GCHubDl) + Chr$(9) + GCHubCps$ + Chr$(9) + GCHubLastMode$
+  s$ = s$ + Chr$(9) + GCHubVer$ + Chr$(9) + Val$(GCHubOff) + Chr$(9) + GCHubSkew$
+  ! what this macro does that an older one loaded in ChemStation may not - skip,
+  ! every command after a failed one in a file answers SKIPPED (the agent puts
+  ! several commands in one file only for a macro that says so)
+  s$ = s$ + Chr$(9) + "skip"
+  GCHubE = 0
+  If FileStat(MODE, hb$) = 2 Then
+    GCHubFatal$ = "a folder has the heartbeat file's name"
+    Return
+  EndIf
+  GCHubE = 0
+  Open hb$ For Output As #91
+  If GCHubE <> 0 Then
+    ! another program may hold the file a moment (the agent reading it, an
+    ! antivirus): only 5 failures in a row end the loop (about 10 s, under the
+    ! agent's 15)
+    GCHubHbFails = GCHubHbFails + 1
+    If GCHubHbFails >= 5 Then
+      GCHubFatal$ = "the heartbeat file could not be written 5 times in a row (" + _ErrMsg$ + ")"
+    EndIf
+    GCHubE = 0
+    Return
+  EndIf
+  GCHubHbFails = 0
+  Print #91, s$
+  Print #91, "END"
+  Close #91
+  GCHubE = 0
+  GCHubSkew$ = Val$(Time() - FileStat(TIME, hb$))
+EndMacro
+
+Name GCHubEnd
+  ! The loop ended - stopped.txt says why, written in place after the last
+  ! heartbeat, so it is the newer of the two (the heartbeat stays: a loop
+  ! that runs again writes it again)
+  Parameter wy$
+  Local sp$, s$
+  On Error GCHubE = _Error
+  sp$ = GCHubBox$ + "stopped.txt"
+  s$ = "GCHUB-STOPPED" + Chr$(9) + "1" + Chr$(9) + wy$ + Chr$(9) + GCHubNum$(Time())
+  GCHubE = 0
+  If FileStat(MODE, sp$) <> 2 Then
+    GCHubE = 0
+    Open sp$ For Output As #91
+    If GCHubE = 0 Then
+      Print #91, s$
+      Print #91, "END"
+      Close #91
+    EndIf
+  EndIf
+  GCHubE = 0
+  Print "GC Hub macro stopped - " + wy$
+EndMacro
+
+Name GCHubLoop
+  ! The loop, in the GCHUB processor - a heartbeat every 2 s, the stop
+  ! file, the flag, the probe's time limit, then the oldest command file
+  Local wy$, quick, fl$
+  On Error GCHubE = _Error
+  GCHubSettings
+  GCHubRun = 1
+  GCHubWhyOff$ = "GCHubRun was set to 0"
+  GCHubLastMode$ = "none"
+  GCHubFatal$ = ""
+  GCHubSkew$ = ""
+  GCHubCpGo = 0
+  GCHubCps$ = GCHubCpList$(1)
+  GCHubOff = 1
+  If Check(Variable, _Offline) = 1 Then
+    GCHubOff = _Offline
+  EndIf
+  ! offline, the loop touches nothing - the mailbox may be an online
+  ! session's (no sweep, no rename, no stopped.txt)
+  If GCHubOff <> 0 Then
+    GCHubFatal$ = "this is an offline ChemStation session"
+  Else
+    GCHubSweep "txt", "gone"
+    GCHubSweep "run", "lost"
+  EndIf
+  GCHubHbFails = 0
+  GCHubBeats = 0
+  GCHubBeatAt = 0
+  quick = 0
+  GCHubDl = 0
+  If GCHubMaxS > 0 Then
+    GCHubDl = Time() + GCHubMaxS
+  EndIf
+  wy$ = GCHubFatal$
+  While wy$ = ""
+    If Time() - GCHubBeatAt >= 2 Then
+      GCHubBeat
+      wy$ = GCHubFatal$
+    EndIf
+    If wy$ = "" Then
+      GCHubE = 0
+      wy$ = GCHubStopFile$()
+    EndIf
+    If (wy$ = "") And (GCHubRun <> 1) Then
+      wy$ = GCHubWhyOff$
+    EndIf
+    If (wy$ = "") And (GCHubDl > 0) Then
+      If Time() > GCHubDl Then
+        wy$ = "the probe's time limit (no command file in time)"
+      EndIf
+    EndIf
+    If wy$ = "" Then
+      fl$ = GCHubOldest$(GCHubBox$)
+      If fl$ <> "" Then
+        GCHubDoFile fl$
+        wy$ = GCHubFatal$
+        quick = Time() + 10
+        If GCHubMaxS > 0 Then
+          GCHubDl = Time() + GCHubMaxS
+        EndIf
+      EndIf
+    EndIf
+    If wy$ = "" Then
+      If Time() < quick Then
+        Sleep 0.2
+      Else
+        Sleep 2
+      EndIf
+    EndIf
+  EndWhile
+  GCHubRun = 0
+  If GCHubOff <> 0 Then
+    Print "GC Hub macro not started - " + wy$
+  Else
+    GCHubEnd wy$
+  EndIf
+EndMacro
+
+Name GCHubStopFile$
+  ! A stop file in the mailbox - its reason, once it is renamed .done (the
+  ! agent clears it), or "". stop.txt is the agent's, stop-pc.txt is
+  ! GCHubStop's (typed at the PC), stop-close.txt is ChemStation closing
+  Local wy$
+  On Error GCHubE = _Error
+  wy$ = ""
+  If FileStat(MODE, GCHubBox$ + "stop-close.txt") = 1 Then
+    wy$ = "ChemStation is closing"
+    GCHubSetStop "stop-close"
+  EndIf
+  If wy$ = "" Then
+    If FileStat(MODE, GCHubBox$ + "stop-pc.txt") = 1 Then
+      wy$ = "GCHubStop was typed at the PC"
+      GCHubSetStop "stop-pc"
+    EndIf
+  EndIf
+  If wy$ = "" Then
+    If FileStat(MODE, GCHubBox$ + "stop.txt") = 1 Then
+      wy$ = "the stop file"
+      GCHubSetStop "stop"
+    EndIf
+  EndIf
+  GCHubE = 0
+  Return wy$
+EndMacro
+
+Name GCHubSetStop
+  ! A stop file acted on is renamed .done (silent - the agent clears it)
+  Parameter nm$
+  Local sf$, sd$
+  On Error GCHubE = _Error
+  sf$ = GCHubBox$ + nm$ + ".txt"
+  sd$ = GCHubBox$ + nm$ + ".done"
+  GCHubE = 0
+  If FileStat(MODE, sd$) = -1 Then
+    Rename sf$, sd$
+  EndIf
+  GCHubE = 0
+EndMacro
+
+Name GCHubWriteStop
+  ! A stop file for the loop, written from ChemStation's own processor (CP) by
+  ! GCHubStop or the CloseApp hook, on file #94 so it never meets the loop's
+  ! #91-#93. Its own trap variable, so the loop's GCHubE is never touched
+  Parameter nm$, wy$
+  Local sf$
+  On Error GCHubPcE = _Error
+  sf$ = GCHubBox$ + nm$ + ".txt"
+  GCHubPcE = 0
+  If FileStat(MODE, sf$) = -1 Then
+    Open sf$ For Output As #94
+    If GCHubPcE = 0 Then
+      Print #94, wy$
+      Close #94
+    EndIf
+  EndIf
+  GCHubPcE = 0
+EndMacro
+
+Name GCHubStopPc
+  ! GCHubStop's steps - writes the stop file stop-pc.txt, which the loop
+  ! checks every pass, and sets the flag; a step that fails says which, and
+  ! ChemStation's words. Called by GCHubStop, so its Returns return
+  Local sf$
+  On Error GCHubPcE = _Error
+  GCHubPcE = 0
+  GCHubSettings
+  If GCHubPcE <> 0 Then
+    Print "GC Hub macro stop - reading its settings failed - " + _ErrMsg$
+    Return
+  EndIf
+  GCHubWhyOff$ = "GCHubStop was typed at the PC"
+  GCHubPcE = 0
+  sf$ = GCHubBox$ + "stop-pc.txt"
+  If FileStat(MODE, sf$) = -1 Then
+    Open sf$ For Output As #94
+    If GCHubPcE = 0 Then
+      Print #94, GCHubWhyOff$
+      Close #94
+    EndIf
+  EndIf
+  If GCHubPcE <> 0 Then
+    Print "GC Hub macro stop - writing stop-pc.txt failed - " + _ErrMsg$
+    GCHubPcE = 0
+    GCHubRun = 0
+    Return
+  EndIf
+  GCHubRun = 0
+  Print "GC Hub macro stopping - " + GCHubWhyOff$ + ", the loop ends within 2 s"
+EndMacro
+Name GCHubStop
+  ! Ends the loop at its next pass (type GCHubStop on the command line). It
+  ! says so first (GC-2 twice: nothing showed, so whether it ran at all is
+  ! the question), then GCHubStopPc does the rest. Typed, it has no calling
+  ! macro, where a Return does nothing (help: Return.htm), so no Return here
+  Print "GC Hub macro stopping - typed at the PC"
+  GCHubStopPc
+EndMacro
+
+Name GCHubOnClose
+  ! ChemStation is closing (its CloseApp hook) - the stop file ends the loop
+  ! at its next pass, then its processor goes, as Agilent's
+  ! OfflineDA_CloseOffline does
+  On Error GCHubPcE = _Error
+  GCHubSettings
+  GCHubWhyOff$ = "ChemStation is closing"
+  GCHubWriteStop "stop-close", GCHubWhyOff$
+  GCHubRun = 0
+  Sleep 3
+  GCHubPcE = 0
+  CpTerminate "GCHUB"
+EndMacro
+
+Name GCHubClearStop
+  ! At a start, a stop file left for an earlier loop is set aside (.done).
+  ! The macro's one Delete is for when that name is still taken (the agent
+  ! clears the .done files); GCHubStart's start line follows its echo
+  Parameter nm$
+  Local sf$
+  On Error GCHubE = _Error
+  sf$ = GCHubBox$ + nm$ + ".txt"
+  If FileStat(MODE, sf$) = 1 Then
+    GCHubSetStop nm$
+  EndIf
+  GCHubE = 0
+  If FileStat(MODE, sf$) = 1 Then
+    Delete sf$, DONTASK
+  EndIf
+  GCHubE = 0
+EndMacro
+
+Name GCHubStartGo
+  ! GCHubStart's steps - called by it, so its Returns return
+  Local hb$, sp$, age, isup
+  On Error GCHubE = _Error
+  GCHubSettings
+  If Check(Variable, GCHubRun) = 0 Then
+    GCHubRun = 0
+  EndIf
+  GCHubOff = 1
+  If Check(Variable, _Offline) = 1 Then
+    GCHubOff = _Offline
+  EndIf
+  If GCHubOff <> 0 Then
+    Print "GC Hub macro not started - this is an offline ChemStation session"
+    Return
+  EndIf
+  hb$ = GCHubBox$ + "heartbeat.txt"
+  sp$ = GCHubBox$ + "stopped.txt"
+  If FileStat(MODE, GCHubDir$) <> 2 Then
+    Print "GC Hub macro not started - its mailbox folder is missing - " + GCHubDir$
+    Return
+  EndIf
+  If FileStat(MODE, hb$) = 1 Then
+    age = Time() - FileStat(TIME, hb$)
+    If FileStat(MODE, sp$) = 1 Then
+      If FileStat(TIME, sp$) >= FileStat(TIME, hb$) Then
+        age = 99
+      EndIf
+    EndIf
+    If age < 15 Then
+      Print "GC Hub macro is already running"
+      Return
+    EndIf
+  EndIf
+  isup = 0
+  If Instr("," + GCHubCpList$(1) + ",", ",GCHUB,") > 0 Then
+    isup = 1
+  EndIf
+  If (isup = 1) And (GCHubRun = 1) Then
+    Print "GC Hub macro not started - its loop is busy and has not beaten for 15 s"
+    Return
+  EndIf
+  ! stop files left for an earlier loop are set aside (GCHubClearStop), and
+  ! the start line below follows any echo
+  GCHubClearStop "stop"
+  GCHubClearStop "stop-pc"
+  GCHubClearStop "stop-close"
+  If isup = 0 Then
+    GCHubE = 0
+    CpStart "GCHUB"
+    If GCHubE <> 0 Then
+      Print "GC Hub macro could not start its processor - " + _ErrMsg$
+      Return
+    EndIf
+  EndIf
+  If Check(Variable, GCHubHooked) = 0 Then
+    GCHubE = 0
+    SetHook "CloseApp", "GCHubOnClose", 90
+    GCHubHooked = 1
+  EndIf
+  GCHubRun = 1
+  GCHubE = 0
+  CpRequest "GCHUB", "GCHubLoop"
+  If GCHubE <> 0 Then
+    GCHubRun = 0
+    Print "GC Hub macro could not start its loop - " + _ErrMsg$
+    Return
+  EndIf
+  Print "GC Hub macro started (" + GCHubKind$ + ") - mailbox " + GCHubDir$
+EndMacro
+Name GCHubStart
+  ! Starts the loop in a processor of its own, once. Nothing happens when
+  ! the loop already runs (a heartbeat under 15 s old that no newer
+  ! stopped.txt explains, or GCHUB busy). Macro ..., go runs it (the file's
+  ! last macro) with no calling macro, where a Return does nothing (help:
+  ! Return.htm), so GCHubStartGo does the steps
+  GCHubStartGo
+EndMacro

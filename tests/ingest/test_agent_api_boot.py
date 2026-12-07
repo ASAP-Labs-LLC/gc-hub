@@ -72,7 +72,9 @@ def test_heartbeat_results_package(tmp_path):
         assert set(body) == {"command", "agent_package_sha256", "server_time",
                              "cs_config", "cs_sequence"}
         off = {"enabled": False, "instrument": 1, "dde_service": None, "stuck_minutes": 10,
-               "log_enabled": False}                            # v9.1
+               "log_enabled": False,                            # v9.1
+               "macro_mode": "cp", "macro_cp_guard": True,
+        "macro_cmd_encoding": "utf-16-le", "macro_install_allowed": False}      # v9.5: until phase 0 says
         assert body["cs_config"] == (off if cs_rules.BRIDGE_LOCKED else None)
         assert body["cs_sequence"] is None
         assert body["command"] is None

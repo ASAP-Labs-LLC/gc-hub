@@ -46,6 +46,11 @@ TEXT_MAX = 200
 _STR_KEYS = ("service", "cp_status", "acq_status", "acq_status_since", "method", "data_file",
              "sample", "inst_name", "polled_at", "detail")     # detail: v9.1's log bridge
 CMDLINE_STATES = ("ok", "not-found")      # v9.4: the command line (kept only when sent)
+# v9.5 (spec §28): the GC Hub macro's state on the GC PC (the agent's macrostate.STATES;
+# kept only when sent), and its version as gchub.mac names it
+MACRO_STATES = ("ok", "not-installed", "installed-not-running", "stopped", "offline", "stale",
+                "closed")
+MACRO_VERSION_RE = re.compile(r"[0-9A-Za-z.+\-]{1,40}")
 _INT_KEYS = ("method_on", "sequence_on")
 _BOOL_KEYS = ("control_enabled", "abort_supported", "vial_supported")
 _RUN_STATES = ("starting", "running")
@@ -154,6 +159,12 @@ def clean_block(raw: Any) -> Optional[dict]:
         out["cmdline"] = raw.get("cmdline") if raw.get("cmdline") in CMDLINE_STATES else None
         v = raw.get("cmdline_detail")
         out["cmdline_detail"] = v[:TEXT_MAX] if isinstance(v, str) else None
+    if any(k in raw for k in ("macro", "macro_detail", "macro_version")):    # a v9.5 agent
+        out["macro"] = raw.get("macro") if raw.get("macro") in MACRO_STATES else None
+        v = raw.get("macro_detail")
+        out["macro_detail"] = v[:TEXT_MAX] if isinstance(v, str) else None
+        v = raw.get("macro_version")
+        out["macro_version"] = v if isinstance(v, str) and MACRO_VERSION_RE.fullmatch(v) else None
     if "table_note" in raw:              # v9.4 round 3: why the lab's table wasn't put back
         v = raw.get("table_note")
         out["table_note"] = v[:TEXT_MAX] if isinstance(v, str) else None
@@ -288,13 +299,20 @@ def heartbeat_answer(iid: str, *, db=None) -> dict:
                "instrument": s["cs_instrument"],
                "dde_service": None if locked else s["dde_service"],
                "stuck_minutes": s["stuck_minutes"],
-               "log_enabled": bool(s["log_bridge"])}
+               "log_enabled": bool(s["log_bridge"]),
+               # v9.5: phase 0's choices for the GC Hub macro (safe defaults until then)
+               "macro_mode": s["macro_mode"], "macro_cp_guard": bool(s["macro_cp_guard"]),
+               "macro_cmd_encoding": s["macro_cmd_encoding"],
+               "macro_install_allowed": bool(s["macro_install_allowed"])}
     elif cs_rules.BRIDGE_LOCKED:
         # never saved: an explicit off (the defaults), not None, so an agent
         # that still has chemstation.enabled on (v9.0.0's) turns it off
         d = cs_settings.DEFAULTS
         cfg = {"enabled": False, "instrument": d["cs_instrument"], "dde_service": None,
-               "stuck_minutes": d["stuck_minutes"], "log_enabled": False}
+               "stuck_minutes": d["stuck_minutes"], "log_enabled": False,
+               "macro_mode": d["macro_mode"], "macro_cp_guard": d["macro_cp_guard"],
+               "macro_cmd_encoding": d["macro_cmd_encoding"],
+               "macro_install_allowed": d["macro_install_allowed"]}
     seq = cs_store.sequences.active_for(iid, db=db) if row.get("enabled", 1) else None
     # v9.4: the state too (paused pauses ChemStation's own sequence; older agents read the id)
     return {"cs_config": cfg,

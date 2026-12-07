@@ -44,7 +44,9 @@ def test_the_real_app_wires_lane_h(tmp_path):
         code, body = heartbeat(port, tok, chemstation=OK_BLOCK)
         # never saved: None, or (v9.0.1, while the bridge is locked) an explicit off
         off = {"enabled": False, "instrument": 1, "dde_service": None, "stuck_minutes": 10,
-               "log_enabled": False}                            # v9.1
+               "log_enabled": False,                            # v9.1
+               "macro_mode": "cp", "macro_cp_guard": True,
+        "macro_cmd_encoding": "utf-16-le", "macro_install_allowed": False}      # v9.5
         assert code == 200 and body["cs_sequence"]["id"] == seq_id       # v9.4: + state
         assert body["cs_config"] == (off if cs_rules.BRIDGE_LOCKED else None)
         assert cs_store.agent_cs.get("gc2", db=db)[0]["bridge"] == "ok"

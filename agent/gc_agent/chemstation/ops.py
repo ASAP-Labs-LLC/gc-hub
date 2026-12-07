@@ -13,8 +13,8 @@ abort_supported false.
 
 v9.4 (spec §27): this DDE path stays disabled for good. It is never built
 (DDE is locked, rules.BRIDGE_LOCKED), and the hub's runs go through
-ChemStation's own sequence and its command line instead (cmdbuild,
-cmdline, seqtable, seqrunner); the run-vial/vial-variable path that phase
+ChemStation's own sequence instead (cmdbuild, seqtable, seqrunner; v9.5:
+over the GC Hub macro, macrolink; v9.4's command line is gone); the run-vial/vial-variable path that phase
 0 never confirmed is kept only so a rollback reads the same code.
 
 Consent (chemstation.enabled and control_enabled, the tray's Allow remote

@@ -337,7 +337,7 @@ def _start_refusal(conn, inst: dict, seq: dict, run_rows: list, now: datetime) -
     """Raise ``Refused`` when the sequence must not start now (spec §7); while
     the v9.0.1 bridge lock holds, always, with the lock's reason."""
     iid, name = inst["id"], _name(inst)
-    lock = run_setup.control_lock(iid, db=conn, now=now)     # v9.4: the command line and its steps
+    lock = run_setup.control_lock(iid, db=conn, now=now)     # v9.5: the macro and its steps
     if lock is not None:
         raise Refused("control-locked", f"Remote control isn't available on {name} yet. {lock}")
     if not _agent_live(conn, iid, now):
@@ -1108,13 +1108,15 @@ def check_qc_first(before: list, after: list) -> None:
 
 def _in_table(conn, iid: str, seq: dict, rows: list) -> set:
     """v9.4: the waiting runs ChemStation holds in its own sequence table and
-    may start without asking (the GC reads its command line, the sequence
-    runs): leased by a table go. Paused, they may change (the agent compares
-    the hub's runs with its table before it resumes)."""
+    may start without asking (a table-mode agent, the sequence runs): leased
+    by a table go. Paused, they may change (the agent compares the hub's runs
+    with its table before it resumes). v9.5: any macro-driven agent's (its
+    block has ``macro``), whatever the macro says now: the runs are still in
+    ChemStation's table while it doesn't answer for a moment."""
     if seq["state"] not in IN_FLIGHT:
         return set()
     block, _seen = cs_store.agent_cs.get(iid, db=conn)
-    if not block or block.get("cmdline") != "ok":
+    if not block or not ("macro" in block or block.get("cmdline") == "ok"):
         return set()
     return {r["id"] for r in rows if r["state"] == "waiting" and r.get("leased_at")}
 

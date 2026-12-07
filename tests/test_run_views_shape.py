@@ -106,8 +106,8 @@ def test_the_hub_answers_the_fields_the_pages_read(tmp_path):
             assert rs["settings"]["bridge_enabled"] is False and rs["settings"]["dde_service"] is None
             # v9.1: item 1 is "Read ChemStation's log" while locked; the reason is on item 9
             assert (rs["items"][0]["done"], rs["items"][0]["detail"]) == (False, run_setup_rules.LOG_OFF_TEXT)
-            assert rs["items"][8]["detail"].startswith(    # v9.4: the command line, not DDE
-                "Remote control needs ChemStation's command line")
+            assert rs["items"][8]["detail"].startswith(    # v9.5: the macro's lock, not DDE
+                "Remote control is locked: ")
             assert rs["control_locked"] == rs["items"][8]["detail"]
             assert (rs3["items"][1]["action"], rs3["items"][1]["blocked_by"]) == (None, 1)
         else:

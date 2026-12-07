@@ -43,7 +43,8 @@ STUCK_RANGE = (2, 120)                                           # cs_settings' 
 ERROR_SECONDS = 60
 RUNNING_STATES = ("RUN", "POSTRUN", "INJECTING")
 WAITING_STATES = ("PRERUN", "NOTREADY")
-LOG_BLOCK_KEYS = BLOCK_KEYS + ("detail", "cmdline", "cmdline_detail")   # v9.4: the command line
+# v9.5: the GC Hub macro's state (v9.4's command-line keys are gone)
+LOG_BLOCK_KEYS = BLOCK_KEYS + ("detail", "macro", "macro_detail", "macro_version")
 MAX_TEXT = 200
 CLOSED_NORMAL = "ChemStation was closed"
 CLOSED_UNEXPECTED = "ChemStation closed unexpectedly"

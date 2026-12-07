@@ -1,14 +1,17 @@
-"""The v9.4 table runner's test kit (not a test module): a SeqRunner wired to
-a ledger, the fake hub, the command-line transport over the fake
-ChemStation, and ChemStation's log read back through the real reader
-(corelog.LogTail + logrules.Rules), stepped by hand on the test clock."""
+"""The table runner's test kit (not a test module): a SeqRunner wired to a
+ledger, the fake hub, the GC Hub macro (v9.5: ``MacroLink`` to the real
+``gchub.mac`` run by ``fakes/macro_interp`` over the fake ChemStation; v9.4's
+command line is gone), and ChemStation's log read back through the real
+reader (corelog.LogTail + logrules.Rules), stepped by hand on the test clock.
+``mode`` is the macro's (the product's safe default, "cp", unless a test
+says)."""
 from __future__ import annotations
 
 from datetime import datetime
 
-from fakes import fake_cmdline as fk
 from fakehub import HOLD
-from gc_agent.chemstation import cmdline, corelog, logrules
+from fakes.macro_pc import MacroPC
+from gc_agent.chemstation import corelog, logrules
 from gc_agent.chemstation.outbox import Outbox
 from gc_agent.chemstation.seqrunner import SeqRunner
 from gc_agent.client import HubClient
@@ -40,17 +43,14 @@ STOP = {"decision": "stop", "reason": "stopped", "run": None, "item": None, "lea
 
 
 class TableKit:
-    def __init__(self, tmp_path, hub, clock, consent=True, db_name="ledger.db", cs=None):
+    def __init__(self, tmp_path, hub, clock, consent=True, db_name="ledger.db", cs=None, pc=None,
+                 mode="cp"):
         self.hub, self.clock = hub, clock
         self.consent = consent
         self.log_path = tmp_path / "HPCORELOG-ONLINE.TXT"
-        self.answers = tmp_path / "answers"
-        self.cs = cs or fk.FakeCmdChemStation(clock, log_path=self.log_path,
-                                              answers=(fk.CS_ANSWERS, str(self.answers)))
-        self.win = fk.FakeWin32(self.cs)
-        self.cl = cmdline.CmdLine(self.win, answers_dir=str(self.answers), clock=clock,
-                                  sleep=clock.advance, consent_fn=lambda: self.consent,
-                                  cs_answers_dir=fk.CS_ANSWERS)
+        self.pc = pc or MacroPC(tmp_path, clock, cs=cs, log_path=self.log_path)
+        self.cs = self.pc.cs
+        self.cl = self.pc.link(lambda: self.consent, mode=mode)
         self.ledger = Ledger(tmp_path / db_name)
         self.outbox = Outbox(self.ledger, clock=clock)
         self.client = HubClient(hub.url, hub.token, timeout=5)
@@ -74,8 +74,7 @@ class TableKit:
 
     def step(self, n=1, dt=5.0):
         for _ in range(n):
-            self.clock.advance(dt)
-            self.cs.tick()
+            self.pc.advance(dt, step=min(dt, 1.0))
             events = self.rules.feed(self.tail.poll(), t=self.clock())
             events.extend(self.rules.tick(datetime.fromtimestamp(self.clock()), t=self.clock()))
             self.runner.step(self.rules.state, events)

@@ -247,6 +247,9 @@ class Agent:
                 "chemstation_enabled": self.bridge is not None, "control_enabled": consent,
                 "log_enabled": self.logbridge is not None,
                 "remote_control_locked": self._remote_locked(),     # v9.3/v9.4: the tray
+                # stage-2 review: the tray offers Install/Remove only where the hub allows it
+                "macro_install_allowed": bool(((self.cfg or {}).get("chemstation") or {})
+                                              .get("macro_install_allowed")),
                 "chemstation": self._cs_block(consent)}
 
     # ── actions from the tray / commands from the hub ────────────────────
@@ -276,9 +279,12 @@ class Agent:
                 except (MirrorError, OSError) as exc:
                     self.mirror_error = str(exc)
         elif action == "allow-remote-control" and self._remote_locked():
-            log.warning("remote control stays off: it is locked until ChemStation's command "
-                        "line is found (%s)", cs_rules.BRIDGE_LOCKED_TEXT)
+            log.warning("remote control stays off: it is locked until the agent reads "
+                        "ChemStation's log (%s)", cs_rules.BRIDGE_LOCKED_TEXT)
             return
+        elif action == "macro-refresh":                   # v9.5: after the tray's install
+            if self.logbridge is not None:
+                self.logbridge.refresh_install()
         elif action in ("allow-remote-control", "deny-remote-control"):     # tray only
             on = action == "allow-remote-control"
             try:
@@ -408,10 +414,11 @@ class Agent:
         return bool(cs["enabled"]) and bool(cs["control_enabled"])
 
     def _remote_locked(self):
-        """v9.4: remote control is locked unless the log bridge found
-        ChemStation's command-line box (DDE stays locked)."""
-        lb = self.logbridge
-        return bool(cs_rules.BRIDGE_LOCKED) and not (lb is not None and lb.cmd_ok())
+        """v9.5: the tray's Allow remote control is available while the log
+        bridge runs (a person turns it on to install the GC Hub macro from the
+        hub; commands also need the macro running: ``cmd_consent``). DDE stays
+        locked."""
+        return bool(cs_rules.BRIDGE_LOCKED) and self.logbridge is None
 
     def _control_enabled(self):
         """The tray's Allow remote control as written (shown, not a gate)."""
@@ -498,8 +505,8 @@ class Agent:
         if self.cs_log_factory is not None:
             return self.cs_log_factory(self, cs)
         return LogBridge(self.ledger, client_fn=lambda: self.client, cs_cfg=cs, clock=self.clock,
-                         consent_fn=self._control_enabled, answers_dir=self.root / "cs-answers",
-                         request_heartbeat=self.request_heartbeat)
+                         consent_fn=self._control_enabled, request_heartbeat=self.request_heartbeat,
+                         mailbox=str(self.root / "cs-mailbox"), version_fn=lambda: self.version)
 
     def _sync_logbridge(self, cs):
         want = bool(cs and cs.get("log_enabled"))

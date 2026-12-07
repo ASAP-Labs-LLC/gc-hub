@@ -61,22 +61,53 @@ BRIDGE_WORDS = {
 }
 
 
-# v9.4 (spec §27): while DDE stays locked, remote control goes through
-# ChemStation's command line. Part 3 opens once the GC's agent found the box
-# (the block's ``cmdline`` "ok", fresh); item 9 is then the four phase-0
-# steps, each recorded with the person who was at the GC (cs_checklist items
-# 91-94, ``note`` = that person); it is done when all four are.
-CMDLINE_STEPS = (
+# v9.4 (spec §27), v9.5 (spec §28): while DDE stays locked, remote control
+# goes through the GC Hub macro in ChemStation (v9.4: its command line, gone).
+# Part 3 opens once the GC's agent says the macro runs (the block's ``macro``
+# "ok", fresh); item 9 is then the four phase-0 steps, each recorded with the
+# person who was at the GC (cs_checklist items 95-98, ``note`` = that
+# person); it is done when all four are. The steps prove the route on that GC:
+# v9.4's records (91-94, over the command line) don't count for the macro (a
+# rollback to v9.4 still reads them).
+PHASE0_STEPS = (
     ("Read the sequence table", "--read-table"),
     ("Write a 2-line test table and read it back, without running it", "--write-test-table"),
     ("Run the test table once and see ChemStation stop by itself after it, with someone at "
      "the GC and vials 1 and 2 loaded", "--run-test"),
     ("Start it again and abort it during the blank, then put the lab's table back",
-     "--run-test, then --stop during the blank"),
+     "--run-test, then --stop-test during the blank"),
 )
-STEP_ITEMS = {1: 91, 2: 92, 3: 93, 4: 94}
-CMDLINE_TITLE = "The four command-line steps, with someone at the GC"
-CMDLINE_LOCK = "Remote control needs ChemStation's command line on the GC's PC: {why}."
+STEP_ITEMS = {1: 95, 2: 96, 3: 97, 4: 98}        # v9.4's were 91-94
+STEPS_TITLE = "The four remote-control steps, with someone at the GC"
+LOCK_TEXT = "Remote control is locked: {why}."
+# v9.5: each reason the lock can give, and its entry on the Help page (/help#<anchor>,
+# "Why is remote control locked?"); the agent's tray links the same entries
+LOCK_HELP = {
+    "not-reporting": "lock-not-reporting",
+    "agent-old": "lock-agent-old",
+    "log-off": "lock-not-reporting",
+    "not-installed": "lock-not-installed",
+    "not-restarted": "lock-not-restarted",
+    "closed": "lock-closed",
+    "offline": "lock-offline",
+    "stopped": "lock-stopped",
+    "remote-control": "lock-remote-control",
+}
+# the agent's macro state -> (reason, plain words); a detail the agent sent is added
+MACRO_LOCKS = {
+    "not-installed": ("not-installed", "the GC Hub macro isn't installed in ChemStation on the "
+                                       "GC PC: install it here (Install on the GC) or from the "
+                                       "agent's tray at the PC"),
+    "installed-not-running": ("not-restarted", "the GC Hub macro is installed but hasn't "
+                                               "started: restart ChemStation once on the GC PC, "
+                                               "when no run is going"),
+    "closed": ("closed", "ChemStation is closed on the GC PC"),
+    "offline": ("offline", "ChemStation on the GC PC is an offline (data analysis) session; the "
+                           "GC Hub macro runs only in the online one"),
+    "stopped": ("stopped", "the GC Hub macro stopped on the GC PC"),
+    "stale": ("stopped", "the GC Hub macro isn't answering: ChemStation may be busy or stuck"),
+}
+MACRO_STATES = ("ok",) + tuple(MACRO_LOCKS)      # cs_status.MACRO_STATES (pinned by a test)
 
 
 # v9.2 (spec §25): the setup page's line titles (GCUi's), for what the hub says
@@ -154,31 +185,62 @@ def _fresh_block(g):
     return block if (block is not None and sane and age <= BLOCK_MAX_AGE_S) else None
 
 
-def cmdline_found(f: Mapping) -> bool:
-    """v9.4: the GC's agent reads ChemStation's log and found its command line (fresh)."""
+def macro_running(f: Mapping) -> bool:
+    """v9.5: the GC's agent reads ChemStation's log and says the GC Hub macro
+    runs in ChemStation (fresh). A v9.4 agent's command line counts for nothing."""
     block = _fresh_block(f.get)
-    return bool(block and block.get("bridge") == "ok" and block.get("cmdline") == "ok")
+    return bool(block and block.get("bridge") == "ok" and block.get("macro") == "ok")
+
+
+def _lock(reason: str, why: str) -> dict:
+    return {"reason": reason, "text": LOCK_TEXT.format(why=why.rstrip(".")),
+            "help": "/help#" + LOCK_HELP[reason]}
+
+
+def control_lock(f: Mapping) -> dict | None:
+    """v9.5: part 3's lock, ``{reason, text, help}`` (``help``: the Help page's
+    entry for it), or None. Only while DDE is locked (``bridge_locked``). The
+    real cause first: the GC PC silent, its agent too old, the macro's own
+    state (closed beats "not answering"), the log not read, then the tray's
+    Allow remote control. Never "remote control is off" when the macro is why."""
+    g = f.get
+    if _text(g("bridge_locked")) is None:
+        return None
+    block = g("block") if isinstance(g("block"), Mapping) else None
+    if block is None:
+        return _lock("not-reporting", "the GC PC's agent hasn't reported yet")
+    if _fresh_block(g) is None:
+        return _lock("not-reporting", "the GC PC hasn't reported for a while (its agent may be "
+                                      "updating, or the PC is off)")
+    if "macro" not in block:
+        if block.get("service") == "log":
+            return _lock("agent-old", "the GC PC's agent is older than v9.5, which runs remote "
+                                      "control through the GC Hub macro: update the agent")
+        return _lock("log-off", "the GC PC isn't reading ChemStation's log (Read ChemStation's "
+                                "log, part 2)")
+    state = block.get("macro")
+    if state in MACRO_LOCKS:
+        reason, why = MACRO_LOCKS[state]
+        detail = _text(block.get("macro_detail"))
+        if detail and state in ("stopped", "not-installed", "installed-not-running", "stale"):
+            why = f"{why} ({detail.rstrip('.')})"
+        return _lock(reason, why)
+    if state != "ok":
+        return _lock("not-reporting", "the GC PC's agent hasn't said whether the GC Hub macro "
+                                      "runs yet")
+    if block.get("bridge") != "ok":
+        return _lock("log-off", "the GC PC isn't reading ChemStation's log (Read ChemStation's "
+                                "log, part 2)")
+    if block.get("control_enabled") is not True:
+        return _lock("remote-control", "Allow remote control is off at the GC PC: someone at "
+                                       "the PC turns it on in the agent's tray")
+    return None
 
 
 def control_locked(f: Mapping) -> str | None:
-    """v9.4: part 3's lock in plain words, or None. Only while DDE is locked
-    (``bridge_locked``); it opens once the command line was found."""
-    g = f.get
-    if _text(g("bridge_locked")) is None or cmdline_found(f):
-        return None
-    block = g("block") if isinstance(g("block"), Mapping) else None
-    fresh = _fresh_block(g)
-    if block is None:
-        why = "the GC PC's agent hasn't reported yet"
-    elif fresh is None:
-        why = "the GC PC hasn't reported for a while"
-    elif block.get("bridge") != "ok":
-        why = "the GC PC isn't reading ChemStation's log"
-    elif block.get("cmdline") is None:
-        why = "the GC PC's agent hasn't looked for it (it needs agent v9.4 or later)"
-    else:
-        why = (_text(block.get("cmdline_detail")) or "it wasn't found").rstrip(".")
-    return CMDLINE_LOCK.format(why=why)
+    """Part 3's lock in plain words (``control_lock``'s text), or None."""
+    lock = control_lock(f)
+    return lock["text"] if lock else None
 
 
 PERSON_STEPS = (3, 4)          # the test runs: someone at the GC, named
@@ -191,18 +253,54 @@ def _step_record(ticks, n: int) -> dict | None:
     return rec
 
 
+# stage-2 review item 6: what phase 0 decides, and the safe values (cs_settings.DEFAULTS'):
+# a step done with other values than the GC's settings now is asked for again
+PHASE0_DEFAULTS = {"macro_mode": "cp", "macro_cp_guard": True, "macro_cmd_encoding": "utf-16-le"}
+STALE_WORDS = "done with other phase 0 settings: run it again"
+
+
+def _ran_with(f: Mapping, n: int) -> dict:
+    """The phase 0 settings step ``n`` was done with (a record from before they
+    were kept: the safe ones)."""
+    runs = f.get("step_runs") if isinstance(f.get("step_runs"), Mapping) else {}
+    run = runs.get(str(n)) if isinstance(runs.get(str(n)), Mapping) else {}
+    used = run.get("done_settings") if isinstance(run.get("done_settings"), Mapping) else {}
+    return {k: used.get(k, v) for k, v in PHASE0_DEFAULTS.items()}
+
+
+def _stale(f: Mapping, n: int) -> bool:
+    cur = f.get("phase0_settings")
+    if not isinstance(cur, Mapping):
+        return False                         # no settings in the facts: nothing to compare
+    used = _ran_with(f, n)
+    return any(used[k] != cur.get(k, v) for k, v in PHASE0_DEFAULTS.items())
+
+
+def _step_ok(f: Mapping, n: int) -> dict | None:
+    """Step ``n``'s record when it counts: recorded (3 and 4 with who was at the
+    GC) and done with the GC's phase 0 settings as they are now."""
+    rec = _step_record(f.get("ticks"), n)
+    return None if rec is None or _stale(f, n) else rec
+
+
 def steps_done(f: Mapping) -> bool:
-    """v9.4: all four command-line steps recorded; 3 and 4 with who was at the GC."""
-    return all(_step_record(f.get("ticks"), n) is not None for n in STEP_ITEMS)
+    """v9.4/v9.5: all four phase-0 steps recorded; 3 and 4 with who was at the GC;
+    each with phase 0's settings as they are now."""
+    return all(_step_ok(f, n) is not None for n in STEP_ITEMS)
 
 
-def _steps_text(ticks) -> str:
+def _steps_text(f: Mapping) -> str:
     parts = []
-    for n, (title, flag) in enumerate(CMDLINE_STEPS, 1):
-        rec = _step_record(ticks, n)
+    for n, (title, flag) in enumerate(PHASE0_STEPS, 1):
+        rec = _step_ok(f, n)
         who = _text(rec.get("done_by")) or "someone" if rec else None
         at_gc = f", with {rec['note'].strip()} at the GC" if rec and _text(rec.get("note")) else ""
-        state = f"done ({who}{at_gc}, {rec.get('done_at')})" if rec else "not yet"
+        if rec:
+            state = f"done ({who}{at_gc}, {rec.get('done_at')})"
+        elif _step_record(f.get("ticks"), n) is not None:
+            state = STALE_WORDS
+        else:
+            state = "not yet"
         parts.append(f"{n}. {title} ({flag}): {state}.")
     return " ".join(parts)
 
@@ -393,15 +491,15 @@ def items(f: Mapping) -> list[dict]:
         detail = "The GC PC has not said whether remote control is allowed."
     out.append(_item(8, eight, detail, None if one else 1, None))
 
-    # 9 Each control tried once; v9.4 while DDE is locked: the four command-line steps
+    # 9 Each control tried once; v9.4/v9.5 while DDE is locked: the four phase-0 steps
     done_1_8 = [i["done"] for i in out]
     first_open = next((i["item"] for i in out if not i["done"]), None)
     if locked is not None:
         lock = control_locked(f)
         nine = lock is None and steps_done(f)
-        detail = lock if lock is not None else _steps_text(g("ticks"))
+        detail = lock if lock is not None else _steps_text(f)
         out.append(_item(9, nine, detail, first_open, None if lock is not None else "steps",
-                         title=CMDLINE_TITLE))
+                         title=STEPS_TITLE))
         return _item_10(g, out)
     tick9 = _tick(g("ticks"), 9)
     missing = []
@@ -526,13 +624,33 @@ def view(f: Mapping, item_list: list | None = None) -> dict:
         "alerts_ready": g("alerts_ready") is True,
         "settings_complete": g("settings_complete") is True,
         "consent": g("consent") if isinstance(g("consent"), bool) else None,
-        # v9.4: the command line and the four steps (part 3)
-        "cmdline": "ok" if cmdline_found(f) else (
-            "not-found" if block is not None and block.get("cmdline") else None),
-        "cmdline_why": control_locked(f),
-        "steps": [_step_view(g("ticks"), n, g("step_runs")) for n in STEP_ITEMS],
+        # v9.5: the GC Hub macro, part 3's lock (with its Help entry) and the four steps
+        "macro": block.get("macro") if isinstance(block, Mapping)
+        and block.get("macro") in MACRO_STATES else None,
+        "macro_detail": _text(block.get("macro_detail")) if isinstance(block, Mapping) else None,
+        "macro_version": _text(block.get("macro_version")) if isinstance(block, Mapping) else None,
+        "lock": control_lock(f),
+        "macro_setup": _macro_setup_view((g("step_runs") or {}).get("macro")
+                                         if isinstance(g("step_runs"), Mapping) else None),
+        "steps": [_step_view(f, n) for n in STEP_ITEMS],
         "restore": _restore_view(g("step_runs"), block),
     }
+
+
+def _macro_setup_view(run) -> dict | None:
+    """v9.5: the last "Install on the GC" request (check or install) and the
+    agent's own words back: ``lines``, ``installable`` (a check) or
+    ``installed`` (an install)."""
+    if not isinstance(run, Mapping):
+        return None
+    out = {k: run.get(k) for k in ("action", "request_id", "state", "detail", "error",
+                                   "issued_by", "issued_at", "finished_at")}
+    result = run.get("result") if isinstance(run.get("result"), Mapping) else {}
+    lines = result.get("lines")
+    out["lines"] = ([str(x)[:300] for x in lines[:60]] if isinstance(lines, list) else [])
+    out["installable"] = result.get("installable") is True
+    out["installed"] = result.get("installed") is True
+    return out
 
 
 def _restore_view(runs, block) -> dict | None:
@@ -554,11 +672,13 @@ def _run_view(run) -> dict | None:
                                     "issued_by", "issued_at", "finished_at", "person")}
 
 
-def _step_view(ticks, n: int, runs=None) -> dict:
-    rec = _step_record(ticks, n)
-    title, flag = CMDLINE_STEPS[n - 1]
-    run = _run_view((runs or {}).get(str(n)) if isinstance(runs, Mapping) else None) or {}
-    return {"n": n, "title": title, "flag": flag, "done": rec is not None,
+def _step_view(f: Mapping, n: int) -> dict:
+    rec = _step_ok(f, n)
+    stale = rec is None and _step_record(f.get("ticks"), n) is not None
+    runs = f.get("step_runs")
+    title, flag = PHASE0_STEPS[n - 1]
+    run = _run_view(runs.get(str(n)) if isinstance(runs, Mapping) else None) or {}
+    return {"n": n, "title": title, "flag": flag, "done": rec is not None, "stale": stale,
             "by": _text(rec.get("done_by")) if rec else None,
             "person": _text(rec.get("note")) if rec else run.get("person"),
             "at": rec.get("done_at") if rec else None,

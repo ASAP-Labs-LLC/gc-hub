@@ -85,7 +85,9 @@ def test_the_heartbeat_sends_the_bridge_off_whatever_the_row_says(locked_hub):
              stuck_minutes=15)
     assert cs_status.heartbeat_answer("gc2", db=locked_hub.db)["cs_config"] == {
         "enabled": False, "instrument": 2, "dde_service": None, "stuck_minutes": 15,
-        "log_enabled": False}                                   # v9.1
+        "log_enabled": False,                                   # v9.1
+        "macro_mode": "cp", "macro_cp_guard": True,
+        "macro_cmd_encoding": "utf-16-le", "macro_install_allowed": False}             # v9.5: until phase 0 says
 
 
 def test_the_heartbeat_guard_holds_on_its_own(locked_hub, monkeypatch):
@@ -140,8 +142,9 @@ def test_a_gc_ready_before_the_upgrade_is_held_by_the_lock(cshub, monkeypatch):
     one = cl["items"][0]
     # v9.1: item 1 is "Read ChemStation's log" while locked; the reason is on item 9
     assert (one["item"], one["done"], one["detail"]) == (1, False, run_setup_rules.LOG_OFF_TEXT)
-    # v9.4: item 9 says what remote control needs (ChemStation's command line), not DDE
-    assert cl["items"][8]["detail"].startswith("Remote control needs ChemStation's command line")
+    # v9.4/v9.5: item 9 says what remote control needs (the GC Hub macro's lock), not DDE
+    assert cl["items"][8]["detail"].startswith("Remote control is locked: ")
+    assert "DDE" not in cl["items"][8]["detail"]
     assert cl["items"][8]["done"] is False
     assert cl["bridge_locked"] == TEXT
     assert cl["settings"]["bridge_enabled"] is False and cl["settings"]["dde_service"] is None
@@ -166,7 +169,7 @@ def test_the_rules_keep_item_1_open_while_locked():
                                                            "log-bridge")
     assert run_setup_rules.items(dict(facts, bridge_locked=TEXT))[1]["detail"] == "Waits for item 1."
     assert run_setup_rules.items(dict(facts, bridge_locked=TEXT))[8]["detail"].startswith(
-        "Remote control needs ChemStation's command line")       # v9.4: not DDE
+        "Remote control is locked: ")                            # v9.4/v9.5: not DDE
 
 
 # ── the lock persists: stored rows are rewritten off, so a rolled-back v9.0.0
@@ -226,7 +229,9 @@ def test_the_heartbeat_rewrites_an_on_row_it_reads(locked_hub):
 
 # ── every GC is told "off", including one never saved (a v9.0.0 agent turns off) ──
 OFF = {"enabled": False, "instrument": 1, "dde_service": None, "stuck_minutes": 10,
-       "log_enabled": False}                                    # v9.1
+       "log_enabled": False,                                    # v9.1
+       "macro_mode": "cp", "macro_cp_guard": True,
+        "macro_cmd_encoding": "utf-16-le", "macro_install_allowed": False}              # v9.5: the safe defaults
 
 
 @pytest.mark.parametrize("iid", ["gc1", "gc2", "gc3"])          # gc3 is disabled
@@ -259,6 +264,6 @@ def test_starting_a_sequence_gives_the_lock_s_reason(cshub, monkeypatch):
     sequences.save_draft("gc2", runs=rows, method=METHOD, by="Ryan", db=cshub.db)
     with pytest.raises(cs_status.Refused) as exc:
         sequences.start("gc2", by="Ryan", db=cshub.db, now=utcnow())
-    # v9.4: what is left is ChemStation's command line, never DDE
+    # v9.4/v9.5: what is left is the GC Hub macro's lock (its real reason), never DDE
     assert exc.value.reason == "control-locked"
-    assert "ChemStation's command line" in exc.value.message and "DDE" not in exc.value.message
+    assert "Remote control is locked: " in exc.value.message and "DDE" not in exc.value.message

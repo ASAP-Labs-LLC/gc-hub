@@ -45,9 +45,9 @@ def phase0_open(block) -> bool:
                 and block.get("abort_supported") is True)
 
 
-STEPS_TEXT = ("Record the four command-line steps first (Setup, part 3), each with the person "
-              "who was at the GC.")
-ITEM9_STEPS_TEXT = ("The four command-line steps are recorded only from the GC PC's own report: "
+STEPS_TEXT = ("Record the four remote-control steps first (Setup, part 3), each with the "
+              "person who was at the GC.")
+ITEM9_STEPS_TEXT = ("The four remote-control steps are recorded only from the GC PC's own report: "
                     "run each from its button on the Setup page; this line is done when all four "
                     "worked.")
 PERSON_RE = re.compile(r"[A-Za-z][A-Za-z .'\-]{1,59}")
@@ -55,9 +55,10 @@ PERSON_RE = re.compile(r"[A-Za-z][A-Za-z .'\-]{1,59}")
 
 def _refuse_phase0(iid: str, db, *, need_steps: bool = False) -> None:
     """Refuse while remote control is locked on this GC. DDE unlocked (not as
-    shipped): until phase 0 confirmed the vial and abort (master §9). v9.4,
-    DDE locked: until the agent found ChemStation's command line, and (with
-    ``need_steps``) until the four command-line steps are recorded."""
+    shipped): until phase 0 confirmed the vial and abort (master §9). v9.5,
+    DDE locked: until the GC Hub macro runs in ChemStation (the lock names
+    the real reason), and (with ``need_steps``) until the four phase-0 steps
+    are recorded."""
     if not cs_rules.BRIDGE_LOCKED:
         block, _seen = cs_store.agent_cs.get(iid, db=db)
         if phase0_open(block):
@@ -72,7 +73,7 @@ def _refuse_phase0(iid: str, db, *, need_steps: bool = False) -> None:
 
 
 def control_lock(iid: str, *, db=None, now=None) -> Optional[str]:
-    """v9.4: why remote control can't run on this GC now (plain words), or None."""
+    """v9.4/v9.5: why remote control can't run on this GC now (plain words), or None."""
     if not cs_rules.BRIDGE_LOCKED:
         return None
     f = _facts(iid, db=_db(db), now=utc_now(now), fetch=False)
@@ -210,6 +211,9 @@ def _facts(iid: str, *, db, now, fetch) -> dict:
         "tries": _tries(iid, db),
         "control_enabled": bool(inst.get("control_enabled")),
         "step_runs": _step_runs(iid, db),            # v9.4: the steps sent from Setup part 3
+        # stage-2 review: the steps hold with phase 0's settings as they are now
+        "phase0_settings": {k: settings.get(k, cs_settings.DEFAULTS[k])
+                            for k in cs_settings.PHASE0_SETTINGS},
     }
 
 
@@ -222,6 +226,7 @@ def _checklist(iid: str, *, db, now, fetch) -> dict:
             "control_enabled": f["control_enabled"], "settings": _inst(iid, db)["settings"],
             "bridge_locked": f["bridge_locked"],
             "control_locked": run_setup_rules.control_locked(f),     # v9.4: part 3's lock
+            "control_lock": run_setup_rules.control_lock(f),         # v9.5: + reason, Help
             "view": run_setup_rules.view(f, items)}            # v9.2: the page's plain facts
 
 
@@ -241,6 +246,7 @@ def _brief(iid: str, *, db, now) -> dict:
     return {"items": [{"item": i["item"], "done": i["done"]} for i in items],
             "bridge_locked": f["bridge_locked"],
             "control_locked": run_setup_rules.control_locked(f),      # v9.4: part 3's lock
+            "control_lock": run_setup_rules.control_lock(f),          # v9.5: + reason, Help
             "view": view}
 
 
@@ -295,9 +301,9 @@ def control_ok(iid: str, *, db=None, now=None) -> tuple:
     f = _facts(iid, db=_db(db), now=utc_now(now), fetch=False)
     ok, item = run_setup_rules.control_gate(run_setup_rules.items(f), f["control_enabled"])
     if cs_rules.BRIDGE_LOCKED:
-        # v9.4: DDE stays locked; control runs through ChemStation's command line once
-        # the agent found it and the four steps are recorded
-        locked = not (run_setup_rules.cmdline_found(f) and run_setup_rules.steps_done(f))
+        # v9.5: DDE stays locked; control runs through the GC Hub macro once it runs
+        # in ChemStation and the four steps are recorded (v9.4's command line: no more)
+        locked = not (run_setup_rules.macro_running(f) and run_setup_rules.steps_done(f))
     else:
         locked = phase0_open(f["block"])
     if locked and (ok or item is None):
@@ -317,8 +323,8 @@ def _person(step: Any, person: Any) -> Optional[str]:
 
 def tick_item(iid: str, item: Any, *, done: Any, by: str, db=None, step: Any = None,
               person: Any = None) -> dict:
-    """Tick or untick item 7 or 9. v9.4, while DDE is locked: item 9 is the
-    four command-line steps, recorded only from the GC PC's own reports
+    """Tick or untick item 7 or 9. v9.4/v9.5, while DDE is locked: item 9 is
+    the four phase-0 steps, recorded only from the GC PC's own reports
     (``step_reported``); it is never ticked here (``step``/``person`` are
     refused with it)."""
     if isinstance(item, bool) or item not in TICKABLE:
@@ -398,6 +404,15 @@ def save_settings(iid: str, body: Any, *, by: str, db=None) -> dict:
                 cs_store.cs_instrument.set_settings(iid, clean, db=conn)
                 store.instrument_events.add(conn, iid, "cs_settings_saved", by=by,
                                             detail={"keys": sorted(body["settings"])})
+                if clean["macro_install_allowed"] != (
+                        inst["settings"].get("macro_install_allowed") is True):
+                    # the re-review: who turned installing on or off, and when, in the GC's
+                    # history (an event of its own, a kind older versions know)
+                    store.instrument_events.add(
+                        conn, iid, "cs_settings_saved", by=by,
+                        detail={"macro_install_allowed": clean["macro_install_allowed"]})
+                    log.warning("installing the GC Hub macro on %s turned %s by %s", iid,
+                                "on" if clean["macro_install_allowed"] else "off", by)
             if "control_enabled" in body:
                 on = body["control_enabled"]
                 if on and not inst["control_enabled"]:
@@ -458,7 +473,7 @@ def run_step(iid: str, step: Any, *, by: str, db=None, person: Any = None, confi
     now = utc_now(now)
     inst = _inst(iid, db)
     if not cs_rules.BRIDGE_LOCKED:
-        raise Refused("not-cmdline", "These steps are for ChemStation's command line.")
+        raise Refused("not-macro", "These steps are for the GC Hub macro (DDE is locked).")
     f = _facts(iid, db=db, now=now, fetch=False)
     lock = run_setup_rules.control_locked(f)
     if lock is not None:
@@ -495,12 +510,91 @@ def run_step(iid: str, step: Any, *, by: str, db=None, person: Any = None, confi
                                   "it in Tray and vials.")
         args["inst_name"] = cs_name
     req = cs_control.issue(iid, STEP_OPS[step], args, by=by, db=db, now=now)
+    prev = runs.get(str(step)) if isinstance(runs.get(str(step)), dict) else {}
     runs[str(step)] = {"request_id": req["id"], "op": STEP_OPS[step], "issued_by": by,
                        "issued_at": iso(now), "person": name, "qc_name": args.get("qc_name"),
                        "state": "pending", "detail": None, "error": None, "result": None,
-                       "finished_at": None}
+                       "finished_at": None,
+                       # the settings the agent has for this run, and those the step was last
+                       # done with (kept until this run is done)
+                       "settings": dict(f["phase0_settings"]),
+                       "done_settings": prev.get("done_settings")}
     _save_step_runs(iid, runs, db)
     log.warning("phase-0 step %s (%s) sent to %s by %s", step, STEP_OPS[step], iid, by)
+    live.publish("instrument", {"instrument_id": iid})
+    return {"request": cs_control.public(req), "checklist": _checklist(iid, db=db, now=now,
+                                                                        fetch=False)}
+
+
+MACRO_ACTIONS = {"check": "macro-check", "install": "install-macro"}
+MACRO_WORDS = {"check": "checking the GC Hub macro", "install": "installing the GC Hub macro"}
+# what must be true before the GC's agent is asked to check or install the macro: a v9.5
+# agent reporting (anything else about the macro is what installing fixes)
+MACRO_NEEDS = ("not-reporting", "agent-old", "log-off")
+MACRO_CONSENT_TEXT = ("Allow remote control is off at the GC PC: someone at the PC turns it on "
+                      "in the agent's tray, then tries again (installing changes ChemStation's "
+                      "files, so a person must be there).")
+# stage-2 review: an install follows a check of the hub's own, this recent, that said it can
+CHECK_FRESH = timedelta(minutes=15)
+INSTALL_OFF_TEXT = ("Installing the GC Hub macro is off for {name}: an admin turns on \"Allow "
+                    "installing the GC Hub macro on {name}\" beside the button first.")
+
+
+def _check_first(runs, name: str, now) -> Optional[str]:
+    """Why an install can't follow the last check (None: it can): a check of this
+    GC's, answered done and installable, within ``CHECK_FRESH``."""
+    rec = runs.get("macro") if isinstance(runs, dict) else None
+    first = f"Check {name} first: installing follows a check that shows what it would change"
+    if not isinstance(rec, dict) or rec.get("action") != "check" or rec.get("state") != "done":
+        return first + "."
+    result = rec.get("result") if isinstance(rec.get("result"), dict) else {}
+    if result.get("installable") is not True:
+        return f"{name}'s last check says it can't install: check again once that is fixed."
+    done = parse_iso(rec.get("finished_at"))
+    if done is None or now - done > CHECK_FRESH:
+        return first + " (the last one is more than 15 minutes old)."
+    return None
+
+
+def macro_request(iid: str, action: Any, *, by: str, db=None, now=None) -> dict:
+    """v9.5 (spec §28): "Install on the GC" from Setup part 3. ``check`` asks
+    the GC's agent what it found and what installing would change (the dry
+    run); ``install`` installs (``macroinstall.install`` on the PC). The
+    agent does either only with Allow remote control on at its tray; its
+    words come back in the view's ``macro_setup``. An op only, no arguments."""
+    if not isinstance(action, str) or action not in MACRO_ACTIONS:
+        raise BadRequest('action must be "check" or "install"')
+    db = _db(db)
+    now = utc_now(now)
+    inst = _inst(iid, db)
+    if not cs_rules.BRIDGE_LOCKED:
+        raise Refused("not-macro", "The GC Hub macro is for remote control while DDE is locked.")
+    f = _facts(iid, db=db, now=now, fetch=False)
+    lock = run_setup_rules.control_lock(f)
+    if lock is not None and lock["reason"] in MACRO_NEEDS:
+        raise Refused("control-locked", lock["text"])
+    if (f["block"] or {}).get("control_enabled") is not True:
+        raise Refused("consent", MACRO_CONSENT_TEXT)
+    runs = f["step_runs"]
+    for key, rec in runs.items():
+        req = cs_store.requests.get(rec.get("request_id"), db=db) if rec.get("request_id") else None
+        if req is not None and req["state"] in STEP_LIVE:
+            words = MACRO_WORDS.get(rec.get("action")) if key == "macro" else None
+            raise Refused("busy", f"The GC PC is still {words or STEP_WORDS.get(key, 'on a step')}.")
+    if action == "install":
+        name = inst.get("name") or iid
+        if inst["settings"].get("macro_install_allowed") is not True:
+            raise Refused("install-off", INSTALL_OFF_TEXT.format(name=name))
+        why = _check_first(runs, name, now)
+        if why is not None:
+            raise Refused("check-first", why)
+    op = MACRO_ACTIONS[action]
+    req = cs_control.issue(iid, op, {}, by=by, db=db, now=now)
+    runs["macro"] = {"request_id": req["id"], "op": op, "action": action, "issued_by": by,
+                     "issued_at": iso(now), "state": "pending", "detail": None, "error": None,
+                     "result": None, "finished_at": None}
+    _save_step_runs(iid, runs, db)
+    log.warning("GC Hub macro: %s sent to %s by %s", op, iid, by)
     live.publish("instrument", {"instrument_id": iid})
     return {"request": cs_control.public(req), "checklist": _checklist(iid, db=db, now=now,
                                                                         fetch=False)}
@@ -522,8 +616,10 @@ def step_reported(iid: str, rid: str, state: str, *, detail=None, error=None, re
     if state != "accepted":
         rec.update(detail=detail, error=error, result=result, finished_at=iso(now))
     _save_step_runs(iid, runs, db)
-    if state == "done" and key != "restore":
+    if state == "done" and key.isdigit():          # not "restore", not the macro's install
         step = int(key)
+        rec["done_settings"] = rec.get("settings")
+        _save_step_runs(iid, runs, db)
         with store.connection(db) as conn:
             with store.write_txn(conn):
                 cs_store.checklist.set(iid, run_setup_rules.STEP_ITEMS[step], done=True,

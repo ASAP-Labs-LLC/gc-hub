@@ -52,13 +52,40 @@ def _never_the_real_chemstation(monkeypatch, tmp_path_factory):
         {"ProgramData": str(windows / "ProgramData")} if env is None else env))
     if real_pc.SKIP_REAL_DDE:
         real_pc.guard_dde(monkeypatch)
-    # v9.4: no test looks for (or types into) the real ChemStation window: the
-    # command line's real Win32 side is never made; tests use fakes/fake_cmdline
-    from gc_agent.chemstation import cmdline, cmdwin
+    # v9.5: nothing types into ChemStation's windows any more (v9.4's command line is
+    # gone); the macro is always fakes/macro_interp's, its mailbox a temp folder
+    # v9.5: the macro installer never finds the real ChemStation (no process query, no
+    # C:\Chem32\CORE) nor writes under C:\Chem32; the phase-0 kit never sets the real
+    # clipboard; MacroLink's default mailbox is a temp folder, never the live agent's
+    from gc_agent.chemstation import macroinstall, macrolink, macroprobe
+    monkeypatch.setattr(macroinstall, "running_image", lambda: None)
+    monkeypatch.setattr(macroinstall, "FALLBACK_CORE", str(windows / "no-Chem32" / "CORE"))
+    for name in ("_write", "_can_write"):
+        real_fn = getattr(macroinstall, name)
 
-    def no_real_windows():
-        raise cmdwin.NotWindows("tests never look for the real ChemStation window")
-    monkeypatch.setattr(cmdline, "RealWin32", no_real_windows)
+        def copies_only(path, *a, _real=real_fn):
+            if real_pc.is_chemstation_path(path):
+                raise AssertionError("%s: %s" % (path, real_pc.REAL_LOG_TEXT))
+            return _real(path, *a)
+        monkeypatch.setattr(macroinstall, name, copies_only)
+    # GC-2's B0: install() makes the mailbox as ChemStation names it (C:\Users\lab\...)
+    # on Windows when it isn't told where that is on this PC, and a test PC has no such
+    # folder (PermissionError on GC-2): a test that names none gets one in its temp folder
+    real_install = macroinstall.install
+
+    def install_in_temp(found, mailbox, version="dev", now=None, local_mailbox=None):
+        if local_mailbox is None:
+            local_mailbox = str(tmp_path_factory.mktemp("cs-mailbox"))
+        return real_install(found, mailbox, version=version, now=now, local_mailbox=local_mailbox)
+    monkeypatch.setattr(macroinstall, "install", install_in_temp)
+    monkeypatch.setattr(macroprobe, "set_clipboard", lambda text: False)
+    # GC-2 on 6d0b69f (finding 6): no test reads the real ChemStation's windows (on a GC PC
+    # it is there); the default is GC-2's shape with nothing open (fakes/cs_windows.py)
+    from gc_agent.chemstation import cswindows
+    from fakes.cs_windows import FakeWindows
+    monkeypatch.setattr(cswindows, "chemstation_windows", FakeWindows())
+    monkeypatch.setattr(macrolink, "default_mailbox", lambda env=None: str(
+        windows / "LocalAppData" / "ASAPLabs" / "gc-agent" / "cs-mailbox"))
 
 
 @pytest.fixture

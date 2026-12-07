@@ -12,8 +12,8 @@ from datetime import datetime
 
 import pytest
 
-from fakes import fake_cmdline as fk
-from gc_agent.chemstation import cmdline, corelog, logrules, phase0
+from fakes.macro_pc import MacroPC
+from gc_agent.chemstation import corelog, logrules, phase0
 from gc_agent.chemstation.outbox import Outbox
 from gc_agent.client import HubClient
 from gc_agent.ledger import Ledger
@@ -25,14 +25,12 @@ class Kit:
         self.consent = True
         self.busy = False
         log = tmp_path / "HPCORELOG-ONLINE.TXT"
-        self.cs = fk.FakeCmdChemStation(clock, log_path=log, rows=[
+        # v9.5: the GC Hub macro (the real gchub.mac over the fake ChemStation)
+        self.pc = MacroPC(tmp_path, clock, log_path=log, rows=[
             {"Vial": 1, "SampleName": "Blank", "Method": "SIMDISTB"},
-            {"Vial": 7, "SampleName": "42100", "Method": "SIMDISTB"}],
-            answers=(fk.CS_ANSWERS, str(tmp_path / "a")))
-        self.win = fk.FakeWin32(self.cs)
-        self.cl = cmdline.CmdLine(self.win, answers_dir=str(tmp_path / "a"), clock=clock,
-                                  sleep=clock.advance, consent_fn=lambda: self.consent,
-                                  cs_answers_dir=fk.CS_ANSWERS)
+            {"Vial": 7, "SampleName": "42100", "Method": "SIMDISTB"}])
+        self.cs = self.pc.cs
+        self.cl = self.pc.link(lambda: self.consent)
         self.outbox = Outbox(Ledger(tmp_path / "ledger.db"), clock=clock)
         self.client = HubClient(hub.url, hub.token, timeout=5)
         self.tail = corelog.LogTail(str(log))
@@ -54,8 +52,7 @@ class Kit:
 
     def step(self, n=1, dt=2.0):
         for _ in range(n):
-            self.clock.advance(dt)
-            self.cs.tick()
+            self.pc.advance(dt, step=1.0)
             self.rules.feed(self.tail.poll(), t=self.clock())
             self.p0.step(self.rules.state)
             self.deliver()
@@ -165,10 +162,10 @@ def test_every_step_needs_consent_at_the_pc(kit, op, args):
     assert kit.cs.typed == []
 
 
-def test_no_box_refuses(kit):
-    kit.win.windows.pop(fk.TOP)
+def test_no_macro_refuses(kit):
+    kit.pc.stop()
     assert kit.req("read-table") == "refused"
-    assert "isn't open" in kit.final()["error"]
+    assert "GC Hub macro isn't running" in kit.final()["error"]
 
 
 def test_writing_and_running_need_an_idle_gc(kit):

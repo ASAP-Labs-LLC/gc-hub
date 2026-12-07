@@ -7,8 +7,8 @@ from __future__ import annotations
 
 import pytest
 
-from fakes import fake_cmdline as fk
-from gc_agent.chemstation import cmdline, seqtable
+from fakes.macro_pc import MacroPC
+from gc_agent.chemstation import seqtable
 
 
 def run(rid, vial, name, kind="sample", method="D2887.M"):
@@ -20,16 +20,19 @@ RUNS = [run(1, 1, "Blank", "blank"), run(2, 2, "AF26", "qc"), run(3, 3, "26-1183
 
 
 @pytest.fixture
-def cs(clock, tmp_path):
-    return fk.FakeCmdChemStation(clock, rows=[{"Vial": 7, "SampleName": "old"}],
-                                 answers=(fk.CS_ANSWERS, str(tmp_path / "a")))
+def pc(clock, tmp_path):
+    """v9.5: the GC Hub macro (the real gchub.mac) over the fake ChemStation."""
+    return MacroPC(tmp_path, clock, rows=[{"Vial": 7, "SampleName": "old"}])
 
 
 @pytest.fixture
-def cl(cs, clock, tmp_path):
-    return cmdline.CmdLine(fk.FakeWin32(cs), answers_dir=str(tmp_path / "a"), clock=clock,
-                           sleep=clock.advance, consent_fn=lambda: True,
-                           cs_answers_dir=fk.CS_ANSWERS)
+def cs(pc):
+    return pc.cs
+
+
+@pytest.fixture
+def cl(pc):
+    return pc.link()
 
 
 def test_rows_from_runs():
@@ -70,15 +73,12 @@ def test_read_gives_every_row(cs, cl):
 
 
 def test_a_difference_stops_and_says_where(cs, cl):
-    def truncate(text):
-        if '"SampleName", "26-1183"' in text:
-            cs.box_text = text.replace('"26-1183"', '"26-118"')
-    real = cs.enter
+    real = cs.execute
 
-    def enter():
-        truncate(cs.box_text)
-        real()
-    cs.enter = enter
+    def execute(text):                      # ChemStation keeps a different name than sent
+        real(text.replace('"26-1183"', '"26-118"') if '"SampleName", "26-1183"' in text
+             else text)
+    cs.execute = execute
     with pytest.raises(seqtable.Mismatch) as exc:
         seqtable.write_and_check(cl, RUNS)
     assert "row 3" in exc.value.reason and "SampleName" in exc.value.reason
@@ -113,33 +113,31 @@ def test_writing_while_a_sequence_runs_fails(cs, cl):
         seqtable.write_and_check(cl, RUNS)
 
 
-def test_a_write_stops_if_chemstations_window_changes(cs, cl):
-    """Round 3, A2: the whole write (ready check, columns, rows, readback) goes
-    to the window the first command found; a new window part-way stops it."""
-    win = cl.win
+def test_a_write_stops_if_the_macro_stops_answering(pc, cs, cl):
+    """v9.5 (was round 3, A2's window check): the macro stops part-way
+    (ChemStation closed or stuck): nothing more reaches ChemStation."""
+    cl.pickup_s = 3
 
     def hook(text):
-        if text.startswith("DelTabRow") and fk.TOP in win.windows:
-            win.windows[500] = win.windows.pop(fk.TOP)
-            for w in win.windows.values():
-                if w["parent"] == fk.TOP:
-                    w["parent"] = 500
+        if text.startswith("DelTabRow"):
+            pc.closed()
     cs.on_command = hook
     with pytest.raises(seqtable.TableError) as exc:
         seqtable.write_and_check(cl, RUNS)
-    assert "changed" in exc.value.reason
-    assert cs.typed[-1].startswith("DelTabRow")                  # nothing typed after it
+    assert "GC Hub macro" in exc.value.reason
+    assert cs.typed[-1].startswith("DelTabRow")                  # nothing after it
 
 
-def test_a_dialog_mid_write_stops_it(cs, cl):
-    win = cl.win
+def test_a_dialog_mid_write_stops_it(pc, cs, cl):
+    """v9.5: a modal dialog holds ChemStation's own processor (CP); in CP mode
+    no command is sent until CP runs a no-op, so the write stops there."""
     n = {"set": 0}
 
     def hook(text):
         if text.startswith("SetTab"):
             n["set"] += 1
             if n["set"] == 2:
-                win.windows[fk.TOP]["enabled"] = False
+                pc.dialog(True)
     cs.on_command = hook
     with pytest.raises(seqtable.TableError) as exc:
         seqtable.write_and_check(cl, RUNS)

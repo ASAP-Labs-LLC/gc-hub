@@ -9,11 +9,14 @@
    them plainly. What a person changes here, as on the old page: the "Read
    ChemStation's log" switch, which result column each LEM test is read from,
    "Use '<ChemStation's name>'", tray and vials, the ticks, the 60-minute
-   supervised trial and the remote-control switch. v9.4 (spec §27): with
-   ChemStation's command line found, the "tried" line is the four phase-0
-   steps, each a button that sends the step to the GC's PC (3 and 4 name who
-   is at the GC), its answer in plain words and the table read back, plus
-   "Put the lab's table back". Every change goes through
+   supervised trial and the remote-control switch. v9.4 (spec §27), v9.5
+   (§28): while DDE is locked the "tried" line is the four phase-0 steps, each
+   a button that sends the step to the GC's PC (3 and 4 name who is at the
+   GC), its answer in plain words and the table read back, plus "Put the lab's
+   table back". They run over the GC Hub macro: part 3 opens with its state
+   on the GC's PC, "Check GC-x first" (the dry run, its words shown), "Install
+   on GC-x" and "Restart ChemStation once", and phase 0's two settings; the
+   lock's reason links its entry on the Help page. Every change goes through
    GCShell.adminPost (the page's one unlock); a refusal shows in its line. A
    line being edited is not redrawn by a live update. Text only. */
 (function () {
@@ -29,6 +32,8 @@
     const INT_FIELDS = [['tray_size', 'Tray size'], ['blank_vial', 'Blank vial'], ['qc_vial', 'QC vial'], ['cal_vial', 'CAL vial']];
     const MORE_FIELDS = [['stuck_minutes', 'Stuck after (min)'], ['verdict_minutes', 'QC result late after (min)']];
     const STATE_CLASS = { done: 'done', current: 'current', todo: 'todo', waits: 'waits', blocked: 'waits', later: 'later', na: 'later' };
+    // part 3 opens by itself on these locks: what fixes them is on the page (the macro block)
+    const FIX_HERE = ['not-installed', 'not-restarted', 'stopped', 'closed', 'offline'];
 
     function mount(opts) {
         const IID = opts.iid;
@@ -111,7 +116,13 @@
             const reason = $('control-reason');
             reason.textContent = control.available ? '' : (control.reason || '');
             reason.hidden = control.available || !control.reason;
-            if (control.available && !foldTouched) $('control-fold').open = true;
+            const help = $('control-help');                // v9.5: the lock's own Help entry
+            help.hidden = control.available || !control.help;
+            if (control.help) help.href = control.help;
+            const lock = st.cl && st.cl.controlLock;
+            const fixHere = !!(lock && FIX_HERE.includes(lock.reason));
+            if ((control.available || fixHere) && !foldTouched) $('control-fold').open = true;
+            drawMacro();
             // part 2 before the agent checks in: its one line says so, and nothing is listed
             $('live-list').hidden = !live.available;
             drawList($('live-list'), live.available ? live : null);
@@ -157,7 +168,7 @@
         function itemEl(it, part) {
             const state = lineState(it, part);
             const plain = RS.plainItem(it.key, { gc: NAME, view: view(), done: it.done, locked: !!st.cl.bridgeLocked,
-                                                 cmdline: st.cl.cmdline });
+                                                 fourSteps: st.cl.fourSteps });
             const mean = part.available ? RS.meanwhileText(SM, it.key) : '';
             const primary = state === 'current';
             const badge = badgeText(state, it, part);
@@ -266,7 +277,7 @@
                 return [btn('tick-7', tv.label, primary && !it.done, () => tick(7, !it.done)), timelineDetails()];
             },
             tried: (it, primary) => {
-                if (st.cl.cmdline) return stepEls(it, primary);       // v9.4: the four steps, from here
+                if (st.cl.fourSteps) return stepEls(it, primary);     // v9.4/v9.5: the four steps, from here
                 const tv = RS.trialView(st.cl, Date.now(), phase0());
                 const t9 = RS.tickView(it, phase0());
                 const tries = RS.tryRows(st.cl.trial, Date.now());
@@ -289,8 +300,8 @@
                     ev.target.checked = !want;
                     if (want) {
                         const a = await C.ask({ title: 'Turn on remote control for ' + NAME + '?', ok: 'Turn it on',
-                            text: st.cl.cmdline
-                                ? 'The hub may start ' + NAME + "'s runs through ChemStation's command line, a block at a time: " +
+                            text: st.cl.fourSteps
+                                ? 'The hub may start ' + NAME + "'s runs through the GC Hub macro in ChemStation, a block at a time: " +
                                   "each block ends with a QC, ChemStation stops after it, and the next block starts only when the hub's " +
                                   'QC check passes. Turning it off here, or Allow remote control off at the PC, starts nothing more.'
                                 : 'The hub may start ' + NAME + "'s vials one at a time, only when its gate says go. Turning it off here, " +
@@ -313,7 +324,7 @@
             const steps = RS.stepsView(view().steps, Date.now());
             const next = steps.find(x => x.status !== 'done') || null;
             const rv = RS.restoreView(view().restore);
-            const locked = !!st.cl.controlLocked;          // the box isn't found: part 3 says why
+            const locked = !!st.cl.controlLocked;          // the macro isn't running: part 3 says why
             const out = [];
             for (const x of steps) {
                 if (x.n === 2) out.push(h('p', { className: 'rs-d', 'data-testid': 'before-step-2', text: RS.BEFORE_STEP_2 }));
@@ -356,6 +367,77 @@
                         'Sent to ' + NAME + "'s computer: it puts the lab's table back and reads it back.");
         }
 
+        // ── v9.5 (spec §28): the GC Hub macro, first in part 3 ─────────────────
+        function drawMacro() {
+            const box = $('control-macro');
+            if (!st.cl || !st.cl.fourSteps) { box.hidden = true; box.replaceChildren(); return; }
+            box.hidden = false;
+            if (busy(box)) return;                       // phase 0's settings being edited
+            const allowed = settings().macro_install_allowed === true;
+            const m = RS.macroView(view(), st.cl.controlLock, NAME, Date.now(), allowed);
+            const ms = RS.macroSettingsView(settings());
+            const msg = msgs.macro;
+            const mode = h('select', { id: 'rs-macro_mode', 'aria-label': 'Where the macro runs commands' },
+                ...RS.MACRO_MODES.map(o => h('option', { value: o.value, text: o.text, selected: o.value === ms.mode ? true : null })));
+            const enc = h('select', { id: 'rs-macro_cmd_encoding', 'aria-label': "The command files' encoding" },
+                ...RS.MACRO_ENCODINGS.map(o => h('option', { value: o.value, text: o.text, selected: o.value === ms.encoding ? true : null })));
+            box.replaceChildren(
+                h('p', { className: 'rs-macro-line', 'data-testid': 'macro-line', text: m.line }),
+                m.why ? h('p', { className: 'rs-d', 'data-testid': 'macro-why', text: m.why }) : null,
+                h('div', { className: 'item-do' },
+                    btn('check-macro', m.checkLabel, m.state !== 'ok' && !m.canInstall, checkMacro, { disabled: m.canAsk ? null : true }),
+                    btn('install-macro', m.installLabel, m.canInstall && m.state !== 'ok', installMacro,
+                        { disabled: m.canInstall ? null : true,
+                          title: m.canInstall ? null : (m.installWhy || 'Check first: it shows what installing changes.') }),
+                    // stage-2 review: off until an admin allows it for this GC
+                    switchEl('install-switch', allowed, 'Allow installing the GC Hub macro on ' + NAME, false, (ev) => {
+                        const want = ev.target.checked;
+                        ev.target.checked = !want;
+                        post(ADMIN + '/chemstation/settings', { settings: { macro_install_allowed: want } }, 'macro',
+                             want ? 'Installing is allowed on ' + NAME + '.' : 'Installing is off on ' + NAME + '.');
+                    })),
+                h('p', { className: 'caption', 'data-testid': 'install-switch-why', text: RS.INSTALL_SWITCH_TEXT(NAME) }),
+                m.installWhy ? h('p', { className: 'rs-d', 'data-testid': 'install-why', text: m.installWhy }) : null,
+                m.text ? h('p', { className: 'rs-d', 'data-testid': 'macro-text', text: m.text }) : null,
+                m.lines.length ? h('ul', { className: 'rs-lines', 'data-testid': 'macro-lines' },
+                    ...m.lines.map(x => h('li', { text: x }))) : null,
+                m.restart ? h('p', { className: 'rs-msg ok', 'data-testid': 'macro-restart', role: 'status', text: m.restartText }) : null,
+                h('details', { className: 'more', 'data-testid': 'macro-settings', 'data-key': 'macro-settings',
+                               open: OPEN.has('macro-settings') ? true : null },
+                    h('summary', { text: 'Phase 0 settings' + (ms.safe ? ' (the safe choices)' : '') }),
+                    h('p', { className: 'caption', text: 'Phase 0 decides these at ' + NAME + '. Until it does, leave the safe choices.' }),
+                    h('div', { className: 'rs-fields' },
+                        h('label', { className: 'field wide' }, h('span', { text: 'Where the macro runs commands' }), mode),
+                        h('label', { className: 'field wide' }, h('span', { text: "The command files' encoding" }), enc),
+                        h('label', { className: 'field wide' },
+                            h('input', { type: 'checkbox', id: 'rs-macro_cp_guard', checked: ms.guard ? true : null }),
+                            h('span', { text: "Check first that no dialog holds ChemStation (a no-op in its own processor)" }))),
+                    btn('save-macro-settings', 'Save phase 0 settings', false, saveMacroSettings)),
+                msg ? h('p', { className: 'rs-msg ' + (msg.kind || ''), role: 'status', text: msg.text }) : null);
+        }
+
+        function checkMacro() {
+            return post(ADMIN + '/run-setup/macro', { action: 'check' }, 'macro',
+                        'Sent to ' + NAME + "'s computer: it checks what installing would change; its answer shows here.");
+        }
+
+        async function installMacro() {
+            const a = await C.ask({ title: 'Install the GC Hub macro on ' + NAME + '?', ok: 'Install it',
+                check: 'Someone is at ' + NAME + ' to say Yes on its screen',
+                text: NAME + "'s computer asks the person there first (Yes or No, for 5 minutes), then makes the changes its " +
+                      "check listed: a few lines at the end of ChemStation's start-up macro (user.mac, copied first) and " +
+                      'the file gchub.mac beside it. Nothing runs until ChemStation is restarted once, when no run is going.' });
+            if (!a) return;
+            post(ADMIN + '/run-setup/macro', { action: 'install' }, 'macro',
+                 'Sent to ' + NAME + "'s computer; its answer shows here.");
+        }
+
+        function saveMacroSettings() {
+            const out = { macro_mode: $('rs-macro_mode').value, macro_cp_guard: $('rs-macro_cp_guard').checked,
+                          macro_cmd_encoding: $('rs-macro_cmd_encoding').value };
+            return post(ADMIN + '/chemstation/settings', { settings: out }, 'macro', 'Saved: sent to ' + NAME + "'s computer at its next check-in.");
+        }
+
         // the timeline under "A week of runs watched": the last answer is drawn at once when
         // the line is redrawn open (OPEN), then asked again
         let timelineCache = null;
@@ -391,7 +473,10 @@
         }
 
         // ── changes (admin) ─────────────────────────────────────────────────
-        function lineEl(key) { return document.querySelector('[data-testid=setup-item][data-key="' + key + '"]'); }
+        function lineEl(key) {
+            if (key === 'macro') return $('control-macro');
+            return document.querySelector('[data-testid=setup-item][data-key="' + key + '"]');
+        }
 
         async function post(path, body, key, okText) {
             msgs[key] = null;
@@ -459,7 +544,7 @@
         function endTrial() { return post(ADMIN + '/run-setup/trial', { end: true }, 'tried', 'The trial has ended.'); }
 
         // ── wiring ──────────────────────────────────────────────────────────
-        for (const list of [$('live-list'), $('control-list')]) {
+        for (const list of [$('live-list'), $('control-list'), $('control-macro')]) {
             // toggle does not bubble: listen while it passes down
             list.addEventListener('toggle', (ev) => {
                 const d = ev.target;
@@ -467,7 +552,7 @@
                 if (d.open) OPEN.add(d.dataset.key); else OPEN.delete(d.dataset.key);
             }, true);
             list.addEventListener('input', (ev) => {
-                const li = ev.target.closest('li[data-key]');
+                const li = ev.target.closest('li[data-key], #control-macro');
                 if (li && ev.isTrusted) DIRTY.add(li.dataset.key);
             });
         }

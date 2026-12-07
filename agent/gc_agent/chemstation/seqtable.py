@@ -12,11 +12,11 @@ log; ChemStation also refuses, which the read-back shows).
 
 The table's column names and SampleType's value for an ordinary sample are
 from GC-2's DEF_GC1.S and are confirmed by phase 0's read-only ``--read-
-table`` (``cmdline`` CLI) before anything is written."""
+table`` (``macroprobe`` CLI; v9.4: ``cmdline``) before anything is written."""
 from __future__ import annotations
 
 from . import cmdbuild as cb
-from .cmdline import CmdError
+from .cmderrors import CmdError
 from .runner import check_run
 
 SAMPLE_TYPE = 1          # "Sample" (to confirm in phase 0: --read-table shows today's rows)
@@ -123,16 +123,126 @@ def rows_from_runs(runs, comment=COMMENT, cmap=None):
     return rows
 
 
-def write(cl, rows):
-    """Type the commands that make ChemStation's table ``rows`` (built first:
-    a bad value types nothing)."""
-    cmds = [cb.clear_rows()] + [cb.add_row() for _ in rows]
-    for i, row in enumerate(rows, 1):
-        for col, v in row.items():
-            cmds.append(cb.set_number(i, col, v) if isinstance(v, int)
-                        else cb.set_text(i, col, v))
-    for c in cmds:
-        cl.send(c)
+def _cell_cmd(i, col, v):
+    return cb.set_number(i, col, v) if isinstance(v, int) else cb.set_text(i, col, v)
+
+
+def write(cl, rows, kinds=None, every=False):
+    """Make ChemStation's table ``rows`` (every command built first: a bad value
+    types nothing). The cells left as an inserted row held them: [(row, column)]."""
+    cmds = [[_cell_cmd(i, col, v) for col, v in row.items()] for i, row in enumerate(rows, 1)]
+    return put_rows(cl, rows, cmds, kinds, every)
+
+
+def _sender(cl):
+    many = getattr(cl, "send_many", None)
+    if many is not None:
+        return many
+    return lambda cmds: [cl.send(c) for c in cmds]
+
+
+def _number(kinds, col, v):
+    if kinds and col in kinds:
+        return kind(kinds[col]) == "number"
+    return isinstance(v, (int, float))
+
+
+def _inserted(cl, n, cols, kinds):
+    """What an inserted row holds, READ (GC-2's restore, finding 5: only the cells
+    that differ are set, so nothing is assumed): row 1, and row ``n`` when there
+    are more; None when the two differ (then every cell is set)."""
+    def row(i):
+        return dict(zip(cols, cl.ask([cb.cell(i, c, number=_number(kinds, c, None) if
+                                              kinds and c in kinds else None) for c in cols])))
+    first = row(1)
+    if n > 1 and row(n) != first:
+        return None
+    return first
+
+
+ALWAYS_WRITTEN = ("Method",)     # never left as inserted (the review of 25a9af7)
+
+
+def _text(v):
+    """A value as ChemStation reads it back (the macro's GCHubDec$ for a number)."""
+    if isinstance(v, bool):
+        v = int(v)
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, float):
+        s = ("%.6f" % v).rstrip("0").rstrip(".")
+        return "0" if s in ("", "-0") else s
+    return v
+
+
+def put_rows(cl, rows, cmds, kinds=None, every=False):
+    """Make ChemStation's table ``rows`` ([{column: value}]) with ``cmds`` (per row,
+    per column in order: the command that sets that cell). GC-2 on 6d0b69f
+    (finding 5): one command a file, 60 rows took 16.7 min. Now the rows are inserted
+    and the cells set through ``send_many`` (several to a command file), and a cell is
+    left only when what an inserted row holds (``_inserted``: read) is EXACTLY the text
+    wanted, never by the readback's lenient compare, and never Method (the review of
+    25a9af7); ``every``: every cell. The caller's readback compare decides. Returns the
+    cells left: [(row, column)]."""
+    send = _sender(cl)
+    send([cb.clear_rows()] + [cb.add_row() for _ in rows])
+    held = None
+    if rows and not every:
+        held = _inserted(cl, len(rows), tuple(rows[0]), kinds)
+    out, left = [], []
+    for i, (row, row_cmds) in enumerate(zip(rows, cmds), 1):
+        for (col, v), c in zip(row.items(), row_cmds):
+            if (held is not None and col in held and col not in ALWAYS_WRITTEN
+                    and held[col] == _text(v)):
+                left.append((i, col))
+                continue
+            out.append(c)
+    if out:
+        send(out)
+    return left
+
+
+def diff_cells(rows, got, kinds=None):
+    """The cells that read back differently: [(row, column)] (``compare``'s rule)."""
+    out = []
+    for i, (row, g) in enumerate(zip(rows, got), 1):
+        for col, wrote in row.items():
+            number = kind((kinds or {}).get(col, "number" if isinstance(wrote, int)
+                                            else "text")) == "number"
+            reads = (g.get(col) or "").strip() if number else g.get(col, "")
+            if not _same(number, col, wrote, reads):
+                out.append((i, col))
+    return out
+
+
+def fix_left(cl, rows, kinds, left, expected_inst, set_cells, check):
+    """A readback that differed after cells were left as inserted. InsTabRow copies
+    row 0 (help: InsTabRow.htm), so a left cell that differs means someone or
+    something touched the table: never a rewrite (the review of 25a9af7). ChemStation
+    must be ready again (``check_ready``: windows, no sequence, idle); then, only if
+    every differing cell is one this write left, those cells are set (``set_cells``,
+    no DelTabRow) and ``check`` compares again; otherwise Mismatch. It always ends with
+    ``check``: when this lenient re-read finds nothing, the caller's strict compare
+    failed on something it can't see (a number past six decimals, Method's case, a
+    comparison that can't be trusted), so every cell left is set, they are the
+    agent's own (the re-review of a07ae33), and ``check`` decides."""
+    check_ready(cl, expected_inst)
+    n = row_count(cl)
+    if n != len(rows):
+        raise Mismatch("ChemStation's table has %d rows after writing %d; nothing was run"
+                       % (n, len(rows)))
+    got = read(cl, n, columns=tuple(rows[0]) if rows else (), kinds=kinds)
+    diffs = diff_cells(rows, got, kinds)
+    if not diffs:
+        set_cells(list(left))
+        check()
+        return
+    if not set(diffs) <= set(left):
+        raise Mismatch("the sequence table did not read back as written (%s); someone or "
+                       "something changed it; nothing was run"
+                       % "; ".join(compare(rows, got, kinds)[:5]))
+    set_cells(diffs)
+    check()
 
 
 def row_count(cl):
@@ -228,16 +338,53 @@ def write_block(cl, runs, comment=COMMENT, expected_inst=None):
                                      % (col, -code, longest))
             kinds = {c: cols[c] for c in rows[0]}
             wrote = True
-            write(cl, rows)
-            check_back(cl, rows, kinds)
+            left = write(cl, rows, kinds)
+            try:
+                check_back(cl, rows, kinds)
+            except Mismatch:
+                if not left:
+                    raise
+                fix_left(cl, rows, kinds, left, expected_inst or runs[0]["instrument_name"],
+                         lambda diffs: _sender(cl)([_cell_cmd(i, c, rows[i - 1][c])
+                                                    for i, c in diffs]),
+                         lambda: check_back(cl, rows, kinds))
     except CmdError as exc:
         err = TableError("writing the sequence table failed: %s" % exc.reason)
         err.wrote = wrote
+        err.block = (rows, kinds) if wrote else None      # what it was writing
         raise err
     except TableError as exc:
         exc.wrote = wrote
+        exc.block = (rows, kinds) if wrote else None
         raise
     return rows, kinds
+
+
+def holds_part(cl, rows, kinds):
+    """True when ChemStation's table is empty, or each of its rows is one of ``rows``'
+    leading rows, every cell as written or still ChemStation's initial value (row 0): a
+    block written part-way is the agent's own (phase0's _part_written, for the hub's
+    blocks; the re-review of a07ae33). A person's sequence, of any length, isn't."""
+    n = row_count(cl)
+    if n == 0:
+        return True
+    if not rows or n > len(rows):
+        return False
+    cols = tuple(rows[0])
+
+    def number(c, v=None):
+        return _number(kinds, c, v)
+    got = read(cl, n, columns=cols, kinds=kinds)
+    init = dict(zip(cols, cl.ask([cb.cell(0, c, number=number(c) if kinds and c in kinds
+                                          else None) for c in cols])))
+    for row, g in zip(rows, got):
+        for c in cols:
+            num = number(c, row[c])
+            reads = (g.get(c) or "").strip() if num else g.get(c, "")
+            first = (init[c] or "").strip() if num else init[c]
+            if not (_same(num, c, row[c], reads) or reads == first):
+                return False
+    return True
 
 
 def holds(cl, rows, kinds):
@@ -284,8 +431,17 @@ def check_ready(cl, expected_inst):
     idle (ACQSTATUS$). NotReady otherwise."""
     found = cl.find()
     if not found.enabled:
-        raise NotReady("a dialog is open in ChemStation (its window takes no input): close it "
-                       "first; nothing was written")
+        # v9.5: the macro's own reason (ChemStation's processor didn't answer a no-op)
+        raise NotReady("%s: close it first; nothing was written" % (
+            getattr(found, "busy_why", None)
+            or "a dialog is open in ChemStation (its window takes no input)"))
+    # GC-2 on 6d0b69f (finding 6): with the Sequence Table window open CP still ran the
+    # no-op; ChemStation's own windows say it (read only), and an OK there could write
+    # its table over the hub's
+    window_why = getattr(cl, "window_why", None)
+    why = window_why() if window_why is not None else None
+    if why:
+        raise NotReady("%s; nothing was written" % why)
     if not isinstance(expected_inst, str) or \
             found.inst_name.casefold() != expected_inst.strip().casefold():
         raise NotReady("ChemStation's window is for %r, not %r; nothing was written"

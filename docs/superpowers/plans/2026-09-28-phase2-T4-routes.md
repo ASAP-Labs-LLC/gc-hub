@@ -235,6 +235,7 @@ routes also need the admin password in the body, as before. `—` = removed.
 | `/api/admin/instruments/<iid>/chemstation/settings` | POST | new | session | v9 `sequences_api` (admin password) → `run_setup.save_settings`: `{settings?, control_enabled?}`; the switch on only when items 1–9 are done (409 `checklist`) |
 | `/api/admin/instruments/<iid>/run-setup/tick` | POST | new | session | v9 `sequences_api` (admin) → `run_setup.tick_item`: `{item: 7\|9, done}` |
 | `/api/admin/instruments/<iid>/run-setup/step` | POST | new | session | v9.4 `sequences_api` (admin) → `run_setup.run_step`: `{step: 1-4\|"restore", person?, confirm?, qc_name?}`; one phase-0 step sent to the GC's agent as a control request (spec §27) |
+| `/api/admin/instruments/<iid>/run-setup/macro` | POST | new | session | v9.5 `sequences_api` (admin) → `run_setup.macro_request`: `{action: "check"\|"install"}`; asks the GC's agent to check or install the GC Hub macro in ChemStation (control requests `macro-check` / `install-macro`, an op only; the agent does it only with Allow remote control on at its tray; spec §28) |
 | `/api/admin/instruments/<iid>/run-setup/trial` | POST | new | session | v9 `sequences_api` (admin) → `run_setup.trial`: `{confirm: <GC name>, end?}`; 60 minutes |
 | `/api/admin/instruments/<iid>/draft` | POST | new | session | v9 `sequences_api` (admin) → `sequences.save_draft`: `{runs, method}` → the draft's view |
 | `/api/admin/instruments/<iid>/draft/discard` | POST | new | session | v9 `sequences_api` (admin) → `sequences.discard_draft`; 404 no draft |

@@ -261,6 +261,16 @@ def api_admin_run_setup_step(iid):
                                   qc_name=body.get("qc_name")))
 
 
+@bp.route("/api/admin/instruments/<iid>/run-setup/macro", methods=["POST"])
+def api_admin_run_setup_macro(iid):
+    """v9.5 (spec §28): check or install the GC Hub macro on the GC's PC."""
+    body, err = _admin()
+    if err:
+        return err
+    _instrument(iid)
+    return _ok(run_setup.macro_request(iid, body.get("action"), by=_by(), db=_db()))
+
+
 @bp.route("/api/admin/instruments/<iid>/run-setup/trial", methods=["POST"])
 def api_admin_run_setup_trial(iid):
     body, err = _admin()

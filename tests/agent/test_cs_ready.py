@@ -1,14 +1,15 @@
 """Review fixes 5 and 11: before writing the table and before every
 RunSequence the agent reads ``StartSequenceAllowed()``, ``_SequenceOn`` and
 ``ACQSTATUS$`` back through the file and refuses unless ChemStation allows a
-start and is idle; ChemStation's main window must take input (no dialog
-open) and its title must name the GC's configured ChemStation name. An
-unknown state is never idle. Nothing is written or run otherwise."""
+start and is idle; no dialog may hold ChemStation's own processor (v9.5: the
+macro's CP no-op answers first; v9.4 read the main window) and ChemStation
+must name the GC's configured ChemStation name (v9.5: ``_InstName$`` in the
+macro's heartbeat; v9.4: the window title). An unknown state is never idle.
+Nothing is written or run otherwise."""
 from __future__ import annotations
 
 import pytest
 
-from fakes import fake_cmdline as fk
 from seqkit import BLANK, QC, TableKit, go
 from gc_agent.chemstation import seqtable
 
@@ -51,14 +52,15 @@ def test_chemstation_saying_no_start_refuses(kit):
 
 
 def test_a_dialog_in_front_refuses_before_anything_is_typed(kit):
-    kit.win.windows[fk.TOP]["enabled"] = False      # a modal dialog disables the main window
+    kit.pc.dialog(True)                             # a modal dialog holds ChemStation's CP
     kit.step(2)
     assert kit.reports() == [(1, "refused")]
     assert "dialog" in _error(kit) and kit.cs.typed == []
 
 
-def test_the_window_must_be_the_gcs(kit):
-    kit.win.windows[fk.TOP]["title"] = "D7097 (online): Method and Run Control "
+def test_chemstation_must_be_the_gcs(kit):
+    kit.cs.inst_name = "D7097"                      # the macro's heartbeat names another GC
+    kit.pc.advance(3)
     kit.step(2)
     assert kit.reports() == [(1, "refused")]
     assert "D7097" in _error(kit) and kit.cs.typed == []

@@ -18,7 +18,7 @@ import pytest
 from fakes import fake_cmdline as fk
 from test_cs_phase0 import Kit
 from gc_agent.chemstation import cmdbuild as cb
-from gc_agent.chemstation import cmdline, phase0, seqtable
+from gc_agent.chemstation import macroprobe, phase0, seqtable
 
 LAB = [{"Vial": 1, "SampleName": "Blank", "Method": "SIMDISTB", "Dilution": 1.0},
        {"Vial": 2, "SampleName": "AF26", "Method": "SIMDISTB", "SampleInfo": "AF26, lot 7"},
@@ -29,10 +29,8 @@ LAB = [{"Vial": 1, "SampleName": "Blank", "Method": "SIMDISTB", "Dilution": 1.0}
 def gc2(tmp_path, hub, clock):
     k = Kit(tmp_path, hub, clock)
     cs = fk.FakeCmdChemStation(clock, log_path=tmp_path / "gc2.log", rows=LAB,
-                               columns=fk.GC2_COLUMNS, numeric=fk.GC2_NUM,
-                               answers=(fk.CS_ANSWERS, str(tmp_path / "a")))
-    k.cs, k.win = cs, fk.FakeWin32(cs)
-    k.cl._win = k.win
+                               columns=fk.GC2_COLUMNS, numeric=fk.GC2_NUM)
+    k.cs = k.pc.cs = k.pc.mac.cs = cs                    # the macro runs on GC-2's columns
     from gc_agent.chemstation import corelog, logrules
     from datetime import datetime
     k.tail = corelog.LogTail(str(tmp_path / "gc2.log"))
@@ -108,18 +106,20 @@ def test_an_interrupted_write_then_a_retry_keeps_the_labs_table(gc2):
     through writing the test table; trying step 2 again must not keep the
     half-written table as "the lab's"."""
     cs = gc2.cs
-    gc2.cl.sleep = lambda sec: gc2.clock.advance(max(sec, 0.5))
+    gc2.cl.pickup_s = 3
     n = {"set": 0}
 
     def hook(text):
         if text.startswith("SetTabText") or text.startswith("SetTabVal"):
             n["set"] += 1
             if n["set"] == 2:
-                cs.busy = True          # ChemStation stops taking commands mid-write
+                gc2.pc.freeze()         # ChemStation stops taking commands mid-write
     cs.on_command = hook
     with pytest.raises(Exception):
         phase0.write_test(gc2.cl, "AF26", "SIMDISTB.M", "D7096")
-    cs.busy, cs.on_command = False, None
+    cs.on_command = None
+    gc2.pc.freeze(False)
+    gc2.pc.advance(3)                   # the macro beats again once ChemStation is free
     with pytest.raises(phase0.Refusal):
         phase0.write_test(gc2.cl, "AF26", "SIMDISTB.M", "D7096")
     kept = json.load(open(phase0.backup_path(gc2.cl)))
@@ -172,13 +172,12 @@ def test_a_value_that_cant_be_put_back_stops_the_write(gc2):
 def test_the_cli_restores(gc2, clock):
     gc2.req("write-test-table", qc_name="AF26", method="SIMDISTB.M")
     out = io.StringIO()
-    code = cmdline.main(["--restore-table"], out=out, cmd_for=lambda c: gc2.cl,
-                        log_path=str(gc2.tail.path), clock=clock, sleep=clock.advance)
+    kw = dict(link_for=lambda c, m: gc2.cl, log_path=str(gc2.tail.path), clock=clock,
+              sleep=gc2.pc.advance, mailbox=str(gc2.pc.box), record=str(gc2.pc.agent / "r.txt"))
+    code = macroprobe.main(["--restore-table"], out=out, **kw)
     assert code == 2 and "--i-am-at-the-pc" in out.getvalue()
     out = io.StringIO()
-    code = cmdline.main(["--restore-table", "--i-am-at-the-pc"], out=out,
-                        cmd_for=lambda c: gc2.cl, log_path=str(gc2.tail.path), clock=clock,
-                        sleep=clock.advance)
+    code = macroprobe.main(["--restore-table", "--i-am-at-the-pc"], out=out, **kw)
     assert code == 0, out.getvalue()
     assert "back" in out.getvalue()
     assert [r["SampleName"] for r in gc2.cs.table] == ["Blank", "AF26", "42100"]
@@ -296,14 +295,14 @@ def test_a_start_that_fails_while_renaming_puts_the_labs_table_back(gc2):
     """A failed start includes the new data-file names failing to go in (B7, B8)."""
     before = _lab_rows(gc2.cs)
     gc2.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
-    gc2.cl.take_timeout_s = 1
+    gc2.cl.pickup_s = 3
 
     def hook(text):
         if text.startswith("SetTabText") and "GCHUB_" in text:
-            gc2.cs.busy = True                     # ChemStation stops taking commands
+            gc2.pc.freeze()                        # ChemStation stops taking commands
     gc2.cs.on_command = hook
     assert gc2.req("run-test", rid="csr_2", qc_name="AF26") == "failed"
-    gc2.cs.busy, gc2.cs.on_command = False, None
-    gc2.cs.box_text = ""
+    gc2.cs.on_command = None
+    gc2.pc.freeze(False)
     gc2.step(3)
     assert _lab_rows(gc2.cs) == before

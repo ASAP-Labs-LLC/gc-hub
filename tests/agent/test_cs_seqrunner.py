@@ -77,12 +77,11 @@ def test_stop_after_the_block_starts_nothing_and_stops_asking(kit):
 
 
 def test_a_table_that_reads_back_wrong_refuses_the_go(kit):
-    real = kit.cs.enter
+    real = kit.cs.execute
 
-    def enter():
-        kit.cs.box_text = kit.cs.box_text.replace('"AF26"', '"AF2"')
-        real()
-    kit.cs.enter = enter
+    def execute(text):                      # ChemStation takes a different name than sent
+        real(text.replace('"AF26"', '"AF2"'))
+    kit.cs.execute = execute
     _seq(kit, go(BLANK, [QC]))
     kit.step(2)
     assert (1, "refused") in kit.reports()
@@ -263,7 +262,6 @@ def test_a_table_edited_at_the_pc_during_the_block_stops_it(kit):
     PC, the agent stops it after the run in progress and says why."""
     _seq(kit, go(S1, [S2, QC]))
     assert kit.run_until(lambda: (3, "running") in kit.reports())
-    kit.cs.box_text = ""
     kit.cs._set_text("2", "SampleName", "26-9999")          # a person, in ChemStation's editor
     kit.step()
     assert kit.typed("PauseSequence") == ["PauseSequence"]
@@ -360,9 +358,24 @@ def test_a_data_file_name_chemstation_did_not_use_is_logged(tmp_path, hub, clock
     _seq(k, go(BLANK, [QC]))
     with caplog.at_level(logging.WARNING, logger="gc_agent.chemstation.seqrunner"):
         assert k.run_until(lambda: (1, "running") in k.reports())
-        k.step()
+        k.step(n=6)                     # the run's own data-file line comes after its injection
     assert any("names data file 049F4901.D, not GC2_R000001" in r.getMessage()
                for r in caplog.records)
+
+
+def test_the_data_file_is_checked_against_the_runs_own_line_not_the_one_before(
+        tmp_path, hub, clock, caplog):
+    """GC-2 on 6d0b69f (A11c): a run's data-file line comes after its injection, so
+    the name in the log at the injection is the run before's. The check waits for
+    the run's own line: no false warning for the blank or the QC."""
+    import logging
+    k = TableKit(tmp_path, hub, clock)
+    k.runner.set_sequence(7)
+    _seq(k, go(BLANK, [QC]))
+    with caplog.at_level(logging.WARNING, logger="gc_agent.chemstation.seqrunner"):
+        assert k.run_until(lambda: (2, "running") in k.reports())
+        k.step(n=6)
+    assert not any("names data file" in r.getMessage() for r in caplog.records)
 
 
 def test_the_data_file_name_chemstation_used_is_not_flagged(kit, caplog):

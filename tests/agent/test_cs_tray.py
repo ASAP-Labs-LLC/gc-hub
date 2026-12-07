@@ -26,7 +26,7 @@ def test_chemstation_line():
     s["last_error"] = "boom"
     lines = tray.status_lines(s)
     assert lines[-2].startswith("ChemStation:") and lines[-1] == "Error: boom"
-    assert len(lines) <= tray.STATUS_LINES == 7
+    assert len(lines) <= tray.STATUS_LINES == 8          # v9.5: + the macro's line
 
 
 def test_remote_control_toggle(bridge_unlocked):

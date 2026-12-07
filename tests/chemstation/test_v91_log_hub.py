@@ -49,7 +49,8 @@ def test_the_heartbeat_sends_log_enabled(hub):
     run_setup.save_settings("gc2", {"settings": {"log_bridge": True}}, by="Ryan", db=hub.db)
     assert cs_status.heartbeat_answer("gc2", db=hub.db)["cs_config"] == {
         "enabled": False, "instrument": 1, "dde_service": None, "stuck_minutes": 10,
-        "log_enabled": True}
+        "log_enabled": True, "macro_mode": "cp", "macro_cp_guard": True,
+        "macro_cmd_encoding": "utf-16-le", "macro_install_allowed": False}     # v9.5
     run_setup.save_settings("gc2", {"settings": {"log_bridge": False}}, by="Ryan", db=hub.db)
     assert cs_status.heartbeat_answer("gc2", db=hub.db)["cs_config"]["log_enabled"] is False
 
@@ -141,7 +142,7 @@ def test_the_table_note_passes_the_hub_unchanged_only_when_sent():
     r = logrules.Rules()
     base = r.block(log_found=True, inst_name="D7096", control_enabled=False,
                    polled_at=datetime(2026, 12, 3, 10, 43))
-    base.update(cmdline="ok", cmdline_detail=None)
+    base.update(macro="ok", macro_version="9.5.0")             # v9.5 (v9.4: cmdline)
     assert "table_note" not in cs_status.clean_block(base)
     for note in (None, "the lab's table wasn't put back: ChemStation's table has changed since "
                        "the test table was written"):
