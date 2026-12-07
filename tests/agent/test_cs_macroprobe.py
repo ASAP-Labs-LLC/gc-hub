@@ -36,8 +36,17 @@ class Env:
         self.found = None
         self.record = tmp_path / "record.txt"
 
-    def run(self, *argv):
+    def run(self, *argv, typed=None):
+        """``typed``: what the person types at a prompt (None: end of input)."""
         out = io.StringIO()
+        answers = list(typed or [])
+        self.prompts = []
+
+        def ask(prompt):
+            self.prompts.append(prompt)
+            if not answers:
+                raise EOFError
+            return answers.pop(0)
 
         def link_for(consent, mode):
             return ml.MacroLink(str(self.box), consent_fn=lambda: consent, clock=self.clock,
@@ -45,7 +54,7 @@ class Env:
         code = mp.main(list(argv), out=out, link_for=link_for, log_path=str(self.log),
                        clock=self.clock, sleep=self.mac.advance, mailbox=str(self.box),
                        cs_mailbox=BOX, clipboard=lambda s: self.clip.append(s) or True,
-                       locate_fn=lambda: self.found, record=str(self.record))
+                       locate_fn=lambda: self.found, record=str(self.record), input_fn=ask)
         return code, out.getvalue()
 
     def start(self):
@@ -189,7 +198,7 @@ def test_write_run_stop_restore_with_someone_at_the_pc(env):
     assert "sent: DelTabRow" in out and "sent: SetTabText" in out
     assert [r["SampleName"] for r in env.cs.table] == ["Blank", "AF26"]
 
-    code, out = env.run("--run-test", "--i-am-at-the-pc", "--qc-name", "AF26")
+    code, out = env.run("--run-test", "--i-am-at-the-pc", "--qc-name", "AF26", typed=["AF26"])
     assert code == 0, out
     assert "sent: RunSequence" in out and "round trip" in out
     assert "vial 1" in out and "vial 2" in out
@@ -197,7 +206,8 @@ def test_write_run_stop_restore_with_someone_at_the_pc(env):
     assert "not beating" not in out                    # the pings kept the probe alive
     assert [i[1] for i in env.cs.injections] == [1, 2] and env.cs.seq_on == 0
 
-    code, out = env.run("--run-test", "--i-am-at-the-pc", "--qc-name", "AF26", "--no-follow")
+    code, out = env.run("--run-test", "--i-am-at-the-pc", "--qc-name", "AF26", "--no-follow",
+                        typed=["AF26"])
     assert code == 0 and env.cs.seq_on == 1
     while len(env.cs.injections) < 3:
         env.mac.advance(5, step=1)
@@ -521,3 +531,28 @@ def test_read_shapes_says_fail_when_row_1s_vial_isnt_a_number_it_compares(env, m
     assert code == 1
     assert any(ln.startswith("FAIL  GCHubEq(TabVal(") and "1e+005" in ln
                for ln in out.splitlines()), out
+
+
+# ── GC-2 on 6d0b69f, A11b: the block pasted twice would have started a second real run ─
+@pytest.mark.parametrize("typed", [None, [""], ["af26"], ["y"],
+                                   ["%PY% -B -m gc_agent.chemstation.macroprobe --run-test "
+                                    "--i-am-at-the-pc --qc-name AF26"]])
+def test_run_test_starts_only_when_the_qc_name_is_typed(env, typed):
+    env.start()
+    assert env.run("--write-test-table", "--i-am-at-the-pc", "--qc-name", "AF26",
+                   "--method", "SIMDISTB.M")[0] == 0
+    before = list(env.cs.typed)
+    code, out = env.run("--run-test", "--i-am-at-the-pc", "--qc-name", "AF26", typed=typed)
+    assert code == 1
+    assert env.prompts and "AF26" in env.prompts[0] and "REAL" in env.prompts[0]
+    assert "Not started" in out and "Nothing was sent" in out
+    assert env.cs.typed == before and env.cs.seq_on == 0          # nothing reached ChemStation
+
+
+def test_run_test_takes_the_typed_name_with_spaces_around_it(env):
+    env.start()
+    env.run("--write-test-table", "--i-am-at-the-pc", "--qc-name", "AF26", "--method",
+            "SIMDISTB.M")
+    code, out = env.run("--run-test", "--i-am-at-the-pc", "--qc-name", "AF26", "--no-follow",
+                        typed=["  AF26 "])
+    assert code == 0 and env.cs.seq_on == 1, out

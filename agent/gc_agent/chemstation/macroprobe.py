@@ -72,8 +72,9 @@ Read-only (no flag):
 With someone at the GC (--i-am-at-the-pc):
   --probe-refusal     lines the macro must refuse, raw: each must come back refused
   --write-test-table  keep the lab's table, write the 2-line test table, read it back
-  --run-test          RunSequence on the test table, then follow ChemStation's log until it
-                      stops by itself, pinging the macro every 5 min (which also renews the
+  --run-test          asks for the QC name to be typed (anything else, or no answer: not
+                      started), then RunSequence on the test table and follows ChemStation's
+                      log until it ends, pinging the macro every 5 min (which also renews the
                       probe's time limit); --no-follow: return once it starts
   --stop-test         StopMethod, only while the log shows a sequence on AND ChemStation's table
                       is the test table (never a lab sequence); then the lab's table back
@@ -177,7 +178,8 @@ def _record(path, argv, lines, clock):
 
 
 def main(argv=None, out=None, link_for=None, log_path=None, clock=time.time, sleep=time.sleep,
-         mailbox=None, cs_mailbox=None, clipboard=None, locate_fn=None, record=None, env=None):
+         mailbox=None, cs_mailbox=None, clipboard=None, locate_fn=None, record=None, env=None,
+         input_fn=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     say = _Out(out or sys.stdout)
     parsed = _args(argv)
@@ -198,11 +200,35 @@ def main(argv=None, out=None, link_for=None, log_path=None, clock=time.time, sle
         return 2
     box = opts["--mailbox"] or mailbox or ml.default_mailbox(env)
     record = record or os.path.join(os.path.dirname(box.rstrip("\\/")), RECORD)
+    if op == "--run-test" and not _confirm_run(say, opts["--qc-name"], input_fn or input):
+        _record(record, argv, say.lines, clock)
+        return 1
     try:
         return _run(op, opts, no_follow, say, box, cs_mailbox or box, link_for, log_path, clock,
                     sleep, clipboard or set_clipboard, locate_fn, at_pc)
     finally:
         _record(record, argv, say.lines, clock)
+
+
+RUN_PROMPT = ("--run-test starts a REAL run of the test table: vial 1 blank, then vial 2 %s (a real "
+              "QC result LEM, LabStation and the hub will see). Type the QC sample's name, %s, "
+              "and press Enter to start it (anything else stops here): ")
+
+
+def _confirm_run(say, qc, input_fn):
+    """GC-2 on 6d0b69f (A11b): the block was pasted twice, and the queued copy would have
+    started a second real run. A run starts only when the QC name is typed at the prompt;
+    anything else (a pasted command line, an empty line) or the end of input refuses."""
+    try:
+        typed = input_fn(RUN_PROMPT % (qc, qc))
+    except (EOFError, KeyboardInterrupt):
+        typed = None
+    if typed is not None and typed.strip() == qc:
+        return True
+    say("Not started: %s. Nothing was sent." % (
+        "no answer was typed" if typed is None else
+        "%r isn't the QC sample's name (%s)" % (typed.strip()[:60], qc)))
+    return False
 
 
 def _run(op, opts, no_follow, say, box, cs_box, link_for, log_path, clock, sleep, clipboard,
