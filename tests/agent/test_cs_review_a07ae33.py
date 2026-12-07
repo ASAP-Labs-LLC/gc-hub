@@ -320,3 +320,115 @@ def test_status_says_whether_the_macro_batches(tmp_path, clock, monkeypatch):
     env2.start()
     code, out = env2.run("--status")
     assert code == 0 and "Batching: off" in out and "one command a file" in out
+
+
+# ── the final check of 600ff3a ────────────────────────────────────────────────
+def _partial_left(tmp_path, hub, clock):
+    from seqkit import BLANK, QC, go
+    from test_cs_seqrunner import _seq
+    k = _kit2(tmp_path, hub, clock)
+    hit = []
+
+    def person(text):
+        if text.startswith("SetTab") and not hit:
+            hit.append(1)
+            k.pc.dialog(True)
+            k.pc.windows.open("Edit Method: SIMDISTB.M")
+    k.pc.cs.on_command = person
+    _seq(k, go(BLANK, [QC]))
+    k.run_until(lambda: any(s == "refused" for _r, s in k.reports()), limit=50)
+    return k
+
+
+def test_a_block_offered_inside_the_minute_after_the_window_closes_runs(tmp_path, hub, clock):
+    """Item 1: readiness has just passed when _not_ours finds the hub's own unfinished
+    rows, so they are emptied right there, not a minute later: the block runs."""
+    from seqkit import BLANK, QC, go
+    from test_cs_seqrunner import _seq
+    k = _partial_left(tmp_path, hub, clock)
+    k.step(3)                                     # a try while the window is still open
+    k.pc.dialog(False)
+    k.pc.windows.close()
+    n0 = len(k.hub.cs_run_reports)
+    _seq(k, go(BLANK, [QC]))                      # the hub offers the block again
+    for _ in range(6):
+        k.step()
+    assert k.typed("RunSequence") == ["RunSequence"]
+    assert not [b for _r, b in k.hub.cs_run_reports[n0:] if b["state"] == "refused"]
+
+
+def test_the_hubs_own_rows_that_cant_be_emptied_yet_say_when_they_were_left(tmp_path, hub,
+                                                                            clock):
+    """If the clear right there fails, the words say when the rows were left, never as if
+    the window were still open."""
+    k = _partial_left(tmp_path, hub, clock)
+    k.pc.dialog(False)
+    k.pc.windows.close()
+    k.cs.dialog_open = True                       # ChemStation allows no start just now
+    words = k.runner._not_ours()
+    assert "hub's own unfinished rows" in words
+    assert "left when the Edit Method window was open" in words
+    assert "window is open at the PC" not in words
+
+
+def test_a_row_appended_to_partial_rows_is_left_alone(tmp_path, hub, clock):
+    """B8 for a write that stopped part-way."""
+    k = _partial_left(tmp_path, hub, clock)
+    assert len(k.cs.table) == 2                       # every row inserted, cells not all set
+    k.cs.table.append(dict(k.cs.columns, Vial=9, SampleName="theirs"))
+    k.pc.dialog(False)
+    k.pc.windows.close()
+    k.step(30)
+    assert len(k.cs.table) == 3 and k.cs.table[2]["SampleName"] == "theirs"
+
+
+def test_a_block_written_whole_then_refused_is_saved_whole(tmp_path, hub, clock, monkeypatch):
+    """C3: refused after the write and its readback (a window before RunSequence)."""
+    import json
+    from seqkit import BLANK, QC, go
+    from gc_agent.chemstation import seqrunner
+    from test_cs_seqrunner import _seq
+    k = _kit2(tmp_path, hub, clock)
+    real = seqtable.check_second_table
+
+    def opens(cl):
+        k.pc.windows.open("Sequence Table: D7096")
+        return real(cl)
+    monkeypatch.setattr(seqtable, "check_second_table", opens)
+    _seq(k, go(BLANK, [QC]))
+    k.run_until(lambda: any(s == "refused" for _r, s in k.reports()), limit=50)
+    p = json.loads(k.runner.ledger.get_kv(seqrunner.KV_CLEAR))
+    assert p["whole"] is True
+
+
+def test_a_new_pending_record_resets_the_throttle(tmp_path, hub, clock):
+    """C7: a new record is tried at the next pass, never after an old record's minute."""
+    k = _left_after_block(tmp_path, hub, clock)
+    k.step(2)                                     # tried with the window open: a minute's wait
+    assert k.runner._clear_next > clock()
+    k.runner._clear_warned = True
+    rows = [{"Vial": r["Vial"], "SampleName": r["SampleName"]} for r in k.cs.table]
+    k.runner._set_pending(rows, {"Vial": 3, "SampleName": -40}, "the test", whole=True)
+    assert k.runner._clear_next == 0.0 and k.runner._clear_warned is False
+    k.pc.windows.close()
+    k.step(1)
+    assert k.cs.table == []
+
+
+def test_a_block_written_over_the_hubs_left_rows_drops_their_record(tmp_path, hub, clock,
+                                                                   caplog):
+    """Item 3: the hub's next block written over its own left rows (inside the minute) drops
+    their record, so no later try calls the new block "someone's now"."""
+    import logging
+    from seqkit import BLANK, QC, go
+    from gc_agent.chemstation import seqrunner
+    from test_cs_seqrunner import _seq
+    k = _left_after_block(tmp_path, hub, clock)
+    k.step(2)                                     # tried with the window open
+    k.pc.windows.close()
+    _seq(k, go(BLANK, [QC]))                      # the next block, inside the minute
+    with caplog.at_level(logging.WARNING, logger="gc_agent.chemstation.seqrunner"):
+        assert k.run_until(lambda: k.typed("RunSequence") == ["RunSequence"] * 2, limit=50)
+        assert k.runner.ledger.get_kv(seqrunner.KV_CLEAR) in (None, "")
+        k.step(30)
+    assert not any("someone's now" in r.getMessage() for r in caplog.records)

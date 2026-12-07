@@ -81,9 +81,16 @@ NOT_HUBS = ("ChemStation isn't running the hub's sequence: a run started at the 
 SOMEONES = ("someone's sequence is in ChemStation's table (it isn't empty and isn't the hub's "
             "last block): the agent never writes over it; empty ChemStation's sequence table "
             "at the PC, then resume the hub's sequence; nothing was written")
-HUBS_LEFT = ("the hub's own unfinished rows are still in ChemStation's table (%s): the agent "
-             "empties them once nothing is open at the PC and no sequence is on; nothing was "
-             "written")
+HUBS_LEFT = ("the hub's own unfinished rows are still in ChemStation's table (left when %s%s): "
+             "the agent empties them once nothing is open at the PC and no sequence is on; "
+             "nothing was written")
+
+
+def _was(why):
+    """A pending clear's reason, said as when the rows were left: "the Sequence Table
+    window was open" (never as if it still were), else the reason as it is."""
+    m = re.match(r"(.+?) is open at the PC: close it first\Z", why or "")
+    return "%s was open" % m.group(1) if m else (why or "an earlier block")
 OPS = ("wake", "abort", "load-method")
 RID_RE = re.compile(r"[A-Za-z0-9_]{1,64}")
 
@@ -371,11 +378,14 @@ class SeqRunner:
                     return self._report(run, "refused", why)
                 rows, kinds = seqtable.write_block(self.cmd, [run] + table)
                 written = True
+                self._drop_pending()    # the table holds this block now, not rows left before
                 self._set_last(rows, kinds)
                 seqtable.check_second_table(self.cmd)
                 seqtable.check_ready(self.cmd, run["instrument_name"])   # again, right before
         except (seqtable.TableError, CmdError) as exc:
             why = exc.reason
+            if written or getattr(exc, "wrote", False):
+                self._drop_pending()    # whatever was left before was written over
             if (written or getattr(exc, "wrote", False)) and \
                     not self._clear("the block was not started"):   # nothing half-written left
                 # the review of 25a9af7: a window open at the PC: the hub's rows stay, for
@@ -439,7 +449,13 @@ class SeqRunner:
             return None
         p = self._pending()
         if p is not None and self._still_hubs(p):
-            return HUBS_LEFT % p["why"]
+            # the final check of 600ff3a: readiness has just passed, so the hub's own rows
+            # are emptied right here (_clear checks everything again itself)
+            if self._clear("the hub's own unfinished rows, left when %s" % _was(p["why"])):
+                self._drop_pending()
+                return None
+            return HUBS_LEFT % (_was(p["why"]), "; not emptied just now: %s" % self.clear_why
+                                if self.clear_why else "")
         log.warning("ChemStation's table holds someone's sequence: not writing over it")
         return SOMEONES
 
@@ -458,6 +474,9 @@ class SeqRunner:
         self._clear_next, self._clear_warned = 0.0, False
         log.warning("the hub's rows stay in ChemStation's table for now (%s): emptied once "
                     "nothing is open at the PC and no sequence is on", why)
+
+    def _drop_pending(self):
+        self.ledger.set_kv(KV_CLEAR, "")
 
     def _still_hubs(self, p):
         """The table is still the hub's left rows: exactly the block when it was written
@@ -555,7 +574,7 @@ class SeqRunner:
             last = self._last()
             if last is not None:
                 self._set_pending(last["rows"], last["kinds"], self.clear_why or "the block "
-                                  "is over", whole=True)
+                                  "was over", whole=True)
 
     # ── watching ChemStation run the block ───────────────────────────────
     def _row(self, i):
