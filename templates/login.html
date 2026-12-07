@@ -2,6 +2,10 @@
     names a customer, a lab ID, a sample or a result; the splash is synthetic
     (_entry_art.html). Always the dark theme; entry.css is shared with
     /admin/setup and the link-missing page. No inline script: login.js. -#}
+{#- The splash's words, in one place: plain and short (the page is public, so
+    no customer names). Each headline item is a line. -#}
+{%- set tagline = ["Run the GCs.", "Watch the QC.", "Send the report."] -%}
+{%- set tagline_sub = "Every GC in the lab, from the vial to the report." -%}
 <!DOCTYPE html>
 <html lang="en" data-theme="dark">
 <head>
@@ -14,27 +18,33 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/tokens.css') }}?v=3">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/shell.css') }}?v=4">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/badge.css') }}?v=3">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/entry.css') }}?v=1">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/entry.css') }}?v=2">
 </head>
 <body class="gc entry entry-login">
 <div class="entry-art" data-testid="login-splash" aria-hidden="true">
 {% include "_entry_art.html" %}
 </div>
 {% include "_entry_brand.html" %}
-<p class="entry-line"><span>Chromatograms in.</span> <span>Distillation curves out.</span></p>
+<div class="entry-line" data-testid="login-tagline">
+  <p class="entry-head">{% for line in tagline %}<span>{{ line }}</span>{% if not loop.last %} {% endif %}{% endfor %}</p>
+  <p class="entry-sub">{{ tagline_sub }}</p>
+</div>
 <main class="entry-main">
   <div class="entry-panel" id="login" data-next="{{ next_url }}">
     <h1>Sign in</h1>
     <p class="entry-lede">Use your LabLink account: tap your card, or type your username and password.</p>
 
-    <form id="card-form" autocomplete="off">
-      <label class="entry-label" for="card">Tap your card</label>
-      <div class="entry-card">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><circle cx="9" cy="11" r="2"/><path d="M6 16c.6-1.2 1.7-1.9 3-1.9s2.4.7 3 1.9M14.5 10h4M14.5 13.5h3"/></svg>
-        <input id="card" type="password" autocomplete="off" spellcheck="false"
-               placeholder="Scan the card here" autofocus>
-      </div>
-    </form>
+    {#- The card reader types the number and Enter like a keyboard. This is where
+        those keys go (login.js, card_scan.js): a tap area, never a text box, and
+        the number is never shown. Its words are its name for a screen reader. -#}
+    <button type="button" id="card" class="entry-cardtap" data-testid="card-tap" autofocus>
+      <span class="cardtap-ico" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="9" width="17" height="13" rx="2.5"/><rect x="6.5" y="12.5" width="4.5" height="3.6" rx="0.8"/><path d="M6.5 19h6"/><g class="cardtap-waves"><path d="M23.5 12.2a5.5 5.5 0 0 1 0 7.6"/><path d="M26.6 9.4a9.6 9.6 0 0 1 0 13.2"/></g></svg></span>
+      <span class="cardtap-text">
+        <span class="cardtap-title cardtap-ready">Ready for your card</span>
+        <span class="cardtap-title cardtap-idle">Click here, then tap your card</span>
+        <span class="cardtap-sub">Hold it to the reader to sign in.</span>
+      </span>
+    </button>
 
     <div class="entry-or">or</div>
 
@@ -63,6 +73,7 @@
   </div>
 </main>
 <div id="app-version" aria-hidden="true">{{ app_version }}</div>
-<script src="{{ url_for('static', filename='js/login.js') }}?v=2"></script>
+<script src="{{ url_for('static', filename='js/card_scan.js') }}?v=1"></script>
+<script src="{{ url_for('static', filename='js/login.js') }}?v=3"></script>
 </body>
 </html>

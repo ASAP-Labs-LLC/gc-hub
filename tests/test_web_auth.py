@@ -259,8 +259,8 @@ def test_the_login_page_offers_the_break_glass_on_the_lan_only(env):
         html = r.get_data(as_text=True)
         assert r.status_code == 200, r.status_code
         assert 'data-next="/instruments"' in html
-        for elem_id in ("card-form", "password-form", "password-go", "msg", "app-version",
-                        "login-splash"):
+        for elem_id in ("card", "password-form", "password-go", "msg", "app-version",
+                        "login-splash", "login-tagline"):
             assert f'id="{elem_id}"' in html or f'data-testid="{elem_id}"' in html, elem_id
         assert ('id="admin-details"' in html) is admin
         assert ('id="admin-form"' in html) is admin

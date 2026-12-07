@@ -4,8 +4,13 @@
 Against a booted hub, the browser anonymous for /login, with the viewport
 emulated over CDP at 1440x900, 1366x768 and 390x844:
 
-* the splash beside the panel on a desktop, a short band above it on a phone;
-  the mark; the panel dark;
+* the splash beside the panel on a desktop, drawn larger than the window (it
+  leaves it at the top and both sides) with the tagline on its floor (no empty
+  band), a short band above the form on a phone; the mark; the panel dark;
+* the card reader's area: a button, not a text box, ready while focused (on
+  load), "Click here, then tap your card" when not; a scan on it, or typed
+  while the username or a password field has focus, goes to /api/login/card
+  and never into the field or the page, while a person's typing stays put;
 * no sideways scroll, the version badge bottom-right, taps pass through it and
   nothing is under it, WCAG AA on every visible text;
 * phones: 16px fields, 44px controls;
@@ -37,6 +42,8 @@ pytest.importorskip("selenium.webdriver")
 from bootapp import booted, browser_sign_in, setup_admin  # noqa: E402
 from test_ui_setup_pages_smoke import CONTRAST_JS, _driver, _js  # noqa: E402
 from ui_wait import wait_for  # noqa: E402
+from selenium.webdriver.common.action_chains import ActionChains  # noqa: E402
+from selenium.webdriver.common.keys import Keys  # noqa: E402
 
 SHOTS = os.environ.get("GC_UI_SHOTS")
 SIZES = [(1440, 900), (1366, 768), (390, 844)]
@@ -127,6 +134,26 @@ def _frame_checks(drv, where):
     assert _js(drv, CONTRAST_JS) == [], where
 
 
+# Every POST the page makes, recorded (login.js calls the global fetch).
+RECORD_FETCH_JS = r"""
+window.__posts = [];
+const f = window.fetch;
+window.fetch = function (url, opts) {
+  if (opts && opts.method === 'POST') window.__posts.push([String(url), JSON.parse(opts.body || '{}')]);
+  return f.apply(this, arguments);
+};
+"""
+
+
+def _posts(drv):
+    return _js(drv, "return window.__posts;")
+
+
+def _shown_text(drv, css):
+    return _js(drv, "const e = document.querySelector(arguments[0]); "
+                    "return e && e.offsetParent !== null ? e.textContent.trim() : null;", css)
+
+
 def _phone_targets(drv, where, fields, buttons):
     for css in fields:
         h = _rect(drv, css)["h"]
@@ -165,19 +192,30 @@ def test_the_login_page_and_its_splash(hub, w, h):
     assert brand["shown"] and _js(drv, "return document.querySelector('.entry-brand').textContent.trim();") == "GC Hub"
     art, panel = _rect(drv, '[data-testid="login-splash"]'), _rect(drv, "#login")
     assert art["shown"] and _js(drv, "return document.querySelectorAll('.entry-art-svg .art-run').length;") >= 3
+    svg = _rect(drv, ".entry-art-svg")
     if w > PHONE_MAX:
-        # beside: the art across the window, the panel on its faded right, the line under the art
+        # beside: the art across the window, the panel on its faded right
         assert art["w"] >= w - 1 and art["b"] <= h - 20, (where, art)
         assert panel["l"] >= w * 0.55 and panel["r"] <= w - 24, (where, panel)
-        assert _rect(drv, ".entry-line")["shown"], where
         assert brand["t"] < panel["t"], where
+        # out of frame: the drawing is larger than the window on every side but the floor's
+        assert svg["l"] < -100 and svg["t"] < -100 and svg["r"] > w + 100, (where, svg)
+        # the tagline on the art's floor: the grid runs on behind it, no empty band above it
+        line, floor, axis = _rect(drv, ".entry-line"), _rect(drv, ".art-floor"), _rect(drv, ".art-axis")
+        assert line["shown"] and line["b"] <= h - 24, (where, line)
+        assert floor["b"] >= line["b"], (where, floor, line)
+        assert 0 <= line["t"] - axis["b"] <= 140, (where, line, axis)
+        assert _js(drv, "return document.querySelector('.entry-head').innerText;").split("\n") == [
+            "Run the GCs.", "Watch the QC.", "Send the report."]
+        assert _shown_text(drv, ".entry-sub") == "Every GC in the lab, from the vial to the report."
     else:
         # a short band above the form, fading into the panel's top
         assert 150 <= art["h"] <= 240 and art["t"] == 0, (where, art)
         assert art["b"] - 40 <= panel["t"] <= art["b"], (where, art, panel)
         assert not _rect(drv, ".entry-line")["shown"], where
         assert panel["w"] >= w - 40, (where, panel)
-        _phone_targets(drv, where, ("#card", "#username", "#password"), ("#password-go",))
+        assert svg["l"] < 0 and svg["r"] > w, (where, svg)         # out of frame on both sides
+        _phone_targets(drv, where, ("#username", "#password"), ("#card", "#password-go"))
         assert _rect(drv, "#admin-details > summary")["h"] >= 44, where
     _frame_checks(drv, where)
     time.sleep(2.2)                                   # the load moment has drawn
@@ -195,12 +233,15 @@ def test_the_splash_keeps_still_for_reduced_motion(hub):
         drv.get(base + "/login")
         for css in (".art-front", ".art-curve", ".art-dots"):
             assert _js(drv, anim, css) == "none", css
-        # still, the whole curve is drawn
-        assert _js(drv, "return getComputedStyle(document.querySelector('.art-curve')).strokeDasharray;") == "none"
+        # still, the whole curve is drawn; the ready card area does not pulse
+        assert _js(drv, "return getComputedStyle(document.querySelector('.art-curve')).clipPath;") == "none"
+        assert _js(drv, "return document.activeElement.id;") == "card"
+        assert _js(drv, anim, ".cardtap-waves") == "none"
         drv.execute_cdp_cmd("Emulation.setEmulatedMedia",
                             {"features": [{"name": "prefers-reduced-motion", "value": "no-preference"}]})
         drv.get(base + "/login")
         assert _js(drv, anim, ".art-front") == "entry-draw"
+        assert _js(drv, anim, ".cardtap-waves") == "cardtap-pulse"
     finally:
         drv.execute_cdp_cmd("Emulation.setEmulatedMedia", {"features": []})
 
@@ -251,10 +292,11 @@ def test_signing_in_works_as_before(hub):
     drv.get(base + "/login?next=/results")
     assert wait_for(drv, lambda: (_rect(drv, "#password-go") or {}).get("shown"))
     assert _js(drv, "return document.activeElement.id;") == "card"          # card first
-    # a stray Enter in the card field is not an attempt
-    drv.find_element("id", "card").send_keys("\n")
+    _js(drv, RECORD_FETCH_JS)
+    # a stray Enter on the card area is not an attempt
+    ActionChains(drv).send_keys(Keys.ENTER).perform()
     time.sleep(0.3)
-    assert _js(drv, "return document.getElementById('msg').textContent;") == ""
+    assert _js(drv, "return document.getElementById('msg').textContent;") == "" and _posts(drv) == []
     # LabCore out of reach (the tests point it at a closed port): the hub's words,
     # the password field emptied, the break-glass opened (LAN only)
     assert _js(drv, "return document.getElementById('admin-details').open;") is False
@@ -264,6 +306,8 @@ def test_signing_in_works_as_before(hub):
     assert wait_for(drv, lambda: _js(drv, "return document.getElementById('msg').className;") == "err")
     assert _js(drv, "return document.getElementById('msg').textContent;").strip()
     assert _js(drv, "return document.getElementById('password').value;") == ""
+    # typed fast by the test, still typed: the fields' own words went to /api/login
+    assert _posts(drv) == [["/api/login", {"next": "/results", "username": "ryan c", "password": "labpass-1"}]]
     assert wait_for(drv, lambda: _js(drv, "return document.getElementById('admin-details').open;") is True)
     _frame_checks(drv, "login 1366x768, break-glass open")
     _shot(drv, "login-1366x768-labcore-down.png")
@@ -273,3 +317,67 @@ def test_signing_in_works_as_before(hub):
     drv.find_element("id", "admin-go").click()
     assert wait_for(drv, lambda: _js(drv, "return location.pathname;") == "/results", timeout=20)
     _anonymous(drv, base)
+
+
+def test_the_card_area_is_a_tap_area_not_a_text_box(hub):
+    drv, port, _data = hub
+    base = f"http://127.0.0.1:{port}"
+    _size(drv, 1440, 900)
+    _anonymous(drv, base)
+    drv.get(base + "/login")
+    assert wait_for(drv, lambda: _js(drv, "return document.activeElement.id;") == "card")
+    _js(drv, RECORD_FETCH_JS)
+    # a button with its words for a name: no text box, caret or placeholder
+    assert _js(drv, "return document.getElementById('card').tagName;") == "BUTTON"
+    assert _js(drv, "return document.querySelectorAll('#card input, #card textarea, [placeholder]').length;") == 0
+    assert _shown_text(drv, ".cardtap-ready") == "Ready for your card"
+    assert _shown_text(drv, ".cardtap-idle") is None
+    time.sleep(2.2)
+    _shot(drv, "card-focused-1440x900.png")
+    # focus elsewhere: it asks for a click, and a click makes it ready again
+    ActionChains(drv).move_to_element_with_offset(drv.find_element("css selector", ".entry-line"), 0, 0).click().perform()
+    assert wait_for(drv, lambda: _shown_text(drv, ".cardtap-idle") == "Click here, then tap your card")
+    assert _shown_text(drv, ".cardtap-ready") is None
+    _shot(drv, "card-unfocused-1440x900.png")
+    drv.find_element("id", "card").click()
+    assert wait_for(drv, lambda: _shown_text(drv, ".cardtap-ready") == "Ready for your card")
+
+    # a scan on the card area: the card sign-in, the number never on the page
+    ActionChains(drv).send_keys("CARD-0042" + Keys.ENTER).perform()
+    assert wait_for(drv, lambda: _js(drv, "return document.getElementById('msg').className;") == "err")
+    assert _posts(drv) == [["/api/login/card", {"next": "/", "code": "CARD-0042"}]]
+    assert "CARD-0042" not in _js(drv, "return document.body.innerText;")
+
+    # a scan while the username field has focus: out of the field, to the card sign-in
+    user = drv.find_element("id", "username")
+    user.click()
+    for ch in "ry":                                     # a person, typing
+        ActionChains(drv).send_keys(ch).perform()
+        time.sleep(0.15)
+    _js(drv, "window.__posts = []; document.getElementById('msg').textContent = '';")
+    ActionChains(drv).send_keys("55071234" + Keys.ENTER).perform()     # the reader
+    assert wait_for(drv, lambda: _posts(drv) == [["/api/login/card", {"next": "/", "code": "55071234"}]])
+    assert user.get_attribute("value") == "ry"
+    assert _js(drv, "return document.activeElement.id;") == "username"
+    # … and the person goes on typing where they were
+    for ch in "an":
+        ActionChains(drv).send_keys(ch).perform()
+        time.sleep(0.15)
+    assert user.get_attribute("value") == "ryan"
+
+    # the same in the password field: nothing added to the password, no password sign-in
+    pw = drv.find_element("id", "password")
+    pw.click()
+    ActionChains(drv).send_keys("p").perform()
+    time.sleep(0.15)
+    _js(drv, "window.__posts = [];")
+    ActionChains(drv).send_keys("90817263" + Keys.ENTER).perform()
+    assert wait_for(drv, lambda: _posts(drv) == [["/api/login/card", {"next": "/", "code": "90817263"}]])
+    assert pw.get_attribute("value") == "p"
+    assert all("9081" not in (e.get_attribute("value") or "")
+               for e in drv.find_elements("css selector", "input"))
+    # a quick burst that is not a scan (no Enter) is the person's: it stays typed
+    user.click()
+    ActionChains(drv).send_keys("xyz").perform()
+    assert wait_for(drv, lambda: user.get_attribute("value") == "ryanxyz")
+    _frame_checks(drv, "login 1440x900 after scans")

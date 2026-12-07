@@ -15,7 +15,7 @@ JS = ["ui_logic.js", "shell.js", "live_adapter.js", "instrument_actions.js", "in
       # v9 lanes J and U: the run pages
       "sequence_logic.js", "run_view.js", "run_setup_logic.js", "confirm_dialog.js", "run_page.js", "sequence_builder.js", "setup_live.js", "alerts_settings.js",
       # the pages outside the shell
-      "login.js", "admin_setup.js"]
+      "login.js", "admin_setup.js", "card_scan.js"]
 TEMPLATES = ["_layout.html", "_shell.html", "instruments_home.html", "instrument_detail.html",
              "setup_guide.html", "instrument_missing.html", "hub_admin.html", "calibration.html",
              "samples.html", "_compare_assets.html", "_confirm_dialog.html", "run.html", "_setup_live.html",

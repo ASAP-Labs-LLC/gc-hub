@@ -47,7 +47,7 @@ def test_session_js_first_and_no_inline_script_or_style():
         assert re.search(r"<script(?![^>]*\bsrc=)[^>]*>", html) is None, name
         assert not re.search(r"\son[a-z]+=", html), name
         assert not re.search(r"\sstyle=", html), name
-    assert _assets(_read(T / "login.html"))[-1] == "js/login.js"
+    assert _assets(_read(T / "login.html"))[-2:] == ["js/card_scan.js", "js/login.js"]
     assert "js/admin_setup.js" in _assets(_read(T / "admin_setup.html"))
 
 
@@ -65,7 +65,7 @@ def test_the_login_form_keeps_its_contract():
     only when the route allows it (not through Cloudflare)."""
     html = _read(T / "login.html")
     assert re.search(r'id="login" data-next="\{\{ next_url \}\}"', html)
-    for elem_id in ("card-form", "card", "password-form", "username", "password", "password-go",
+    for elem_id in ("card", "password-form", "username", "password", "password-go",
                     "msg", "app-version"):
         assert f'id="{elem_id}"' in html, elem_id
     assert re.search(r'<div id="msg" role="status">', html)
@@ -73,7 +73,30 @@ def test_the_login_form_keeps_its_contract():
     for elem_id in ("admin-details", "admin-form", "admin-password", "admin-go"):
         assert f'id="{elem_id}"' in admin, elem_id
     assert "signed-in" not in html                     # nobody is signed in on this page
-    assert re.search(r'<input id="card" type="password"[^>]*autofocus', html, re.S)
+    # the card reader's area is a button, focused by default: no text box,
+    # caret or placeholder, and the number never lands in the page
+    assert re.search(r'<button type="button" id="card"[^>]*autofocus>', html)
+    assert not re.search(r'<input[^>]*id="card"', html) and "placeholder" not in html
+    card = html[html.index('id="card"'):html.index("</button>", html.index('id="card"'))]
+    assert "Ready for your card" in card and "Click here, then tap your card" in card
+    assert "aria-label" not in card                   # its words are its name (label in name)
+
+
+def test_the_tagline_lives_in_one_place():
+    """The splash's words are two Jinja sets at the top of login.html and
+    nowhere else, so they are one edit to change."""
+    html = _read(T / "login.html")
+    head = re.search(r'\{%-? set tagline = (\[[^\]]*\]) -?%\}', html)
+    sub = re.search(r'\{%-? set tagline_sub = "([^"]*)" -?%\}', html)
+    assert head and sub
+    lines = re.findall(r'"([^"]+)"', head.group(1))
+    assert lines == ["Run the GCs.", "Watch the QC.", "Send the report."]
+    assert sub.group(1) == "Every GC in the lab, from the vial to the report."
+    for word in lines + [sub.group(1)]:
+        hits = [p.name for d in (T, ROOT / "static") for p in d.rglob("*") if p.is_file()
+                and p.suffix in (".html", ".js", ".css") and word in _read(p)]
+        assert hits == ["login.html"], (word, hits)
+    assert "{% for line in tagline %}" in html and "{{ tagline_sub }}" in html
 
 
 def test_the_splash_is_synthetic_and_up_to_date():
@@ -85,7 +108,7 @@ def test_the_splash_is_synthetic_and_up_to_date():
     art = _read(T / "_entry_art.html")
     assert 'aria-hidden="true"' in art and 'focusable="false"' in art
     # its only words are carbon numbers; no pictures, links or scripts inside
-    assert re.findall(r"<text[^>]*>([^<]*)</text>", art) == ["C8", "C12", "C16", "C20"]
+    assert re.findall(r"<text[^>]*>([^<]*)</text>", art) == ["C12", "C16", "C20"]
     assert not re.search(r"<(image|a|script|foreignObject|use|style)\b", art)
     assert '{% include "_entry_art.html" %}' in _read(T / "login.html")
 
@@ -118,8 +141,9 @@ def test_motion_only_without_reduced_motion():
     assert "@media (prefers-reduced-motion: no-preference)" in css
     rest = _without_blocks(_without_blocks(css, "@media (prefers-reduced-motion: no-preference)"),
                            "@keyframes")
-    assert "animation" not in rest and "transition" not in rest.replace(
-        "transition: transform var(--t-fast) var(--ease-std)", "")   # the chevron answers a click
+    assert "animation" not in rest and "transition" not in rest
+    # the card area's pulse is there, and only while it is ready
+    assert re.search(r"\.entry-cardtap:focus \.cardtap-waves \{ animation: cardtap-pulse", css)
 
 
 def test_the_page_stays_light():
