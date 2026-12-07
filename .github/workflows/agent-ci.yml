@@ -20,7 +20,7 @@ concurrency:
 jobs:
   agent-tests:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 45      # v9.5: the Windows suite takes ~25 min (GC-2: 24.8 min)
     strategy:
       fail-fast: false
       matrix:
