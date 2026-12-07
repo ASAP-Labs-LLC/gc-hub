@@ -65,8 +65,8 @@ def test_gchubstop_writes_its_stop_file_and_says_so(env):
     env.start()
     env.mac.advance(3)
     env.mac.paste("GCHubStop")
-    assert env.mac.message_line == ("GC Hub macro stopping - stop-pc.txt written, the loop "
-                                    "ends within 2 s")
+    assert env.mac.message_line == ("GC Hub macro stopping - GCHubStop was typed at the PC, "
+                                    "the loop ends within 2 s")
     assert env.has("stop-pc.txt")
     env.mac.advance(3)
     assert not env.mac.busy("GCHUB") and env.stopped()[2] == "GCHubStop was typed at the PC"

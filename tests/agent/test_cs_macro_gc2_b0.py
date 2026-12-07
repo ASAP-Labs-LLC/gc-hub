@@ -127,7 +127,9 @@ def test_gchubstop_prints_first_then_its_steps(env):
     env.mac.paste("GCHubStop")
     said = [t for _cp, t in env.mac.messages]
     assert said[1] == "GC Hub macro stopping - typed at the PC"
-    assert said[-1] == "GC Hub macro stopping - stop-pc.txt written, the loop ends within 2 s"
+    # GC-2 on 6d0b69f (finding 8): the first line is overwritten within the same second,
+    # so the line that stays says why (a ';' is never in the macro's own text: static rule)
+    assert said[-1] == "GC Hub macro stopping - GCHubStop was typed at the PC, the loop ends within 2 s"
 
 
 def test_gchubstop_says_which_step_failed(env):

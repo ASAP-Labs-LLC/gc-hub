@@ -1112,7 +1112,7 @@ Name GCHubStopPc
     Return
   EndIf
   GCHubRun = 0
-  Print "GC Hub macro stopping - stop-pc.txt written, the loop ends within 2 s"
+  Print "GC Hub macro stopping - " + GCHubWhyOff$ + ", the loop ends within 2 s"
 EndMacro
 Name GCHubStop
   ! Ends the loop at its next pass (type GCHubStop on the command line). It
