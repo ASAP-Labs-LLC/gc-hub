@@ -22,7 +22,7 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 60      # v9.5: 3.14 took 33 min, 3.12 passed 40
     strategy:
       fail-fast: false
       matrix:
