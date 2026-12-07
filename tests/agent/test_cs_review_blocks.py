@@ -116,7 +116,9 @@ def test_a_sequence_loaded_after_the_hubs_block_is_never_written_over(kit):
     assert kit.cs.table == LAB and kit.typed("RunSequence") == ["RunSequence"]
 
 
-def test_the_hubs_own_last_block_may_be_written_over(kit):
+def test_a_clear_that_failed_after_the_block_is_tried_again_then_the_next_block_runs(kit):
+    """Before the re-review of a07ae33 the hub's rows stayed and the next block wrote over
+    its own last block; now the failed clear is kept and tried again on the next pass."""
     _seq(kit, go(S1, [S2, QC]))
     real = kit.cs._del_rows
     calls = {"n": 0}
@@ -129,7 +131,8 @@ def test_the_hubs_own_last_block_may_be_written_over(kit):
         real()
     kit.cs._del_rows = del_rows
     _block_done(kit)
-    assert [r["SampleName"] for r in kit.cs.table] == ["26-1183", "26-1184", "AF26"]
+    kit.step(2)
+    assert kit.cs.table == [] and calls["n"] >= 3          # the write's, the clear, its retry
     kit.hub.cs_next_script = [(200, go(run(5, 5, "26-1185"), [QC5]), 0)]   # the QC passed
     assert kit.run_until(lambda: kit.typed("RunSequence") == ["RunSequence"] * 2, limit=200)
     assert [r["SampleName"] for r in kit.cs.table] == ["26-1185", "AF26"]

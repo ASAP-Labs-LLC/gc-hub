@@ -221,7 +221,11 @@ def fix_left(cl, rows, kinds, left, expected_inst, set_cells, check):
     something touched the table: never a rewrite (the review of 25a9af7). ChemStation
     must be ready again (``check_ready``: windows, no sequence, idle); then, only if
     every differing cell is one this write left, those cells are set (``set_cells``,
-    no DelTabRow) and ``check`` compares again; otherwise Mismatch."""
+    no DelTabRow) and ``check`` compares again; otherwise Mismatch. It always ends with
+    ``check``: when this lenient re-read finds nothing, the caller's strict compare
+    failed on something it can't see (a number past six decimals, Method's case, a
+    comparison that can't be trusted), so every cell left is set, they are the
+    agent's own (the re-review of a07ae33), and ``check`` decides."""
     check_ready(cl, expected_inst)
     n = row_count(cl)
     if n != len(rows):
@@ -230,6 +234,8 @@ def fix_left(cl, rows, kinds, left, expected_inst, set_cells, check):
     got = read(cl, n, columns=tuple(rows[0]) if rows else (), kinds=kinds)
     diffs = diff_cells(rows, got, kinds)
     if not diffs:
+        set_cells(list(left))
+        check()
         return
     if not set(diffs) <= set(left):
         raise Mismatch("the sequence table did not read back as written (%s); someone or "
@@ -345,11 +351,40 @@ def write_block(cl, runs, comment=COMMENT, expected_inst=None):
     except CmdError as exc:
         err = TableError("writing the sequence table failed: %s" % exc.reason)
         err.wrote = wrote
+        err.block = (rows, kinds) if wrote else None      # what it was writing
         raise err
     except TableError as exc:
         exc.wrote = wrote
+        exc.block = (rows, kinds) if wrote else None
         raise
     return rows, kinds
+
+
+def holds_part(cl, rows, kinds):
+    """True when ChemStation's table is empty, or each of its rows is one of ``rows``'
+    leading rows, every cell as written or still ChemStation's initial value (row 0): a
+    block written part-way is the agent's own (phase0's _part_written, for the hub's
+    blocks; the re-review of a07ae33). A person's sequence, of any length, isn't."""
+    n = row_count(cl)
+    if n == 0:
+        return True
+    if not rows or n > len(rows):
+        return False
+    cols = tuple(rows[0])
+
+    def number(c, v=None):
+        return _number(kinds, c, v)
+    got = read(cl, n, columns=cols, kinds=kinds)
+    init = dict(zip(cols, cl.ask([cb.cell(0, c, number=number(c) if kinds and c in kinds
+                                          else None) for c in cols])))
+    for row, g in zip(rows, got):
+        for c in cols:
+            num = number(c, row[c])
+            reads = (g.get(c) or "").strip() if num else g.get(c, "")
+            first = (init[c] or "").strip() if num else init[c]
+            if not (_same(num, c, row[c], reads) or reads == first):
+                return False
+    return True
 
 
 def holds(cl, rows, kinds):

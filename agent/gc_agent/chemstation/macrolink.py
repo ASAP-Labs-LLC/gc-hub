@@ -334,6 +334,15 @@ class NoAnswer(NotTaken):
         self.tags = []
 
 
+class NoSkip(Refused):
+    """A file of several commands for a macro whose heartbeat (the one judged under
+    agent.lock) doesn't say "skip": nothing was written (the re-review of a07ae33)."""
+
+
+NO_SKIP = ("the GC Hub macro running doesn't skip the commands after a failed one (an older "
+           "macro, loaded until ChemStation restarts): one command a file; nothing was sent")
+
+
 CP_BUSY = ("ChemStation's own processor (CP) didn't answer within 3 s: a dialog may be open, or "
            "something is running in it")
 
@@ -391,6 +400,7 @@ class MacroLink:
         self.in_flight = None        # after a wait stopped: "taken-back" (never runs) or "claimed"
         self.late_wait_s = LATE_WAIT_S
         self._facts = None           # the last file's timeout facts, for its record
+        self._judged = None          # the heartbeat status() last judged "ok"
         self._stall_s = 0.0          # ...and the seconds its stall took (a late answer used)
         self._retry_of = None        # a read sent again: the number it replaces
         self.last_seq = self._tidy()
@@ -575,6 +585,7 @@ class MacroLink:
 
     # ── the command line's surface ────────────────────────────────────────
     def status(self):
+        self._judged = None
         hb = self.heartbeat()
         stop = self.stopped()
         if hb is not None and hb.unreadable is not None:
@@ -601,6 +612,7 @@ class MacroLink:
         if hb.age > self.fresh_s:
             return "not-running", ("no heartbeat for %d s: ChemStation may be busy or closed, or "
                                    "the macro stopped" % hb.age)
+        self._judged = hb                # the heartbeat this verdict was made on
         return "ok", None
 
     def find(self):
@@ -615,7 +627,7 @@ class MacroLink:
             raise Unavailable(exc.reason)
         return MacroFound(self.heartbeat(), enabled=idle)
 
-    def window_why(self):
+    def window_why(self, recheck=True):
         """None when ChemStation shows only its online main window, enabled; else why
         not, naming the window (``cswindows.blocking``). A list that can't be read is
         a reason too: before a write or a run, unknown is not ready."""
@@ -630,6 +642,8 @@ class MacroLink:
                     getattr(exc, "strerror", None) or exc)
             if why is None:
                 return None
+            if attempt == 1 and not recheck:
+                return why
             if attempt == 1:
                 # the review of 25a9af7: a window that comes and goes (a flicker as one
                 # closes) never refuses; one still there a second later does
@@ -681,16 +695,20 @@ class MacroLink:
             why = self.carries(c) if cb.is_command(c) else "not an allowlisted command"
             if why:
                 raise Refused(why)
-        done, at = 0, 0
+        done, at, one = 0, 0, False
         while at < len(cmds):
             # several to a file only for a macro that skips the rest after a failure (its
-            # heartbeat says "skip"); an older one runs on, so it gets one a file
+            # heartbeat says "skip"); an older one runs on, so it gets one a file. This read
+            # only sizes the file: the heartbeat judged under agent.lock decides (NoSkip)
             hb = self.heartbeat()
-            size = BATCH_C if hb is not None and "skip" in hb.caps else 1
+            size = BATCH_C if not one and hb is not None and "skip" in hb.caps else 1
             chunk = cmds[at:at + size]
             try:
                 ans, tags = self._roundtrip([("C", c.text) for c in chunk],
                                             any(c.changes for c in chunk))
+            except NoSkip:
+                one = True                       # the macro changed under it: one a file
+                continue
             except CmdError as exc:
                 if done:
                     exc.reason = "%s (%d commands ran in earlier files)" % (exc.reason, done)
@@ -786,11 +804,15 @@ class MacroLink:
         return self.clock() - t0
 
     # ── one command file ──────────────────────────────────────────────────
-    def _ready(self, changes):
-        """The macro first (the real cause), then consent; both right before a file."""
+    def _ready(self, changes, ncmds=0):
+        """The macro first (the real cause), then consent; both right before a file. A
+        file of several commands only for a macro whose heartbeat, the one judged here,
+        says "skip" (the re-review of a07ae33: never one read before agent.lock)."""
         state, why = self.status()
         if state != "ok":
             raise Unavailable(NOT_RUNNING % why)
+        if ncmds > 1 and (self._judged is None or "skip" not in self._judged.caps):
+            raise NoSkip(NO_SKIP)
         if (changes or self.consent_fn is not None) and not (
                 self.consent_fn is not None and self.consent_fn()):
             raise Refused(CONSENT_OFF)
@@ -808,11 +830,12 @@ class MacroLink:
         raise CmdError("the mailbox has no free file number")
 
     def _roundtrip(self, lines, changes, cap=None):
+        ncmds = sum(1 for k, _t in lines if k == "C")
         with self._lock:
-            self._ready(changes)                 # the real cause first (no macro, no mailbox)
+            self._ready(changes, ncmds)          # the real cause first (no macro, no mailbox)
             with self._one_writer():
                 self._clear()
-                self._ready(changes)
+                self._ready(changes, ncmds)      # under agent.lock: this one decides
                 commands = [text for k, text in lines if k == "C"]
                 if commands and self.mode == "direct" and self.cp_guard:
                     # stage-2 review: in DIRECT mode the macro runs a command in its own

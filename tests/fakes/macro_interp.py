@@ -347,6 +347,10 @@ class MacroChemStation:
         # as a file is opened for input (a test changes a claimed file between the passes)
         self.rename_fails = {}
         self.on_open_input = None
+        # the re-review of a07ae33: ``rename_lies`` {file name: n} - its next n Renames rename
+        # it and then report an error anyway; ``rename_calls`` - every Rename's file name
+        self.rename_lies = {}
+        self.rename_calls = []
         self.findfile_upper = False      # FindFile$ gives the names in capitals
 
     @property
@@ -602,12 +606,16 @@ class MacroChemStation:
             if not os.path.exists(la) or os.path.exists(on_disk(lb)):
                 raise MacroError("cannot rename %s to %s" % (a, b))
             held = ntpath.basename(a).lower()
+            self.rename_calls.append(held)
             if self.rename_fails.get(held):
                 self.rename_fails[held] -= 1
                 raise MacroError("cannot rename %s: it is in use by another program" % a)
             if ntpath.dirname(a).lower() != ntpath.dirname(b).lower():
                 raise MacroError("Rename does not move a file")
             os.rename(la, created(lb))                # GC-2: the new name in capitals
+            if self.rename_lies.get(held):
+                self.rename_lies[held] -= 1
+                raise MacroError("cannot rename %s (but it was renamed)" % a)
             lost = re.fullmatch(r"(?i)ans-(\d{6})\.txt", ntpath.basename(b))
             if lost and lost.group(1) in self.lose_answers:
                 os.remove(on_disk(created(lb)))       # a test's stand-in: the answer vanished

@@ -720,15 +720,21 @@ Name GCHubRunFile
   Close #93
   GCHubLastMode$ = GCHubMode$
   ! another program may hold the half-written answer a moment (an antivirus,
-  ! the agent reading how far it got) - up to 5 tries, 0.2 s apart
+  ! the agent reading how far it got) - up to 5 tries, 0.2 s apart, until the
+  ! answer's name is there (a Rename may say it failed yet have renamed it)
   GCHubE = 0
   Rename tmp$, ans$
   tries = 1
   While (GCHubE <> 0) And (tries < 5)
-    Sleep 0.2
-    GCHubE = 0
-    Rename tmp$, ans$
-    tries = tries + 1
+    If FileStat(MODE, ans$) = 1 Then
+      ! it was renamed, whatever the error said - never again over it
+      GCHubE = 0
+    Else
+      Sleep 0.2
+      GCHubE = 0
+      Rename tmp$, ans$
+      tries = tries + 1
+    EndIf
   EndWhile
   If GCHubE <> 0 Then
     GCHubFatal$ = "the answer file could not be renamed (" + _ErrMsg$ + ")"
