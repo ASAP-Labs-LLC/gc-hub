@@ -564,7 +564,10 @@ def install(found, mailbox, version="dev", now=None, local_mailbox=None):
         raise InstallError("%s didn't read back as written; check it by hand (the backup is %s)"
                            % ("gchub.mac" if not ok_macro else "user.mac", r.backup))
     r.lines.append("Both files read back as written.")
-    r.lines.append("Next: restart ChemStation; user.mac then starts the GC Hub macro.")
+    r.lines.append("Next: restart ChemStation; user.mac then starts the GC Hub macro. Its "
+                   "heartbeat is the proof (the tray, the hub's Setup page or --status say "
+                   "running, about 20 s after ChemStation opens): ChemStation's message line "
+                   "ends its start-up on \"Welcome to GC ChemStation.\", never the macro's line.")
     return r
 
 

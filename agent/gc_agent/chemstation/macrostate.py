@@ -83,9 +83,15 @@ def read(link, running=None, found=None, cs_started=None):
         return State("stopped", "it stopped: %s" % stop[0], version)
     if block and ours:
         if stop is not None:
+            # GC-2's Part B (B.04.03): start-up ends on ChemStation's own "Welcome to GC
+            # ChemStation." on the message line, which covers anything the macro printed
             return State("installed-not-running", "ChemStation started again but the GC Hub "
-                                                  "macro didn't start with it: look at "
-                                                  "ChemStation's message line during start-up",
+                                                  "macro didn't start with it (no heartbeat "
+                                                  "since). Its start-up line is covered by "
+                                                  "ChemStation's \"Welcome to GC ChemStation.\": "
+                                                  "type GCHubStart in ChemStation's command line "
+                                                  "when no run is going; it starts the macro or "
+                                                  "says why not",
                          version)
         return State("installed-not-running", "restart ChemStation once, when no run is going, "
                                               "to start it", version)

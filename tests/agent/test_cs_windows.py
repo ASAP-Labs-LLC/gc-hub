@@ -134,3 +134,15 @@ def test_windows_lists_chemstations_windows_read_only(tmp_path, clock, monkeypat
     w.open("Sequence Table: D7096")
     code, out = env.run("--windows")
     assert code == 1 and "not ready - the Sequence Table window" in out
+
+
+def test_after_a_run_the_post_run_report_is_inside_the_main_window_so_ready():
+    """GC-2's Part B (B2, 2026-12-07): after the blank, ChemStation's post-run report
+    was a pane inside the main window, not a window of its own: 29 top-level windows,
+    only the main one visible and enabled. Ready."""
+    w = FakeWindows()                               # GC-2's shape after a run: unchanged
+    w.hidden.extend(cw.Win(0x40000 + i, "", "Afx:00400000:8", False, True, 0, 4242)
+                    for i in range(20))             # 29 in all
+    wins = w()
+    assert len(wins) == 29 and sum(1 for x in wins if x.visible) == 1
+    assert cw.blocking(wins) is None

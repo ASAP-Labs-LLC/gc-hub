@@ -1226,7 +1226,17 @@ written beside it. Installing again changes nothing (or updates `gchub.mac`
 to the agent's version). **Then restart ChemStation once**, when no run is
 going: the block starts the macro at every ChemStation start from then on.
 The block can't stop ChemStation from starting (it only prints a line if the
-macro can't start).
+macro can't start). **Don't look for the macro on the message line at
+start-up:** on B.04.03 it goes "Loading Macros from …STARTUP.MCX", "Loading
+Method …", "Loading most recently used Menu and View…" and ends on "Welcome to
+GC ChemStation.", which covers the AsapAIA line and the macro's own line
+alike (GC-2, Part B). The proof is the heartbeat, about 20 s after
+ChemStation opens: the tray, Setup part 3 ("GC Hub macro on GC-x: running")
+or `macroprobe --status` ("kind installed"). If it never starts, typing
+`GCHubStart` in ChemStation's command line (no run going) starts it or says
+why not. Right after start-up ChemStation's processor list is shorter (CP,
+CP2, CP3, CpPluginServ, CPRCAdapter, CPRC, CPBatch, CPBatchDraw, GCHUB);
+GCGUI, AE_CP, AEQ_CP and CPNavTable come later, and nothing needs them.
 
 **Removing the macro:** the tray's **Remove the GC Hub macro** (asks first):
 a backup of `user.mac`, then only the marked block and `gchub.mac` go;

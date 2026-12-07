@@ -83,6 +83,11 @@ def test_a_start_after_the_stop_means_the_macro_didnt_start(kit, tmp_path):
     started = datetime.fromtimestamp(kit.clock() + 60)
     s = ms.read(kit.link, running=True, found=found, cs_started=started)
     assert s.state == "installed-not-running" and "didn't start" in s.detail
+    # GC-2's Part B (B.04.03): the message line ends ChemStation's start-up on its own
+    # "Welcome to GC ChemStation.", which covers the macro's line, so the words never
+    # send anyone there; typing GCHubStart starts it or says why not, after start-up
+    assert "message line during start-up" not in s.detail
+    assert "Welcome to GC ChemStation" in s.detail and "GCHubStart" in s.detail
 
 
 def test_not_installed(tmp_path, clock):
