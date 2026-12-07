@@ -296,6 +296,12 @@ def _say_sent(say, sent):
     for s in sent:
         for c in s["commands"]:
             say("  sent: %s  (mode %s, round trip %.1f s)" % (c, s["mode"], s["seconds"]))
+        # GC-2's A10: a file the macro took but didn't answer in time, said as it happened
+        if s.get("no_answer"):
+            say("  file %s: %s" % (s["seq"], s["no_answer"]))
+        if s.get("retry_of"):
+            say("  file %s: read again in place of %s (no answer to that one)"
+                % (s["seq"], s["retry_of"]))
     if reads:
         say("  sent %d readback line(s) in %d file(s), %.1f s in all (mode %s)" % (
             sum(s["lines"] for s in reads), len(reads), sum(s["seconds"] for s in reads),
@@ -623,7 +629,7 @@ def _table_op(op, opts, no_follow, say, link, sent, log_path, clock, sleep):
         if opts["--inst-name"]:
             return opts["--inst-name"]
         from . import corelog
-        return corelog.inst_name(int(opts["--instrument"])) or link.find().inst_name
+        return corelog.inst_name(int(opts["--instrument"])) or link.alive().inst_name
 
     try:
         st, why = _log_state(log_path, opts["--instrument"])

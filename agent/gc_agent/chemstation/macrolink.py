@@ -66,7 +66,12 @@ HB_RETRY_S = 0.2             # a heartbeat caught mid-write (no END line) is rea
 HB_TRIES = 3                 # ...at most this many reads in all (an unreadable one too)
 GONE_KEEP_S = 60.0           # a .gone file outside a round trip is kept this long (a waiter)
 LOCK_NAME = "agent.lock"     # one writer at a time across processes (the agent, the phase-0 tool)
-LOCK_WAIT_S = 90.0           # the longest one command file takes (pickup + answer), and a margin
+LATE_WAIT_S = 60.0           # a claimed file unanswered in time: its answer is awaited this much more
+LATE_POLL_S = 0.25
+REBEAT_S = 10.0              # after a stall: how long the macro gets to beat again (it beats
+                             # every 2 s once back in its loop) before the next file
+LOCK_WAIT_S = 170.0          # the longest one command file takes (pickup + answer + the late
+                             # wait), and a margin
 # phase 0 decides (GC-2 writes UTF-16 LE; whether its Input # reads ANSI isn't known)
 CMD_ENCODINGS = ("utf-16-le", "ansi")
 
@@ -113,6 +118,33 @@ def _unlock(fh):
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
     except OSError:
         pass
+
+
+def _age(s):
+    return "missing" if s is None else "%.1f s old" % s
+
+
+def _no_answer_words(f, used):
+    """One line for a claimed file the macro didn't answer in time."""
+    got = {"none": "no answer file yet",
+           "unreadable": "an answer file that couldn't be read (in use)"}.get(
+        f["answer_file"], "%d line(s) answered, the last %s" % (f["s_lines"], f["last_tag"])
+        if f["s_lines"] else "an answer file with no line answered yet")
+    words = ("the GC Hub macro took command file %s but didn't answer within %d s (then: its "
+             "heartbeat %s, %s)" % (f["seq"], f["waited"], _age(f["hb_age"]), got))
+    late = f["late_answer"]
+    if late is not None:
+        status = ", ".join("%s %s" % (tag, st[0]) for tag, st in sorted(late.status.items()))
+        words += "; it answered %d s late%s" % (f["late_s"], " (%s)" % status if status and
+                                                 len(late.status) <= 3 else "")
+        if used:
+            words += ", and its values were used"
+    elif f.get("set_aside"):
+        words += "; the macro started again and set it aside"
+    else:
+        words += "; no answer in %d s more (heartbeat then %s)" % (f["late_waited"],
+                                                                  _age(f["hb_age_after"]))
+    return words
 
 
 def answer_wait(lines):
@@ -226,6 +258,18 @@ def _num(raw):
         return None
 
 
+class NoAnswer(NotTaken):
+    """GC-2's A10 (6d0b69f): a claimed file went unanswered in time, cause unknown.
+    ``facts``: the wait, the heartbeat's age then, how far the macro got (the
+    half-written answer's S lines and last tag), and whether its answer came late
+    (``late_s``, ``late_answer``) or not at all, with the heartbeat's age then."""
+
+    def __init__(self, reason, facts):
+        super().__init__(reason)
+        self.facts = facts
+        self.tags = []
+
+
 CP_BUSY = ("ChemStation's own processor (CP) didn't answer within 3 s: a dialog may be open, or "
            "something is running in it")
 
@@ -278,6 +322,10 @@ class MacroLink:
         self.cp_guard = cp_guard
         self._lock = threading.Lock()
         self.in_flight = None        # after a wait stopped: "taken-back" (never runs) or "claimed"
+        self.late_wait_s = LATE_WAIT_S
+        self._facts = None           # the last file's timeout facts, for its record
+        self._stall_s = 0.0          # ...and the seconds its stall took (a late answer used)
+        self._retry_of = None        # a read sent again: the number it replaces
         self.last_seq = self._tidy()
 
     # ── the mailbox ───────────────────────────────────────────────────────
@@ -500,6 +548,16 @@ class MacroLink:
             raise Unavailable(exc.reason)
         return MacroFound(self.heartbeat(), enabled=idle)
 
+    def alive(self):
+        """What the heartbeat says, without asking ChemStation's own processor (CP)
+        anything: for whoever only needs the macro running. A read never touches CP
+        (GC-2's A10: a typed line vanished during a read); writes and runs check CP
+        themselves, right before (``find()`` in seqtable.check_ready)."""
+        state, why = self.status()
+        if state != "ok":
+            raise Unavailable(NOT_RUNNING % why)
+        return MacroFound(self.heartbeat(), enabled=True)
+
     def cp_idle(self):
         """True when ChemStation's own processor (CP) ran a no-op within 3 s."""
         ans, _tags = self._roundtrip([("P", "CPIDLE")], False)
@@ -555,7 +613,8 @@ class MacroLink:
             if self.clock() > deadline:
                 raise AnswerMissing("reading back took longer than %d s; stopped" % self.ask_total_s)
             chunk = exprs[at:at + MAX_LINES]
-            ans, tags = self._roundtrip([("Q", e.text) for e in chunk], False, deadline)
+            ans, tags, extra = self._ask_file([("Q", e.text) for e in chunk], deadline)
+            deadline += extra                      # a stall's own time isn't the readback's
             for tag, e in zip(tags, chunk):
                 st = ans.status.get(tag) or ["MISSING"]
                 if st[0] == "OK" and tag in ans.values:
@@ -566,6 +625,33 @@ class MacroLink:
                     msg = (st[2] if st[0] == "ERR" and len(st) > 2 else st[0]).strip()
                     raise AnswerMissing("ChemStation could not read %s (%s)" % (e.text, msg))
         return out
+
+    def _ask_file(self, lines, cap):
+        """One read file: ``(ans, tags, seconds spent on a stall)``. A file the macro
+        took but didn't answer in time (GC-2's A10) uses its late answer when one
+        came (``_wait``); with none, it is read once more under a new number, only
+        while the heartbeat is fresh (``_next_seq`` never reuses a number whose
+        files remain, so two files never race on one). Commands are never sent again."""
+        try:
+            ans, tags = self._roundtrip(lines, False, cap)
+            return ans, tags, self._stall_s
+        except NoAnswer as exc:
+            spent = exc.facts.get("waited", 0) + exc.facts.get("late_waited", 0)
+            state, why = self.status()
+            if state != "ok":
+                raise NoAnswer("%s; not read again (the macro: %s)" % (exc.reason, why),
+                               exc.facts)
+            log.warning("GC Hub macro: no answer for read file %s; reading it again",
+                        exc.facts.get("seq"))
+            self._retry_of = exc.facts.get("seq")
+            try:
+                ans, tags = self._roundtrip(lines, False, None)
+            except NoAnswer as again:
+                raise NoAnswer("%s (the second try; the first, %s, had no answer either)"
+                               % (again.reason, exc.facts.get("seq")), again.facts)
+            finally:
+                self._retry_of = None
+            return ans, tags, spent + self._stall_s
 
     def raw(self, lines):
         """Phase 0's refusal probe (review B2): ``lines`` ([(kind, text)]) written
@@ -644,15 +730,19 @@ class MacroLink:
                               "mailbox (%s); nothing was sent" % (exc.strerror or exc))
         t0 = self.clock()
         self.in_flight = None
+        self._facts, self._stall_s = None, 0.0
         commands = [text for k, text in lines if k == "C"]
         for c in commands:
             log.info("GC Hub macro: %s (%s)", c, MODES[self.mode])
+        reads = bool(lines) and all(k == "Q" for k, _t in lines)
         try:
-            ans = self._wait(seq, nonce, txt, t0, cap, len(lines))
-        except BaseException:
+            ans = self._wait(seq, nonce, txt, t0, cap, len(lines), use_late=reads)
+        except BaseException as exc:
             # review A4: whatever stops the wait (a timeout, Ctrl+C, an error),
             # a file the macro hasn't claimed is taken back: it never runs
             self.in_flight = "taken-back" if self._take_back(seq, txt) else "claimed"
+            if isinstance(exc, NoAnswer):
+                exc.tags = tags
             raise
         finally:
             self._note(seq, lines, commands, t0)
@@ -673,15 +763,20 @@ class MacroLink:
     def _note(self, seq, lines, commands, t0):
         rec = {"seq": seq, "mode": MODES[self.mode], "lines": len(lines), "commands": commands,
                "seconds": round(self.clock() - t0, 2)}
+        if self._facts is not None:
+            rec["no_answer"] = self._facts["words"]
+        if self._retry_of is not None:
+            rec["retry_of"] = self._retry_of
         if self.on_sent is not None:
             try:
                 self.on_sent(rec)
             except Exception:                       # a report hook never stops a command
                 log.exception("on_sent failed")
 
-    def _wait(self, seq, nonce, txt, t0, cap, nlines):
+    def _wait(self, seq, nonce, txt, t0, cap, nlines, use_late=False):
         wait = self.answer_timeout_s + PER_LINE_S * nlines
         claimed = False
+        claimed_at = t0
         deadline = t0 + self.pickup_s
         while True:
             names = self._names()                    # ChemStation's names are in capitals
@@ -701,6 +796,7 @@ class MacroLink:
                     raise Unavailable("the GC Hub macro started again and set the command aside; "
                                       "it never ran")
                 claimed = True
+                claimed_at = self.clock()
                 deadline = self.clock() + wait
                 if cap is not None:
                     deadline = min(deadline, max(cap, self.clock() + 1))
@@ -709,14 +805,68 @@ class MacroLink:
                 if not claimed:
                     if not self._take_back(seq, txt):
                         claimed = True                 # the macro took it meanwhile: wait on
+                        claimed_at = now
                         deadline = now + wait
                         continue
                     raise Unavailable("the GC Hub macro didn't pick up the command within %d s "
                                       "(ChemStation may be busy); it was taken back and never runs"
                                       % self.pickup_s)
-                raise NotTaken("the GC Hub macro took the command but didn't answer within %d s; "
-                               "it may have run (ChemStation's log decides)" % wait)
+                return self._no_answer(seq, nonce, now - claimed_at, use_late)
             self.sleep(POLL_S)
+
+    def _no_answer(self, seq, nonce, waited, use_late):
+        """A claimed file unanswered in time (GC-2's A10): what is known, then up to
+        ``late_wait_s`` more for its answer. A read's late answer is returned (it is
+        as good late); otherwise NoAnswer says it all (a command may have run)."""
+        hb = self.heartbeat()
+        facts = {"seq": seq, "waited": waited, "hb_age": hb.age if hb is not None else None}
+        facts.update(self._partial(seq))
+        t0 = self.clock()
+        late = None
+        while self.clock() - t0 < self.late_wait_s:
+            names = self._names()
+            p = self._actual("ans-%s.txt" % seq, names)
+            if p is not None:
+                late = self._read_answer(p, seq, nonce)
+                if late is not None:
+                    break
+            if self._actual("cmd-%s.lost" % seq, names) is not None:
+                facts["set_aside"] = True
+                break
+            self.sleep(LATE_POLL_S)
+        facts["late_waited"] = self.clock() - t0
+        hb2 = self.heartbeat()
+        facts["hb_age_after"] = hb2.age if hb2 is not None else None
+        facts["late_s"] = facts["late_waited"] if late is not None else None
+        facts["late_answer"] = late
+        used = use_late and late is not None and late.refused is None
+        facts["words"] = _no_answer_words(facts, used)
+        self._facts = facts
+        if used:
+            log.warning("GC Hub macro: read file %s answered %.0f s late; its values used", seq,
+                        facts["late_s"])
+            t1 = self.clock()
+            while self.status()[0] != "ok" and self.clock() - t1 < REBEAT_S:
+                self.sleep(LATE_POLL_S)                # back in its loop, it beats again
+            self._stall_s = waited + (self.clock() - t0)
+            return late
+        log.warning("GC Hub macro: %s", facts["words"])
+        raise NoAnswer(facts["words"] + "; it may have run (the readback or ChemStation's log "
+                       "decides)", facts)
+
+    def _partial(self, seq):
+        """How far the macro got with a file: its half-written answer (``ans-<seq>.tmp``,
+        UTF-16 or ANSI, any case), as the number of S lines and the last one's tag."""
+        p = self._actual("ans-%s.tmp" % seq)
+        if p is None:
+            return {"answer_file": "none", "s_lines": 0, "last_tag": None}
+        try:
+            with open(p, "rb") as fh:
+                text = decode(fh.read())
+        except OSError:
+            return {"answer_file": "unreadable", "s_lines": 0, "last_tag": None}
+        tags = [m.group(1) for m in re.finditer(r"(?m)^S(\d{4})\t", text)]
+        return {"answer_file": "read", "s_lines": len(tags), "last_tag": tags[-1] if tags else None}
 
     @staticmethod
     def _parse(text, seq, nonce):

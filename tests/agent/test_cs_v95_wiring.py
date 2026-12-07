@@ -628,3 +628,24 @@ def test_the_trays_install_and_remove_refuse_a_gchub_mac_changed_meanwhile(tmp_p
     assert (parts.gc2.core / "gchub.mac").read_bytes() == OTHER_MAC
     assert (parts.gc2.core / "user.mac").read_bytes() == user_before
     assert _backups(parts.gc2.core) == backups_before and agent.requests == []
+
+
+def test_the_hubs_phase0_read_never_asks_chemstations_own_processor(tmp_path, hub, clock, parts):
+    """GC-2's A10 (6d0b69f): a typed line vanished during a read. Reads run in the
+    macro's processor (GCHUB) and their files carry no P line; the phase-0 step's
+    guard only needs the macro running (the heartbeat), never CP's no-op: write
+    steps check CP themselves right before writing (seqtable.check_ready)."""
+    lb = _bridge(tmp_path, hub, clock, parts)
+    lb.step()
+    asked = []
+    real = parts.pc.mac._request
+
+    def spy(cp, stmt):
+        asked.append((cp.name, stmt))
+        return real(cp, stmt)
+    parts.pc.mac._request = spy
+    lb.submit({"id": "csr_7", "op": "read-table", "args": {}, "issued_by": "Ryan"})
+    lb.step()
+    final = [b for r, b in hub.cs_control_reports if r == "csr_7" and b["state"] != "accepted"]
+    assert final and final[-1]["state"] == "done"
+    assert [a for a in asked if a[0] == "CP"] == []

@@ -336,6 +336,12 @@ class MacroChemStation:
         # whether Input # also reads an ANSI file isn't known, so it doesn't unless a test
         # says so (no test passes on that assumption)
         self.input_reads_ansi = False
+        # GC-2's A10 (6d0b69f): a claimed read file went unanswered for over 70 s, cause
+        # unknown. Stand-ins: ``stall_reads = (k, s)`` - the k-th readback from now holds its
+        # processor s seconds (its answer stays half written, the heartbeat stops meanwhile);
+        # ``lose_answers`` - command numbers ("000007") whose finished answer vanishes
+        self.stall_reads = None
+        self.lose_answers = set()
         self.findfile_upper = False      # FindFile$ gives the names in capitals
 
     @property
@@ -539,6 +545,11 @@ class MacroChemStation:
             m = re.fullmatch(r"(?i)GCHubA\$?\s*=\s*(.+)", str(text).strip())
             if m:                                     # a readback, counted as v9.4's tests do
                 self.cs.typed.append("Print #93, %s" % m.group(1))
+                if self.stall_reads is not None:
+                    k, secs = self.stall_reads
+                    self.stall_reads = (k - 1, secs) if k > 1 else None
+                    if k <= 1:
+                        yield secs                    # held: nothing else runs in it
             try:
                 for part in _split_semicolons(str(text)):
                     yield from self._stmt(f, part)
@@ -588,6 +599,9 @@ class MacroChemStation:
             if ntpath.dirname(a).lower() != ntpath.dirname(b).lower():
                 raise MacroError("Rename does not move a file")
             os.rename(la, created(lb))                # GC-2: the new name in capitals
+            lost = re.fullmatch(r"(?i)ans-(\d{6})\.txt", ntpath.basename(b))
+            if lost and lost.group(1) in self.lose_answers:
+                os.remove(on_disk(created(lb)))       # a test's stand-in: the answer vanished
             return
         if low == "cpstart":
             name = str(self._eval(f, rest))

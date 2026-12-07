@@ -548,7 +548,9 @@ class Phase0:
         if not idle(st):
             raise Refusal(NOT_IDLE)
         try:
-            self.cmd.find()
+            # only "is the macro running": a read never asks ChemStation's own processor
+            # (GC-2's A10), and a write step checks it itself right before writing
+            (getattr(self.cmd, "alive", None) or self.cmd.find)()
         except Unavailable as exc:
             raise Refusal(exc.reason)
         if op == "restore-table" and _kept(self.cmd) is None:
