@@ -583,7 +583,7 @@ Name GCHubRunFile
   ! right before it runs, and writes the answer (renamed whole). Sets
   ! GCHubFatal$ when a file number can't be used
   Parameter rf$, sq$
-  Local tmp$, ans$, ln$, wy$, tg$, kd$, bd$, st$, ix, opened, bad
+  Local tmp$, ans$, ln$, wy$, tg$, kd$, bd$, st$, ix, opened, bad, skip
   On Error GCHubE = _Error
   tmp$ = GCHubBox$ + "ans-" + sq$ + ".tmp"
   ans$ = GCHubBox$ + "ans-" + sq$ + ".txt"
@@ -637,70 +637,79 @@ Name GCHubRunFile
         If wy$ <> "" Then
           Print #93, "S0000" + Chr$(9) + "REFUSED" + Chr$(9) + wy$
           bad = 1
+          skip = 1
         Else
           tg$ = ln$[1:4]
           kd$ = ln$[6:6]
           bd$ = ln$[8:Len(ln$)]
-          GCHubE = 0
-          GCHubM$ = ""
-          GCHubPending = 0
-          If kd$ = "P" Then
-            GCHubCpIdle
-            If GCHubIdle <> 1 Then
-              GCHubPending = 2
-            EndIf
+          If (skip = 1) And (kd$ = "C") Then
+            ! a command before it in this file failed - no command after it runs
+            Print #93, "S" + tg$ + Chr$(9) + "SKIPPED"
+          Else
             GCHubE = 0
-          EndIf
-          If kd$ = "Q" Then
-            ! a value read back - one assignment, then one string printed (Print puts a
-            ! space between items, help: Print.htm); a comparison is GCHubEq's (If.htm).
-            ! A line with a $ in it is a string (no $ can be inside its quotes)
-            If Instr(bd$, "$") > 0 Then
-              GCHubA$ = ""
-              Evaluate "GCHubA$ = " + bd$
-              If GCHubE = 0 Then
-                Print #93, "L" + tg$ + Chr$(9) + GCHubA$
+            GCHubM$ = ""
+            GCHubPending = 0
+            If kd$ = "P" Then
+              GCHubCpIdle
+              If GCHubIdle <> 1 Then
+                GCHubPending = 2
               EndIf
-            Else
-              GCHubA = 0
-              Evaluate "GCHubA = " + bd$
-              If GCHubE = 0 Then
-                ! GCHubNum$ is exact below 10^10 only (two parts of five digits, each
-                ! through Val$), so a larger number is an error, never wrong digits
-                If (GCHubA >= 100000 * 100000) Or (GCHubA <= 0 - 100000 * 100000) Then
-                  GCHubE = 1
-                  GCHubM$ = "number too large to read exactly"
-                Else
-                  Print #93, "L" + tg$ + Chr$(9) + GCHubDec$(GCHubA)
+              GCHubE = 0
+            EndIf
+            If kd$ = "Q" Then
+              ! a value read back - one assignment, then one string printed (Print puts a
+              ! space between items, help: Print.htm); a comparison is GCHubEq's (If.htm).
+              ! A line with a $ in it is a string (no $ can be inside its quotes)
+              If Instr(bd$, "$") > 0 Then
+                GCHubA$ = ""
+                Evaluate "GCHubA$ = " + bd$
+                If GCHubE = 0 Then
+                  Print #93, "L" + tg$ + Chr$(9) + GCHubA$
+                EndIf
+              Else
+                GCHubA = 0
+                Evaluate "GCHubA = " + bd$
+                If GCHubE = 0 Then
+                  ! GCHubNum$ is exact below 10^10 only (two parts of five digits, each
+                  ! through Val$), so a larger number is an error, never wrong digits
+                  If (GCHubA >= 100000 * 100000) Or (GCHubA <= 0 - 100000 * 100000) Then
+                    GCHubE = 1
+                    GCHubM$ = "number too large to read exactly"
+                  Else
+                    Print #93, "L" + tg$ + Chr$(9) + GCHubDec$(GCHubA)
+                  EndIf
                 EndIf
               EndIf
             EndIf
-          EndIf
-          If kd$ = "C" Then
-            If GCHubMode$ = "CPMAIN" Then
-              GCHubViaCp bd$
-            Else
-              Evaluate bd$
+            If kd$ = "C" Then
+              If GCHubMode$ = "CPMAIN" Then
+                GCHubViaCp bd$
+              Else
+                Evaluate bd$
+              EndIf
+            EndIf
+            If (GCHubE <> 0) And (GCHubM$ = "") Then
+              GCHubM$ = _ErrMsg$
+            EndIf
+            st$ = "OK"
+            If GCHubE <> 0 Then
+              st$ = "ERR" + Chr$(9) + Val$(GCHubE) + Chr$(9) + GCHubM$
+              bad = 1
+            EndIf
+            If GCHubPending = 1 Then
+              st$ = "WITHDRAWN"
+            EndIf
+            If GCHubPending = 3 Then
+              st$ = "RUNNING"
+            EndIf
+            If GCHubPending = 2 Then
+              st$ = "BUSY"
+            EndIf
+            Print #93, "S" + tg$ + Chr$(9) + st$
+            If (kd$ <> "Q") And (st$ <> "OK") Then
+              skip = 1
             EndIf
           EndIf
-          If (GCHubE <> 0) And (GCHubM$ = "") Then
-            GCHubM$ = _ErrMsg$
-          EndIf
-          st$ = "OK"
-          If GCHubE <> 0 Then
-            st$ = "ERR" + Chr$(9) + Val$(GCHubE) + Chr$(9) + GCHubM$
-            bad = 1
-          EndIf
-          If GCHubPending = 1 Then
-            st$ = "WITHDRAWN"
-          EndIf
-          If GCHubPending = 3 Then
-            st$ = "RUNNING"
-          EndIf
-          If GCHubPending = 2 Then
-            st$ = "BUSY"
-          EndIf
-          Print #93, "S" + tg$ + Chr$(9) + st$
         EndIf
         ix = ix + 1
       EndWhile

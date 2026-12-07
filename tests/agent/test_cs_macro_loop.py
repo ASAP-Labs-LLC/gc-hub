@@ -180,7 +180,9 @@ def test_cp_mode_never_sends_a_command_while_chemstations_processor_is_busy(env)
     env.write(4, ['C SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", "X1"',
                   "C RunSequence"], mode="CPMAIN")
     ans = env.answer(4, wait=60)
-    assert _status(ans, "0001") == ["BUSY"] and _status(ans, "0002") == ["BUSY"]
+    # GC-2 on 6d0b69f (finding 5): every command after one that wasn't OK in its file is
+    # SKIPPED (never run, never sent to CP)
+    assert _status(ans, "0001") == ["BUSY"] and _status(ans, "0002") == ["SKIPPED"]
     env.mac.cps["cp"].blocked = False
     env.mac.advance(5)
     assert env.mac.ran == [] and env.cs.seq_on == 0      # only the no-op pings ran later

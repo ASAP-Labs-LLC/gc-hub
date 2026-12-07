@@ -57,6 +57,9 @@ POLL_S = 0.05
 MAX_LINES = 100              # a file; the macro takes up to 500, but checks cost statements:
 STATEMENT_BUDGET = 20000     # ...a full readback file is at most this many (both passes)
 PER_LINE_S = 0.25            # the answer wait grows with the lines (a slow ChemStation)
+PER_C_S = 3.0                # ...and with each command (CPMAIN: CP's no-op, then its run)
+BATCH_C = 20                 # commands to a file (GC-2's restore: one a file, 16.7 min for 60
+                             # rows); the macro skips every line after one that failed
 ORPHAN_S = 30.0              # an unclaimed cmd file this old has no writer waiting: taken back
 MAX_TEXT = 200               # "0001 Q " + the text: at most 207, so the macro's readback
                              # string (26 more) stays under 255 characters
@@ -70,8 +73,8 @@ LATE_WAIT_S = 60.0           # a claimed file unanswered in time: its answer is 
 LATE_POLL_S = 0.25
 REBEAT_S = 10.0              # after a stall: how long the macro gets to beat again (it beats
                              # every 2 s once back in its loop) before the next file
-LOCK_WAIT_S = 170.0          # the longest one command file takes (pickup + answer + the late
-                             # wait), and a margin
+LOCK_WAIT_S = 200.0          # the longest one command file takes (pickup + a full batch's
+                             # answer + the late wait), and a margin
 # phase 0 decides (GC-2 writes UTF-16 LE; whether its Input # reads ANSI isn't known)
 CMD_ENCODINGS = ("utf-16-le", "ansi")
 
@@ -118,6 +121,29 @@ def _unlock(fh):
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
     except OSError:
         pass
+
+
+def _status_error(text, st):
+    """None when a command's status is OK, else the error ``send`` raises for it."""
+    if not st:
+        return NotTaken("the GC Hub macro's answer has no line for %s" % text)
+    if st[0] == "OK":
+        return None
+    if st[0] == "ERR":
+        return CmdError("ChemStation reported an error for %s: %s"
+                        % (text, (st[2] if len(st) > 2 else "").strip() or "no message"))
+    if st[0] == "WITHDRAWN":
+        return Busy("ChemStation's own processor (CP) hadn't started %s after 30 s, so the "
+                    "macro withdrew it: it never runs" % text)
+    if st[0] == "RUNNING":
+        return NotTaken("ChemStation's own processor (CP) started %s in time and it was still "
+                        "running after 30 s; it goes on (ChemStation's log decides)" % text)
+    if st[0] == "BUSY":
+        return Busy("%s; %s was not sent" % (CP_BUSY, text))
+    if st[0] == "SKIPPED":
+        return Refused("the GC Hub macro skipped %s (a command before it in its file failed); "
+                       "it never ran" % text)
+    return Refused("the GC Hub macro refused %s (%s); nothing was run" % (text, st[0]))
 
 
 def _age(s):
@@ -579,23 +605,35 @@ class MacroLink:
         if why:
             raise Refused(why)
         ans, _lines = self._roundtrip([("C", cmd.text)], cmd.changes)
-        st = ans.status.get("0001")
-        if not st:
-            raise NotTaken("the GC Hub macro's answer has no line for %s" % cmd.text)
-        if st[0] == "OK":
-            return
-        if st[0] == "ERR":
-            raise CmdError("ChemStation reported an error for %s: %s"
-                           % (cmd.text, (st[2] if len(st) > 2 else "").strip() or "no message"))
-        if st[0] == "WITHDRAWN":
-            raise Busy("ChemStation's own processor (CP) hadn't started %s after 30 s, so the "
-                       "macro withdrew it: it never runs" % cmd.text)
-        if st[0] == "RUNNING":
-            raise NotTaken("ChemStation's own processor (CP) started %s in time and it was still "
-                           "running after 30 s; it goes on (ChemStation's log decides)" % cmd.text)
-        if st[0] == "BUSY":
-            raise Busy("%s; %s was not sent" % (CP_BUSY, cmd.text))
-        raise Refused("the GC Hub macro refused %s (%s); nothing was run" % (cmd.text, st[0]))
+        err = _status_error(cmd.text, ans.status.get("0001"))
+        if err is not None:
+            raise err
+
+    def send_many(self, cmds):
+        """Commands in order, up to ``BATCH_C`` to a command file (GC-2's restore: one a
+        file took 16.7 min for 60 rows). The macro skips every line after one that
+        wasn't OK (SKIPPED); the first that isn't OK stops here, as ``send`` would, its
+        words saying how many ran before it, were skipped after it, and weren't sent."""
+        cmds = list(cmds)
+        for c in cmds:
+            why = self.carries(c) if cb.is_command(c) else "not an allowlisted command"
+            if why:
+                raise Refused(why)
+        done = 0
+        for at in range(0, len(cmds), BATCH_C):
+            chunk = cmds[at:at + BATCH_C]
+            ans, tags = self._roundtrip([("C", c.text) for c in chunk],
+                                        any(c.changes for c in chunk))
+            for i, (tag, c) in enumerate(zip(tags, chunk)):
+                err = _status_error(c.text, ans.status.get(tag))
+                if err is None:
+                    done += 1
+                    continue
+                skipped = sum(1 for t2 in tags[i + 1:]
+                              if (ans.status.get(t2) or [""])[0] == "SKIPPED")
+                raise type(err)("%s (%d of %d commands ran before it; %d skipped after it in its "
+                                "file; %d not sent)" % (err.reason, done, len(cmds), skipped,
+                                                       len(cmds) - at - len(chunk)))
 
     def ask(self, exprs, tolerant=False):
         exprs = list(exprs)
@@ -736,7 +774,8 @@ class MacroLink:
             log.info("GC Hub macro: %s (%s)", c, MODES[self.mode])
         reads = bool(lines) and all(k == "Q" for k, _t in lines)
         try:
-            ans = self._wait(seq, nonce, txt, t0, cap, len(lines), use_late=reads)
+            ans = self._wait(seq, nonce, txt, t0, cap, len(lines), use_late=reads,
+                             ncmds=len(commands))
         except BaseException as exc:
             # review A4: whatever stops the wait (a timeout, Ctrl+C, an error),
             # a file the macro hasn't claimed is taken back: it never runs
@@ -773,8 +812,8 @@ class MacroLink:
             except Exception:                       # a report hook never stops a command
                 log.exception("on_sent failed")
 
-    def _wait(self, seq, nonce, txt, t0, cap, nlines, use_late=False):
-        wait = self.answer_timeout_s + PER_LINE_S * nlines
+    def _wait(self, seq, nonce, txt, t0, cap, nlines, use_late=False, ncmds=0):
+        wait = self.answer_timeout_s + PER_LINE_S * nlines + PER_C_S * max(0, ncmds - 1)
         claimed = False
         claimed_at = t0
         deadline = t0 + self.pickup_s

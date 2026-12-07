@@ -163,3 +163,53 @@ def test_the_probe_prints_a_read_sent_again(tmp_path, clock):
     assert code == 0, out
     assert "no answer in 60 s more" in out
     assert any("read again" in ln and "in place of" in ln for ln in out.splitlines()), out
+
+
+# ── GC-2 on 6d0b69f, finding 5: several commands in one file ─────────────────
+def test_every_command_after_a_failed_one_in_its_file_is_skipped(tmp_path, clock):
+    """Reads after it still run (harmless, and they say what ChemStation holds)."""
+    from test_cs_macro_loop import Env
+    env = Env(tmp_path, clock)
+    env.start()
+    env.write(4, ['C SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", "A"',
+                  'C SetTabText _SEQUENCE[1], "SeqTable1", 200, "SampleName", "B"',
+                  'C SetTabText _SEQUENCE[1], "SeqTable1", 2, "SampleName", "C"',
+                  'Q TabText$(_SEQUENCE[1], "SeqTable1", 1, "SampleName")'])
+    ans = env.answer(4)
+    st = {row[0]: row[1] for row in ans if row[0].startswith("S")}
+    assert st == {"S0001": "OK", "S0002": "ERR", "S0003": "SKIPPED", "S0004": "OK"}
+    assert [r["SampleName"] for r in env.cs.table][:2] == ["A", "42100"]   # row 2 untouched
+
+
+def test_a_failed_read_never_skips_the_reads_after_it(tmp_path, clock):
+    from test_cs_macro_loop import Env
+    env = Env(tmp_path, clock)
+    env.start()
+    env.write(5, ['Q TabText$(_SEQUENCE[1], "SeqTable1", 200, "SampleName")',
+                  'Q TabText$(_SEQUENCE[1], "SeqTable1", 1, "SampleName")'])
+    ans = env.answer(5)
+    st = {row[0]: row[1] for row in ans if row[0].startswith("S")}
+    assert st == {"S0001": "ERR", "S0002": "OK"}
+
+
+def test_send_many_sends_them_in_one_file_and_stops_on_any_non_ok(pc):
+    link = pc.link()
+    sent = []
+    link.on_sent = sent.append
+    link.send_many([cb.set_text(1, "SampleName", "A"), cb.set_text(2, "SampleName", "B")])
+    assert len(sent) == 1 and len(sent[0]["commands"]) == 2
+    assert [r["SampleName"] for r in pc.cs.table[:2]] == ["A", "B"]
+    with pytest.raises(ml.CmdError) as exc:
+        link.send_many([cb.set_text(1, "SampleName", "C"), cb.set_text(200, "SampleName", "D"),
+                        cb.set_text(2, "SampleName", "E")])
+    r = exc.value.reason
+    assert "1 of 3" in r and "SampleName\", \"D\"" in r and "1 skipped" in r
+    assert [r["SampleName"] for r in pc.cs.table[:2]] == ["C", "B"]
+
+
+def test_send_many_splits_a_long_list_into_files(pc):
+    link = pc.link()
+    sent = []
+    link.on_sent = sent.append
+    link.send_many([cb.set_text(1 + i % 40, "SampleName", "N%d" % i) for i in range(45)])
+    assert [len(s["commands"]) for s in sent] == [ml.BATCH_C, ml.BATCH_C, 45 - 2 * ml.BATCH_C]

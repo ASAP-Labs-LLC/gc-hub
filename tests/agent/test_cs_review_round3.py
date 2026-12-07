@@ -104,7 +104,9 @@ def test_a_one_row_sequence_with_the_test_vial_is_not_the_agents(gc2):
     assert [r["SampleName"] for r in gc2.cs.table] == ["someone's blank"]
 
 
-@pytest.mark.parametrize("after_sets", [1, 2, 5, 9])
+# the test table's write sets 5 cells since 6d0b69f's finding 5 (only those an inserted row
+# doesn't already hold), so 4 and 5 are the late stops
+@pytest.mark.parametrize("after_sets", [1, 2, 4, 5])
 def test_a_write_that_stopped_part_way_is_still_put_back(gc2, after_sets):
     """What the interrupted write left (its own leading rows, cells written or
     still at ChemStation's initial values) is the agent's: put back."""
@@ -125,7 +127,7 @@ def test_an_empty_table_after_a_stopped_write_is_put_back(gc2):
 
 
 def test_a_row_beyond_the_test_tables_two_is_not_the_agents(gc2):
-    _interrupt_step_2(gc2, after_sets=9)
+    _interrupt_step_2(gc2, after_sets=5)
     gc2.cs.table.append(dict(gc2.cs.columns, Vial=23, SampleName="someone-c"))
     _restart(gc2)
     gc2.step(5)

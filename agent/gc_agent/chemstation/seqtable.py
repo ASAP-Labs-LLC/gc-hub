@@ -123,16 +123,69 @@ def rows_from_runs(runs, comment=COMMENT, cmap=None):
     return rows
 
 
-def write(cl, rows):
-    """Type the commands that make ChemStation's table ``rows`` (built first:
-    a bad value types nothing)."""
-    cmds = [cb.clear_rows()] + [cb.add_row() for _ in rows]
-    for i, row in enumerate(rows, 1):
-        for col, v in row.items():
-            cmds.append(cb.set_number(i, col, v) if isinstance(v, int)
-                        else cb.set_text(i, col, v))
-    for c in cmds:
-        cl.send(c)
+def _cell_cmd(i, col, v):
+    return cb.set_number(i, col, v) if isinstance(v, int) else cb.set_text(i, col, v)
+
+
+def write(cl, rows, kinds=None, every=False):
+    """Make ChemStation's table ``rows`` (every command built first: a bad value
+    types nothing). True when cells were left as an inserted row held them."""
+    cmds = [[_cell_cmd(i, col, v) for col, v in row.items()] for i, row in enumerate(rows, 1)]
+    return put_rows(cl, rows, cmds, kinds, every)
+
+
+def _sender(cl):
+    many = getattr(cl, "send_many", None)
+    if many is not None:
+        return many
+    return lambda cmds: [cl.send(c) for c in cmds]
+
+
+def _number(kinds, col, v):
+    if kinds and col in kinds:
+        return kind(kinds[col]) == "number"
+    return isinstance(v, (int, float))
+
+
+def _inserted(cl, n, cols, kinds):
+    """What an inserted row holds, READ (GC-2's restore, finding 5: only the cells
+    that differ are set, so nothing is assumed): row 1, and row ``n`` when there
+    are more; None when the two differ (then every cell is set)."""
+    def row(i):
+        return dict(zip(cols, cl.ask([cb.cell(i, c, number=_number(kinds, c, None) if
+                                              kinds and c in kinds else None) for c in cols])))
+    first = row(1)
+    if n > 1 and row(n) != first:
+        return None
+    return first
+
+
+def put_rows(cl, rows, cmds, kinds=None, every=False):
+    """Make ChemStation's table ``rows`` ([{column: value}]) with ``cmds`` (per row,
+    per column in order: the command that sets that cell). GC-2 on 6d0b69f
+    (finding 5): one command a file, 60 rows took 16.7 min. Now the rows are inserted
+    and the cells set through ``send_many`` (several to a command file), and only the
+    cells that differ from what an inserted row holds (``_inserted``: read) are set;
+    ``every``: all of them. The caller's readback compare decides. True when cells
+    were left as an inserted row held them (a compare that differs then writes
+    again with ``every``)."""
+    send = _sender(cl)
+    send([cb.clear_rows()] + [cb.add_row() for _ in rows])
+    held = None
+    if rows and not every:
+        held = _inserted(cl, len(rows), tuple(rows[0]), kinds)
+    out, skipped = [], False
+    for row, row_cmds in zip(rows, cmds):
+        for (col, v), c in zip(row.items(), row_cmds):
+            if held is not None and col in held and _same(
+                    _number(kinds, col, v), col, v,
+                    held[col].strip() if _number(kinds, col, v) else held[col]):
+                skipped = True
+                continue
+            out.append(c)
+    if out:
+        send(out)
+    return skipped
 
 
 def row_count(cl):
@@ -228,8 +281,15 @@ def write_block(cl, runs, comment=COMMENT, expected_inst=None):
                                      % (col, -code, longest))
             kinds = {c: cols[c] for c in rows[0]}
             wrote = True
-            write(cl, rows)
-            check_back(cl, rows, kinds)
+            if write(cl, rows, kinds):
+                try:
+                    check_back(cl, rows, kinds)
+                except Mismatch:
+                    # cells left as an inserted row held them didn't all hold that: all
+                    write(cl, rows, kinds, every=True)
+                    check_back(cl, rows, kinds)
+            else:
+                check_back(cl, rows, kinds)
     except CmdError as exc:
         err = TableError("writing the sequence table failed: %s" % exc.reason)
         err.wrote = wrote

@@ -254,20 +254,28 @@ def _kept(cl):
     return k
 
 
-def _put_back_cmds(k):
-    """Every command that writes the kept table back (BadArgument: a value
+def _put_back_cells(k):
+    """Per row, the command that sets each kept cell back (BadArgument: a value
     the agent can't type back exactly, or a fixed-length text too long)."""
-    cmds = [cb.clear_rows()] + [cb.add_row() for _ in k["rows"]]
+    out = []
     for i, row in enumerate(k["rows"], 1):
+        cells = []
         for col, v in row.items():
             code = k["columns"].get(col)
             if seqtable.kind(code) == "number":
-                cmds.append(cb.put_back_number(i, col, v))
+                cells.append(cb.put_back_number(i, col, v))
             else:
                 if isinstance(code, int) and code < 0 and len(v) > -code:
                     raise cb.BadArgument("%s %r is longer than its column" % (col, v))
-                cmds.append(cb.put_back_text(i, col, v))
-    return cmds
+                cells.append(cb.put_back_text(i, col, v))
+        out.append(cells)
+    return out
+
+
+def _put_back_cmds(k):
+    """Every command that writes the kept table back (all checked before the first)."""
+    return ([cb.clear_rows()] + [cb.add_row() for _ in k["rows"]]
+            + [c for cells in _put_back_cells(k) for c in cells])
 
 
 def _carried(cl, cmds):
@@ -399,12 +407,29 @@ def _restore(cl, expected_inst):
     if not _still_ours(cl, k):
         raise Refusal(NOT_TEST_NOW)
     try:
-        cmds = _carried(cl, _put_back_cmds(k))     # v9.5: all of it, before the first DelTabRow
+        _carried(cl, _put_back_cmds(k))           # v9.5: all of it, before the first DelTabRow
+        cells = _put_back_cells(k)
     except cb.BadArgument as exc:
         raise seqtable.TableError("the lab's table has a value the agent couldn't put back "
                                   "exactly (%s); nothing was written" % exc)
-    for c in cmds:
-        cl.send(c)
+    # GC-2 on 6d0b69f (finding 5): only the cells an inserted row doesn't already hold
+    # (read, not assumed), several commands to a file; the compare below decides, and
+    # if it differs after cells were left, every cell is written once more
+    if seqtable.put_rows(cl, k["rows"], cells, k["columns"]):
+        try:
+            _check_put_back(cl, k)
+        except seqtable.TableError:
+            seqtable.put_rows(cl, k["rows"], cells, k["columns"], every=True)
+            _check_put_back(cl, k)
+    else:
+        _check_put_back(cl, k)
+    k["restored_at"] = datetime.now().isoformat(timespec="seconds")
+    _write_json(k.pop("path"), k)
+    return len(k["rows"])
+
+
+def _check_put_back(cl, k):
+    """The kept table read back as kept: its row count, every text, every number exact."""
     n = seqtable.row_count(cl)
     if n != len(k["rows"]):
         raise seqtable.Mismatch("ChemStation's table has %d rows after putting back the lab's %d"
@@ -421,9 +446,6 @@ def _restore(cl, expected_inst):
         _exact(cl, k, "the lab's table put back")
     except seqtable.TableError as exc:
         raise seqtable.Mismatch(exc.reason)
-    k["restored_at"] = datetime.now().isoformat(timespec="seconds")
-    _write_json(k.pop("path"), k)
-    return len(k["rows"])
 
 
 def write_test(cl, qc_name, method, expected_inst, stamp=None):
