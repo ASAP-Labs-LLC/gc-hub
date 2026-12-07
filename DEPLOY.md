@@ -1285,9 +1285,15 @@ compares only inside `If`/`While`, so the agent's reads compare through the
 macro's `GCHubEq`, and each answer line is one string (numbers with every
 digit). A line ChemStation refuses or that errors leaves "GC Hub - ChemStation
 refused a remote command - the hub has the details" on the message line.
+Before any table write and before RunSequence the agent also reads
+ChemStation's windows (read only): with a window such as Sequence Table or
+Sample Info open at the PC it refuses, naming the window ("close it
+first"). A command file the macro took but didn't answer in time says the
+heartbeat's age and how far the answer got, and waits a minute more for it;
+a read is tried once more, a command never.
 
 **For diagnosis at the GC PC:** `python -B -m gc_agent.chemstation.macroprobe`
-(`--locate`, `--status`, `--ping`, `--read-shapes`, `--ready`, `--read-table`; the table steps
+(`--locate`, `--status`, `--ping`, `--read-shapes`, `--ready`, `--windows`, `--read-table`; the table steps
 with `--i-am-at-the-pc`; the phase-0 handoff lists them). `--stop-macro`
 refuses while ChemStation's log shows a sequence on: the hub's block stops by
 itself at its QC, and Abort or Pause on the run page stop it sooner.
