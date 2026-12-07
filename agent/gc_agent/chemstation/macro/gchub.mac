@@ -583,7 +583,7 @@ Name GCHubRunFile
   ! right before it runs, and writes the answer (renamed whole). Sets
   ! GCHubFatal$ when a file number can't be used
   Parameter rf$, sq$
-  Local tmp$, ans$, ln$, wy$, tg$, kd$, bd$, st$, ix, opened, bad, skip
+  Local tmp$, ans$, ln$, wy$, tg$, kd$, bd$, st$, ix, opened, bad, skip, tries
   On Error GCHubE = _Error
   tmp$ = GCHubBox$ + "ans-" + sq$ + ".tmp"
   ans$ = GCHubBox$ + "ans-" + sq$ + ".txt"
@@ -719,8 +719,17 @@ Name GCHubRunFile
   Print #93, "END " + GCHubNonce$
   Close #93
   GCHubLastMode$ = GCHubMode$
+  ! another program may hold the half-written answer a moment (an antivirus,
+  ! the agent reading how far it got) - up to 5 tries, 0.2 s apart
   GCHubE = 0
   Rename tmp$, ans$
+  tries = 1
+  While (GCHubE <> 0) And (tries < 5)
+    Sleep 0.2
+    GCHubE = 0
+    Rename tmp$, ans$
+    tries = tries + 1
+  EndWhile
   If GCHubE <> 0 Then
     GCHubFatal$ = "the answer file could not be renamed (" + _ErrMsg$ + ")"
   EndIf
@@ -905,6 +914,10 @@ Name GCHubBeat
   s$ = s$ + Chr$(9) + GCHubNum$(Time()) + Chr$(9) + CpName$(0) + Chr$(9) + _InstName$
   s$ = s$ + Chr$(9) + GCHubNum$(GCHubDl) + Chr$(9) + GCHubCps$ + Chr$(9) + GCHubLastMode$
   s$ = s$ + Chr$(9) + GCHubVer$ + Chr$(9) + Val$(GCHubOff) + Chr$(9) + GCHubSkew$
+  ! what this macro does that an older one loaded in ChemStation may not - skip,
+  ! every command after a failed one in a file answers SKIPPED (the agent puts
+  ! several commands in one file only for a macro that says so)
+  s$ = s$ + Chr$(9) + "skip"
   GCHubE = 0
   If FileStat(MODE, hb$) = 2 Then
     GCHubFatal$ = "a folder has the heartbeat file's name"

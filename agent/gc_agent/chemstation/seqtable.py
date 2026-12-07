@@ -129,7 +129,7 @@ def _cell_cmd(i, col, v):
 
 def write(cl, rows, kinds=None, every=False):
     """Make ChemStation's table ``rows`` (every command built first: a bad value
-    types nothing). True when cells were left as an inserted row held them."""
+    types nothing). The cells left as an inserted row held them: [(row, column)]."""
     cmds = [[_cell_cmd(i, col, v) for col, v in row.items()] for i, row in enumerate(rows, 1)]
     return put_rows(cl, rows, cmds, kinds, every)
 
@@ -160,32 +160,83 @@ def _inserted(cl, n, cols, kinds):
     return first
 
 
+ALWAYS_WRITTEN = ("Method",)     # never left as inserted (the review of 25a9af7)
+
+
+def _text(v):
+    """A value as ChemStation reads it back (the macro's GCHubDec$ for a number)."""
+    if isinstance(v, bool):
+        v = int(v)
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, float):
+        s = ("%.6f" % v).rstrip("0").rstrip(".")
+        return "0" if s in ("", "-0") else s
+    return v
+
+
 def put_rows(cl, rows, cmds, kinds=None, every=False):
     """Make ChemStation's table ``rows`` ([{column: value}]) with ``cmds`` (per row,
     per column in order: the command that sets that cell). GC-2 on 6d0b69f
     (finding 5): one command a file, 60 rows took 16.7 min. Now the rows are inserted
-    and the cells set through ``send_many`` (several to a command file), and only the
-    cells that differ from what an inserted row holds (``_inserted``: read) are set;
-    ``every``: all of them. The caller's readback compare decides. True when cells
-    were left as an inserted row held them (a compare that differs then writes
-    again with ``every``)."""
+    and the cells set through ``send_many`` (several to a command file), and a cell is
+    left only when what an inserted row holds (``_inserted``: read) is EXACTLY the text
+    wanted, never by the readback's lenient compare, and never Method (the review of
+    25a9af7); ``every``: every cell. The caller's readback compare decides. Returns the
+    cells left: [(row, column)]."""
     send = _sender(cl)
     send([cb.clear_rows()] + [cb.add_row() for _ in rows])
     held = None
     if rows and not every:
         held = _inserted(cl, len(rows), tuple(rows[0]), kinds)
-    out, skipped = [], False
-    for row, row_cmds in zip(rows, cmds):
+    out, left = [], []
+    for i, (row, row_cmds) in enumerate(zip(rows, cmds), 1):
         for (col, v), c in zip(row.items(), row_cmds):
-            if held is not None and col in held and _same(
-                    _number(kinds, col, v), col, v,
-                    held[col].strip() if _number(kinds, col, v) else held[col]):
-                skipped = True
+            if (held is not None and col in held and col not in ALWAYS_WRITTEN
+                    and held[col] == _text(v)):
+                left.append((i, col))
                 continue
             out.append(c)
     if out:
         send(out)
-    return skipped
+    return left
+
+
+def diff_cells(rows, got, kinds=None):
+    """The cells that read back differently: [(row, column)] (``compare``'s rule)."""
+    out = []
+    for i, (row, g) in enumerate(zip(rows, got), 1):
+        for col, wrote in row.items():
+            number = kind((kinds or {}).get(col, "number" if isinstance(wrote, int)
+                                            else "text")) == "number"
+            reads = (g.get(col) or "").strip() if number else g.get(col, "")
+            if not _same(number, col, wrote, reads):
+                out.append((i, col))
+    return out
+
+
+def fix_left(cl, rows, kinds, left, expected_inst, set_cells, check):
+    """A readback that differed after cells were left as inserted. InsTabRow copies
+    row 0 (help: InsTabRow.htm), so a left cell that differs means someone or
+    something touched the table: never a rewrite (the review of 25a9af7). ChemStation
+    must be ready again (``check_ready``: windows, no sequence, idle); then, only if
+    every differing cell is one this write left, those cells are set (``set_cells``,
+    no DelTabRow) and ``check`` compares again; otherwise Mismatch."""
+    check_ready(cl, expected_inst)
+    n = row_count(cl)
+    if n != len(rows):
+        raise Mismatch("ChemStation's table has %d rows after writing %d; nothing was run"
+                       % (n, len(rows)))
+    got = read(cl, n, columns=tuple(rows[0]) if rows else (), kinds=kinds)
+    diffs = diff_cells(rows, got, kinds)
+    if not diffs:
+        return
+    if not set(diffs) <= set(left):
+        raise Mismatch("the sequence table did not read back as written (%s); someone or "
+                       "something changed it; nothing was run"
+                       % "; ".join(compare(rows, got, kinds)[:5]))
+    set_cells(diffs)
+    check()
 
 
 def row_count(cl):
@@ -281,15 +332,16 @@ def write_block(cl, runs, comment=COMMENT, expected_inst=None):
                                      % (col, -code, longest))
             kinds = {c: cols[c] for c in rows[0]}
             wrote = True
-            if write(cl, rows, kinds):
-                try:
-                    check_back(cl, rows, kinds)
-                except Mismatch:
-                    # cells left as an inserted row held them didn't all hold that: all
-                    write(cl, rows, kinds, every=True)
-                    check_back(cl, rows, kinds)
-            else:
+            left = write(cl, rows, kinds)
+            try:
                 check_back(cl, rows, kinds)
+            except Mismatch:
+                if not left:
+                    raise
+                fix_left(cl, rows, kinds, left, expected_inst or runs[0]["instrument_name"],
+                         lambda diffs: _sender(cl)([_cell_cmd(i, c, rows[i - 1][c])
+                                                    for i, c in diffs]),
+                         lambda: check_back(cl, rows, kinds))
     except CmdError as exc:
         err = TableError("writing the sequence table failed: %s" % exc.reason)
         err.wrote = wrote

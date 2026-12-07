@@ -48,9 +48,9 @@ def test_a_60_row_restore_sets_only_the_cells_an_inserted_row_lacks(k):
     assert k.cs.table == before
     sets = [c for c in _commands(k) if c.startswith(("SetTabVal", "SetTabText"))]
     # an inserted row holds every column's default: only Vial (but row 1's) and
-    # SampleName differ in the lab's rows (Method is the default SIMDISTB)
-    assert len(sets) == 59 + 60
-    assert not any('"Method"' in c or '"InjVial"' in c or '"CalLevel"' in c for c in sets)
+    # SampleName differ in the lab's rows; Method is always written (the review of 25a9af7)
+    assert len(sets) == 59 + 60 + 60
+    assert not any('"InjVial"' in c or '"CalLevel"' in c for c in sets)
     files = [s for s in k.sent if s["commands"]]
     # the rows inserted, then the cells: each in files of up to BATCH_C commands
     assert len(files) == -(-(1 + 60) // ml.BATCH_C) + -(-len(sets) // ml.BATCH_C)
@@ -67,7 +67,10 @@ def test_what_an_inserted_row_holds_is_read_not_assumed(k):
     assert len(sets) == 60                                  # every row's 1 is set
 
 
-def test_rows_that_dont_all_hold_the_same_fall_back_to_every_cell(k):
+def test_a_middle_row_inserted_differently_sets_just_its_cell_never_a_rewrite(k):
+    """The review of 25a9af7: a compare that differs after cells were left never empties
+    the table again; ChemStation's readiness is read again, and only cells this write
+    left are set (no DelTabRow), then compared again."""
     before = [dict(r) for r in k.cs.table]
     _write_test(k)
     real = k.cs._ins_row
@@ -77,11 +80,13 @@ def test_rows_that_dont_all_hold_the_same_fall_back_to_every_cell(k):
         real()
         n.append(1)
         if len(n) == 30:                                    # one row in the middle differs
-            k.cs.table[-1]["Method"] = "OTHER"
+            k.cs.table[-1]["CalLevel"] = 4
     k.cs._ins_row = ins
     assert phase0.restore(k.cl, "D7096") == 60
     assert k.cs.table == before
-    assert sum(1 for c in _commands(k) if c.startswith("DelTabRow")) == 2   # once more, all
+    assert sum(1 for c in _commands(k) if c.startswith("DelTabRow")) == 1
+    assert [c for c in _commands(k) if '"CalLevel"' in c] == [
+        'SetTabVal _SEQUENCE[1], "SeqTable1", 30, "CalLevel", 1']
 
 
 def test_the_hubs_block_write_is_batched_and_still_read_back(k):
@@ -94,4 +99,5 @@ def test_the_hubs_block_write_is_batched_and_still_read_back(k):
     files = [s for s in k.sent if s["commands"]]
     assert len(files) <= 2                                  # rows inserted, then their cells
     assert [(r["Vial"], r["SampleName"]) for r in k.cs.table] == [(1, "Blank"), (2, "AF26")]
-    assert not any('"Method"' in c for c in _commands(k))   # inserted rows hold SIMDISTB
+    # Method is always written (the review of 25a9af7), even where an inserted row holds it
+    assert len([c for c in _commands(k) if '"Method"' in c]) == 2

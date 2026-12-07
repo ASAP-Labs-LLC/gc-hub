@@ -40,6 +40,7 @@ import logging
 import os
 import re
 import secrets
+import sys
 import threading
 import time
 
@@ -71,6 +72,7 @@ GONE_KEEP_S = 60.0           # a .gone file outside a round trip is kept this lo
 LOCK_NAME = "agent.lock"     # one writer at a time across processes (the agent, the phase-0 tool)
 LATE_WAIT_S = 60.0           # a claimed file unanswered in time: its answer is awaited this much more
 LATE_POLL_S = 0.25
+WINDOW_RECHECK_S = 1.0       # a window that blocks is read again this much later
 REBEAT_S = 10.0              # after a stall: how long the macro gets to beat again (it beats
                              # every 2 s once back in its loop) before the next file
 LOCK_WAIT_S = 200.0          # the longest one command file takes (pickup + a full batch's
@@ -121,6 +123,39 @@ def _unlock(fh):
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
     except OSError:
         pass
+
+
+def read_shared(path):
+    """A file's bytes, opened so its writer can still rename or delete it meanwhile (the
+    review of 25a9af7: Python's open() shares no delete access on Windows, so the
+    macro's Rename of a half-written answer the agent was reading would fail and stop
+    its loop). Windows: CreateFileW with FILE_SHARE_READ|WRITE|DELETE; else open()."""
+    if sys.platform != "win32":
+        with open(path, "rb") as fh:
+            return fh.read()
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.ReadFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
+                             ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    generic_read, share_all, open_existing = 0x80000000, 0x1 | 0x2 | 0x4, 3
+    h = k32.CreateFileW(path, generic_read, share_all, None, open_existing, 0x80, None)
+    if h in (None, ctypes.c_void_p(-1).value):
+        raise OSError(ctypes.get_last_error(), "the file couldn't be opened", path)
+    try:
+        out, buf, got = [], ctypes.create_string_buffer(65536), wintypes.DWORD()
+        while True:
+            if not k32.ReadFile(h, buf, len(buf), ctypes.byref(got), None):
+                raise OSError(ctypes.get_last_error(), "the file couldn't be read", path)
+            if got.value == 0:
+                return b"".join(out)
+            out.append(buf.raw[:got.value])
+    finally:
+        k32.CloseHandle(h)
 
 
 def _status_error(text, st):
@@ -251,7 +286,7 @@ class Heartbeat:
     """The macro's heartbeat file: its age (s, from the file's time) and fields."""
 
     FIELDS = ("tag", "protocol", "kind", "counter", "cs_time", "cp", "inst_name", "deadline",
-              "cps", "mode", "version", "offline", "skew")
+              "cps", "mode", "version", "offline", "skew", "caps")
 
     def __init__(self, age, text, mtime, unreadable=None):
         self.age, self.mtime = age, mtime
@@ -275,6 +310,9 @@ class Heartbeat:
         self.offline = _num(vals.get("offline"))    # _Offline: 0 is the online session
         # Time() less FileStat TIME of the heartbeat it last wrote, measured by the macro
         self.skew = _num(vals.get("skew"))
+        # what the running macro does that an older one may not (the review of 25a9af7: a
+        # 6d0b69f macro, still loaded until ChemStation restarts, says nothing): "skip"
+        self.caps = [c for c in vals.get("caps", "").split(",") if c]
 
 
 def _num(raw):
@@ -583,12 +621,20 @@ class MacroLink:
         a reason too: before a write or a run, unknown is not ready."""
         from . import cswindows
         fn = self.windows_fn or cswindows.chemstation_windows
-        try:
-            wins = fn()
-        except OSError as exc:
-            return "ChemStation's windows couldn't be listed (%s)" % (
-                getattr(exc, "strerror", None) or exc)
-        return cswindows.blocking(wins)
+        why = None
+        for attempt in (1, 2):
+            try:
+                why = cswindows.blocking(fn())
+            except OSError as exc:
+                return "ChemStation's windows couldn't be listed (%s)" % (
+                    getattr(exc, "strerror", None) or exc)
+            if why is None:
+                return None
+            if attempt == 1:
+                # the review of 25a9af7: a window that comes and goes (a flicker as one
+                # closes) never refuses; one still there a second later does
+                self.sleep(WINDOW_RECHECK_S)
+        return why
 
     def alive(self):
         """What the heartbeat says, without asking ChemStation's own processor (CP)
@@ -635,11 +681,21 @@ class MacroLink:
             why = self.carries(c) if cb.is_command(c) else "not an allowlisted command"
             if why:
                 raise Refused(why)
-        done = 0
-        for at in range(0, len(cmds), BATCH_C):
-            chunk = cmds[at:at + BATCH_C]
-            ans, tags = self._roundtrip([("C", c.text) for c in chunk],
-                                        any(c.changes for c in chunk))
+        done, at = 0, 0
+        while at < len(cmds):
+            # several to a file only for a macro that skips the rest after a failure (its
+            # heartbeat says "skip"); an older one runs on, so it gets one a file
+            hb = self.heartbeat()
+            size = BATCH_C if hb is not None and "skip" in hb.caps else 1
+            chunk = cmds[at:at + size]
+            try:
+                ans, tags = self._roundtrip([("C", c.text) for c in chunk],
+                                            any(c.changes for c in chunk))
+            except CmdError as exc:
+                if done:
+                    exc.reason = "%s (%d commands ran in earlier files)" % (exc.reason, done)
+                    exc.args = (exc.reason,)
+                raise
             for i, (tag, c) in enumerate(zip(tags, chunk)):
                 err = _status_error(c.text, ans.status.get(tag))
                 if err is None:
@@ -650,6 +706,7 @@ class MacroLink:
                 raise type(err)("%s (%d of %d commands ran before it; %d skipped after it in its "
                                 "file; %d not sent)" % (err.reason, done, len(cmds), skipped,
                                                        len(cmds) - at - len(chunk)))
+            at += len(chunk)
 
     def ask(self, exprs, tolerant=False):
         exprs = list(exprs)
@@ -832,6 +889,7 @@ class MacroLink:
         wait = self.answer_timeout_s + PER_LINE_S * nlines + PER_C_S * max(0, ncmds - 1)
         claimed = False
         claimed_at = t0
+        capped = False                  # the readback's own budget, not this file's wait
         deadline = t0 + self.pickup_s
         while True:
             names = self._names()                    # ChemStation's names are in capitals
@@ -853,8 +911,8 @@ class MacroLink:
                 claimed = True
                 claimed_at = self.clock()
                 deadline = self.clock() + wait
-                if cap is not None:
-                    deadline = min(deadline, max(cap, self.clock() + 1))
+                if cap is not None and max(cap, self.clock() + 1) < deadline:
+                    deadline, capped = max(cap, self.clock() + 1), True
             now = self.clock()
             if now >= deadline:
                 if not claimed:
@@ -866,6 +924,11 @@ class MacroLink:
                     raise Unavailable("the GC Hub macro didn't pick up the command within %d s "
                                       "(ChemStation may be busy); it was taken back and never runs"
                                       % self.pickup_s)
+                if capped:
+                    # the review of 25a9af7: the readback's whole budget ran out, as before;
+                    # no stall (the file's own wait didn't end)
+                    raise AnswerMissing("reading back took longer than %d s; stopped (file %s "
+                                        "was still being answered)" % (self.ask_total_s, seq))
                 return self._no_answer(seq, nonce, now - claimed_at, use_late)
             self.sleep(POLL_S)
 
@@ -916,8 +979,7 @@ class MacroLink:
         if p is None:
             return {"answer_file": "none", "s_lines": 0, "last_tag": None}
         try:
-            with open(p, "rb") as fh:
-                text = decode(fh.read())
+            text = decode(read_shared(p))
         except OSError:
             return {"answer_file": "unreadable", "s_lines": 0, "last_tag": None}
         tags = [m.group(1) for m in re.finditer(r"(?m)^S(\d{4})\t", text)]

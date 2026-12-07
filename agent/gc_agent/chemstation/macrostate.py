@@ -91,7 +91,10 @@ def read(link, running=None, found=None, cs_started=None):
                                                   "ChemStation's \"Welcome to GC ChemStation.\": "
                                                   "type GCHubStart in ChemStation's command line "
                                                   "when no run is going; it starts the macro or "
-                                                  "says why not",
+                                                  "says why not. If ChemStation says it doesn't "
+                                                  "know GCHubStart, the macro file didn't load: "
+                                                  "restart ChemStation once; if it still doesn't "
+                                                  "start, Remove and Install again from the tray",
                          version)
         return State("installed-not-running", "restart ChemStation once, when no run is going, "
                                               "to start it", version)

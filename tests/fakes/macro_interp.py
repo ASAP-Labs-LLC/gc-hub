@@ -342,6 +342,11 @@ class MacroChemStation:
         # ``lose_answers`` - command numbers ("000007") whose finished answer vanishes
         self.stall_reads = None
         self.lose_answers = set()
+        # the review of 25a9af7: ``rename_fails`` {file name: n} - its next n Renames fail (a
+        # program holding it without sharing delete); ``on_open_input(path, local)`` - called
+        # as a file is opened for input (a test changes a claimed file between the passes)
+        self.rename_fails = {}
+        self.on_open_input = None
         self.findfile_upper = False      # FindFile$ gives the names in capitals
 
     @property
@@ -596,6 +601,10 @@ class MacroChemStation:
             la, lb = on_disk(self.local(a)), self.local(b)
             if not os.path.exists(la) or os.path.exists(on_disk(lb)):
                 raise MacroError("cannot rename %s to %s" % (a, b))
+            held = ntpath.basename(a).lower()
+            if self.rename_fails.get(held):
+                self.rename_fails[held] -= 1
+                raise MacroError("cannot rename %s: it is in use by another program" % a)
             if ntpath.dirname(a).lower() != ntpath.dirname(b).lower():
                 raise MacroError("Rename does not move a file")
             os.rename(la, created(lb))                # GC-2: the new name in capitals
@@ -702,6 +711,8 @@ class MacroChemStation:
             raise MacroError("file number #%d is in use" % n)
         local = on_disk(self.local(path))
         if mode == "input":
+            if self.on_open_input is not None:
+                self.on_open_input(path, local)
             if not os.path.isfile(local):
                 raise MacroError("file not found: %s" % path)
             with open(local, "rb") as fh:

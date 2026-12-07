@@ -413,16 +413,21 @@ def _restore(cl, expected_inst):
         raise seqtable.TableError("the lab's table has a value the agent couldn't put back "
                                   "exactly (%s); nothing was written" % exc)
     # GC-2 on 6d0b69f (finding 5): only the cells an inserted row doesn't already hold
-    # (read, not assumed), several commands to a file; the compare below decides, and
-    # if it differs after cells were left, every cell is written once more
-    if seqtable.put_rows(cl, k["rows"], cells, k["columns"]):
-        try:
-            _check_put_back(cl, k)
-        except seqtable.TableError:
-            seqtable.put_rows(cl, k["rows"], cells, k["columns"], every=True)
-            _check_put_back(cl, k)
-    else:
+    # exactly (read, not assumed), several commands to a file; the compare decides. If it
+    # differs after cells were left, never a rewrite (the review of 25a9af7): readiness
+    # again, then only differing cells this write left are set and compared again
+    left = seqtable.put_rows(cl, k["rows"], cells, k["columns"])
+    try:
         _check_put_back(cl, k)
+    except seqtable.TableError:
+        if not left:
+            raise
+        order = {i: list(row) for i, row in enumerate(k["rows"], 1)}
+        seqtable.fix_left(
+            cl, k["rows"], k["columns"], left, expected_inst,
+            lambda diffs: seqtable._sender(cl)([cells[i - 1][order[i].index(c)]
+                                                for i, c in diffs]),
+            lambda: _check_put_back(cl, k))
     k["restored_at"] = datetime.now().isoformat(timespec="seconds")
     _write_json(k.pop("path"), k)
     return len(k["rows"])

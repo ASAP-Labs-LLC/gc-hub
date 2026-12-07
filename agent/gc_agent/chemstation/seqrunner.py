@@ -110,6 +110,8 @@ def _iso(dt):
 
 
 class SeqRunner:
+    clear_why = None             # why the last _clear left the table (a window open), else None
+
     def __init__(self, outbox, ledger, client_fn, cmd, consent_fn, block_fn, inst_name_fn,
                  clock=time.time, next_timeout=NEXT_TIMEOUT, request_heartbeat=None,
                  consent_why_fn=None):
@@ -365,9 +367,15 @@ class SeqRunner:
                 seqtable.check_second_table(self.cmd)
                 seqtable.check_ready(self.cmd, run["instrument_name"])   # again, right before
         except (seqtable.TableError, CmdError) as exc:
-            if written or getattr(exc, "wrote", False):
-                self._clear("the block was not started")   # nothing half-written is left
-            return self._report(run, "refused", exc.reason)
+            why = exc.reason
+            if (written or getattr(exc, "wrote", False)) and \
+                    not self._clear("the block was not started"):   # nothing half-written left
+                if self.clear_why:
+                    # the review of 25a9af7: a window open at the PC: the hub's rows stay, for
+                    # the person there; nothing runs
+                    why += ("; the hub's rows were left in ChemStation's table (%s)"
+                            % self.clear_why)
+            return self._report(run, "refused", why)
         if not self.consent_fn():
             return self._report(run, "refused", self._consent_words())
         unsure = False
@@ -421,6 +429,14 @@ class SeqRunner:
         before it, ChemStation's own answers must still say no sequence is on
         and one may start (the third review: Run pressed at the PC in the
         seconds since the log said off)."""
+        self.clear_why = None
+        # the review of 25a9af7: never DelTabRow under a window open at the PC (an OK in a
+        # Sequence Table window would write its own table over the emptied one)
+        window_why = getattr(self.cmd, "window_why", None)
+        self.clear_why = window_why() if window_why is not None else None
+        if self.clear_why:
+            log.warning("not emptying ChemStation's table (%s): %s", why, self.clear_why)
+            return False
         try:
             with self.cmd.same_window():
                 allowed, seq_on = (x.strip() for x in self.cmd.ask(

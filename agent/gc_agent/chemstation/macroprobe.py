@@ -730,12 +730,13 @@ def _table_op(op, opts, no_follow, say, link, sent, log_path, clock, sleep):
         seqtable.check_ready(link, expected_inst())
         _say_sent(say, sent)
         before, _w = _log_state(log_path, opts["--instrument"])   # what was there already
+        sent_at = datetime.fromtimestamp(clock())
         link.send(cb.run_sequence())
         _say_sent(say, sent)
         if not no_follow:
             say("Following ChemStation's log. Ctrl+C here only stops following (no command is "
                 "waiting then); never press it while a command is being sent.")
-        return _follow(say, link, opts, log_path, clock, sleep, no_follow, before)
+        return _follow(say, link, opts, log_path, clock, sleep, no_follow, before, sent_at)
     except (seqtable.TableError, phase0.Refusal) as exc:
         _say_sent(say, sent)
         say("Stopped: %s." % exc.reason)
@@ -745,7 +746,7 @@ def _table_op(op, opts, no_follow, say, link, sent, log_path, clock, sleep):
 TEST_ROWS = 2                # the test table: the blank, then the QC sample
 
 
-def _follow(say, link, opts, log_path, clock, sleep, no_follow, before=None):
+def _follow(say, link, opts, log_path, clock, sleep, no_follow, before=None, sent_at=None):
     """After RunSequence: the log until the sequence is off. Every
     ``PING_EVERY_S`` the macro's heartbeat age and an empty round trip (does the loop
     keep beating and answering during a run?); the ping also renews the
@@ -758,7 +759,7 @@ def _follow(say, link, opts, log_path, clock, sleep, no_follow, before=None):
     no stop, no abort) or a stop, an abort, or an early end."""
     start = clock()
     seen = before.last_injection if before is not None else None
-    aborts_before = len(getattr(before, "aborts", []) or [])
+    since = sent_at or datetime.fromtimestamp(start)      # this run's aborts: from RunSequence
     runs = []                                    # [{"at", "vial", "file"}] this run's injections
     beat_at, on = 0.0, False
     while clock() - start < FOLLOW_S:
@@ -791,7 +792,7 @@ def _follow(say, link, opts, log_path, clock, sleep, no_follow, before=None):
                     took = "an empty round trip failed: %s" % exc.reason
                 say("  the macro's heartbeat: %.1f s old; %s" % (hb.age, took))
         if on and st is not None and st.sequence_on == 0:
-            return _say_end(say, st, runs, aborts_before, (clock() - start) / 60)
+            return _say_end(say, st, runs, since, (clock() - start) / 60)
         if not on and clock() - start > 120:
             say("The log didn't show the sequence on within 2 min of RunSequence.")
             return 1
@@ -800,10 +801,12 @@ def _follow(say, link, opts, log_path, clock, sleep, no_follow, before=None):
     return 1
 
 
-def _say_end(say, st, runs, aborts_before, minutes):
-    """The end line: 0 only for the test table's natural end."""
+def _say_end(say, st, runs, since, minutes):
+    """The end line: 0 only for the test table's natural end. This run's aborts are the
+    ones logged at or after RunSequence (``since``), by time, never by their place in
+    the log's tail (the review of 25a9af7: the tail read moves on)."""
     n = len(runs)
-    aborts = (getattr(st, "aborts", []) or [])[aborts_before:]
+    aborts = [a for a in (getattr(st, "aborts", []) or []) if a["at"] >= since]
     if aborts and aborts[-1]["cause"] != "person":
         say("The sequence is off: a run was aborted by an instrument error after %d of %d "
             "injections, %.0f min after RunSequence. Not the test table's natural end."

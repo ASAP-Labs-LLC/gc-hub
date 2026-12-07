@@ -34,8 +34,11 @@ import sys
 
 IMAGE = "chemmain.exe"                    # ChemStation's process
 MAIN_RE = re.compile(r"\(online\)", re.I)  # the online session's main window's title
-IGNORED_CLASSES = ()                      # visible chemmain.exe windows that never block
-                                          # (none seen on GC-2 yet)
+# windows that can't write the table never block (the review of 25a9af7: a tooltip shows
+# while the mouse rests on a toolbar button, a dropdown list while a combo box is open):
+# tooltips (Win32 and WinForms), dropdown lists, and the GDI+, IME and .NET helpers
+IGNORED_CLASS_RE = re.compile(r"tooltips_class32|^ComboLBox$|^GDI\+|^IME$|^MSCTFIME"
+                              r"|^\.NET-BroadcastEventWindow", re.I)
 
 
 class Win:
@@ -124,24 +127,27 @@ def chemstation_windows():
 list_windows = chemstation_windows      # the real one (tests replace chemstation_windows)
 
 
-def _name(title):
-    """'Sequence Table: D7096' -> 'Sequence Table'."""
-    t = (title or "").strip()
-    return t.split(":", 1)[0].strip() if ":" in t else (t or "untitled")
+def _words(w):
+    """'Sequence Table: D7096' -> 'the Sequence Table window'; no title: its class."""
+    t = (w.title or "").strip()
+    if not t:
+        return "a window with no title (class %s)" % w.cls
+    return "the %s window" % (t.split(":", 1)[0].strip() if ":" in t else t)
 
 
 def blocking(wins):
     """None when ChemStation shows only its online main window, enabled; else why
     not, naming the window."""
-    visible = [w for w in wins if w.visible and w.cls not in IGNORED_CLASSES]
+    visible = [w for w in wins if w.visible and not IGNORED_CLASS_RE.search(w.cls or "")]
     mains = [w for w in visible if MAIN_RE.search(w.title or "")]
     if len(mains) != 1:
         return ("ChemStation's online main window wasn't found (%d visible ChemStation windows "
                 "have \"(online)\" in their title)" % len(mains))
     main = mains[0]
-    others = [w for w in visible if w is not main]
+    # only the online session's own process: an offline ChemStation is another one
+    others = [w for w in visible if w is not main and w.pid == main.pid]
     if others:
-        return "the %s window is open at the PC: close it first" % _name(others[0].title)
+        return "%s is open at the PC: close it first" % _words(others[0])
     if not main.enabled:
         return ("ChemStation's main window is disabled (a window or dialog is open at the PC): "
                 "close it first")

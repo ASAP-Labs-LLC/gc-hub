@@ -43,7 +43,8 @@ def test_no_online_main_window_or_two_is_not_ready():
 def test_a_visible_window_without_a_title_still_blocks():
     w = FakeWindows()
     w.open("", modal=False)
-    assert cw.blocking(w()) == "the untitled window is open at the PC: close it first"
+    assert cw.blocking(w()) == ("a window with no title (class #32770) is open at the PC: "
+                                "close it first")
 
 
 def test_listing_is_only_on_windows(monkeypatch):
