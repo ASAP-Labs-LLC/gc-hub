@@ -348,6 +348,13 @@ def check_ready(cl, expected_inst):
         raise NotReady("%s: close it first; nothing was written" % (
             getattr(found, "busy_why", None)
             or "a dialog is open in ChemStation (its window takes no input)"))
+    # GC-2 on 6d0b69f (finding 6): with the Sequence Table window open CP still ran the
+    # no-op; ChemStation's own windows say it (read only), and an OK there could write
+    # its table over the hub's
+    window_why = getattr(cl, "window_why", None)
+    why = window_why() if window_why is not None else None
+    if why:
+        raise NotReady("%s; nothing was written" % why)
     if not isinstance(expected_inst, str) or \
             found.inst_name.casefold() != expected_inst.strip().casefold():
         raise NotReady("ChemStation's window is for %r, not %r; nothing was written"

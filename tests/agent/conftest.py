@@ -79,6 +79,11 @@ def _never_the_real_chemstation(monkeypatch, tmp_path_factory):
         return real_install(found, mailbox, version=version, now=now, local_mailbox=local_mailbox)
     monkeypatch.setattr(macroinstall, "install", install_in_temp)
     monkeypatch.setattr(macroprobe, "set_clipboard", lambda text: False)
+    # GC-2 on 6d0b69f (finding 6): no test reads the real ChemStation's windows (on a GC PC
+    # it is there); the default is GC-2's shape with nothing open (fakes/cs_windows.py)
+    from gc_agent.chemstation import cswindows
+    from fakes.cs_windows import FakeWindows
+    monkeypatch.setattr(cswindows, "chemstation_windows", FakeWindows())
     monkeypatch.setattr(macrolink, "default_mailbox", lambda env=None: str(
         windows / "LocalAppData" / "ASAPLabs" / "gc-agent" / "cs-mailbox"))
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from gc_agent.chemstation import macroinstall as mi, macrolink as ml
 
+from .cs_windows import FakeWindows
 from .fake_cmdline import FakeCmdChemStation
 from .macro_interp import MacroChemStation
 
@@ -27,6 +28,8 @@ class MacroPC:
         self.box.mkdir(parents=True, exist_ok=True)
         self.cs = cs or FakeCmdChemStation(clock, **cs_kw)
         self.mac = MacroChemStation(self.cs, clock, {AGENT: str(self.agent)})
+        # ChemStation's top-level windows (GC-2's shape): open(title) is a person at the PC
+        self.windows = FakeWindows()
         (self.agent / mi.PROBE_NAME).write_bytes(
             mi.render_macro(BOX, kind="installed", version=version))
         if start:
@@ -40,6 +43,7 @@ class MacroPC:
         self.mac.advance(dt, step=step)
 
     def link(self, consent_fn=lambda: True, mode="cp", **kw):
+        kw.setdefault("windows_fn", self.windows)
         return ml.MacroLink(str(self.box), consent_fn=consent_fn, clock=self.clock,
                             sleep=self.advance, mode=mode, **kw)
 

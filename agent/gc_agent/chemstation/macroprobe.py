@@ -20,7 +20,7 @@ from .cmderrors import CmdError
 
 AT_PC = "--i-am-at-the-pc"
 INSTALL_FLAG = "--yes-install-into-chemstation"
-READS = ("--locate", "--stage", "--status", "--ping", "--read-table", "--ready",
+READS = ("--locate", "--stage", "--status", "--ping", "--read-table", "--ready", "--windows",
          "--read-shapes")
 CHANGES = ("--write-test-table", "--run-test", "--stop-test", "--restore-table", "--stop-macro",
            "--probe-refusal")
@@ -68,6 +68,8 @@ Read-only (no flag):
   --read-shapes       every read shape the product uses, each in a command file of its own,
                       pass or fail with the value or ChemStation's words (idle GC only)
   --ready             whether ChemStation may start a sequence now, guard by guard
+  --windows           ChemStation's (chemmain.exe's) top-level windows: title, class, visible,
+                      enabled, owner, and whether the rule lets a write or a run go ahead
   --read-table        ChemStation's sequence table, read back through the macro (idle GC only)
 With someone at the GC (--i-am-at-the-pc):
   --probe-refusal     lines the macro must refuse, raw: each must come back refused
@@ -239,6 +241,8 @@ def _run(op, opts, no_follow, say, box, cs_box, link_for, log_path, clock, sleep
         % (op, ml.MODES[mode], opts["--encoding"], box))
     if op in ("--locate", "--install", "--uninstall"):
         return _installer(op, say, box, cs_box, locate_fn)
+    if op == "--windows":
+        return _windows(say)
     if op == "--stage":
         return _stage(say, box, cs_box, int(opts["--minutes"]), clipboard, link_for, clock,
                       opts["absent"], log_path, opts["--instrument"], opts["broken"])
@@ -504,6 +508,21 @@ def _probe_refusal(say, link):
     return 0
 
 
+def _windows(say):
+    """GC-2 on 6d0b69f (finding 6): ChemStation's top-level windows, read only (no
+    macro needed), so their titles and classes can be captured with a window open."""
+    from . import cswindows
+    try:
+        wins = cswindows.chemstation_windows()
+    except OSError as exc:
+        say("ChemStation's windows couldn't be listed: %s." % exc)
+        return 1
+    for line in cswindows.describe(wins):
+        say(line)
+    say("Only read: nothing was sent to any window.")
+    return 0 if cswindows.blocking(wins) is None else 1
+
+
 def _ready(say, link, opts):
     """Review A1: may ChemStation start a sequence now? Each guard in turn;
     phase 0 checks they fire with ChemStation's windows open."""
@@ -511,6 +530,9 @@ def _ready(say, link, opts):
     found = link.find()
     say("ChemStation's own processor (CP): %s." % (
         "ran a no-op at once (no dialog in it)" if found.enabled else found.busy_why))
+    why = link.window_why()
+    say("ChemStation's windows: %s." % ("only its online main window is open, and it takes "
+                                        "input" if why is None else why))
     allowed, seq_on, acq = (x.strip() for x in link.ask(
         [cb.var("StartSequenceAllowed()"), cb.var("_SequenceOn"), cb.var("ACQSTATUS$")]))
     say("StartSequenceAllowed() %s, _SequenceOn %s, ACQSTATUS$ %s." % (allowed, seq_on, acq))

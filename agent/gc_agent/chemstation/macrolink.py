@@ -328,7 +328,7 @@ class MacroLink:
     def __init__(self, mailbox=None, consent_fn=None, clock=time.time, sleep=time.sleep,
                  mode="direct", fresh_s=FRESH_S, pickup_s=PICKUP_S,
                  answer_timeout_s=ANSWER_TIMEOUT_S, ask_total_s=ASK_TOTAL_S, answers_dir=None,
-                 on_sent=None, cp_guard=True, cmd_encoding="utf-16-le"):
+                 on_sent=None, cp_guard=True, cmd_encoding="utf-16-le", windows_fn=None):
         if mode not in MODES:
             raise ValueError("mode is one of %s" % ", ".join(MODES))
         if cmd_encoding not in CMD_ENCODINGS:
@@ -346,6 +346,9 @@ class MacroLink:
         # stage 2: a setting phase 0 decides (the safe default on): find() asks
         # ChemStation's own processor to run a no-op (the dialog guard)
         self.cp_guard = cp_guard
+        # GC-2 on 6d0b69f (finding 6): ChemStation's top-level windows, read only (None:
+        # cswindows.chemstation_windows, looked up when used)
+        self.windows_fn = windows_fn
         self._lock = threading.Lock()
         self.in_flight = None        # after a wait stopped: "taken-back" (never runs) or "claimed"
         self.late_wait_s = LATE_WAIT_S
@@ -573,6 +576,19 @@ class MacroLink:
         except Refused as exc:
             raise Unavailable(exc.reason)
         return MacroFound(self.heartbeat(), enabled=idle)
+
+    def window_why(self):
+        """None when ChemStation shows only its online main window, enabled; else why
+        not, naming the window (``cswindows.blocking``). A list that can't be read is
+        a reason too: before a write or a run, unknown is not ready."""
+        from . import cswindows
+        fn = self.windows_fn or cswindows.chemstation_windows
+        try:
+            wins = fn()
+        except OSError as exc:
+            return "ChemStation's windows couldn't be listed (%s)" % (
+                getattr(exc, "strerror", None) or exc)
+        return cswindows.blocking(wins)
 
     def alive(self):
         """What the heartbeat says, without asking ChemStation's own processor (CP)
