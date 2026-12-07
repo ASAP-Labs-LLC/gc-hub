@@ -202,7 +202,8 @@ def test_write_run_stop_restore_with_someone_at_the_pc(env):
     assert code == 0, out
     assert "sent: RunSequence" in out and "round trip" in out
     assert "vial 1" in out and "vial 2" in out
-    assert "stopped by itself" in out and "heartbeat" in out and "round trip took" in out
+    assert "ended the test table by itself after its 2 injections" in out
+    assert "heartbeat" in out and "round trip took" in out
     assert "not beating" not in out                    # the pings kept the probe alive
     assert [i[1] for i in env.cs.injections] == [1, 2] and env.cs.seq_on == 0
 
@@ -556,3 +557,79 @@ def test_run_test_takes_the_typed_name_with_spaces_around_it(env):
     code, out = env.run("--run-test", "--i-am-at-the-pc", "--qc-name", "AF26", "--no-follow",
                         typed=["  AF26 "])
     assert code == 0 and env.cs.seq_on == 1, out
+
+
+# ── GC-2 on 6d0b69f, findings 3 and 4: the follower ─────────────────────────
+def _test_table(env):
+    env.start()
+    code, out = env.run("--write-test-table", "--i-am-at-the-pc", "--qc-name", "AF26",
+                        "--method", "SIMDISTB.M")
+    assert code == 0, out
+
+
+def _names(out):
+    line = next(ln for ln in out.splitlines() if ln.startswith("New data-file names"))
+    return [n.strip() for n in line.split(":", 1)[1].rstrip(".").split(",")]
+
+
+def test_the_follower_ignores_injections_from_before_it_started(env):
+    _test_table(env)
+    code, first = env.run("--run-test", "--i-am-at-the-pc", "--qc-name", "AF26", typed=["AF26"])
+    assert code == 0, first
+    code, out = env.run("--run-test", "--i-am-at-the-pc", "--qc-name", "AF26", typed=["AF26"])
+    assert code == 0, out
+    injected = [ln for ln in out.splitlines() if ln.strip().startswith("injected")]
+    assert len(injected) == 2, out                       # this run's two, never the last one's
+
+
+def test_each_data_file_is_said_when_its_own_line_appears(env):
+    """A11c paired the blank with the run before's data file: on GC-2 a run's data
+    line comes after its injection, so the name is said when its own line is read."""
+    _test_table(env)
+    code, out = env.run("--run-test", "--i-am-at-the-pc", "--qc-name", "AF26", typed=["AF26"])
+    assert code == 0, out
+    said = [ln.split("data file ", 1)[1].split()[0] for ln in out.splitlines()
+            if ln.strip().startswith("data file ")]
+    assert said == [n + ".D" for n in _names(out)], out
+    assert not any("injected" in ln and "data file" in ln for ln in out.splitlines())
+
+
+def test_the_end_line_says_a_natural_end(env):
+    _test_table(env)
+    code, out = env.run("--run-test", "--i-am-at-the-pc", "--qc-name", "AF26", typed=["AF26"])
+    assert code == 0
+    assert "ended the test table by itself after its 2 injections" in out
+
+
+def test_the_end_line_tells_a_stop_from_a_natural_end(env):
+    """A11c: StopMethod (--stop-test) ended it during the blank, and the follower said
+    ChemStation stopped by itself after the test table."""
+    _test_table(env)
+    real, stopped = env.cs.tick, []
+
+    def tick():
+        real()
+        if len(env.cs.injections) == 1 and env.cs.phase == "run" and not stopped:
+            stopped.append(1)
+            env.cs.stop_method()                           # --stop-test, from another window
+    env.cs.tick = tick
+    code, out = env.run("--run-test", "--i-am-at-the-pc", "--qc-name", "AF26", typed=["AF26"])
+    assert code == 1, out
+    assert "by itself" not in out
+    assert "stopped" in out and "after 1 of 2 injections" in out
+
+
+def test_the_end_line_says_an_early_end_with_no_stop_in_the_log(env):
+    _test_table(env)
+    real, ended = env.cs.tick, []
+
+    def tick():
+        real()
+        if len(env.cs.injections) == 1 and env.cs.phase == "postrun" and not ended:
+            ended.append(1)
+            env.cs._end()                                   # the sequence just went off
+    env.cs.tick = tick
+    code, out = env.run("--run-test", "--i-am-at-the-pc", "--qc-name", "AF26", typed=["AF26"])
+    assert code == 1, out
+    assert "by itself after its 2" not in out and "after 1 of 2 injections" in out
+    assert "early" in out

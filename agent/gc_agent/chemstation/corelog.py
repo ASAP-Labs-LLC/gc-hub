@@ -229,6 +229,8 @@ class LogState:
         self.stop_requested = False
         self.vial = None
         self.data_file = None
+        self.data_file_at = None         # when its line was logged: a run's comes after its
+                                         # injection on GC-2, so pair by time, never by "now"
         self.method = None
         self.last_injection = None
         self.started_at = None
@@ -336,7 +338,7 @@ class LogState:
             elif kind == "vial":
                 self.vial, self._vial_at = value, at
             elif kind == "data_file":
-                self.data_file = value
+                self.data_file, self.data_file_at = value, at
             elif kind == "method":
                 if value != self.method:
                     out.append({"kind": "method", "method": value, "at": at})
@@ -350,7 +352,7 @@ class LogState:
                 self._seq(False, at, [])
                 self._seq_latched = True
                 self.acq_status = self.acq_since = None
-                self.vial = self.data_file = self.method = None
+                self.vial = self.data_file = self.data_file_at = self.method = None
                 self.stop_requested = False
                 self.started_at = at
                 self.closing = self.closed = False

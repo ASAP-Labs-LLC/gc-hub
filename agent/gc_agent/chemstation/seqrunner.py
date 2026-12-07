@@ -552,6 +552,7 @@ class SeqRunner:
                                                           or inj > t["last_inj"]):
             t["last_inj"] = inj
             self._injected(st)
+        self._pending_data_file(st)
         if t["in_run"] and st.acq_status not in RUNNING and st.acq_since is not None \
                 and _iso(st.acq_since) >= t["last_inj"]:
             self._end_row("ended")
@@ -605,8 +606,22 @@ class SeqRunner:
             self._report(row, "unknown", "ChemStation injected vial %d; this row is vial %d"
                          % (st.vial, row["vial"]))
             return self._stop("the vial was not the block's", self.clock())
-        self._check_data_file(st, row)
+        # B8, checked once the run's own data-file line is in: GC-2 (6d0b69f, A11c) logs
+        # it after the injection, so the name in the log now is the run before's
+        t["df_check"] = {"row": k, "inj": t["last_inj"]}
+        self._save()
         self._report(row, "running")
+
+    def _pending_data_file(self, st):
+        """B8: the run's data file is the first the log names at or after its injection."""
+        t = self.t
+        c = t.get("df_check") if t else None
+        at = getattr(st, "data_file_at", None)
+        if not c or at is None or _iso(at) < c["inj"]:
+            return
+        t["df_check"] = None
+        self._save()
+        self._check_data_file(st, self._row(c["row"]))
 
     @staticmethod
     def _check_data_file(st, row):

@@ -358,9 +358,24 @@ def test_a_data_file_name_chemstation_did_not_use_is_logged(tmp_path, hub, clock
     _seq(k, go(BLANK, [QC]))
     with caplog.at_level(logging.WARNING, logger="gc_agent.chemstation.seqrunner"):
         assert k.run_until(lambda: (1, "running") in k.reports())
-        k.step()
+        k.step(n=6)                     # the run's own data-file line comes after its injection
     assert any("names data file 049F4901.D, not GC2_R000001" in r.getMessage()
                for r in caplog.records)
+
+
+def test_the_data_file_is_checked_against_the_runs_own_line_not_the_one_before(
+        tmp_path, hub, clock, caplog):
+    """GC-2 on 6d0b69f (A11c): a run's data-file line comes after its injection, so
+    the name in the log at the injection is the run before's. The check waits for
+    the run's own line: no false warning for the blank or the QC."""
+    import logging
+    k = TableKit(tmp_path, hub, clock)
+    k.runner.set_sequence(7)
+    _seq(k, go(BLANK, [QC]))
+    with caplog.at_level(logging.WARNING, logger="gc_agent.chemstation.seqrunner"):
+        assert k.run_until(lambda: (2, "running") in k.reports())
+        k.step(n=6)
+    assert not any("names data file" in r.getMessage() for r in caplog.records)
 
 
 def test_the_data_file_name_chemstation_used_is_not_flagged(kit, caplog):

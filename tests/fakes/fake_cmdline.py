@@ -27,6 +27,7 @@ class FakeCmdChemStation:
     """ChemStation's command processor, as far as the hub's commands go."""
 
     PRERUN_S, RUN_S, POSTRUN_S, NOTREADY_S = 6.0, 700.0, 120.0, 300.0
+    DATA_LINE_S = 15.0           # a run's data-file line, this long after its injection (GC-2)
 
     def __init__(self, clock, log_path=None, inst_name="D7096", rows=None, honor_data_file=True,
                  answers=None, columns=None, numeric=None):
@@ -48,6 +49,12 @@ class FakeCmdChemStation:
         self.errors = []             # what the message line would show in red
         self.on_command = None       # a hook: called with each command before it runs
         self.honor_data_file = honor_data_file
+        # GC-2 on 6d0b69f (A11c): a run's own "load Data from file" line comes after its
+        # injection (the probe's follower, polling every 5 s, still saw the run before's
+        # name right after RUN; when isn't known: DATA_LINE_S); False: the order this fake
+        # used before (at PRERUN)
+        self.data_line_after_injection = True
+        self._data_logged = True
         self.bad_columns = set()     # TabVal/TabText$ on these fail (a column name ChemStation lacks)
         self.table = [dict(self.columns, **r) for r in (rows or [])]
         self.files = {}              # file number -> [path, lines]
@@ -260,10 +267,16 @@ class FakeCmdChemStation:
         self.log("TOP", "szVial for LBK entry = Vial %d" % r["Vial"])
         df = r.get("DataFile", r.get("DataFilename"))
         name = df if (self.honor_data_file and df) else "049F49%02d" % (i + 1)
-        self.log("MTH", "StartStateMachine, load Data from file C:\\Chem32\\1\\DATA\\%s.D\\RUN.M\\"
-                 % name)
         self._data_name = name
+        self._data_logged = False
+        if not self.data_line_after_injection:
+            self._data_line()
         self._acq("PRERUN")
+
+    def _data_line(self):
+        self._data_logged = True
+        self.log("MTH", "StartStateMachine, load Data from file C:\\Chem32\\1\\DATA\\%s.D\\RUN.M\\"
+                 % self._data_name)
 
     def pause_sequence(self):
         if not self.seq_on:
@@ -313,6 +326,9 @@ class FakeCmdChemStation:
                 self.injections.append((self.row + 1, r["Vial"], self._data_name))
                 self.phase, self.phase_at = "run", self.phase_at + self.PRERUN_S
                 self._acq("RUN")
+            elif (self.phase == "run" and not self._data_logged
+                  and now - self.phase_at >= self.DATA_LINE_S):
+                self._data_line()
             elif self.phase == "run" and now - self.phase_at >= self.RUN_S:
                 self.phase, self.phase_at = "postrun", self.phase_at + self.RUN_S
                 self._acq("POSTRUN")

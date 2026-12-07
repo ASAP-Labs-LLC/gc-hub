@@ -206,6 +206,17 @@ def _base(name):
     return name[:-2] if name.upper().endswith(".D") else name
 
 
+def _pair_data_file(files, last_inj, st):
+    """B8: a run's data file is the first one ChemStation's log names at or after its
+    injection. GC-2 (6d0b69f, A11c) logs a run's "load Data from file" line after its
+    injection, so the name in the log at the injection is the run before's: never paired."""
+    at = getattr(st, "data_file_at", None)
+    if not files or files[-1] is not None or at is None or not last_inj:
+        return
+    if at >= datetime.fromisoformat(last_inj):
+        files[-1] = st.data_file
+
+
 def _file_words(p):
     """B8: the data files ChemStation's log named against the table's."""
     got, want = p.get("files") or [], list(p.get("names") or [])[:len(p.get("files") or [])]
@@ -668,7 +679,8 @@ class Phase0:
         if inj is not None and inj != p["last_inj"]:
             p["last_inj"] = inj
             p["injected"].append(st.vial)
-            p["files"].append(getattr(st, "data_file", None))      # B8: the log's name
+            p["files"].append(None)              # B8: the log's name, once its own line is in
+        _pair_data_file(p["files"], p["last_inj"], st)
         if p["stage"] == "start":
             if st.sequence_on == 1:
                 p["stage"], p["since"] = "running", now

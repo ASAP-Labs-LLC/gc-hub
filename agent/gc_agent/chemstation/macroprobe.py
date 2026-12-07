@@ -104,9 +104,10 @@ def _log_state(log_path, instrument):
     from . import corelog
     path = log_path or corelog.log_path(int(instrument))
     st = corelog.LogState()
+    st.aborts = []                                  # the follower tells a stop from an end
     try:
         for line in corelog.LogTail(path).start():
-            st.feed(line)
+            st.aborts.extend(c for c in st.feed(line) if c["kind"] == "abort")
     except OSError as exc:
         return None, "ChemStation's log can't be read (%s): %s" % (path, exc)
     return st, None
@@ -706,25 +707,38 @@ def _table_op(op, opts, no_follow, say, link, sent, log_path, clock, sleep):
         say("New data-file names for this run: %s." % ", ".join(names))
         seqtable.check_ready(link, expected_inst())
         _say_sent(say, sent)
+        before, _w = _log_state(log_path, opts["--instrument"])   # what was there already
         link.send(cb.run_sequence())
         _say_sent(say, sent)
         if not no_follow:
             say("Following ChemStation's log. Ctrl+C here only stops following (no command is "
                 "waiting then); never press it while a command is being sent.")
-        return _follow(say, link, opts, log_path, clock, sleep, no_follow)
+        return _follow(say, link, opts, log_path, clock, sleep, no_follow, before)
     except (seqtable.TableError, phase0.Refusal) as exc:
         _say_sent(say, sent)
         say("Stopped: %s." % exc.reason)
         return 1
 
 
-def _follow(say, link, opts, log_path, clock, sleep, no_follow):
-    """After RunSequence: the log until ChemStation stops by itself. Every
+TEST_ROWS = 2                # the test table: the blank, then the QC sample
+
+
+def _follow(say, link, opts, log_path, clock, sleep, no_follow, before=None):
+    """After RunSequence: the log until the sequence is off. Every
     ``PING_EVERY_S`` the macro's heartbeat age and an empty round trip (does the loop
     keep beating and answering during a run?); the ping also renews the
-    probe's time limit, which a 40-minute test run would outlast."""
+    probe's time limit, which a 40-minute test run would outlast.
+
+    GC-2 on 6d0b69f (findings 3 and 4): only injections after ``before`` (the log as it
+    was before RunSequence) are this run's; a run's data file is the first one the log
+    names at or after its injection (GC-2 logs it after), said when that line is in;
+    and the end says whether it was the test table's natural end (both injections,
+    no stop, no abort) or a stop, an abort, or an early end."""
     start = clock()
-    seen, beat_at, on = None, 0.0, False
+    seen = before.last_injection if before is not None else None
+    aborts_before = len(getattr(before, "aborts", []) or [])
+    runs = []                                    # [{"at", "vial", "file"}] this run's injections
+    beat_at, on = 0.0, False
     while clock() - start < FOLLOW_S:
         st, _w = _log_state(log_path, opts["--instrument"])
         if st is not None and st.sequence_on == 1 and not on:
@@ -732,10 +746,16 @@ def _follow(say, link, opts, log_path, clock, sleep, no_follow):
             say("The log shows the sequence on (%.0f s after RunSequence)." % (clock() - start))
             if no_follow:
                 return 0
-        if st is not None and st.last_injection is not None and st.last_injection != seen:
+        if st is not None and st.last_injection is not None and (
+                seen is None or st.last_injection > seen):
             seen = st.last_injection
-            say("  injected vial %s at %s (data file %s)" % (st.vial, seen.strftime("%H:%M:%S"),
-                                                            getattr(st, "data_file", None)))
+            runs.append({"at": seen, "vial": st.vial, "file": None})
+            say("  injected %s at %s" % ("vial %s" % st.vial if st.vial is not None else
+                                         "(vial not in the log yet)", seen.strftime("%H:%M:%S")))
+        at = getattr(st, "data_file_at", None) if st is not None else None
+        if runs and runs[-1]["file"] is None and at is not None and at >= runs[-1]["at"]:
+            runs[-1]["file"] = st.data_file
+            say("  data file %s (its line logged at %s)" % (st.data_file, at.strftime("%H:%M:%S")))
         if clock() >= beat_at:
             beat_at = clock() + PING_EVERY_S
             hb = link.heartbeat()
@@ -749,15 +769,36 @@ def _follow(say, link, opts, log_path, clock, sleep, no_follow):
                     took = "an empty round trip failed: %s" % exc.reason
                 say("  the macro's heartbeat: %.1f s old; %s" % (hb.age, took))
         if on and st is not None and st.sequence_on == 0:
-            say("The sequence is off: ChemStation stopped by itself after the test table "
-                "(%.0f min after RunSequence)." % ((clock() - start) / 60))
-            return 0
+            return _say_end(say, st, runs, aborts_before, (clock() - start) / 60)
         if not on and clock() - start > 120:
             say("The log didn't show the sequence on within 2 min of RunSequence.")
             return 1
         sleep(5)
     say("Still on after %d h: stopped following." % (FOLLOW_S // 3600))
     return 1
+
+
+def _say_end(say, st, runs, aborts_before, minutes):
+    """The end line: 0 only for the test table's natural end."""
+    n = len(runs)
+    aborts = (getattr(st, "aborts", []) or [])[aborts_before:]
+    if aborts and aborts[-1]["cause"] != "person":
+        say("The sequence is off: a run was aborted by an instrument error after %d of %d "
+            "injections, %.0f min after RunSequence. Not the test table's natural end."
+            % (n, TEST_ROWS, minutes))
+        return 1
+    if aborts or st.stop_requested:
+        say("The sequence is off: it was stopped (Stop or Abort at ChemStation, or StopMethod "
+            "from --stop-test) after %d of %d injections, %.0f min after RunSequence. Not the "
+            "test table's natural end." % (n, TEST_ROWS, minutes))
+        return 1
+    if n < TEST_ROWS:
+        say("The sequence is off after %d of %d injections, %.0f min after RunSequence: it "
+            "ended early, with no stop or abort in the log." % (n, TEST_ROWS, minutes))
+        return 1
+    say("The sequence is off: ChemStation ended the test table by itself after its %d "
+        "injections (%.0f min after RunSequence)." % (n, minutes))
+    return 0
 
 
 if __name__ == "__main__":
