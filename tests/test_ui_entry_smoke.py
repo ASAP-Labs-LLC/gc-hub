@@ -9,8 +9,10 @@ emulated over CDP at 1440x900, 1366x768 and 390x844:
   band), a short band above the form on a phone; the mark; the panel dark;
 * the card reader's area: a button, not a text box, ready while focused (on
   load), "Click here, then tap your card" when not; a scan on it, or typed
-  while the username or a password field has focus, goes to /api/login/card
-  and never into the field or the page, while a person's typing stays put;
+  while the username or a password field has focus (there only all digits),
+  goes to /api/login/card and never into the field or the page, while a
+  person's typing stays put and a password manager's password + Enter signs
+  in as usual;
 * no sideways scroll, the version badge bottom-right, taps pass through it and
   nothing is under it, WCAG AA on every visible text;
 * phones: 16px fields, 44px controls;
@@ -376,6 +378,17 @@ def test_the_card_area_is_a_tap_area_not_a_text_box(hub):
     assert pw.get_attribute("value") == "p"
     assert all("9081" not in (e.get_attribute("value") or "")
                for e in drv.find_elements("css selector", "input"))
+    # … but in a password field only digits are a card: a password manager typing a
+    # password and Enter signs in as usual, and nothing reaches /api/login/card
+    # (which sends the code to LabCore as a username)
+    _js(drv, "window.__posts = [];")
+    ActionChains(drv).send_keys("Hunter2!x" + Keys.ENTER).perform()
+    assert wait_for(drv, lambda: _posts(drv) == [
+        ["/api/login", {"next": "/", "username": "ryan", "password": "pHunter2!x"}]])
+    assert wait_for(drv, lambda: _js(drv, "return document.getElementById('msg').className;") == "err")
+    time.sleep(0.3)
+    assert [c[0] for c in _posts(drv)] == ["/api/login"]
+    assert pw.get_attribute("value") == ""                       # the submit empties it, as before
     # a quick burst that is not a scan (no Enter) is the person's: it stays typed
     user.click()
     ActionChains(drv).send_keys("xyz").perform()

@@ -19,6 +19,11 @@
      characters back to the field ({type:'flush', chars}): a slow key, an
      editing key, a shortcut, a short burst's Enter, GAP_MS of quiet (expire),
      or a forced flush (the field loses focus, the form is submitted).
+   * 'secret' - a password field: the same as 'field', but a burst is a card
+     only if it matches SECRET_CARD (all digits). /api/login/card sends the
+     code to LabCore as both username and password, so a password manager
+     typing a password and Enter must never land there: anything else is
+     given back and the Enter submits the normal sign-in.
    * 'other' - focus on a button, the page: the same, with nothing to take back.
    `shortcut` (login.js: Ctrl/Cmd/Alt held, or a key held down repeating) makes
    a key a non-character: it gives held keys back and passes.
@@ -31,6 +36,9 @@
     const GAP_MS = 50;          // a reader's keys come closer than this; a person's rarely
     const MIN_LEN = 4;          // the shortest burst taken for a card
     const IDLE_MS = 1500;       // the card area forgets a key this old
+    // What a card looks like when it is typed into a password field. Most
+    // readers type decimal digits; change this once the lab's reader is known.
+    const SECRET_CARD = /^[0-9]+$/;
     const MODIFIERS = new Set(['Shift', 'Control', 'Alt', 'AltGraph', 'Meta', 'CapsLock', 'Fn', 'OS']);
 
     function create(opts) {
@@ -38,6 +46,7 @@
         const gap = o.gapMs || GAP_MS;
         const minLen = o.minLen || MIN_LEN;
         const idle = o.idleMs || IDLE_MS;
+        const secretCard = o.secretCard || SECRET_CARD;
         let last = -Infinity;           // the last non-modifier key
         let run = null;                 // {chars, lastAt, eligible, held}
         let card = { chars: [], lastAt: -Infinity };
@@ -84,13 +93,14 @@
                     return { prevent: true, acts: [] };
                 }
                 const acts = giveBack();
-                run = { chars: [k], lastAt: t, eligible: since > gap, held: false };
+                run = { chars: [k], lastAt: t, eligible: since > gap, held: false, where };
                 acts.push({ type: 'start' });
                 return { prevent: false, acts };
             }
 
             if (k === 'Enter' && run && run.eligible && run.held && t - run.lastAt <= gap
-                    && run.chars.length >= minLen) {
+                    && run.chars.length >= minLen
+                    && (run.where !== 'secret' || secretCard.test(run.chars.join('')))) {
                 const code = run.chars.join('');
                 run = null;
                 return { prevent: true, acts: [{ type: 'scan', code }] };
@@ -112,7 +122,7 @@
         };
     }
 
-    const api = { create, GAP_MS, MIN_LEN, IDLE_MS };
+    const api = { create, GAP_MS, MIN_LEN, IDLE_MS, SECRET_CARD };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     else root.GCCardScan = api;
 })(typeof window !== 'undefined' ? window : this);

@@ -7,7 +7,9 @@
    the page goes through card_scan.js (GCCardScan): on the card area the keys
    are the card's and stay in memory; in the username or a password field a
    reader's burst ending in Enter is taken back out of the field and sent as a
-   card, and anything else is typed as usual (see card_scan.js). */
+   card (in a password field only if it is all digits: a password must never
+   reach /api/login/card), and anything else is typed as usual (see
+   card_scan.js). */
 (function () {
     'use strict';
     const $ = (id) => document.getElementById(id);
@@ -57,15 +59,17 @@
 
     function whereOf(el) {
         if (el === card) return 'card';
-        if (el && el.tagName === 'INPUT' && (el.type === 'text' || el.type === 'password')) return 'field';
+        if (el && el.tagName === 'INPUT' && el.type === 'password') return 'secret';   // digits only
+        if (el && el.tagName === 'INPUT' && el.type === 'text') return 'field';
         return 'other';
     }
+    const isField = (w) => w === 'field' || w === 'secret';
 
     function apply(acts) {
         for (const a of acts) {
             if (a.type === 'start') {
                 const el = document.activeElement;
-                snap = whereOf(el) === 'field'
+                snap = isField(whereOf(el))
                     ? { el, value: el.value, start: el.selectionStart, end: el.selectionEnd } : null;
             } else if (a.type === 'hold' || a.type === 'scan') {
                 // the burst's first key was typed before it was a burst: take it back

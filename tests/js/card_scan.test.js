@@ -2,7 +2,7 @@
 // "types" the card number and Enter in a fast burst. On the card area every
 // key is the card's; anywhere else a burst ending in Enter is a scan, held
 // out of the field it was typed into, and anything else is given back.
-const { create, GAP_MS, MIN_LEN } = require('../../static/js/card_scan.js');
+const { create, GAP_MS, MIN_LEN, SECRET_CARD } = require('../../static/js/card_scan.js');
 
 function burst(s, chars, t0, where, step = 8) {
     const out = [];
@@ -14,6 +14,8 @@ function burst(s, chars, t0, where, step = 8) {
 module.exports = (t) => {
     t.eq(GAP_MS, 50);
     t.eq(MIN_LEN, 4);
+    t.eq(SECRET_CARD.test('0004512345'), true);
+    t.eq(SECRET_CARD.test('04A1B2C3'), false);
 
     // ── the card area focused: every key is the card's, never shown ──────────
     let s = create();
@@ -85,15 +87,44 @@ module.exports = (t) => {
     t.eq(s.key('a', 1060, 'field', true), { prevent: false, acts: [] });
     t.eq(s.key('Enter', 1070, 'field'), { prevent: false, acts: [] });
 
+    // the username field keeps the rule for any characters
+    s = create();
+    r = burst(s, 'CARD-0042', 1000, 'field');
+    t.eq(s.key('Enter', r.t, 'field'), { prevent: true, acts: [{ type: 'scan', code: 'CARD-0042' }] });
+
+    // ── a password field ('secret'): a card only if every character is a digit ──
+    // /api/login/card sends the code to LabCore as username and password, so a
+    // real password must never go there.
+    s = create();
+    r = burst(s, '90817263', 1000, 'secret');
+    t.eq(r.out[1], { prevent: true, acts: [{ type: 'hold' }] });
+    t.eq(s.key('Enter', r.t, 'secret'), { prevent: true, acts: [{ type: 'scan', code: '90817263' }] });
+    // a password manager typing only the password and Enter: typed, then submitted
+    s = create();
+    r = burst(s, 'Hunter2!x', 1000, 'secret');
+    t.eq(s.key('Enter', r.t, 'secret'), { prevent: false, acts: [{ type: 'flush', chars: 'Hunter2!x' }] });
+    t.eq(s.held(), false);
+    // digits with a letter or a space among them are typing too
+    s = create();
+    r = burst(s, '1234a678', 1000, 'secret');
+    t.eq(s.key('Enter', r.t, 'secret').acts, [{ type: 'flush', chars: '1234a678' }]);
+    s = create();
+    r = burst(s, '1234 5678', 1000, 'secret');
+    t.eq(s.key('Enter', r.t, 'secret').acts, [{ type: 'flush', chars: '1234 5678' }]);
+    // the card area and the rest of the page are not password fields
+    s = create();
+    r = burst(s, 'A1B2', 1000, 'other');
+    t.eq(s.key('Enter', r.t, 'other').acts, [{ type: 'scan', code: 'A1B2' }]);
+
     // ── a password manager's auto-type: user, Tab, password, Enter ──────────
     // The password burst starts right after a fast Tab, which a card never
     // does, so it is typed and submitted as it is, never taken as a scan.
     s = create();
     r = burst(s, 'bob', 1000, 'field', 5);
     t.eq(s.key('Tab', r.t, 'field'), { prevent: false, acts: [{ type: 'flush', chars: 'bob' }] });
-    r = burst(s, 'hunter22', r.t + 5, 'field', 5);
+    r = burst(s, '20182022', r.t + 5, 'secret', 5);      // even an all-digit password
     t.eq(r.out.every((x) => !x.prevent && x.acts.every((a) => a.type !== 'hold')), true);
-    t.eq(s.key('Enter', r.t, 'field'), { prevent: false, acts: [] });
+    t.eq(s.key('Enter', r.t, 'secret'), { prevent: false, acts: [] });
 
     // ── focus on a button or the page: the scan still counts ───────────────
     s = create();
