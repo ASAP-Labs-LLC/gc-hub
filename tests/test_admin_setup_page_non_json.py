@@ -4,8 +4,9 @@ showed ``SyntaxError: Unexpected token '<'`` when the answer was a web page
 answer with ``GCSession.readJson`` and show the real HTTP status and what
 came back, never a parser error.
 
-Runs the page's inline script in node against the real ``session.js``, with
-a stub DOM and a stub ``fetch``; skipped without node.
+Runs the page's script (``static/js/admin_setup.js``; inline until the
+pre-sign-in pages moved onto entry.css) in node against the real
+``session.js``, with a stub DOM and a stub ``fetch``; skipped without node.
 """
 from __future__ import annotations
 
@@ -52,9 +53,9 @@ setTimeout(() => {
 
 def _page_script() -> str:
     html = (ROOT / "templates" / "admin_setup.html").read_text(encoding="utf-8")
-    scripts = re.findall(r"<script>(.*?)</script>", html, re.S)
-    assert len(scripts) == 1, "expected the page's one inline script"
-    return scripts[0]
+    assert re.findall(r"<script>(.*?)</script>", html, re.S) == [], "no inline script"
+    assert "filename='js/admin_setup.js'" in html, "the page loads its script"
+    return (ROOT / "static" / "js" / "admin_setup.js").read_text(encoding="utf-8")
 
 
 def _run(reply: dict) -> dict:

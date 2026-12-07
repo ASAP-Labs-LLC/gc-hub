@@ -1,0 +1,6 @@
+{#- The GC Hub mark on the pages outside the shell (entry.css): the sidebar's
+    mark (_shell.html), a size up. `brand_home` makes it the way home. -#}
+{% if brand_home %}<a class="entry-brand" href="/" aria-label="GC Hub: Samples (home)">{% else %}<div class="entry-brand">{% endif %}
+  <span class="mark-logo" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 20h18M5 20l3-12 2 7 2-11 3 13 2-5 2 8"/></svg></span>
+  <span class="entry-name">GC Hub</span>
+{% if brand_home %}</a>{% else %}</div>{% endif %}
