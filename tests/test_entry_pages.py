@@ -84,19 +84,19 @@ def test_the_login_form_keeps_its_contract():
 
 def test_the_tagline_lives_in_one_place():
     """The splash's words are two Jinja sets at the top of login.html and
-    nowhere else, so they are one edit to change."""
+    nowhere else, so they are one edit to change: a one-line headline and a
+    subline under it (Ryan, 2026-12-07)."""
     html = _read(T / "login.html")
-    head = re.search(r'\{%-? set tagline = (\[[^\]]*\]) -?%\}', html)
+    head = re.search(r'\{%-? set tagline = "([^"]*)" -?%\}', html)
     sub = re.search(r'\{%-? set tagline_sub = "([^"]*)" -?%\}', html)
     assert head and sub
-    lines = re.findall(r'"([^"]+)"', head.group(1))
-    assert lines == ["Run the GCs.", "Watch the QC.", "Send the report."]
-    assert sub.group(1) == "Every GC in the lab, from the vial to the report."
-    for word in lines + [sub.group(1)]:
+    assert head.group(1) == "Run the GC. Watch the GC. Export the results."
+    assert sub.group(1) == "All in one place."
+    for word in (head.group(1), sub.group(1)):
         hits = [p.name for d in (T, ROOT / "static") for p in d.rglob("*") if p.is_file()
                 and p.suffix in (".html", ".js", ".css") and word in _read(p)]
         assert hits == ["login.html"], (word, hits)
-    assert "{% for line in tagline %}" in html and "{{ tagline_sub }}" in html
+    assert '<p class="entry-head">{{ tagline }}</p>' in html and "{{ tagline_sub }}" in html
 
 
 def test_the_splash_is_synthetic_and_up_to_date():

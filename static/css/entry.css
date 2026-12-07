@@ -110,7 +110,7 @@ a.entry-brand:hover .entry-name { text-decoration: underline; text-underline-off
 }
 /* Fixed to the window, so a longer panel (the admin break-glass open, a long
    message) scrolls over it instead of rescaling it. Drawn larger than the
-   window (--s: one viewBox unit), the front run's baseline at 62% of the
+   window (--s: one viewBox unit), the front run's baseline at 70% of the
    height: the runs leave it at the top and both sides, the floor grid fills
    the bottom under the tagline. The mask fades it into the black around the
    panel (a trace of it to the right edge) and toward the bottom. */
@@ -128,17 +128,20 @@ a.entry-brand:hover .entry-name { text-decoration: underline; text-underline-off
 .entry-art-svg {
     position: absolute; display: block;
     width: calc(var(--s) * 1600); height: calc(var(--s) * 1000);
-    left: calc(var(--s) * -230); top: calc(62vh - var(--s) * 650);
+    left: calc(var(--s) * -230); top: calc(70vh - var(--s) * 650);
 }
 .entry-login .entry-brand { grid-area: brand; justify-self: start; position: relative; z-index: 1; margin: 40px 0 0 48px; }
 .entry-login .entry-brand::before {        /* the runs that leave the top pass behind it */
     content: ""; position: absolute; z-index: -1; inset: -32px -56px -32px -40px;
     background: radial-gradient(closest-side, var(--bg) 55%, transparent);
 }
-/* the tagline, on the art's floor; a scrim under it keeps the grid off the words */
+/* The tagline, on the art's floor; a scrim under it keeps the grid off the
+   words. The headline is one line: its size follows the space left of the
+   panel (a container: cqi), so it fits at 1366 and 1440 and wraps only on a
+   narrower window. */
 .entry-line {
-    grid-area: line; justify-self: start; position: relative; z-index: 1;
-    margin: 0 0 48px 48px; max-width: 34em;
+    grid-area: line; position: relative; z-index: 1;
+    margin: 0 24px 48px 48px; container-type: inline-size;
 }
 .entry-line::before {
     content: ""; position: absolute; z-index: -1; inset: -72px -140px -40px -72px;
@@ -146,9 +149,8 @@ a.entry-brand:hover .entry-name { text-decoration: underline; text-underline-off
 }
 .entry-head {
     margin: 0; color: var(--text);
-    font-size: clamp(32px, 2.2vw + 6px, 52px); font-weight: 650; line-height: 1.06; letter-spacing: -0.025em;
+    font-size: clamp(26px, 4.5cqi, 52px); font-weight: 650; line-height: 1.1; letter-spacing: -0.022em;
 }
-.entry-head span { display: block; }
 .entry-sub { margin: var(--s3) 0 0; font-size: var(--fs-lg); color: var(--text-muted); }
 .entry-login .entry-main {
     grid-area: main; position: relative;

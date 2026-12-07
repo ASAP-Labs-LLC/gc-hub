@@ -147,6 +147,16 @@ window.fetch = function (url, opts) {
 """
 
 
+# The headline's words as laid out: how many lines, where they end.
+HEADLINE_BOX_JS = r"""
+const head = document.querySelector('.entry-head');
+const range = document.createRange(); range.selectNodeContents(head);
+const tops = new Set(Array.from(range.getClientRects()).map(r => Math.round(r.top)));
+const r = range.getBoundingClientRect();
+return {lines: tops.size, l: r.left, r: r.right, size: parseFloat(getComputedStyle(head).fontSize)};
+"""
+
+
 def _posts(drv):
     return _js(drv, "return window.__posts;")
 
@@ -207,9 +217,12 @@ def test_the_login_page_and_its_splash(hub, w, h):
         assert line["shown"] and line["b"] <= h - 24, (where, line)
         assert floor["b"] >= line["b"], (where, floor, line)
         assert 0 <= line["t"] - axis["b"] <= 140, (where, line, axis)
-        assert _js(drv, "return document.querySelector('.entry-head').innerText;").split("\n") == [
-            "Run the GCs.", "Watch the QC.", "Send the report."]
-        assert _shown_text(drv, ".entry-sub") == "Every GC in the lab, from the vial to the report."
+        # the headline on one line, clear of the panel; the subline under it
+        assert _shown_text(drv, ".entry-head") == "Run the GC. Watch the GC. Export the results."
+        assert _shown_text(drv, ".entry-sub") == "All in one place."
+        words = _js(drv, HEADLINE_BOX_JS)
+        assert words["lines"] == 1, (where, words)
+        assert words["r"] <= panel["l"] - 24, (where, words, panel)
     else:
         # a short band above the form, fading into the panel's top
         assert 150 <= art["h"] <= 240 and art["t"] == 0, (where, art)

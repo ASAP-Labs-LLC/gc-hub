@@ -3,9 +3,10 @@
     (_entry_art.html). Always the dark theme; entry.css is shared with
     /admin/setup and the link-missing page. No inline script: login.js. -#}
 {#- The splash's words, in one place: plain and short (the page is public, so
-    no customer names). Each headline item is a line. -#}
-{%- set tagline = ["Run the GCs.", "Watch the QC.", "Send the report."] -%}
-{%- set tagline_sub = "Every GC in the lab, from the vial to the report." -%}
+    no customer names). The headline is one line beside the panel (entry.css
+    sizes it to the space); the subline goes under it. -#}
+{%- set tagline = "Run the GC. Watch the GC. Export the results." -%}
+{%- set tagline_sub = "All in one place." -%}
 <!DOCTYPE html>
 <html lang="en" data-theme="dark">
 <head>
@@ -18,7 +19,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/tokens.css') }}?v=3">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/shell.css') }}?v=4">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/badge.css') }}?v=3">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/entry.css') }}?v=2">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/entry.css') }}?v=3">
 </head>
 <body class="gc entry entry-login">
 <div class="entry-art" data-testid="login-splash" aria-hidden="true">
@@ -26,7 +27,7 @@
 </div>
 {% include "_entry_brand.html" %}
 <div class="entry-line" data-testid="login-tagline">
-  <p class="entry-head">{% for line in tagline %}<span>{{ line }}</span>{% if not loop.last %} {% endif %}{% endfor %}</p>
+  <p class="entry-head">{{ tagline }}</p>
   <p class="entry-sub">{{ tagline_sub }}</p>
 </div>
 <main class="entry-main">
