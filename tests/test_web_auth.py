@@ -249,6 +249,24 @@ def test_the_login_page_redirects_a_signed_in_person(env):
     assert r.headers["Location"] == "/"
 
 
+def test_the_login_page_offers_the_break_glass_on_the_lan_only(env):
+    """The redesigned page (entry.css, the splash) renders the same form: the
+    card and LabLink forms everywhere, the admin-password <details> only off
+    the tunnel, `next` kept for login.js, the version badge."""
+    c = env["client"]
+    for environ, headers, admin in ((LAN, None, True), (LOCAL, tunnel(), False)):
+        r = get(c, "/login?next=/instruments", environ=environ, headers=headers)
+        html = r.get_data(as_text=True)
+        assert r.status_code == 200, r.status_code
+        assert 'data-next="/instruments"' in html
+        for elem_id in ("card", "password-form", "password-go", "msg", "app-version",
+                        "login-splash", "login-tagline"):
+            assert f'id="{elem_id}"' in html or f'data-testid="{elem_id}"' in html, elem_id
+        assert ('id="admin-details"' in html) is admin
+        assert ('id="admin-form"' in html) is admin
+        assert html.index("js/session.js") < html.index("css/entry.css") < html.index("js/login.js")
+
+
 def test_the_signed_in_line_is_on_the_page_and_escaped(env):
     env["stub"].accounts["x"] = ("pw", "<b>Mallory</b>")
     c = env["client"]

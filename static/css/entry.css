@@ -1,0 +1,249 @@
+/* The pages met before (or outside) the shell: /login, /admin/setup and a
+   sendable link's "No GC result" page. They load tokens.css, shell.css and
+   badge.css like every shell page and are always the DARK theme
+   (<html data-theme="dark">; they don't follow the Theme menu), so their
+   panel, fields, pill buttons, mark and type are the signed-in pages' own.
+
+   /login adds the splash: templates/_entry_art.html (tools/render_entry_art.py),
+   a stack of synthetic chromatograms in the chart tokens, drawn larger than the
+   window so the runs leave it at the top and both sides, fading through a mask
+   into the black around the sign-in panel; the tagline sits on its floor. Below
+   1000px it is a short band above the form. Colours are tokens only
+   (tests/test_ui_contrast.py). */
+
+body.entry {
+    height: auto;
+    min-height: 100vh;
+    min-height: 100dvh;
+}
+
+/* ── the mark (the sidebar's, a size up) ─────────────────────────────── */
+.entry-brand {
+    display: inline-flex; align-items: center; gap: var(--s3);
+    font-size: var(--fs-lg); font-weight: 650; letter-spacing: -0.01em;
+    color: var(--text); text-decoration: none;
+}
+.entry-brand .mark-logo { width: 34px; height: 34px; border-radius: 9px; }
+.entry-brand .mark-logo svg { width: 20px; height: 20px; }
+a.entry-brand:hover .entry-name { text-decoration: underline; text-underline-offset: 3px; }
+
+/* ── the panel: the black box ─────────────────────────────────────────── */
+.entry-panel {
+    width: 100%; max-width: 384px;
+    background: var(--bg-card); border: 1px solid var(--border);
+    border-radius: var(--radius-lg); box-shadow: var(--e3);
+    padding: var(--s6) 28px var(--s5);
+}
+.entry-panel h1 { font-size: var(--fs-xl); line-height: 1.2; }
+.entry-panel p { margin: var(--s2) 0 0; color: var(--text-muted); }
+.entry-panel .entry-lede { margin-bottom: var(--s5); }
+.entry-panel a:not(.btn) { color: var(--text); text-decoration: underline; text-underline-offset: 2px; }
+.entry-panel code { font-family: var(--mono); font-size: var(--fs-sm); color: var(--text); overflow-wrap: anywhere; }
+.entry-label { display: block; margin: var(--s4) 0 6px; font-size: var(--fs-sm); color: var(--text-muted); }
+.entry-panel form > .entry-label:first-child { margin-top: 0; }
+.entry-panel p + form { margin-top: var(--s5); }
+.gc .entry-panel input { width: 100%; height: 40px; background: var(--bg); }
+.entry-panel .btn { width: 100%; height: 40px; margin-top: var(--s5); }
+.entry-actions { display: flex; flex-wrap: wrap; gap: var(--s2); margin-top: var(--s5); }
+.entry-panel .entry-actions .btn { width: auto; margin: 0; }
+
+/* the card reader: a tap area, never a text box (login.js and card_scan.js keep
+   the keys; the number is never shown). Ready while it has focus, else it asks
+   for a click. */
+.entry-cardtap {
+    display: flex; align-items: center; gap: var(--s4);
+    width: 100%; min-height: 76px; margin: 0; padding: var(--s3) var(--s4);
+    background: var(--bg); color: var(--text); font: inherit; text-align: left; cursor: pointer;
+    border: 1px dashed var(--border-strong); border-radius: var(--radius-md);
+}
+.entry-cardtap:hover { border-color: var(--text-muted); }
+.entry-cardtap:focus { border-style: solid; border-color: var(--text); }
+.cardtap-ico {
+    flex: none; display: grid; place-items: center; width: 48px; height: 48px;
+    border-radius: var(--radius-md); background: var(--bg-elevated); color: var(--text-muted);
+}
+.cardtap-ico svg { width: 30px; height: 30px; }
+.cardtap-waves { opacity: 0.35; }
+.entry-cardtap:focus .cardtap-ico { color: var(--text); }
+.entry-cardtap:focus .cardtap-waves { opacity: 1; }
+.cardtap-text { display: grid; gap: 2px; min-width: 0; }
+.cardtap-title { font-weight: 600; }
+.cardtap-sub { font-size: var(--fs-sm); color: var(--text-muted); }
+.cardtap-ready, .entry-cardtap:focus .cardtap-idle { display: none; }
+.entry-cardtap:focus .cardtap-ready { display: block; }
+
+.entry-or {
+    display: flex; align-items: center; gap: var(--s3);
+    margin: var(--s5) 0 var(--s4); font-size: var(--fs-xs); color: var(--text-muted);
+}
+.entry-or::before, .entry-or::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
+
+/* the admin break-glass (LAN only) */
+.entry-break { margin-top: var(--s5); padding-top: var(--s2); border-top: 1px solid var(--border-light); }
+.entry-break > summary {
+    display: flex; align-items: center; gap: var(--s2); min-height: 36px;
+    list-style: none; cursor: pointer; font-size: var(--fs-sm); color: var(--text-muted);
+}
+.entry-break > summary::-webkit-details-marker { display: none; }
+.entry-break > summary::before {
+    content: ""; width: 6px; height: 6px; margin: 0 4px 0 2px;
+    border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
+    transform: rotate(-45deg);
+}
+.entry-break[open] > summary::before { transform: rotate(45deg); }
+.entry-break > summary:hover { color: var(--text); }
+.entry-break p { margin-top: var(--s1); }
+.entry-break form { margin-top: var(--s2); }
+.entry-break .btn { margin-top: var(--s4); }
+
+/* the answer line: the hub's own words (https, throttle, LabCore down) */
+#msg { margin-top: var(--s4); min-height: 1.5em; font-size: var(--fs-sm); color: var(--text-muted); overflow-wrap: anywhere; }
+#msg.err { color: var(--st-error); }
+#msg.ok { color: var(--pill-final-fg); }
+
+/* ── /login: the splash beside the panel ──────────────────────────────── */
+.entry-login {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(440px, 36vw);
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-areas: "brand main" ". main" "line main";
+}
+/* Fixed to the window, so a longer panel (the admin break-glass open, a long
+   message) scrolls over it instead of rescaling it. Drawn larger than the
+   window (--s: one viewBox unit), the front run's baseline at 70% of the
+   height: the runs leave it at the top and both sides, the floor grid fills
+   the bottom under the tagline. The mask fades it into the black around the
+   panel (a trace of it to the right edge) and toward the bottom. */
+.entry-art {
+    --s: 0.17vh;
+    position: fixed; inset: 0 0 var(--badge-room) 0;   /* never under the version badge */
+    overflow: hidden; pointer-events: none;
+    -webkit-mask-image: linear-gradient(to right, black 48%, color-mix(in srgb, black 22%, transparent) 84%),
+                        linear-gradient(to bottom, black 78%, transparent);
+    -webkit-mask-composite: source-in;
+    mask-image: linear-gradient(to right, black 48%, color-mix(in srgb, black 22%, transparent) 84%),
+                linear-gradient(to bottom, black 78%, transparent);
+    mask-composite: intersect;
+}
+.entry-art-svg {
+    position: absolute; display: block;
+    width: calc(var(--s) * 1600); height: calc(var(--s) * 1000);
+    left: calc(var(--s) * -230); top: calc(70vh - var(--s) * 650);
+}
+.entry-login .entry-brand { grid-area: brand; justify-self: start; position: relative; z-index: 1; margin: 40px 0 0 48px; }
+.entry-login .entry-brand::before {        /* the runs that leave the top pass behind it */
+    content: ""; position: absolute; z-index: -1; inset: -32px -56px -32px -40px;
+    background: radial-gradient(closest-side, var(--bg) 55%, transparent);
+}
+/* The tagline, on the art's floor; a scrim under it keeps the grid off the
+   words. The headline is one line: its size follows the space left of the
+   panel (a container: cqi), so it fits at 1366 and 1440 and wraps only on a
+   narrower window. */
+.entry-line {
+    grid-area: line; position: relative; z-index: 1;
+    margin: 0 24px 48px 48px; container-type: inline-size;
+}
+.entry-line::before {
+    content: ""; position: absolute; z-index: -1; inset: -72px -140px -40px -72px;
+    background: radial-gradient(closest-side, var(--bg) 58%, transparent);
+}
+.entry-head {
+    margin: 0; color: var(--text);
+    font-size: clamp(26px, 4.5cqi, 52px); font-weight: 650; line-height: 1.1; letter-spacing: -0.022em;
+}
+.entry-sub { margin: var(--s3) 0 0; font-size: var(--fs-lg); color: var(--text-muted); }
+.entry-login .entry-main {
+    grid-area: main; position: relative;
+    display: grid; place-items: center;
+    padding: var(--s7) var(--s7) calc(var(--badge-room) + var(--s7)) var(--s5);
+}
+
+/* the art, from the chart tokens */
+.art-floor { fill: none; stroke: var(--chart-tick); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.art-run {
+    fill: var(--bg); stroke: var(--chart-ink); stroke-width: 1.25;
+    stroke-linejoin: round; vector-effect: non-scaling-stroke;
+}
+.art-run.art-front { stroke-width: 2; }
+.art-curve { fill: none; stroke: var(--chart-ink); stroke-width: 2; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.art-dot { fill: var(--chart-ink); }
+.art-dot.art-end { fill: var(--bg); stroke: var(--chart-ink); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.art-ticks { stroke: var(--chart-axis); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.art-axis text { fill: currentColor; color: var(--chart-axis); font: 500 11px/1 var(--font); text-anchor: middle; }
+
+/* Motion, only when the OS allows it: one moment on load (the front run draws,
+   then its curve rises), the card area's waves pulse while it is ready, and
+   the chevron turns. */
+@media (prefers-reduced-motion: no-preference) {
+    .art-run.art-front { animation: entry-draw 1.6s var(--ease-out) both; }
+    .art-curve { animation: entry-draw 1.2s var(--ease-out) 0.8s both; }
+    .art-dots { animation: entry-fade var(--t-slow) var(--ease-std) 1.7s both; }
+    .entry-cardtap:focus .cardtap-waves { animation: cardtap-pulse 1.6s var(--ease-std) infinite; }
+    .entry-break > summary::before { transition: transform var(--t-fast) var(--ease-std); }
+}
+@keyframes entry-draw { from { clip-path: inset(-5% 100% -5% 0); } to { clip-path: inset(-5% 0 -5% 0); } }
+@keyframes entry-fade { from { opacity: 0; } }
+@keyframes cardtap-pulse { 50% { opacity: 0.3; } }
+
+/* a short window: the panel first, so the line goes */
+@media (min-width: 1000px) and (max-height: 719.98px) {
+    .entry-line { display: none; }
+    .entry-login .entry-main { padding-top: var(--s5); padding-bottom: calc(var(--badge-room) + var(--s5)); }
+}
+
+/* below 1000px: a band above the form */
+@media (max-width: 999.98px) {
+    .entry-login { display: block; --band-h: 300px; }
+    .entry-art {
+        position: relative; inset: auto; height: calc(var(--band-h) + env(safe-area-inset-top));
+        -webkit-mask-image: linear-gradient(to bottom, transparent 18%, black 40%, black 70%, transparent 92%),
+                            linear-gradient(to right, black 55%, transparent 100%);
+        -webkit-mask-composite: source-in;
+        mask-image: linear-gradient(to bottom, transparent 18%, black 40%, black 70%, transparent 92%),
+                    linear-gradient(to right, black 55%, transparent 100%);
+        mask-composite: intersect;
+    }
+    .entry-art-svg { top: auto; left: -24px; bottom: -161px; width: 920px; height: 575px; }
+    .entry-login .entry-brand {
+        position: absolute; margin: 0;
+        top: calc(env(safe-area-inset-top) + 20px); left: max(24px, env(safe-area-inset-left));
+    }
+    .entry-line, .art-axis, .art-floor { display: none; }
+    .entry-login .entry-main {
+        display: flex; justify-content: center; margin-top: -24px;
+        padding: 0 max(24px, env(safe-area-inset-right)) calc(var(--badge-room) + var(--s6) + env(safe-area-inset-bottom)) max(24px, env(safe-area-inset-left));
+    }
+}
+
+/* ── /admin/setup and "No GC result": the mark, then the panel ─────────── */
+.entry-plain { display: flex; flex-direction: column; }
+.entry-plain .entry-brand { align-self: flex-start; margin: 40px 0 0 48px; }   /* where /login has it */
+.entry-plain .entry-main {
+    flex: 1; display: flex; justify-content: center; align-items: flex-start;
+    padding: 12vh var(--s5) calc(var(--badge-room) + var(--s7));
+}
+.entry-plain .entry-panel { max-width: 460px; }
+.entry-plain .entry-panel.entry-wide { max-width: 540px; }
+
+/* ── phones: 16px fields (iOS zooms into smaller ones), 44px targets, the notch kept clear ── */
+@media (max-width: 759.98px) {
+    .entry-login { --band-h: 216px; }
+    .art-far { display: none; }               /* a phone's band: the three front runs only */
+    .entry-art-svg { left: -160px; bottom: -191px; width: 992px; height: 620px; }
+    .entry-login .entry-main {
+        margin-top: -20px;
+        padding: 0 max(16px, env(safe-area-inset-right)) calc(var(--badge-room) + var(--s4) + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+    }
+    .entry-panel { padding: var(--s5) 20px var(--s4); }
+    .gc .entry-panel input { height: 44px; font-size: 16px; }
+    .entry-panel .btn { height: 44px; }
+    .entry-break > summary { min-height: 44px; }
+    .entry-cardtap { min-height: 64px; padding: var(--s2) var(--s3); }
+    .cardtap-ico { width: 44px; height: 44px; }
+    .entry-plain .entry-brand {
+        margin: calc(env(safe-area-inset-top) + 20px) 0 0 max(20px, env(safe-area-inset-left));
+    }
+    .entry-plain .entry-main {
+        padding: var(--s6) max(16px, env(safe-area-inset-right)) calc(var(--badge-room) + var(--s6) + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+    }
+}

@@ -231,7 +231,9 @@ PAGE_CSS = [ROOT / "static" / "css" / "admin.css", ROOT / "static" / "css" / "ca
             # v8.2: the Learn page
             ROOT / "static" / "css" / "learn.css",
             # v9 lane U: the run page, the builder, run setup
-            ROOT / "static" / "css" / "run.css"]
+            ROOT / "static" / "css" / "run.css",
+            # the pages outside the shell: /login (and its splash), /admin/setup, "No GC result"
+            ROOT / "static" / "css" / "entry.css"]
 CHECKED_FG = {p[0] for p in PAIRS}
 
 
