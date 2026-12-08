@@ -123,7 +123,9 @@ class LogBridge:
                                     busy_fn=lambda: (self.runner.busy()
                                                      or self.runner.seq_id is not None),
                                     inst_name_fn=lambda: self.inst_name, clock=clock,
-                                    consent_why_fn=self.consent_why)
+                                    consent_why_fn=self.consent_why,
+                                    table_busy_fn=lambda: self.runner.busy())
+        self._apply_abort_wait(self.cfg)
         # v9.5: the hub's macro requests (check, install): the tray's consent only
         # (stage-2 review: an install also needs this GC's switch in the hub and a person
         # who says Yes on the PC's screen)
@@ -153,6 +155,13 @@ class LogBridge:
     def refresh_install(self):
         """Read again at the next step whether the macro is installed (after an install)."""
         self._next_locate = 0.0
+
+    def _apply_abort_wait(self, cfg):
+        """v9.5.2: the hub's abort_wait_s (20-600 s), else the agent's 60 s."""
+        w = cfg.get("abort_wait_s")
+        ok = isinstance(w, (int, float)) and not isinstance(w, bool) and 20 <= w <= 600
+        self.runner.abort_wait_s = self.phase0.abort_wait_s = (
+            float(w) if ok else phase0.ALS_WAIT_S)
 
     def _apply_macro_settings(self, cfg):
         """The hub's settings phase 0 decides, else the safe defaults."""
@@ -242,6 +251,7 @@ class LogBridge:
             else:
                 self.cfg = cs_cfg
             self._apply_macro_settings(self.cfg)
+            self._apply_abort_wait(self.cfg)
         if stuck is not None:
             self.rules.set_stuck_minutes(stuck)
         now = self.clock()

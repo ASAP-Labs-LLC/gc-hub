@@ -964,6 +964,74 @@ def _peak_height_outside_solvent(t: np.ndarray, y: np.ndarray,
     return float(resid[mask].max()) if mask.any() else 0.0
 
 
+# v9.5.1 (Ryan's trial on GC-2, 2026-12-07): a stopped run is never a blank. Step 4's
+# blank, stopped at 0.012 min, has no signal at all, so is_plausible_blank took it;
+# as the latest blank it was then subtracted from GC-2's samples (np.interp holds its
+# last value across the run, so the bleed is never taken off). A blank must reach
+# FULL_RUN_FRACTION of a full run: the instrument's calibration run (the same D2887
+# program; every result already needs it), else D2887_FULL_RUN_MIN.
+FULL_RUN_FRACTION = 0.8
+D2887_FULL_RUN_MIN = 8.0     # ASAP's D2887 runs: the n-alkanes 8.57 min, a blank 9.60 min
+_FULL_RUN_CACHE: Dict[tuple, float] = {}
+
+
+def run_end_min(path: Path) -> float:
+    """Where a CDF's trace ends, in minutes (0 for an empty one)."""
+    t, _y = _read_cdf(Path(path))
+    return float(t[-1]) if t.size else 0.0
+
+
+def calibration_run_min(cal_path) -> float | None:
+    """The calibration CDF's run length (cached on its path, time and size), or None
+    (none set, missing or unreadable)."""
+    if cal_path is None:
+        return None
+    p = Path(cal_path)
+    try:
+        st = p.stat()
+    except OSError:
+        return None
+    key = (str(p), st.st_mtime_ns, st.st_size)
+    if key not in _FULL_RUN_CACHE:
+        try:
+            end = run_end_min(p)
+        except Exception as exc:  # noqa: BLE001 - netCDF raises many kinds
+            LOGGER.warning("Cannot read the calibration run %s for its length: %s", p.name, exc)
+            end = 0.0
+        _FULL_RUN_CACHE[key] = end if end > 0 else None
+    return _FULL_RUN_CACHE[key]
+
+
+def full_run_min(cal_path) -> float:
+    """A full run's length: the calibration CDF's, else ``D2887_FULL_RUN_MIN``."""
+    v = calibration_run_min(cal_path)
+    return v if v is not None else D2887_FULL_RUN_MIN
+
+
+def run_short(path: Path, full_min: float) -> tuple | None:
+    """``(end, full_min)`` when the CDF at *path* stops before ``FULL_RUN_FRACTION`` of a
+    full run (a stopped run), else None; ``(None, full_min)`` when it can't be read."""
+    try:
+        tt, yy = _read_cdf(Path(path))
+    except Exception:  # noqa: BLE001
+        return None, full_min
+    if tt.size != yy.size:
+        return None                     # a malformed file: its computation says what is wrong
+    end = float(tt[-1]) if tt.size else 0.0
+    return (end, full_min) if end < FULL_RUN_FRACTION * full_min else None
+
+
+def short_run_why(path: Path, full_min: float) -> str | None:
+    """Why the CDF at *path* is too short to be a blank, else None."""
+    short = run_short(path, full_min)
+    if short is None:
+        return None
+    if short[0] is None:
+        return "its CDF could not be read"
+    return (f"its run ends at {short[0]:.2f} min and a full run at {full_min:.1f} min: "
+            f"a stopped run, never used as a blank")
+
+
 def is_plausible_blank(path: Path, max_intensity_pa: float | None = None) -> bool:
     """True if *path* looks like a blank run (no sample peaks after the solvent).
 
@@ -1412,6 +1480,13 @@ def compute(cdf_path: Path, conf: Dict[str, str], blank_path: Path | None = None
             LOGGER.warning("Blank subtraction failed: %s", exc)
             t, y = _apply_blank_and_clip(t, y, None)
         else:
+            full = min(float(t[-1]), full_run_min(active_calibration_path(conf, honour_env=honour_env))) \
+                if strict_blank and t.size else None
+            if full is not None and tb.size and tb[-1] < FULL_RUN_FRACTION * full:
+                # v9.5.2: the hub never subtracts a stopped run, against a full run (the sample's,
+                # or the calibration run's when the sample ran longer); v1's mode is unchanged
+                raise BlankRejected(f"the blank's run ends at {tb[-1]:.2f} min and a full run at "
+                                    f"{full:.2f} min: a stopped run, not a blank")
             try:
                 LOGGER.debug("Applying blank from %s", blank_path)
                 t, y = _apply_blank_and_clip(t, y, (tb, yb))

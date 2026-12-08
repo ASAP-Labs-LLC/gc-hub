@@ -144,6 +144,7 @@ def test_the_hubs_pause_stops_after_the_run_in_progress(kit):
 
 
 def test_abort_is_stopmethod_and_fails_the_row(kit):
+    kit.runner.abort_wait_s = 0.0     # v9.5.2: the autosampler wait is test_cs_abort_waits.py's
     _seq(kit, go(BLANK, [QC]))
     assert kit.run_until(lambda: (1, "running") in kit.reports())
     out = kit.runner.handle_request({"id": "csr_1", "op": "abort", "args": {},
@@ -274,6 +275,7 @@ def test_a_table_edited_at_the_pc_during_the_block_stops_it(kit):
 def test_an_abort_watched_when_the_agent_restarted_is_reported(tmp_path, hub, clock):
     """Round 3, B5: the abort's watch survives a restart as a report, never silence."""
     k = TableKit(tmp_path, hub, clock)
+    k.runner.abort_wait_s = 0.0     # v9.5.2: the autosampler wait is test_cs_abort_waits.py's
     k.runner.set_sequence(7)
     _seq(k, go(BLANK, [QC]))
     assert k.run_until(lambda: (1, "running") in k.reports())
@@ -290,10 +292,12 @@ def test_an_abort_watched_when_the_agent_restarted_is_reported(tmp_path, hub, cl
 
 def test_an_abort_right_after_a_restart_is_not_mistaken_for_an_old_one(tmp_path, hub, clock):
     k = TableKit(tmp_path, hub, clock)
+    k.runner.abort_wait_s = 0.0     # v9.5.2: the autosampler wait is test_cs_abort_waits.py's
     k.runner.set_sequence(7)
     _seq(k, go(BLANK, [QC]))
     assert k.run_until(lambda: (1, "running") in k.reports())
     k.runner = k.make_runner()                              # restarted; no pass yet
+    k.runner.abort_wait_s = 0.0
     k.runner.set_sequence(7)
     assert k.runner.handle_request({"id": "csr_5", "op": "abort", "args": {},
                                     "issued_by": "Ryan"}) == "sent"

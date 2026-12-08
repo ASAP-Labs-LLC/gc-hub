@@ -49,13 +49,13 @@ CMDLINE_STATES = ("ok", "not-found")      # v9.4: the command line (kept only wh
 # v9.5 (spec §28): the GC Hub macro's state on the GC PC (the agent's macrostate.STATES;
 # kept only when sent), and its version as gchub.mac names it
 MACRO_STATES = ("ok", "not-installed", "installed-not-running", "stopped", "offline", "stale",
-                "closed")
+                "closed", "starting")            # v9.5.1: starting, the minute after it opens
 MACRO_VERSION_RE = re.compile(r"[0-9A-Za-z.+\-]{1,40}")
 _INT_KEYS = ("method_on", "sequence_on")
 _BOOL_KEYS = ("control_enabled", "abort_supported", "vial_supported")
 _RUN_STATES = ("starting", "running")
 LIVE_KEYS = ("state", "since", "sequence_id", "gate_reason", "eta", "qc_only",
-             "service", "sequence_on")      # v9.1: the log's own sequence, for the cards
+             "service", "sequence_on", "start_stage", "run_status")      # v9.1: the log's own sequence, for the cards
 
 
 # ── refusals ────────────────────────────────────────────────────────────────
@@ -139,6 +139,32 @@ def _db(db):
 
 # ── the block ───────────────────────────────────────────────────────────────
 
+# v9.5.2 (Ryan: "it could read what step in the process it is in, like 'data capture: time
+# elapsed:' with a timer"): the agent's stage in plain words, ChemStation's RT (minutes in
+# the run) and when it was logged, the run's likely length, the vial and the sequence line
+RUN_STATUS_KEYS = ("stage", "run_time_min", "run_time_at", "expected_run_min", "vial",
+                   "seq_line")
+
+
+def _minutes(v: Any, top: float = 600.0) -> Optional[float]:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and \
+        0 <= v <= top else None
+
+
+def _whole_or_none(v: Any, top: int) -> Optional[int]:
+    return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= top else None
+
+
+def _run_status(raw: dict) -> dict:
+    stage = raw.get("stage")
+    return {"stage": stage[:80] if isinstance(stage, str) else None,
+            "run_time_min": _minutes(raw.get("run_time_min")),
+            "run_time_at": local_text(raw.get("run_time_at")),
+            "expected_run_min": _minutes(raw.get("expected_run_min")),
+            "vial": _whole_or_none(raw.get("vial"), 9999),
+            "seq_line": _whole_or_none(raw.get("seq_line"), 9999)}
+
+
 def clean_block(raw: Any) -> Optional[dict]:
     """The heartbeat's ``chemstation`` block, cleaned (contract §5)."""
     if raw is None:
@@ -165,6 +191,8 @@ def clean_block(raw: Any) -> Optional[dict]:
         out["macro_detail"] = v[:TEXT_MAX] if isinstance(v, str) else None
         v = raw.get("macro_version")
         out["macro_version"] = v if isinstance(v, str) and MACRO_VERSION_RE.fullmatch(v) else None
+    if "stage" in raw or "run_time_min" in raw:       # v9.5.2: what ChemStation is doing now
+        out.update(_run_status(raw))
     if "table_note" in raw:              # v9.4 round 3: why the lab's table wasn't put back
         v = raw.get("table_note")
         out["table_note"] = v[:TEXT_MAX] if isinstance(v, str) else None
@@ -303,7 +331,8 @@ def heartbeat_answer(iid: str, *, db=None) -> dict:
                # v9.5: phase 0's choices for the GC Hub macro (safe defaults until then)
                "macro_mode": s["macro_mode"], "macro_cp_guard": bool(s["macro_cp_guard"]),
                "macro_cmd_encoding": s["macro_cmd_encoding"],
-               "macro_install_allowed": bool(s["macro_install_allowed"])}
+               "macro_install_allowed": bool(s["macro_install_allowed"]),
+               "abort_wait_s": s["abort_wait_s"]}
     elif cs_rules.BRIDGE_LOCKED:
         # never saved: an explicit off (the defaults), not None, so an agent
         # that still has chemstation.enabled on (v9.0.0's) turns it off
@@ -312,7 +341,8 @@ def heartbeat_answer(iid: str, *, db=None) -> dict:
                "stuck_minutes": d["stuck_minutes"], "log_enabled": False,
                "macro_mode": d["macro_mode"], "macro_cp_guard": d["macro_cp_guard"],
                "macro_cmd_encoding": d["macro_cmd_encoding"],
-               "macro_install_allowed": d["macro_install_allowed"]}
+               "macro_install_allowed": d["macro_install_allowed"],
+               "abort_wait_s": d["abort_wait_s"]}
     seq = cs_store.sequences.active_for(iid, db=db) if row.get("enabled", 1) else None
     # v9.4: the state too (paused pauses ChemStation's own sequence; older agents read the id)
     return {"cs_config": cfg,
@@ -689,6 +719,9 @@ def link_sample(conn, iid: str, sample_id: int, *, run_id: Optional[int], lab_id
     if run is None:
         return None
     cs_store.runs.update(run["id"], sample_id=sample_id, db=conn)
+    why = cs_store.stopped_run_why(run)            # v9.5.1: reported stopped before its CDF came
+    if why:
+        store.samples.mark_stopped(sample_id, why, db=conn)
     return run["id"]
 
 
@@ -707,10 +740,15 @@ def refresh_live(*, db=None, now=None) -> None:
             fields = {"qc_only": bool(inst and inst.get("qc_only")),
                       "sequence_id": seq["id"] if seq else None, "gate_reason": None, "eta": None}
             if block:
-                fields.update(state=_state_of(block), since=local_text(block.get("acq_status_since")))
+                fields.update(state=_state_of(block), since=local_text(block.get("acq_status_since")),
+                              # v9.5.2: what ChemStation is doing now (v9.6's tray and cards)
+                              run_status=dict(_run_status(block),
+                                              polled_at=local_text(block.get("polled_at")))
+                              if block.get("stage") else None)
             if seq is not None:
                 v = sequences.view(seq["id"], db=db, now=now)
-                fields.update(gate_reason=(v["gate"] or {}).get("reason"), eta=v["eta"])
+                fields.update(gate_reason=(v["gate"] or {}).get("reason"), eta=v["eta"],
+                              start_stage=v.get("start_stage"))          # v9.5.2
             note_live(iid, **fields)
         except Exception:  # noqa: BLE001 - one GC never stops the others
             log.exception("cs_status: live refresh for %s failed", iid)

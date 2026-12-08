@@ -18,8 +18,11 @@
         9: 'Try each control once, with someone at the PC', 10: 'Remote control on',
     };
     const CONTROL_ITEMS = [1, 2, 3, 5, 8];           // run_setup_rules.CONTROL_ITEMS
-    const TRIAL_NEEDS = [1, 2, 3, 4, 5, 6, 7, 8];
-    const SWITCH_NEEDS = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+    // v9.5.1 (Ryan: "alerts should not stop GC setup"): Alerts (6) recommended, never needed
+    const TRIAL_NEEDS = [1, 2, 3, 4, 5, 7, 8];               // run_setup_rules.TRIAL_ITEMS
+    const SWITCH_NEEDS = [1, 2, 3, 4, 5, 7, 8, 9];           // run_setup_rules.SWITCH_ITEMS
+    const ALERTS_REMINDER = "No phone or computer gets alerts yet: you won't hear about a failed QC or a stuck run.";
+    const ALERTS_LINK = { text: 'Open Settings → Alerts', href: '/settings#alerts' };
     const TRY_OPS = [['load-method', 'Load a method'], ['run-vial', 'Run one vial'],
                      ['pause', 'Pause before the next'], ['abort', 'Abort']];
 
@@ -117,7 +120,9 @@
     // ── v9.5 (spec §28): the GC Hub macro, part 3's first block ─────────────
     const MACRO_WORDS = { 'ok': 'running', 'not-installed': 'not installed in ChemStation',
         'installed-not-running': 'installed, restart ChemStation once', 'stopped': 'stopped',
-        'offline': 'in an offline ChemStation session', 'stale': 'not answering', 'closed': 'ChemStation is closed' };
+        'offline': 'in an offline ChemStation session', 'stale': 'not answering', 'closed': 'ChemStation is closed',
+        // v9.5.1: the minute after ChemStation opens, before the macro's first heartbeat
+        'starting': 'starting\u2026 (it usually starts about 20 s after ChemStation opens)' };
     // locks installing can't help with: nothing can be asked of the GC's PC then
     const MACRO_NEEDS = ['not-reporting', 'agent-old', 'log-off'];
     const MACRO_ACTIONS = { check: 'Checking', install: 'Installing' };
@@ -225,10 +230,48 @@
         return { columns, rows: rows.map(r => columns.map(c => (r[c] === null || r[c] === undefined) ? '' : String(r[c]))) };
     }
 
+    // ── v9.5.1: a step's progress while the GC's PC works on it ──────────────
+    const SLOW_TEXT = "Taking longer than usual. ChemStation may be busy; nothing is wrong unless the GC's PC reports an error.";
+    const TABLE_DISCLOSURE = 'Show the table';
+    const WORKING_TEXT = "The GC's PC is working on it.";
+
+    /** 5 -> "5 s", 65 -> "1 min 5 s", 600 -> "10 min". */
+    function durationWords(sec) {
+        const s = Math.max(0, Math.round(Number(sec) || 0));
+        if (s < 60) return s + ' s';
+        if (s >= 600) return Math.round(s / 60) + ' min';
+        const m = Math.floor(s / 60), r = s % 60;
+        return m + ' min' + (r ? ' ' + r + ' s' : '');
+    }
+
+    /** A step's usual time: 40 -> "about 40 s", 75 or 90 -> "about 1½ min", 165 -> "about 3 min". */
+    function usualWords(sec) {
+        const s = Math.max(0, Number(sec) || 0);
+        if (s < 60) return 'about ' + Math.max(5, Math.round(s / 5) * 5) + ' s';
+        const halves = Math.round(s / 30);
+        const whole = Math.floor(halves / 2);
+        return 'about ' + whole + (halves % 2 ? '½' : '') + ' min';
+    }
+
+    /** A step taken by the GC's PC: {text, timing, slow} from the hub's progress, the
+        seconds since it took it (``running_s`` when the view was loaded, plus the time
+        since: never the browser's clock against the hub's) and its usual time. */
+    function progressWords(s, nowMs, loadedMs) {
+        const ran = typeof s.running_s === 'number'
+            ? s.running_s + Math.max(0, ((nowMs || 0) - (loadedMs || nowMs || 0)) / 1000) : null;
+        const usual = typeof s.usual_s === 'number' && s.usual_s > 0 ? s.usual_s : null;
+        const text = s.progress ? String(s.progress).replace(/\.$/, '') + '.' : WORKING_TEXT;
+        const timing = ran === null ? null
+            : durationWords(ran) + ' so far' + (usual ? '; usually ' + usualWords(usual) : '') + '.';
+        const slow = ran !== null && usual !== null && ran > 2 * usual ? SLOW_TEXT : null;
+        return { text, timing, slow };
+    }
+
     /** The view's steps -> one card each: {n, label, status (done|sent|refused|failed|todo),
-        text (plain words), rows ({columns, rows} of the table read back, or null), canRun
-        (no step is out at the GC's PC now), needsPerson (3 and 4)}. */
-    function stepsView(steps, nowMs) {
+        text (plain words), timing and slow (v9.5.1: while the GC's PC works on it), summary
+        (the table read back, in one line), rows ({columns, rows} of the table read back, or
+        null), canRun (no step is out at the GC's PC now), needsPerson (3 and 4)}. */
+    function stepsView(steps, nowMs, loadedMs) {
         const list = Array.isArray(steps) ? steps : [];
         const out = [1, 2, 3, 4].map(n => {
             const s = list.find(x => x && x.n === n) || { n };
@@ -236,7 +279,14 @@
             const live = LIVE_STATES.includes(state);
             let status = s.done === true ? 'done' : 'todo';
             let text = 'Not done yet.';
-            if (live) {
+            let timing = null, slow = null;
+            if (state === 'accepted') {
+                status = 'sent';
+                const w = progressWords(s, nowMs, loadedMs);
+                text = w.text;
+                timing = w.timing;
+                slow = w.slow;
+            } else if (live) {
                 status = 'sent';
                 text = 'Sent' + (s.issued_by ? ' by ' + s.issued_by : '') +
                        (s.issued_at ? ' ' + U.relTime(s.issued_at, nowMs) : '') + ": waiting for the GC's PC.";
@@ -252,17 +302,21 @@
             if (r && Array.isArray(r.missing_columns) && r.missing_columns.length) {
                 text += " ChemStation's table has no column " + r.missing_columns.join(', ') + '.';
             }
-            return { n, label: STEP_BUTTONS[n - 1], status, text, rows: tableOf(r), needsPerson: n >= 3, canRun: false };
+            return { n, label: STEP_BUTTONS[n - 1], status, text, timing, slow,
+                     summary: typeof s.summary === 'string' && s.summary ? s.summary : null,
+                     rows: tableOf(r), needsPerson: n >= 3, canRun: false };
         });
         const busy = out.some(s => s.status === 'sent');
         for (const s of out) s.canRun = !busy;
         return out;
     }
 
-    /** The view's restore (the lab's table put back) -> {text, status}. */
-    function restoreView(r) {
+    /** The view's restore (the lab's table put back) -> {text, status} (v9.5.1: and, while
+        the GC's PC works on it, timing and slow). */
+    function restoreView(r, nowMs, loadedMs) {
         if (!r || typeof r !== 'object') return { text: '', status: 'none' };
         const state = str(r.state);
+        if (state === 'accepted') return Object.assign({ status: 'sent' }, progressWords(r, nowMs, loadedMs));
         if (LIVE_STATES.includes(state)) return { text: "Sent: waiting for the GC's PC.", status: 'sent' };
         if (state === 'done') return { text: str(r.detail) || "The lab's table is back.", status: 'done' };
         return { text: (state === 'refused' ? 'Refused: ' : 'It failed: ') + String(r.error || 'no reason given').replace(/\.$/, '') + '.',
@@ -353,25 +407,47 @@
         return { open: false, canStart: missing.length === 0, text: 'No trial running.', why: missing.length ? 'Needs: ' + linesText(missing, cl.view) : '' };
     }
 
-    /** Item 10's switch: locked until 1–9 are done (and phase 0, opts.phase0); turning it
-        off is always allowed. */
+    /** The lines remote control still needs, as the page shows them: [{item, title, part,
+        href}] (v9.5.2: never "item <n>"; href is the line's anchor). */
+    function openLines(cl) {
+        return _missing(cl.items, SWITCH_NEEDS).map(n => {
+            const href = U.setupAnchor(n, cl.view);
+            return { item: n, title: lineTitle(n), href,
+                     part: href.indexOf('#live-') === 0 ? 'part 2, Live status and alerts' : 'part 3, Run from the hub' };
+        });
+    }
+
+    /** Item 10's switch: {on, canChange, text, open (the lines still needed, while it is
+        locked), reminder ({text, link} while no device has tested alerts and it is on or
+        can be turned on: never a lock)}. Turning it off is always allowed. On the macro
+        route (cl.fourSteps) the server decides, with no rule here: item 10's action
+        "control" (v9.5.1's hotfix: GC-2's switch stayed disabled on the DDE-era phase-0
+        check while the server allowed it). The DDE route keeps its own rule (phase 0,
+        opts.phase0, and the lines it needs). */
     function controlView(cl, controlEnabled, opts) {
+        const alertsOpen = !(_find(cl.items, 6) || {}).done;
+        const remind = () => (alertsOpen ? { text: ALERTS_REMINDER, link: ALERTS_LINK } : null);
         if (controlEnabled) {
             // on, but a control item has gone back to not done: the server holds every go
             const held = _missing(cl.items, CONTROL_ITEMS);
             if (held.length) {
-                return { on: true, canChange: true, text: 'On, but held: ' + linesText([held[0]], cl.view) + " isn't done" };
+                return { on: true, canChange: true, text: 'On, but held: ' + linesText([held[0]], cl.view) + " isn't done",
+                         open: [], reminder: remind() };
             }
-            return { on: true, canChange: true, text: 'On · turning it off stops control at once' };
+            return { on: true, canChange: true, text: 'On · turning it off stops control at once', open: [], reminder: remind() };
         }
-        // v9.5.1: on the macro route (the four steps) the DDE-era phase 0 flags (the vial variable,
-        // the abort command) are never set: item 9 (the four steps, done) is the server's rule there
-        if (cl.fourSteps !== true && phase0Blocks(opts)) return { on: false, canChange: false, text: 'Off · ' + PHASE0_WHY[0].toLowerCase() + PHASE0_WHY.slice(1) };
-        const missing = _missing(cl.items, SWITCH_NEEDS);
-        if (missing.length) {
-            return { on: false, canChange: false, text: 'Off · unlocks when these are done: ' + linesText(missing, cl.view) };
+        const open = openLines(cl);
+        const ready = { on: false, canChange: true, text: 'Off · ready to turn on', open: [], reminder: remind() };
+        if (cl.fourSteps === true) {
+            const ten = _find(cl.items, 10);
+            if (ten && ten.action === 'control') return ready;
+            return { on: false, canChange: false, reminder: null, open,
+                     text: open.length || !(ten && ten.detail) ? 'Off · unlocks when the rest is done' : 'Off · ' + lowerFirst(ten.detail) };
         }
-        return { on: false, canChange: true, text: 'Off · ready to turn on' };
+        if (phase0Blocks(opts)) return { on: false, canChange: false, text: 'Off · ' + PHASE0_WHY[0].toLowerCase() + PHASE0_WHY.slice(1),
+                                         open, reminder: null };
+        if (open.length) return { on: false, canChange: false, text: 'Off · unlocks when the rest is done', open, reminder: null };
+        return ready;
     }
 
     const TRY_WORDS = { done: 'worked', refused: 'refused', failed: 'failed', expired: 'expired', cancelled: 'cancelled' };
@@ -454,9 +530,10 @@
         const it = part.items.find(i => i.key === key);
         if (it.done || (it.state === 'do' && !it.blocked_by)) return '';
         if (it.state === 'na') return '';
+        // v9.5.1: the lines by name, never their numbers
         const can = part.items.filter(i => i.key !== key && i.key !== it.blocked_by && !i.done && i.state === 'do' && !i.blocked_by)
-            .map(i => i.n);
-        if (can.length) return 'Meanwhile you can do item' + (can.length === 1 ? ' ' : 's ') + listText(can) + '.';
+            .map(i => (U.setupItemTitle(i.key) !== String(i.key) ? U.setupItemTitle(i.key) : i.title || String(i.key)));
+        if (can.length) return 'Meanwhile you can do ' + (can.length === 1 ? 'this: ' : 'these: ') + listText(can) + '.';
         const other = parts.find(p => p !== part && p.available && !p.complete && p.next && !p.next.waiting);
         return other ? 'Meanwhile you can carry on with ' + other.title + ': ' + other.next.title + '.' : '';
     }
@@ -584,7 +661,8 @@
         acqWord, plainItem, meanwhileText, CONTROL_LOCKED, RUN_MINUTES, lineTitle, linesText,
         TITLES, CONTROL_ITEMS, TRIAL_NEEDS, SWITCH_NEEDS, TRY_OPS, CS_NAME_LABEL, PHASE0_WHY, phase0Ok, tickView,
         itemTitle, listText, lowerFirst, typedMatches, fromChecklist, bridgeSwitchView, logSwitchView, LOG_EXPLAIN,
-        itemStates, STEP_BUTTONS, BEFORE_STEP_2, stepsView, restoreView,
+        itemStates, STEP_BUTTONS, BEFORE_STEP_2, stepsView, restoreView, openLines, ALERTS_REMINDER,
+        durationWords, usualWords, progressWords, SLOW_TEXT, TABLE_DISCLOSURE,
         macroView, macroSettingsView, MACRO_MODES, MACRO_ENCODINGS, MACRO_WORDS, lockOf, helpHref,
         INSTALL_SWITCH_TEXT,
         whoText, trialCountdown, trialView, controlView, tryRows, pairingRows, csNameView,

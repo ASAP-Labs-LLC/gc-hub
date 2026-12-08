@@ -518,7 +518,12 @@ def test_setup_parts_settings_ticks_trial_switch(hub):
     # remote control: locked; the trial and its tick wait for the supervised test at the GC PC
     # (phase 0: its status block has no vial variable, no abort), and say that first
     assert _js(drv, "return document.querySelector('[data-testid=control-switch]').disabled;") is True
-    assert _text(drv, "control-text") == "Off · waits for the supervised test at the GC's computer"
+    if cs_rules.BRIDGE_LOCKED:
+        # v9.5.2: the macro route follows the server (item 10's action), and lists what is open
+        assert _text(drv, "control-text") == "Off · unlocks when the rest is done"
+        assert _js(drv, "return document.querySelectorAll('[data-testid=control-open] li').length;") >= 1
+    else:
+        assert _text(drv, "control-text") == "Off · waits for the supervised test at the GC's computer"
     if cs_rules.BRIDGE_LOCKED:
         # v9.4 (spec §27), v9.5 (§28): the line is the four phase-0 steps (not v9.0's trial);
         # they wait, greyed out, until the GC Hub macro runs on GC-2's computer

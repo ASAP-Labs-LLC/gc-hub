@@ -939,3 +939,90 @@ The header is fixed-width (47 characters): protocol 1, the file's number, a fres
 - **The final check of 600ff3a (three lows).** When a block is offered and `_not_ours` finds the hub's own unfinished rows, readiness has just passed, so they are emptied right there (`_clear` checks everything again itself) and the block goes on; only if that fails is it refused, the words saying when the rows were left ("left when the Edit Method window was open"), never as if the window still were. A block written into the table drops any earlier record, so a later try never calls the hub's own new block "someone's now". A new record resets the minute's wait. Tests: B8 for a write that stopped part-way, C3 (a block written whole, then refused, is kept as whole), C7.
 
 **Release.** Nothing ships to production until phase 0 passes on GC-2 (from a test copy). The switch-over is v9.5.0 (release notes drafted in `docs/release-notes/v9.5.0.md`).
+
+## 29. v9.5.2: say what a step is doing; faster reads; stopped runs; Alerts never gate (2026-12-07)
+
+From Ryan's first full run of Setup part 3 on GC-2 (v9.5.0).
+
+**Progress while a step runs.** The agent says how far a step is as each command file comes
+back (`MacroLink.phase`: "Reading ChemStation's table: row 23 of 60", "Putting the lab's table
+back: row 20 of 60", "Checking every number: 120 of 400 numbers"), posted from a thread of its
+own (`progress.Poster`: the newest words, at most every 2 s, never waited on). A step's
+progress rides its control report (`accepted` + `progress`); a hub block's writing and readback
+ride the run's report (`state: "progress"`, no state change, kept 60 s in memory). The page
+shows the words, the time so far and the usual time (the last time the step took on this GC,
+else GC-2's: read 75 s, write 115 s, put back 165 s); past twice the usual time, "Taking longer
+than usual. ChemStation may be busy; nothing is wrong unless the GC's PC reports an error."
+An error shows only when the GC's PC reports one or the step's own time runs out. A table read
+back is one line first ("60 rows read: vial 1 Blank, vial 2 the QC sample, then 58 samples …")
+and the table behind "Show the table", in a box of its own that never widens the page.
+
+**`starting`.** For ChemStation's first 60 s, with the GC Hub block in `user.mac` before it
+opened, the macro's state is "starting… (the GC Hub macro usually starts about 20 s after
+ChemStation opens)", not "didn't start with it".
+
+**Reads checked once.** A command file of reads only (Q) gets a quick pass 1 (header, each
+line's kind, END) and the full check once, right before each line runs; its first refused line
+stops the file and answers `R` with its tag. A file with any C or P line is checked whole first,
+as before, and in a file passed as reads only a line that is no read never runs. The heartbeat
+says `skip,qonce`. `GCHubQWhy$` tries the table's cells first. `macroprobe --bench` (read only,
+idle GC) times files of 25/75/150 reads of three shapes, and the same lines refused by the
+check, so the share of each part per read line is measured on the GC itself.
+
+**A stopped run is never a blank, and never a result.** A blank's trace must reach 80 % of a
+full run (the instrument's calibration run, else 8.0 min): decided when the CDF arrives, and
+checked again when a stored blank is picked (one that fails is set aside for good: `is_blank` 0,
+a review note); the hub's subtraction refuses a blank that stops before 80 % of the sample's run.
+A run the agent reported stopped (the hub's abort, "A run was stopped at the PC", "… by an
+instrument error") is a sample with status `stopped`: never computed, exported or uploaded,
+shown as "Stopped run".
+
+**Alerts never gate remote control; lines by name.** Alerts set up is recommended, never needed:
+the trial needs lines 1–5, 7, 8 and the switch 1–5, 7–9 (rules' numbers); while no device has
+tested alerts, the Remote control line reminds, never locks. Nothing a person reads names an
+internal item number: lines by their title and part ("Next: Allowed at the PC (part 3)").
+
+**From Ryan's first live sequence on GC-2 (2026-12-07).** *The abort waits for the
+autosampler:* StopMethod about 2 s after an injection landed in the autosampler's
+after-injection steps (the vial stayed in the turret); the log has no clear ALS-idle line
+(a normal injection logs no injector activity after RUN; NEWVIAL only at a sequence's load
+and after the abort), so an abort waits `abort_wait_s` (cs_settings, default 60, 20-600)
+after the injection: the runner queues the hub's Abort (its request's words "Stopping once
+the autosampler has put vial N back (m:ss left)", shown on the Run page), phase 0's
+abort-test waits the same; later, between runs or before an injection, at once. *Someone's
+table:* the agent's refusal carries `table {count, first, seq_on}`; the hub words it as
+the rule (`cs_table.words`), offers "Empty ChemStation's table (a copy is kept)" (admin,
+`POST /api/admin/instruments/<id>/chemstation/empty-table {expect: {count}}`, control
+request `empty-table`: the table still the one shown, a copy in `emptied-table-*.json`,
+`check_ready` before and right before DelTabRow), records who (`cs_table_emptied`), retries
+the refused run and resumes; "Put that table back" (`put-table-back`, only into an empty
+table). No check depends on ChemStation being in front. *A start in stages:* the view's
+`start_stage {n, text, since_s, usual_s, slow, action, run_id}` (0 refusal, 1 sent, 2
+writing, 3 read back, 4 getting the GC ready, 5 injected), also in the cards' live
+summary. *What ChemStation is doing now:* corelog reads `TOP: RT=` and keeps the last
+runs' lengths; the block carries `stage`, `run_time_min`, `run_time_at`,
+`expected_run_min`, `vial`, `seq_line` (cs_status `RUN_STATUS_KEYS`; the live summary's
+`run_status` adds `polled_at`); the status line "Data capture · 6:18 of about 11:36 · vial
+1 (Blank)" ticks from the page's read.
+
+**The review of 32cb3c6.** A table over `cb.MAX_ROWS` (200) rows is never emptied (nor kept
+by phase 0), a copy must hold every row, the table is read again right before DelTabRow, an
+empty/put-back in hand is recorded (`cs_table_op`) and reported after a restart with the
+copy's name, put-back takes the newest copy emptied and not back and uses `fix_left`; the
+table routes need the GC's name typed (as Abort's) and the hub compares the first rows too. A
+queued abort survives a restart (the drain record carries it), goes at once once the run has
+left RUN, and a new injection times it again. **A full run (the re-review of b9162fb)** is a
+fixed reference, never the GC's recent runs: `pipeline.full_run_ref(inst, method)` → the GC's
+own setting for the method (`cs_settings.run_minutes`, minutes 1-240), else the calibration
+run's length, else 8.0 min, with its source. Every sample is measured against it at
+processing time; one under 80 % is held `short_run` ("Short run: not computed (… a full run
+at 8.0 min, from the calibration run)"); the revision's notes record `full_run {min,
+source}` and a reprocess reuses it unless `use_current_full_run`. "Compute anyway" (a
+confirmation, `allow_short`) records "Computed on purpose though its run ends at X of Y min
+(by <name>, <date>)" in the revision's notes and the sample's review note. `_pick_blank`
+never demotes a blank: one that fails is skipped for that pick (`blank_skipped` in the
+notes); the lasting decision stays at arrival. The replay's `short-run-held` is proven
+against each case's own `run_frac` (exactly those under 80 % are held). A copy is marked
+`emptying_at` before DelTabRow, and such a copy can go back into an empty table.
+`STOPPED_DETAILS` adds ChemStation's own cut-short runs ("sequence stopped during the run",
+failed; "closed during the run", unknown).

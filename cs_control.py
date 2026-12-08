@@ -41,14 +41,17 @@ PUBLIC = ("id", "op", "args", "issued_by", "issued_at", "expires_at")
 STEP_ARGS = {"read-table": (), "write-test-table": ("qc_name", "method", "inst_name"),
              "run-test": ("qc_name", "inst_name"), "abort-test": ("qc_name", "inst_name"),
              "restore-table": ("inst_name",),
-             "macro-check": (), "install-macro": ()}          # v9.5: an op only
+             "macro-check": (), "install-macro": (),          # v9.5: an op only
+             # v9.5.2: someone's table emptied (a copy kept) and put back (cs_table)
+             "empty-table": ("inst_name", "count", "first"), "put-table-back": ("inst_name",)}
 RESULT_MAX = 64 * 1024
 # v9.4 round 3: how long an accepted request may run before the hub gives up on
 # it (the agent's own limits plus margin: run-test 3 h, abort-test 1 h)
 ACCEPTED_FOR = {"run-test": timedelta(hours=4), "abort-test": timedelta(hours=2),
                 "read-table": timedelta(minutes=30), "write-test-table": timedelta(minutes=30),
                 "restore-table": timedelta(minutes=30),
-                "macro-check": timedelta(minutes=10), "install-macro": timedelta(minutes=10)}
+                "macro-check": timedelta(minutes=10), "install-macro": timedelta(minutes=10),
+                "empty-table": timedelta(minutes=30), "put-table-back": timedelta(minutes=30)}
 ACCEPTED_DEFAULT = timedelta(minutes=15)
 GAVE_UP = ("unknown: no word from the GC PC %s after it took this request (its agent may have "
            "restarted); check ChemStation at the PC")
@@ -77,6 +80,13 @@ def _wake(iid: str) -> None:
         cond.notify_all()
 
 
+def _names_ok(xs: Any) -> bool:
+    """v9.5.2: the first rows' sample names as ChemStation holds them (compared, never
+    typed): up to three texts of at most 100 characters, no control characters."""
+    return isinstance(xs, list) and len(xs) <= 3 and all(
+        isinstance(x, str) and len(x) <= 100 and not any(ord(c) < 32 for c in x) for x in xs)
+
+
 def _clean_args(op: Any, args: Any) -> dict:
     if op not in cs_store.REQUEST_OPS:
         raise BadRequest(f"op must be one of {', '.join(cs_store.REQUEST_OPS)}")
@@ -97,6 +107,11 @@ def _clean_args(op: Any, args: Any) -> dict:
                 raise BadRequest(f"{key} is not a name ChemStation accepts")
         if "method" in args and not cs_rules.valid_method(args["method"]):
             raise BadRequest("method must be <NAME>.M")
+        if "count" in args and (not isinstance(args["count"], int) or isinstance(args["count"], bool)
+                                or not 0 <= args["count"] <= 10000):
+            raise BadRequest("count must be a whole number of rows")
+        if "first" in args and not _names_ok(args["first"]):
+            raise BadRequest("first must be up to three sample names")
         return {k: args[k] for k in keys}
     if args:
         raise BadRequest(f"{op} takes no arguments")
@@ -178,6 +193,8 @@ def report(iid: str, rid: Any, body: Any, *, db=None, now=None) -> tuple:
     raw_after = body.get("status_after")
     after = cs_status.clean_block(raw_after) if raw_after is not None else None
     result = _result(body.get("result"))
+    # v9.5.1: what the GC's PC is doing, while it does it (a step accepted, words only)
+    progress = _text(body.get("progress")) if state == "accepted" else None
     db = _db(db)
     now = utc_now(now)
     with store.connection(db) as conn:
@@ -194,6 +211,14 @@ def report(iid: str, rid: Any, body: Any, *, db=None, now=None) -> tuple:
             if cur in DEAD:
                 return 409, {"error": f"the request was {cur}; do not run it", "state": cur}
             if cur == state:
+                if progress is not None and req["op"] in STEP_ARGS:
+                    import run_setup
+                    run_setup.step_progress(iid, rid, progress, db=conn, now=now)
+                    live.publish("instrument", {"instrument_id": iid})
+                elif progress is not None and req["op"] == "abort":
+                    import sequences         # v9.5.2: an abort waiting for the autosampler
+                    sequences.note_abort_words(iid, rid, progress, now)
+                    live.publish("instrument", {"instrument_id": iid})
                 return 200, {"ok": True}
             if cur in ENDED:
                 return 409, {"error": f"the request already ended ({cur})", "state": cur}
@@ -214,6 +239,9 @@ def report(iid: str, rid: Any, body: Any, *, db=None, now=None) -> tuple:
         import run_setup                     # v9.4: the Setup page's step records
         run_setup.step_reported(iid, rid, state, detail=fields.get("detail"),
                                 error=fields.get("error"), result=result, db=db, now=now)
+    if req["op"] in ("empty-table", "put-table-back"):
+        import cs_table                      # v9.5.2: who emptied it; the sequence resumes
+        cs_table.reported(iid, req, state, result, db=db, now=now)
     live.publish("instrument", {"instrument_id": iid})
     return 200, {"ok": True}
 

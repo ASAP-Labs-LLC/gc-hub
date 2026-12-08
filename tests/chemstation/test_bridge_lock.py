@@ -87,7 +87,8 @@ def test_the_heartbeat_sends_the_bridge_off_whatever_the_row_says(locked_hub):
         "enabled": False, "instrument": 2, "dde_service": None, "stuck_minutes": 15,
         "log_enabled": False,                                   # v9.1
         "macro_mode": "cp", "macro_cp_guard": True,
-        "macro_cmd_encoding": "utf-16-le", "macro_install_allowed": False}             # v9.5: until phase 0 says
+        "macro_cmd_encoding": "utf-16-le", "macro_install_allowed": False,
+        "abort_wait_s": 60}             # v9.5: until phase 0 says
 
 
 def test_the_heartbeat_guard_holds_on_its_own(locked_hub, monkeypatch):
@@ -167,7 +168,7 @@ def test_the_rules_keep_item_1_open_while_locked():
     # the log switch there, and the lock's reason is on item 9
     assert (one["done"], one["detail"], one["action"]) == (False, run_setup_rules.LOG_OFF_TEXT,
                                                            "log-bridge")
-    assert run_setup_rules.items(dict(facts, bridge_locked=TEXT))[1]["detail"] == "Waits for item 1."
+    assert run_setup_rules.items(dict(facts, bridge_locked=TEXT))[1]["detail"] == "Waits for Read ChemStation's log (part 2)."
     assert run_setup_rules.items(dict(facts, bridge_locked=TEXT))[8]["detail"].startswith(
         "Remote control is locked: ")                            # v9.4/v9.5: not DDE
 
@@ -231,7 +232,8 @@ def test_the_heartbeat_rewrites_an_on_row_it_reads(locked_hub):
 OFF = {"enabled": False, "instrument": 1, "dde_service": None, "stuck_minutes": 10,
        "log_enabled": False,                                    # v9.1
        "macro_mode": "cp", "macro_cp_guard": True,
-        "macro_cmd_encoding": "utf-16-le", "macro_install_allowed": False}              # v9.5: the safe defaults
+        "macro_cmd_encoding": "utf-16-le", "macro_install_allowed": False,
+        "abort_wait_s": 60}              # v9.5: the safe defaults
 
 
 @pytest.mark.parametrize("iid", ["gc1", "gc2", "gc3"])          # gc3 is disabled

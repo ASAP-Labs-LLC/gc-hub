@@ -1303,8 +1303,14 @@ heartbeat's age and how far the answer got, and waits a minute more for it;
 a read is tried once more, a command never.
 
 **For diagnosis at the GC PC:** `python -B -m gc_agent.chemstation.macroprobe`
-(`--locate`, `--status`, `--ping`, `--read-shapes`, `--ready`, `--windows`, `--read-table`; the table steps
-with `--i-am-at-the-pc`; the phase-0 handoff lists them). `--stop-macro`
+(`--locate`, `--status`, `--ping`, `--read-shapes`, `--ready`, `--windows`, `--read-table`,
+`--bench` (v9.5.2, read only, idle GC: files of 25, 75 and 150 reads timed whole and refused by
+the macro's check, so it prints where a read line's time goes); the table steps
+with `--i-am-at-the-pc`; the phase-0 handoff lists them).
+
+**v9.5.2's macro** checks a file of reads once (the heartbeat says `skip,qonce`): after updating,
+Install on GC-x again from Setup part 3 (or the tray) and restart ChemStation once. An older
+macro keeps working (it checks every read twice); `--bench` says which one it measured. `--stop-macro`
 refuses while ChemStation's log shows a sequence on: the hub's block stops by
 itself at its QC, and Abort or Pause on the run page stop it sooner.
 

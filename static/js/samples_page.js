@@ -256,7 +256,14 @@
                             onclick: (ev) => ev.stopPropagation() });
         }
         return h('button', { type: 'button', className: 'fix', 'data-testid': 'row-fix', text: fix.label,
-                             onclick: (ev) => { ev.stopPropagation(); reprocess([f.sample_id]); } });
+                             onclick: async (ev) => {
+                                 ev.stopPropagation();
+                                 if (fix.action === 'reprocess-short') {
+                                     // v9.5.2 review: on purpose, said so for good on the result
+                                     if (!(await askConfirm(L.computeAnywayText(f)))) return;
+                                     reprocess([f.sample_id], { allow_short: true });
+                                 } else reprocess([f.sample_id]);
+                             } });
     }
 
     function renderList() {
@@ -1378,8 +1385,8 @@
         SH.toast(ok ? 'Link copied' : 'Copy this link: ' + url, ok ? undefined : 'err');
     }
 
-    async function reprocess(ids) {
-        const r = await postJSON('/api/reprocess', { sample_ids: ids });
+    async function reprocess(ids, extra) {
+        const r = await postJSON('/api/reprocess', Object.assign({ sample_ids: ids }, extra || {}));
         if (!r.ok) { SH.toast(errText(r, 'Re-process'), 'err'); return; }
         const refused = (r.body.refused || []).length;
         SH.toast(r.body.count ? 'Re-processing ' + L.plural(r.body.count, 'sample') + (refused ? ' · ' + refused + ' refused' : '') : 'Nothing was queued' + (refused ? ': ' + r.body.refused[0].error : ''),

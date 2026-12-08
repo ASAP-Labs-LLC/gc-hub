@@ -24,11 +24,15 @@ def kit(tmp_path, clock):
     return k
 
 
-def _installed(tmp_path):
+def _installed(tmp_path, at=None):
+    """Installed; ``at``: user.mac's time (the install), else now (the real clock)."""
     (tmp_path / "pc").mkdir()
     g = GC2(tmp_path / "pc")
     mi.install(g.locate(), MAILBOX, version="9.5.0")
-    return g.locate()
+    found = g.locate()
+    if at is not None:
+        os.utime(found.user_mac, (at, at))
+    return found
 
 
 def test_running(kit):
@@ -80,7 +84,8 @@ def test_a_start_after_the_stop_means_the_macro_didnt_start(kit, tmp_path):
     (kit.box / "stop.txt").write_text("x")
     kit.mac.advance(3)
     found = _installed(tmp_path)
-    started = datetime.fromtimestamp(kit.clock() + 60)
+    started = datetime.fromtimestamp(kit.clock() + 5)        # ChemStation started after it ...
+    kit.mac.advance(95)                                        # ... 90 s ago: past the minute
     s = ms.read(kit.link, running=True, found=found, cs_started=started)
     assert s.state == "installed-not-running" and "didn't start" in s.detail
     # GC-2's Part B (B.04.03): the message line ends ChemStation's start-up on its own
@@ -113,3 +118,62 @@ def test_installed_reads_the_block_the_file_and_the_version(tmp_path):
     assert mi.installed(found) == (True, True, "9.5.0")
     (tmp_path / "pc2").mkdir()
     assert mi.installed(GC2(tmp_path / "pc2").locate()) == (False, False, None)
+
+
+# ── v9.5.1: the first minute after ChemStation starts (GC-2, 2026-12-07) ─────
+STARTING = "starting\u2026 (the GC Hub macro usually starts about 20 s after ChemStation opens)"
+
+
+def test_the_minute_after_chemstation_starts_says_starting_not_didnt_start(kit, tmp_path):
+    """GC-2 after the hub-sent install: agent.log said "didn't start with it" at 16:01:15
+    and "running" at 16:01:39; the macro takes about 20-25 s after ChemStation's start."""
+    (kit.box / "stop.txt").write_text("x")
+    kit.mac.advance(3)
+    found = _installed(tmp_path, at=kit.clock())              # installed, then ChemStation ...
+    started = datetime.fromtimestamp(kit.clock() + 5)          # ... restarted
+    kit.mac.advance(30)                                        # 25 s after ChemStation's start
+    s = ms.read(kit.link, running=True, found=found, cs_started=started)
+    assert s.state == "starting" and s.words() == STARTING
+    kit.mac.advance(36)                                        # 61 s: no heartbeat yet
+    s = ms.read(kit.link, running=True, found=found, cs_started=started)
+    assert s.state == "installed-not-running" and "didn't start" in s.detail
+
+
+def test_a_first_start_after_installing_says_starting(tmp_path, clock):
+    k = Kit(tmp_path, clock)                                   # never started
+    found = _installed(tmp_path, at=clock() - 30)
+    started = datetime.fromtimestamp(clock() - 10)
+    s = ms.read(k.link, running=True, found=found, cs_started=started)
+    assert s.state == "starting" and s.words() == STARTING
+    clock.advance(60)
+    s = ms.read(k.link, running=True, found=found, cs_started=started)
+    assert s.state == "installed-not-running" and "restart ChemStation once" in s.detail
+
+
+def test_a_heartbeat_from_before_the_restart_is_starting_for_a_minute(kit, tmp_path):
+    """ChemStation ended without the macro saying so (killed): its last heartbeat stays."""
+    for cp in kit.mac.cps.values():                            # ChemStation gone with it
+        cp.blocked = True
+    kit.mac.advance(30)
+    found = _installed(tmp_path, at=kit.clock() - 60)
+    started = datetime.fromtimestamp(kit.clock() - 5)
+    s = ms.read(kit.link, running=True, found=found, cs_started=started)
+    assert s.state == "starting"
+    kit.mac.advance(60)
+    s = ms.read(kit.link, running=True, found=found, cs_started=started)
+    assert s.state == "stale"
+
+
+def test_starting_has_words_and_a_help_anchor():
+    assert "starting" in ms.STATES and ms.WORDS["starting"] == STARTING
+    assert ms.HELP_ANCHOR["starting"] == "lock-starting"
+
+
+def test_installed_after_chemstation_opened_is_restart_once_never_starting(tmp_path, clock):
+    """The block went into user.mac after ChemStation's start: it starts only at the next
+    start, so even in that first minute it is "restart ChemStation once"."""
+    k = Kit(tmp_path, clock)
+    started = datetime.fromtimestamp(clock() - 20)
+    found = _installed(tmp_path, at=clock() - 5)
+    s = ms.read(k.link, running=True, found=found, cs_started=started)
+    assert s.state == "installed-not-running" and "restart ChemStation once" in s.detail

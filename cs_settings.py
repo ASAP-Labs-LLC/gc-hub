@@ -42,7 +42,13 @@ DEFAULTS = {"bridge_enabled": False, "cs_instrument": 1, "dde_service": None,
             "macro_cmd_encoding": "utf-16-le",
             # stage-2 review: installing the GC Hub macro from the hub is off until an admin
             # allows it for this GC (the tray's own Install is a person at the PC)
-            "macro_install_allowed": False}
+            "macro_install_allowed": False,
+            # v9.5.2 (GC-2's step 4: a StopMethod 2 s after the injection left the vial in the
+            # turret): an abort waits this long after the injection, for the autosampler
+            "abort_wait_s": 60,
+            # v9.5.2 (the re-review of b9162fb): a full run's length per method on this GC,
+            # minutes ({"SIMDISB.M": 11.6}); a sample under 80 % of it is a short run
+            "run_minutes": {}}
 MACRO_MODES = ("cp", "direct")
 MACRO_ENCODINGS = ("utf-16-le", "ansi")
 # what phase 0 decides: four steps recorded with other values are asked for again
@@ -153,6 +159,16 @@ def clean(raw: Mapping | None, *, base: Mapping | None = None) -> dict:
     if out["macro_cmd_encoding"] not in MACRO_ENCODINGS:
         raise CsSettingsError("macro_cmd_encoding", 'The command files\' encoding must be '
                                                     '"utf-16-le" or "ansi".')
+    runs = out["run_minutes"]
+    if not isinstance(runs, Mapping) or len(runs) > 50 or not all(
+            isinstance(k, str) and 0 < len(k.strip()) <= 64 and isinstance(v, (int, float))
+            and not isinstance(v, bool) and 1 <= v <= 240 for k, v in runs.items()):
+        raise CsSettingsError("run_minutes", "A run's length must be minutes from 1 to 240 for "
+                                             "each method name.")
+    out["run_minutes"] = {k.strip().upper(): v for k, v in runs.items()}
+    if not _whole(out["abort_wait_s"], 20, 600):
+        raise CsSettingsError("abort_wait_s", "Abort waits for the autosampler must be a whole "
+                                              "number of seconds from 20 to 600.")
     if not isinstance(out["macro_install_allowed"], bool):
         raise CsSettingsError("macro_install_allowed",
                               "Allow installing the GC Hub macro must be true or false.")

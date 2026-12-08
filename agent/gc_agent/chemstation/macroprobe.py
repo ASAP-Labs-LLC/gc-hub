@@ -21,6 +21,7 @@ from .cmderrors import CmdError
 AT_PC = "--i-am-at-the-pc"
 INSTALL_FLAG = "--yes-install-into-chemstation"
 READS = ("--locate", "--stage", "--status", "--ping", "--read-table", "--ready", "--windows",
+         "--bench",
          "--read-shapes")
 CHANGES = ("--write-test-table", "--run-test", "--stop-test", "--restore-table", "--stop-macro",
            "--probe-refusal")
@@ -65,6 +66,9 @@ Read-only (no flag):
                       with the probe renamed away; --broken: with a deliberately broken probe
   --status            the macro's heartbeat: age, count, processor, mode, time limit
   --ping              three round trips: an empty file, GCHubEq(1, 1), and a read that must fail
+  --bench             where a read line's time goes (idle GC only, read only): files of 25, 75
+                      and 150 reads ("1", a TabVal, a TabText$), and the same lines refused
+                      after the macro's first check (nothing runs), timed; per line and per file
   --read-shapes       every read shape the product uses, each in a command file of its own,
                       pass or fail with the value or ChemStation's words (idle GC only)
   --ready             whether ChemStation may start a sequence now, guard by guard
@@ -261,6 +265,8 @@ def _run(op, opts, no_follow, say, box, cs_box, link_for, log_path, clock, sleep
             return _ping(say, link, sent)
         if op == "--read-shapes":
             return _read_shapes(say, link, log_path, opts["--instrument"])
+        if op == "--bench":
+            return _bench(say, link, log_path, opts["--instrument"], sent)
         if op == "--probe-refusal":
             return _probe_refusal(say, link)
         return _table_op(op, opts, no_follow, say, link, sent, log_path, clock, sleep)
@@ -620,6 +626,76 @@ def _read_shapes(say, link, log_path, instrument):
         "%d of %d read shapes failed." % (failed, len(results)))
     say("Only read: nothing in ChemStation was changed.")
     return 1 if failed else 0
+
+
+BENCH_N = (25, 75, 150)
+BENCH_TRIES = 2              # each file timed this many times, the quickest kept
+BENCH_REFUSE = "SaveSequence"    # a line the macro refuses in its first check: nothing runs
+
+
+def _bench(say, link, log_path, instrument, sent):
+    """v9.5.1 (GC-2 on v9.5.0: about 55 ms a read line, 75 s to read a 60-row table):
+    where a read line's time goes. For each shape and N, a file of N reads (both of the
+    macro's checks, then Evaluate and Print, line by line) and the same N lines with one
+    line the macro refuses at the end (its first check only: nothing runs), each the
+    quickest of ``BENCH_TRIES``; an empty file's round trip is the per-file part. Read
+    only, idle GC only."""
+    from . import phase0
+    st, why = _log_state(log_path, instrument)
+    if st is None:
+        say(why + ". Nothing was sent.")
+        return 1
+    if not phase0.idle(st):
+        say(phase0.NOT_IDLE + ". Nothing was sent.")
+        return 1
+    state, why = link.status()
+    if state != "ok":
+        say("The GC Hub macro isn't running in ChemStation (%s). Nothing was sent." % why)
+        return 1
+    hb = link.heartbeat()
+    once = hb is not None and "qonce" in getattr(hb, "caps", [])
+    say("The GC Hub macro in ChemStation %s." % (
+        "checks a file of reads once, line by line as it runs (v9.5.1)" if once else
+        "checks every read twice, the whole file first (before v9.5.1)"))
+    row = 1 if (link.ask([cb.row_count()])[0].strip() or "0") not in ("0", "") else 0
+    shapes = [("a number", cb.number_probe().text),
+              ("a TabVal", cb.cell(row, "Vial", number=True).text),
+              ("a TabText$", cb.cell(row, "SampleName", number=False).text)]
+
+    def timed(fn):
+        best = None
+        for _ in range(BENCH_TRIES):
+            t0 = link.clock()
+            fn()
+            took = link.clock() - t0
+            best = took if best is None else min(best, took)
+        return best
+
+    empty = timed(link.ping)
+    say("An empty command file there and back: %.2f s (the per-file part: writing it, the "
+        "macro picking it up, its answer)." % empty)
+    say("%-11s %4s  %11s  %24s" % ("read", "N", "read file", "refused (its check, pass 1)"))
+    per = []
+    for label, text in shapes:
+        full, check = {}, {}
+        for n in BENCH_N:
+            lines = [("Q", text)] * n
+            full[n] = timed(lambda: link._roundtrip(lines, False))
+            check[n] = timed(lambda: link.raw(lines + [("C", BENCH_REFUSE)]))
+            say("%-11s %4d  %9.2f s  %22.2f s" % (label, n, full[n], check[n]))
+        lo, hi = BENCH_N[0], BENCH_N[-1]
+        line = (full[hi] - full[lo]) / (hi - lo)
+        chk = (check[hi] - check[lo]) / (hi - lo)
+        per.append((label, text, line, chk))
+    del sent[:]                                   # the bench's own files: not listed one by one
+    say("")
+    for label, text, line, chk in per:
+        say("%s (%s): %.1f ms per read line; its check (pass 1) %.1f ms, so %s %.1f ms"
+            % (label, text, line * 1000, chk * 1000,
+               "Evaluate and Print (the check itself counted once)" if once else
+               "the second check, Evaluate and Print", (line - chk) * 1000))
+    say("Only read: nothing in ChemStation was changed (the refused files ran nothing).")
+    return 0
 
 
 def _stop_macro(say, link, clock, sleep, log_path=None, instrument="1"):

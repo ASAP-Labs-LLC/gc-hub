@@ -309,6 +309,12 @@ BUSY_TIMEOUT_MS = 10000
 STATUSES: tuple[str, ...] = (
     "received", "awaiting_calibration", "pending_corrections", "final",
     "raw_only", "error", "other_method", "review_method",
+    # v9.5.1: a run the agent reported stopped (the hub's abort, a person at the PC, an
+    # instrument error): never a blank, never computed, exported or uploaded
+    "stopped",
+    # v9.5.2 review: a run far shorter than a full run (a stopped run whose report came
+    # after its CDF): never computed, exported or uploaded unless a person asks
+    "short_run",
 )
 INJECTION_DT_SOURCES: tuple[str, ...] = ("cdf", "mtime", "csv")
 CONFLICT_RESOLUTIONS: tuple[str, ...] = ("kept-existing", "replaced")
@@ -334,6 +340,8 @@ EVENT_KINDS: tuple[str, ...] = (
     "qc_only_started", "qc_only_ended",
     # lane W (spec D19, §23): LEM-down vetting on/off and each approval
     "vetting_on", "vetting_off", "vetting_approved",
+    # v9.5.2: someone's table in ChemStation emptied from the hub (a copy kept), put back
+    "cs_table_emptied", "cs_table_put_back",
 )
 
 Db = Union[None, str, os.PathLike, sqlite3.Connection]
@@ -1600,8 +1608,18 @@ class samples:  # noqa: N801
                 (instrument_id, lab_id, dt, dt, dt)))
 
     @staticmethod
+    def mark_stopped(sample_id: int, why: str, *, db: Db = None) -> bool:
+        """v9.5.1: ``sample_id`` is a stopped run (status ``stopped``, ``is_blank`` 0,
+        ``error`` why). True when it changed."""
+        with _writing(db) as conn:
+            cur = conn.execute("UPDATE samples SET status='stopped', is_blank=0, error=? "
+                               "WHERE id=? AND status<>'stopped'", (why, sample_id))
+            return cur.rowcount > 0
+
+    @staticmethod
     def latest_blank(instrument_id: str, at: str, method_names: Sequence[str], *,
-                     exclude_sample_id: Optional[int] = None, db: Db = None) -> Optional[dict]:
+                     exclude_sample_id: Optional[int] = None, exclude_ids: Sequence[int] = (),
+                     db: Db = None) -> Optional[dict]:
         """The latest genuine blank (``is_blank=1``, with a stored CDF) on this
         instrument injected at or before ``at``, whose ``method_name`` is one of
         ``method_names`` (the names mapped to the sample's hub method). Blanks
@@ -1616,6 +1634,10 @@ class samples:  # noqa: N801
         if exclude_sample_id is not None:
             sql += " AND id<>?"
             args.append(exclude_sample_id)
+        skip = [int(i) for i in (exclude_ids or ())]
+        if skip:                          # v9.5.2: blanks a pick skipped (too short a run)
+            sql += f" AND id NOT IN ({_in(skip)})"
+            args.extend(skip)
         with connection(db) as conn:
             return _row(conn.execute(sql + " ORDER BY injection_dt DESC, cdf_sha256 DESC LIMIT 1", args).fetchone())
 

@@ -401,6 +401,11 @@ class MacroLink:
         self.late_wait_s = LATE_WAIT_S
         self._facts = None           # the last file's timeout facts, for its record
         self._judged = None          # the heartbeat status() last judged "ok"
+        # v9.5.1: a step's progress while it runs (Ryan on GC-2: a spinner for minutes looked
+        # like an error). ``progress(text)``: said as each command file comes back, inside
+        # a ``phase``; best effort, never relied on
+        self.progress = None
+        self._phases = []
         self._stall_s = 0.0          # ...and the seconds its stall took (a late answer used)
         self._retry_of = None        # a read sent again: the number it replaces
         self.last_seq = self._tidy()
@@ -650,6 +655,41 @@ class MacroLink:
                 self.sleep(WINDOW_RECHECK_S)
         return why
 
+    @contextlib.contextmanager
+    def phase(self, words, unit, total, per=1):
+        """While in it, each command file that comes back says how far it is: "<words>:
+        row 23 of 60" (``unit`` "row") or "<words>: 20 of 45 commands" ("command");
+        ``per``: lines or commands to one unit (a row's cells)."""
+        ph = {"words": words, "unit": unit, "total": max(0, int(total)),
+              "per": max(1, int(per)), "items": 0}
+        self._phases.append(ph)
+        try:
+            yield ph
+        finally:
+            self._phases.remove(ph)
+
+    def _advance(self, items):
+        """``items`` more lines or commands came back: the innermost phase says so."""
+        if not self._phases:
+            return
+        ph = self._phases[-1]
+        ph["items"] += items
+        done = min(ph["total"], ph["items"] // ph["per"])
+        rows_of = ph.get("rows_of")
+        if rows_of:              # commands row by row: a row once its last command is in
+            k = min(ph["items"], len(rows_of))
+            done = rows_of[k - 1] - (1 if k < len(rows_of) and rows_of[k] == rows_of[k - 1]
+                                     else 0) if k else 0
+        if ph["unit"] == "row":
+            text = "%s: row %d of %d" % (ph["words"], done, ph["total"])
+        else:
+            text = "%s: %d of %d %ss" % (ph["words"], done, ph["total"], ph["unit"])
+        if self.progress is not None:
+            try:
+                self.progress(text)
+            except Exception:                    # a report never stops the step
+                log.exception("progress report failed")
+
     def alive(self):
         """What the heartbeat says, without asking ChemStation's own processor (CP)
         anything: for whoever only needs the macro running. A read never touches CP
@@ -719,12 +759,14 @@ class MacroLink:
                 if err is None:
                     done += 1
                     continue
+                self._advance(i)
                 skipped = sum(1 for t2 in tags[i + 1:]
                               if (ans.status.get(t2) or [""])[0] == "SKIPPED")
                 raise type(err)("%s (%d of %d commands ran before it; %d skipped after it in its "
                                 "file; %d not sent)" % (err.reason, done, len(cmds), skipped,
                                                        len(cmds) - at - len(chunk)))
             at += len(chunk)
+            self._advance(len(chunk))
 
     def ask(self, exprs, tolerant=False):
         exprs = list(exprs)
@@ -744,6 +786,7 @@ class MacroLink:
             chunk = exprs[at:at + MAX_LINES]
             ans, tags, extra = self._ask_file([("Q", e.text) for e in chunk], deadline)
             deadline += extra                      # a stall's own time isn't the readback's
+            self._advance(len(chunk))
             for tag, e in zip(tags, chunk):
                 st = ans.status.get(tag) or ["MISSING"]
                 if st[0] == "OK" and tag in ans.values:

@@ -34,7 +34,7 @@ def test_item_1_is_the_log_switch_while_locked():
     assert (one["title"], one["done"], one["action"]) == ("Read ChemStation's log", False,
                                                           "log-bridge")
     assert "nothing is ever sent to ChemStation" in one["detail"]
-    assert item(2, log_bridge=False)["detail"] == "Waits for item 1."
+    assert item(2, log_bridge=False)["detail"] == "Waits for Read ChemStation's log (part 2)."
 
 
 def test_item_1_done_when_the_agent_reads_the_log():

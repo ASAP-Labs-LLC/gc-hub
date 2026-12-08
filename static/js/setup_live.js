@@ -90,7 +90,11 @@
         function settings() { return Object.assign({}, SL.SETTINGS_DEFAULTS, (st.cl && st.cl.settings) || {}); }
         // phase 0: the GC PC's status block says the vial variable and abort work (the hub
         // refuses item 9's tick, the trial and the switch until then)
-        function phase0() { return { phase0: RS.phase0Ok(st.cs ? st.cs.block : null) }; }
+        // v9.5.2: on the macro route (the four steps) the DDE-era phase 0 flags (the vial
+        // variable, the abort command) are never set and never apply: the server's rules do
+        function phase0() {
+            return { phase0: st.cl && st.cl.fourSteps === true ? true : RS.phase0Ok(st.cs ? st.cs.block : null) };
+        }
         function view() { return (st.cl && st.cl.view) || {}; }
 
         // a line is being edited while a person types in it (a field or a select has focus);
@@ -309,21 +313,61 @@
                         if (!a) return;
                     }
                     post(ADMIN + '/chemstation/settings', { control_enabled: want }, it.key, want ? 'Remote control is on.' : 'Remote control is off.');
-                })];
+                }), ...controlOpenEls(cv)];
             },
         };
 
+        // v9.5.2: while the switch is locked, exactly what is still open, each line by its
+        // title and part, linked (and its own action, where it has one); Alerts only as a
+        // reminder, never a lock
+        function controlOpenEls(cv) {
+            const out = [];
+            if (cv.open && cv.open.length) {
+                out.push(h('p', { className: 'rs-d', text: 'Still to do:' }),
+                    h('ul', { className: 'rs-open', 'data-testid': 'control-open' }, ...cv.open.map(o => {
+                        const key = window.GCUi ? window.GCUi.setupKey(o.item) : null;
+                        const plain = key ? RS.plainItem(key, { gc: NAME, view: view(), done: false, locked: !!st.cl.bridgeLocked,
+                                                                fourSteps: st.cl.fourSteps }) : {};
+                        const act = plain && plain.link ? h('a', { className: 'link', 'data-testid': 'control-open-action',
+                            href: plain.link.edit ? '/instruments/' + enc(IID) + '?edit=1' : plain.link.href, text: plain.link.text }) : null;
+                        return h('li', {}, h('a', { className: 'link', href: o.href, text: o.title }), ' (' + o.part + ')',
+                                 act ? ' · ' : null, act);
+                    })));
+            }
+            if (cv.reminder) {
+                out.push(h('p', { className: 'rs-msg warn', 'data-testid': 'alerts-reminder' }, cv.reminder.text + ' ',
+                    h('a', { className: 'link', href: cv.reminder.link.href, text: cv.reminder.link.text })));
+            }
+            return out;
+        }
+
         // ── v9.4 (spec §27): the four phase-0 steps, sent to the GC's PC from here ──
-        function tableEl(t) {
-            return h('div', { className: 'tablewrap' }, h('table', { className: 'tbl rs-mini', 'data-testid': 'step-table' },
+        // v9.5.1 (Ryan: "step 5.1 stretches past the screen when it gets the sequence back"):
+        // a one-line summary first; the table behind "Show the table", in a box of its own
+        // (its own scrolling, the header and first column kept in view) that never widens the page
+        function tableEl(t, summary, key) {
+            const open = !!(st.openTables && st.openTables[key]);      // kept across re-renders
+            const table = h('table', { className: 'tbl rs-mini', 'data-testid': 'step-table' },
                 h('thead', {}, h('tr', {}, ...t.columns.map(c => h('th', { scope: 'col', text: c })))),
-                h('tbody', {}, ...t.rows.map(r => h('tr', {}, ...r.map(v => h('td', { text: v })))))));
+                h('tbody', {}, ...t.rows.map(r => h('tr', {}, ...r.map(v => h('td', { text: v }))))));
+            return h('div', { className: 'rs-tableblock' },
+                summary ? h('p', { className: 'rs-d', 'data-testid': 'step-summary', text: summary }) : null,
+                h('details', { className: 'rs-tabledetails', 'data-testid': 'step-table-box', open: open || null,
+                               ontoggle: (e) => { st.openTables = Object.assign({}, st.openTables, { [key]: e.target.open }); } },
+                    h('summary', { text: RS.TABLE_DISCLOSURE + ' (' + t.rows.length + ' rows, ' + t.columns.length + ' columns)' }),
+                    h('div', { className: 'rs-tablebox', tabindex: '0', role: 'region',
+                               'aria-label': 'The table read back' }, table)));
+        }
+
+        function progressEls(x, prefix) {
+            return [x.timing ? h('p', { className: 'rs-d', 'data-testid': prefix + '-timing', text: x.timing }) : null,
+                    x.slow ? h('p', { className: 'rs-msg warn', 'data-testid': prefix + '-slow', role: 'status', text: x.slow }) : null];
         }
 
         function stepEls(it, primary) {
-            const steps = RS.stepsView(view().steps, Date.now());
+            const steps = RS.stepsView(view().steps, Date.now(), st.loadedAt);
             const next = steps.find(x => x.status !== 'done') || null;
-            const rv = RS.restoreView(view().restore);
+            const rv = RS.restoreView(view().restore, Date.now(), st.loadedAt);
             const locked = !!st.cl.controlLocked;          // the macro isn't running: part 3 says why
             const out = [];
             for (const x of steps) {
@@ -332,12 +376,14 @@
                     btn('step-' + x.n, x.n + '. ' + x.label, primary && next === x, () => runStep(x),
                         { disabled: x.canRun && rv.status !== 'sent' && !locked ? null : true }),
                     h('p', { className: 'rs-d', 'data-testid': 'step-text', text: x.text }),
-                    x.rows ? tableEl(x.rows) : null));
+                    ...progressEls(x, 'step'),
+                    x.rows ? tableEl(x.rows, x.summary, 'step-' + x.n) : null));
             }
             out.push(h('div', { className: 'rs-step', 'data-testid': 'cs-restore', 'data-status': rv.status },
                 btn('restore-table', "Put the lab's table back", false, restoreTable,
                     { disabled: locked || steps.some(x => x.status === 'sent') || rv.status === 'sent' ? true : null }),
-                rv.text ? h('p', { className: 'rs-d', 'data-testid': 'restore-text', text: rv.text }) : null));
+                rv.text ? h('p', { className: 'rs-d', 'data-testid': 'restore-text', text: rv.text }) : null,
+                ...progressEls(rv, 'restore')));
             return out;
         }
 
@@ -563,7 +609,13 @@
             window.GCLiveAdapter.subscribe((u) => { if (u.reset || (u.instruments || []).includes(IID)) reloadSoon(); });
         }
         // the 15 s redraw and the 60 s reload rest while the tab is hidden; showing it reloads
-        setInterval(() => { if (st.loaded && !document.hidden) render(); }, 15000);
+        // v9.5.1: a step's time so far moves on while the GC's PC works on it
+        setInterval(() => {
+            if (!st.loaded || document.hidden) return;
+            const v = view();
+            const busy = ((v.steps || []).some(s => s && s.state === 'accepted') || (v.restore && v.restore.state === 'accepted'));
+            if (busy || Date.now() - (st.renderedAt || 0) >= 15000) { st.renderedAt = Date.now(); render(); }
+        }, 5000);
         setInterval(() => { if (!document.hidden) load(true); }, 60000);
         document.addEventListener('visibilitychange', () => { if (!document.hidden) reloadSoon(); });
         $('rs-retry').addEventListener('click', () => load(false));

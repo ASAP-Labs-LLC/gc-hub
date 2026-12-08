@@ -271,6 +271,30 @@ def api_admin_run_setup_macro(iid):
     return _ok(run_setup.macro_request(iid, body.get("action"), by=_by(), db=_db()))
 
 
+@bp.route("/api/admin/instruments/<iid>/chemstation/empty-table", methods=["POST"])
+def api_admin_empty_table(iid):
+    """v9.5.2: keep a copy of someone's table in ChemStation and empty it, on the GC's PC
+    (``{expect: {count}}``: the rows the person was shown)."""
+    import cs_table
+    body, err = _admin()
+    if err:
+        return err
+    _confirm(_instrument(iid), body)              # the review: a typed confirm, as Abort's
+    req = cs_table.empty(iid, by=_by(), expect=body.get("expect"), db=_db())
+    return _ok({"request": cs_control.public(req)})
+
+
+@bp.route("/api/admin/instruments/<iid>/chemstation/put-table-back", methods=["POST"])
+def api_admin_put_table_back(iid):
+    """v9.5.2: put the copy kept when the table was emptied back into an empty table."""
+    import cs_table
+    body, err = _admin()
+    if err:
+        return err
+    _confirm(_instrument(iid), body)
+    return _ok({"request": cs_control.public(cs_table.put_back(iid, by=_by(), db=_db()))})
+
+
 @bp.route("/api/admin/instruments/<iid>/run-setup/trial", methods=["POST"])
 def api_admin_run_setup_trial(iid):
     body, err = _admin()

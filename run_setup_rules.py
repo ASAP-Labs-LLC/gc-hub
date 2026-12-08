@@ -21,7 +21,10 @@ from collections.abc import Mapping
 
 ITEMS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
 CONTROL_ITEMS = (1, 2, 3, 5, 8)      # re-derived every time; any failing -> gate control-off
-TRIAL_ITEMS = (1, 2, 3, 4, 5, 6, 7, 8)
+# v9.5.1 (Ryan: "alerts should not stop GC setup"): item 6 (Alerts) is recommended,
+# never needed: the trial and the switch don't wait on it (a reminder on item 10)
+TRIAL_ITEMS = (1, 2, 3, 4, 5, 7, 8)
+SWITCH_ITEMS = (1, 2, 3, 4, 5, 7, 8, 9)
 BLOCK_MAX_AGE_S = 300                # an older ChemStation block does not count
 TRIAL_OPS = ("load-method", "run-vial", "pause", "abort")
 TITLES = {
@@ -46,7 +49,7 @@ WHO = {
     7: "Admin tick, name logged",
     8: "The person at the GC PC (tray: Allow remote control)",
     9: "Admin tick, name logged",
-    10: "Admin; the switch unlocks when items 1–9 are done",
+    10: "Admin; the switch unlocks when the rest of the setup is done",
 }
 # v9.1 (spec §24): while the DDE bridge is locked (as shipped), item 1 is the
 # switch that has the GC PC read ChemStation's own log; the lock's reason moves
@@ -92,6 +95,7 @@ LOCK_HELP = {
     "offline": "lock-offline",
     "stopped": "lock-stopped",
     "remote-control": "lock-remote-control",
+    "starting": "lock-starting",                  # v9.5.1
 }
 # the agent's macro state -> (reason, plain words); a detail the agent sent is added
 MACRO_LOCKS = {
@@ -102,6 +106,10 @@ MACRO_LOCKS = {
                                                "started: restart ChemStation once on the GC PC, "
                                                "when no run is going"),
     "closed": ("closed", "ChemStation is closed on the GC PC"),
+    # v9.5.1 (GC-2, 2026-12-07): ChemStation just opened; the macro's first heartbeat comes
+    # about 20-25 s later
+    "starting": ("starting", "the GC Hub macro is starting on the GC PC: it usually starts "
+                             "about 20 s after ChemStation opens"),
     "offline": ("offline", "ChemStation on the GC PC is an offline (data analysis) session; the "
                            "GC Hub macro runs only in the online one"),
     "stopped": ("stopped", "the GC Hub macro stopped on the GC PC"),
@@ -124,6 +132,18 @@ LINE_TITLES = {
     9: "Each control tried once",
     10: "Remote control on",
 }
+
+
+# v9.5.1: the page's part for each line (Ryan read "next: item 6" as the page's numbering)
+LINE_PARTS = {1: 2, 2: 2, 3: 2, 5: 2, 6: 2, 4: 3, 7: 3, 8: 3, 9: 3, 10: 3}
+ALERTS_REMINDER = ("No phone or computer gets alerts yet: you won't hear about a failed QC or "
+                   "a stuck run. Settings → Alerts.")
+
+
+def line_ref(n: int) -> str:
+    """A run setup item as the page shows it: "Allowed at the PC (part 3)"."""
+    part = LINE_PARTS.get(n)
+    return LINE_TITLES.get(n, "a setup line") + (f" (part {part})" if part else "")
 
 
 def lines_text(numbers) -> str:
@@ -393,7 +413,7 @@ def items(f: Mapping) -> list[dict]:
     # item 2 (a control item) needs them to match
     two = one and bridge == "ok" and names_match
     if not one:
-        detail = "Waits for item 1."
+        detail = "Waits for " + line_ref(1) + "."
     elif bridge != "ok":
         detail = BRIDGE_WORDS.get(bridge, "ChemStation was not found.")
     else:
@@ -417,7 +437,7 @@ def items(f: Mapping) -> list[dict]:
     method = _text(block.get("method")) if block else None
     three = two and acq is not None and method is not None and starts >= 1 and ends >= 1
     if not two:
-        detail = "Waits for item 2."
+        detail = "Waits for " + line_ref(2) + "."
     elif acq is None or method is None:
         detail = "ChemStation's ACQSTATUS$ or method did not read."
     else:
@@ -482,7 +502,7 @@ def items(f: Mapping) -> list[dict]:
     consent = g("consent")
     eight = one and consent is True
     if not one:
-        detail = "Waits for item 1."
+        detail = "Waits for " + line_ref(1) + "."
     elif consent is True:
         detail = "Allow remote control is on at the GC PC."
     elif consent is False:
@@ -492,8 +512,8 @@ def items(f: Mapping) -> list[dict]:
     out.append(_item(8, eight, detail, None if one else 1, None))
 
     # 9 Each control tried once; v9.4/v9.5 while DDE is locked: the four phase-0 steps
-    done_1_8 = [i["done"] for i in out]
-    first_open = next((i["item"] for i in out if not i["done"]), None)
+    done_1_8 = [i["done"] for i in out if i["item"] in TRIAL_ITEMS]
+    first_open = next((i["item"] for i in out if not i["done"] and i["item"] in TRIAL_ITEMS), None)
     if locked is not None:
         lock = control_locked(f)
         nine = lock is None and steps_done(f)
@@ -530,20 +550,25 @@ def items(f: Mapping) -> list[dict]:
 
 
 def _item_10(g, out: list) -> list:
-    # 10 Remote control on
-    first_open_9 = next((i["item"] for i in out if not i["done"]), None)
+    # 10 Remote control on: needs SWITCH_ITEMS (v9.5.1: never Alerts, a reminder instead);
+    # its words name each line as the page does, never "item <n>"
+    first_open_9 = next((i["item"] for i in out if not i["done"] and i["item"] in SWITCH_ITEMS),
+                        None)
+    alerts = next((i["done"] for i in out if i["item"] == 6), False)
     control = g("control_enabled") is True
     ten = control and first_open_9 is None
     if ten:
         detail = "Remote control is on."
     elif control:
-        detail = f"The switch is on, but item {first_open_9} is not done."
+        detail = f"The switch is on, but {line_ref(first_open_9)} is not done."
         if first_open_9 in CONTROL_ITEMS:
             detail += " The GC holds until it is."
     elif first_open_9 is None:
-        detail = "Items 1–9 are done; an admin can turn remote control on."
+        detail = "Everything it needs is done; an admin can turn remote control on."
     else:
-        detail = f"Unlocks when items 1–9 are done (next: item {first_open_9})."
+        detail = f"Unlocks when the rest is done. Next: {line_ref(first_open_9)}."
+    if not alerts and (control or first_open_9 is None):
+        detail += " " + ALERTS_REMINDER
     out.append(_item(10, ten, detail, first_open_9,
                      "control" if control or first_open_9 is None else None))
     return out
@@ -633,7 +658,7 @@ def view(f: Mapping, item_list: list | None = None) -> dict:
         "macro_setup": _macro_setup_view((g("step_runs") or {}).get("macro")
                                          if isinstance(g("step_runs"), Mapping) else None),
         "steps": [_step_view(f, n) for n in STEP_ITEMS],
-        "restore": _restore_view(g("step_runs"), block),
+        "restore": _restore_view(g("step_runs"), block, g("now_iso")),
     }
 
 
@@ -653,23 +678,108 @@ def _macro_setup_view(run) -> dict | None:
     return out
 
 
-def _restore_view(runs, block) -> dict | None:
+def _restore_view(runs, block, now_iso=None) -> dict | None:
     """The last "Put the lab's table back" request, or (v9.4 round 3) the GC
     PC's note on why it didn't put the lab's table back by itself, unless a
     request is in hand."""
-    run = _run_view((runs or {}).get("restore"))
+    run = _run_view((runs or {}).get("restore"), now_iso, "restore")
     note = _text(block.get("table_note")) if isinstance(block, Mapping) else None
     if note and not (run and run.get("state") in ("pending", "delivered", "accepted")):
         return dict(run or {}, state="refused", detail=None, error=note)
     return run
 
 
-def _run_view(run) -> dict | None:
-    """The last request for a step from the Setup page, as the page shows it."""
+def _run_view(run, now_iso=None, key=None) -> dict | None:
+    """The last request for a step from the Setup page, as the page shows it; v9.5.1:
+    with the agent's progress, the time so far and the usual time for the step."""
     if not isinstance(run, Mapping):
         return None
-    return {k: run.get(k) for k in ("request_id", "state", "detail", "error", "result",
-                                    "issued_by", "issued_at", "finished_at", "person")}
+    out = {k: run.get(k) for k in ("request_id", "state", "detail", "error", "result",
+                                   "issued_by", "issued_at", "finished_at", "person")}
+    out.update(_timing(run, now_iso, key))
+    return out
+
+
+def _seconds_between(a, b):
+    """Seconds from ISO time ``a`` to ``b`` (both the hub's own UTC stamps), or None."""
+    from datetime import datetime
+    try:
+        return (datetime.fromisoformat(str(b).replace("Z", "+00:00"))
+                - datetime.fromisoformat(str(a).replace("Z", "+00:00"))).total_seconds()
+    except (TypeError, ValueError):
+        return None
+
+
+def _timing(run, now_iso, key) -> dict:
+    """v9.5.1: ``progress`` (the agent's words, while it is on the step), ``running_s``
+    (since it took it), ``usual_s`` (the last time it took on this GC, else GC-2's)."""
+    live = run.get("state") == "accepted"
+    running = _seconds_between(run.get("accepted_at"), now_iso) if live else None
+    usual = run.get("usual_s")
+    if not isinstance(usual, (int, float)) or usual <= 0:
+        usual = USUAL_S.get(str(key)) if key is not None else None
+    return {"progress": _text(run.get("progress")) if live else None,
+            "running_s": round(running, 1) if running is not None else None,
+            "usual_s": usual}
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def table_summary(rows, qc_name, ncols, what) -> str | None:
+    """v9.5.1 (Ryan: the table read back stretched the page): a table's rows in one
+    line, the QC sample said as "the QC sample", never by its name. ``what``: "read"
+    (step 1) or "written" (the test table read back)."""
+    rows = [r for r in (rows or []) if isinstance(r, Mapping)]
+    if not rows:
+        return None
+
+    def kind(r):
+        name = str(r.get("SampleName") or "").strip()
+        if name.casefold() == "blank":
+            return "blank"
+        if qc_name and name == str(qc_name).strip():
+            return "qc"
+        return "sample"
+    label = {"blank": "Blank", "qc": "the QC sample", "sample": "a sample"}
+    first = ", ".join(f"vial {str(r.get('Vial') or '?').strip()} {label[kind(r)]}"
+                      for r in rows[:2])
+    rest = [kind(r) for r in rows[2:]]
+    tail = []
+    if rest.count("sample"):
+        tail.append(_plural(rest.count("sample"), "sample"))
+    if rest.count("blank"):
+        tail.append(_plural(rest.count("blank"), "blank"))
+    if rest.count("qc"):
+        tail.append("the QC sample" + ("" if rest.count("qc") == 1 else
+                                       f" {rest.count('qc')} times"))
+    head = f"{_plural(len(rows), 'row')} " + ("read" if what == "read" else
+                                               "written and read back")
+    text = f"{head}: {first}" + (", then " + " and ".join(tail) if tail else "") + "."
+    if what == "read":
+        text += f" Every column read ({_plural(ncols, 'column')}); nothing was changed."
+    return text
+
+
+# v9.5.1: how long a step usually takes, until it has been done on the GC (GC-2 on v9.5.0:
+# reading the table about 75 s, writing the test table 115 s, putting the lab's table
+# back 165 s; the test table's run about 40 min; run and abort about 7 min)
+USUAL_S = {"1": 75, "2": 115, "3": 40 * 60, "4": 7 * 60, "restore": 165}
+
+
+def _step_summary(f: Mapping, n: int, run: Mapping) -> str | None:
+    """The one line the page shows before its "Show the table" (v9.5.1)."""
+    result = run.get("result") if isinstance(run.get("result"), Mapping) else None
+    if not result or not isinstance(result.get("rows"), list):
+        return None
+    runs = f.get("step_runs") if isinstance(f.get("step_runs"), Mapping) else {}
+    qc = ((runs.get(str(n)) or {}).get("qc_name") if isinstance(runs.get(str(n)), Mapping)
+          else None) or f.get("qc_name")
+    cols = result.get("columns")
+    ncols = len(cols) if isinstance(cols, Mapping) else len(result["rows"][0]) if \
+        result["rows"] and isinstance(result["rows"][0], Mapping) else 0
+    return table_summary(result["rows"], qc, ncols, "read" if n == 1 else "written")
 
 
 def _step_view(f: Mapping, n: int) -> dict:
@@ -677,8 +787,12 @@ def _step_view(f: Mapping, n: int) -> dict:
     stale = rec is None and _step_record(f.get("ticks"), n) is not None
     runs = f.get("step_runs")
     title, flag = PHASE0_STEPS[n - 1]
-    run = _run_view(runs.get(str(n)) if isinstance(runs, Mapping) else None) or {}
+    run = _run_view(runs.get(str(n)) if isinstance(runs, Mapping) else None,
+                    f.get("now_iso"), n) or {}
     return {"n": n, "title": title, "flag": flag, "done": rec is not None, "stale": stale,
+            "progress": run.get("progress"), "running_s": run.get("running_s"),
+            "summary": _step_summary(f, n, run),
+            "usual_s": run.get("usual_s") or USUAL_S.get(str(n)),
             "by": _text(rec.get("done_by")) if rec else None,
             "person": _text(rec.get("note")) if rec else run.get("person"),
             "at": rec.get("done_at") if rec else None,

@@ -353,10 +353,12 @@ V5_EVENT_KINDS = ("cs_settings_saved", "cs_control_changed", "cs_request", "cs_s
                   "sequence_cancelled", "sequence_finished", "sequence_edited", "run_resolved",
                   "qc_verdict", "qc_failed", "qc_only_started", "qc_only_ended",
                   "vetting_on", "vetting_off", "vetting_approved")
+# v9.5.2: someone's table in ChemStation emptied from the hub (a copy kept), put back
+V952_EVENT_KINDS = ("cs_table_emptied", "cs_table_put_back")
 
 
 def test_the_v5_event_kinds_follow_the_v4_ones_in_order():
-    assert store.EVENT_KINDS == V4_EVENT_KINDS + V5_EVENT_KINDS
+    assert store.EVENT_KINDS == V4_EVENT_KINDS + V5_EVENT_KINDS + V952_EVENT_KINDS
 
 
 @pytest.mark.parametrize("kind", V5_EVENT_KINDS)

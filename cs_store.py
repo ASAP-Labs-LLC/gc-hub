@@ -108,7 +108,9 @@ REQUEST_OPS: tuple[str, ...] = ("wake", "load-method", "abort",
                                 "read-table", "write-test-table", "run-test", "abort-test",
                                 "restore-table",
                                 # v9.5 (spec §28): the GC Hub macro, from the Setup page
-                                "macro-check", "install-macro")
+                                "macro-check", "install-macro",
+                                # v9.5.2: someone's table emptied (a copy kept) and put back
+                                "empty-table", "put-table-back")
 REQUEST_STATES: tuple[str, ...] = ("pending", "delivered", "accepted", "done", "refused",
                                    "failed", "expired", "cancelled")
 OUTBOX_STATES: tuple[str, ...] = ("pending", "sent", "failed")
@@ -426,6 +428,21 @@ def _require_sequence(conn: sqlite3.Connection, seq_id: int) -> str:
     if r is None:
         raise KeyError(f"sequence {seq_id!r} is missing")
     return r[0]
+
+
+# v9.5.1: how the agent says a run was stopped before its end (seqrunner: the hub's
+# abort; logrules.ABORT_PERSON / ABORT_INSTRUMENT)
+STOPPED_DETAILS = ("aborted", "A run was stopped at the PC", "A run was stopped by an instrument error",
+                   # the review of 32cb3c6
+                   "ChemStation's sequence stopped during the run", "ChemStation closed during the run")
+
+
+def stopped_run_why(run: Optional[dict]) -> Optional[str]:
+    """Why ``run`` is a stopped run (failed, with one of ``STOPPED_DETAILS``), else None."""
+    detail = str((run or {}).get("state_detail") or "")
+    if (run or {}).get("state") in ("failed", "unknown") and detail.startswith(STOPPED_DETAILS):
+        return "a stopped run (%s): never a blank or a result" % detail
+    return None
 
 
 class runs:  # noqa: N801

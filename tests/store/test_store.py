@@ -25,7 +25,7 @@ import pytest
 import store
 
 STATUSES = ("received", "awaiting_calibration", "pending_corrections", "final",
-            "raw_only", "error", "other_method", "review_method")
+            "raw_only", "error", "other_method", "review_method", "stopped", "short_run")
 
 
 # ── fixtures ────────────────────────────────────────────────────────────────

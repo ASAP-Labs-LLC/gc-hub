@@ -30,7 +30,7 @@ log = logging.getLogger("run_setup")
 
 TRIAL_MINUTES = 60
 TICKABLE = (7, 9)
-SWITCH_ITEMS = tuple(range(1, 10))
+SWITCH_ITEMS = run_setup_rules.SWITCH_ITEMS     # v9.5.1: never Alerts
 ALLOWED = frozenset({"settings", "control_enabled", "password"})
 PHASE0_ITEM = 9
 PHASE0_TEXT = ("Not yet: starting runs from the hub waits for the supervised test at this GC's "
@@ -211,6 +211,7 @@ def _facts(iid: str, *, db, now, fetch) -> dict:
         "tries": _tries(iid, db),
         "control_enabled": bool(inst.get("control_enabled")),
         "step_runs": _step_runs(iid, db),            # v9.4: the steps sent from Setup part 3
+        "now_iso": iso(now),                         # v9.5.1: a step's time so far
         # stage-2 review: the steps hold with phase 0's settings as they are now
         "phase0_settings": {k: settings.get(k, cs_settings.DEFAULTS[k])
                             for k in cs_settings.PHASE0_SETTINGS},
@@ -384,7 +385,7 @@ def trial(iid: str, *, confirm: Any, end: bool, by: str, db=None, now=None) -> d
 def save_settings(iid: str, body: Any, *, by: str, db=None) -> dict:
     """``POST /api/admin/instruments/<id>/chemstation/settings``: ``settings``
     (merged into the saved ones, ``cs_settings.clean``) and ``control_enabled``
-    (on only when items 1-9 are done; off always)."""
+    (on only when ``SWITCH_ITEMS`` are done; off always)."""
     if not isinstance(body, dict):
         raise BadRequest("expected a JSON object")
     unknown = set(body) - ALLOWED
@@ -439,6 +440,7 @@ STEP_OPS = {1: "read-table", 2: "write-test-table", 3: "run-test", 4: "abort-tes
             "restore": "restore-table"}
 STEPS_KEY = "cs_steps:{iid}"
 STEP_LIVE = ("pending", "delivered", "accepted")
+USUAL_S = run_setup_rules.USUAL_S       # v9.5.1: a step's usual time, until done on the GC
 STEP_WORDS = {"1": "reading the sequence table", "2": "writing the test table",
               "3": "running the test table", "4": "running it again and aborting it",
               "restore": "putting the lab's table back"}
@@ -511,7 +513,9 @@ def run_step(iid: str, step: Any, *, by: str, db=None, person: Any = None, confi
         args["inst_name"] = cs_name
     req = cs_control.issue(iid, STEP_OPS[step], args, by=by, db=db, now=now)
     prev = runs.get(str(step)) if isinstance(runs.get(str(step)), dict) else {}
+    usual = prev.get("took_s") or prev.get("usual_s")      # v9.5.1: the last time it took
     runs[str(step)] = {"request_id": req["id"], "op": STEP_OPS[step], "issued_by": by,
+                       "usual_s": usual if isinstance(usual, (int, float)) else None,
                        "issued_at": iso(now), "person": name, "qc_name": args.get("qc_name"),
                        "state": "pending", "detail": None, "error": None, "result": None,
                        "finished_at": None,
@@ -600,6 +604,20 @@ def macro_request(iid: str, action: Any, *, by: str, db=None, now=None) -> dict:
                                                                         fetch=False)}
 
 
+def step_progress(iid: str, rid: str, text: str, *, db=None, now=None) -> None:
+    """v9.5.1: the agent's words on what it is doing for a step it took ("Reading
+    ChemStation's table: row 23 of 60"), kept on the step's record for the page."""
+    db = _db(db)
+    now = utc_now(now)
+    runs = _step_runs(iid, db)
+    rec = next((r for r in runs.values() if isinstance(r, dict) and r.get("request_id") == rid),
+               None)
+    if rec is None or rec.get("state") != "accepted":
+        return
+    rec.update(progress=text, progress_at=iso(now))
+    _save_step_runs(iid, runs, db)
+
+
 def step_reported(iid: str, rid: str, state: str, *, detail=None, error=None, result=None,
                   db=None, now=None) -> None:
     """The agent's report for a step sent from Setup part 3: kept for the
@@ -613,8 +631,13 @@ def step_reported(iid: str, rid: str, state: str, *, detail=None, error=None, re
         return
     rec = runs[key]
     rec["state"] = state
-    if state != "accepted":
+    if state == "accepted":
+        rec.setdefault("accepted_at", iso(now))          # v9.5.1: the time so far
+    else:
         rec.update(detail=detail, error=error, result=result, finished_at=iso(now))
+        began = parse_iso(rec.get("accepted_at"))
+        if state == "done" and began is not None:
+            rec["took_s"] = round((now - began).total_seconds(), 1)
     _save_step_runs(iid, runs, db)
     if state == "done" and key.isdigit():          # not "restore", not the macro's install
         step = int(key)

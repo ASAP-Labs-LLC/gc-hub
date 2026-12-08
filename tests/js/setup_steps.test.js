@@ -104,6 +104,8 @@ module.exports = (t) => {
     t.eq(m.canInstall, false);                      // the check (the dry run) comes first
     t.eq(mv({ macro: 'installed-not-running' }).line, 'GC Hub macro on GC-2: installed, restart ChemStation once');
     t.eq(mv({ macro: 'stale' }).line, 'GC Hub macro on GC-2: not answering');
+    // v9.5.1: the minute after ChemStation opens, before the macro's first heartbeat
+    t.eq(mv({ macro: 'starting' }).line, 'GC Hub macro on GC-2: starting\u2026 (it usually starts about 20 s after ChemStation opens)');
     t.eq(mv({ macro: 'closed' }).line, 'GC Hub macro on GC-2: ChemStation is closed');
     // nothing can be asked of a GC PC that doesn't report, or an agent older than v9.5
     for (const reason of ['not-reporting', 'agent-old', 'log-off']) {

@@ -101,7 +101,7 @@ def test_someones_sequence_in_the_table_is_never_written_over(kit):
     _seq(kit, go(S1, [S2, QC]))
     kit.step(2)
     got = _refusal(kit, 3)
-    assert got and "someone's sequence is in ChemStation's table" in got[0]["error"]
+    assert got and "still holds a sequence the hub didn't write" in got[0]["error"]
     assert not any(t.startswith(("DelTabRow", "InsTabRow", "SetTab", "RunSequence"))
                    for t in kit.cs.typed)
     assert kit.cs.table == LAB

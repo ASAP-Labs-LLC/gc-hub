@@ -10,6 +10,7 @@ tray's Allow remote control is available while the log bridge runs. DDE
 stays locked, and nothing is typed into ChemStation's windows."""
 from __future__ import annotations
 
+import os
 import json
 
 import pytest
@@ -121,6 +122,8 @@ def test_installed_but_not_running_and_not_installed(tmp_path, hub, clock):
     assert lb.snapshot()["macro"] == "not-installed"
     mi.install(parts.gc2.locate(), BOX, version="9.5.0")
     parts.found = parts.gc2.locate()
+    clock.advance(5)                                       # installed after ChemStation opened,
+    os.utime(parts.found.user_mac, (clock(), clock()))   # on the test's clock
     lb.refresh_install()
     lb.step()
     b = lb.snapshot()

@@ -134,16 +134,20 @@ module.exports = (t) => {
     t.eq(RS.trialCountdown(null, NOW), 'no end time');
 
     // ── item 10, the switch: locked until 1–9 are done ────────────────────
-    t.eq(RS.controlView(cl, false), { on: false, canChange: false,
-        text: 'Off · unlocks when these are done: A week of runs watched, Allowed at the PC and Each control tried once' });
+    // (v9.5.2: the lines still needed are listed by title, part and link; never Alerts)
+    const pick = (v) => ({ on: v.on, canChange: v.canChange, text: v.text });
+    const titles = (v) => v.open.map(o => o.title);
+    t.eq(pick(RS.controlView(cl, false)), { on: false, canChange: false, text: 'Off · unlocks when the rest is done' });
+    t.eq(titles(RS.controlView(cl, false)), ['A week of runs watched', 'Allowed at the PC', 'Each control tried once']);
     const nine = RS.fromChecklist({ items: Array.from({ length: 10 }, (_, i) => item(i + 1, i < 9)), done: 9, total: 10 }, NOW);
-    t.eq(RS.controlView(nine, false), { on: false, canChange: true, text: 'Off · ready to turn on' });
-    t.eq(RS.controlView(nine, true), { on: true, canChange: true, text: 'On · turning it off stops control at once' });
+    t.eq(RS.controlView(nine, false), { on: false, canChange: true, text: 'Off · ready to turn on', open: [], reminder: null });
+    t.eq(RS.controlView(nine, true), { on: true, canChange: true, text: 'On · turning it off stops control at once', open: [], reminder: null });
     // v9.5.1: the macro route (four steps): the DDE-era phase 0 flags never block the switch
-    const nineFour = RS.fromChecklist({ items: Array.from({ length: 10 }, (_, i) => item(i + 1, i < 9)), done: 9, total: 10,
+    // (v9.5.2: the server decides there: item 10's action "control", as run_setup_rules sends it)
+    const nineFour = RS.fromChecklist({ items: Array.from({ length: 10 }, (_, i) => item(i + 1, i < 9, i === 9 ? { action: 'control' } : {})), done: 9, total: 10,
                                         control_locked: null, bridge_locked: 'DDE stays locked' }, NOW);
     t.eq(nineFour.fourSteps, true);
-    t.eq(RS.controlView(nineFour, false, { phase0: false }), { on: false, canChange: true, text: 'Off · ready to turn on' });
+    t.eq(pick(RS.controlView(nineFour, false, { phase0: false })), { on: false, canChange: true, text: 'Off · ready to turn on' });
     // the DDE route keeps its phase 0 rule
     t.eq(RS.controlView(nine, false, { phase0: false }).canChange, false);
     // still locked on the macro route until 1-9 are done
@@ -151,17 +155,16 @@ module.exports = (t) => {
                                          control_locked: null, bridge_locked: 'DDE stays locked' }, NOW);
     t.eq(RS.controlView(eightFour, false, { phase0: false }).canChange, false);
     const eight = RS.fromChecklist({ items: Array.from({ length: 10 }, (_, i) => item(i + 1, i !== 8)), done: 9, total: 10 }, NOW);
-    t.eq(RS.controlView(eight, false).text, 'Off · unlocks when these are done: Each control tried once');
+    t.eq(titles(RS.controlView(eight, false)), ['Each control tried once']);
     // a GC LEM never reads: the switch names the QC line the same way, and why it can't tick
     const hubOnly = RS.fromChecklist({ items: Array.from({ length: 10 }, (_, i) => item(i + 1, i !== 4)), done: 9, total: 10,
                                        view: { hub_only: true } }, NOW);
-    t.eq(RS.controlView(hubOnly, false).text,
-         "Off · unlocks when these are done: QC check paired with LEM (it can't tick while LEM doesn't read this GC's results)");
+    t.eq(titles(RS.controlView(hubOnly, false)), ['QC check paired with LEM']);
     t.eq(RS.trialView(RS.fromChecklist({ items: Array.from({ length: 10 }, (_, i) => item(i + 1, i !== 4)), view: { hub_only: true } }, NOW),
                       NOW).why, "Needs: QC check paired with LEM (it can't tick while LEM doesn't read this GC's results)");
     // review fix: on, but a control item (1, 2, 3, 5, 8) has gone back to not done -> held, say which
     const held = RS.fromChecklist({ items: Array.from({ length: 10 }, (_, i) => item(i + 1, i !== 7 && i !== 9)), done: 8, total: 10 }, NOW);
-    t.eq(RS.controlView(held, true), { on: true, canChange: true,
+    t.eq(pick(RS.controlView(held, true)), { on: true, canChange: true,
         text: "On, but held: Allowed at the PC isn't done" });
     const held2 = RS.fromChecklist({ items: Array.from({ length: 10 }, (_, i) => item(i + 1, ![1, 4].includes(i))), done: 8, total: 10 }, NOW);
     t.eq(RS.controlView(held2, true).text, "On, but held: ChemStation's log found (and its name matching the hub's) isn't done");
@@ -180,7 +183,7 @@ module.exports = (t) => {
     t.eq(RS.trialView(ready, NOW, { phase0: false }), { open: false, canStart: false, text: 'No trial running.', why: RS.PHASE0_WHY });
     t.eq(RS.trialView(ready, NOW, { phase0: true }).canStart, true);
     t.eq(RS.trialView(open, NOW, { phase0: false }).open, true);                         // an open trial can still end
-    t.eq(RS.controlView(nine, false, { phase0: false }),
+    t.eq(pick(RS.controlView(nine, false, { phase0: false })),
         { on: false, canChange: false, text: "Off · waits for the supervised test at the GC's computer" });
     t.eq(RS.controlView(nine, true, { phase0: false }).canChange, true);                 // off is always allowed
     t.eq(RS.controlView(nine, false, { phase0: true }).canChange, true);
@@ -318,7 +321,7 @@ module.exports = (t) => {
     t.eq(said.filter(x => /AF26/.test(x)), []);
 
     // "Meanwhile you can do …": while a line waits (or is blocked), the other lines a person can
-    // do now, from the summary's states and blocked_by (the page's own numbers)
+    // do now, from the summary's states and blocked_by (v9.5.1: by name, never a number)
     const line = (key, n, state, blocked_by, done) => ({ key, n, title: key, state, blocked_by: blocked_by || null, done: !!done });
     const part = (key, items, extra) => Object.assign({ key, title: key === 'live' ? 'Live status and alerts' : 'Results', available: true,
                                                         complete: false, items }, extra || {});
@@ -326,10 +329,10 @@ module.exports = (t) => {
                          part('live', [line('log', 1, 'done', null, true), line('found', 2, 'done', null, true), line('status', 3, 'waits'),
                                        line('qc', 4, 'do'), line('alerts', 5, 'do')]),
                          part('control', [], { available: false })] };
-    t.eq(RS.meanwhileText(SM, 'status'), 'Meanwhile you can do items 4 and 5.');
+    t.eq(RS.meanwhileText(SM, 'status'), 'Meanwhile you can do these: QC check paired with LEM and Alerts set up.');
     t.eq(RS.meanwhileText(SM, 'qc'), '');                       // a line you can do needs no "meanwhile"
     SM.parts[1].items[4] = line('alerts', 5, 'done', null, true);
-    t.eq(RS.meanwhileText(SM, 'status'), 'Meanwhile you can do item 4.');
+    t.eq(RS.meanwhileText(SM, 'status'), 'Meanwhile you can do this: QC check paired with LEM.');
     SM.parts[1].items[3] = line('qc', 4, 'do', 'found');        // blocked: not offered
     t.eq(RS.meanwhileText(SM, 'status'), '');
     // nothing left to do in this part: the next part with something to do
@@ -339,8 +342,8 @@ module.exports = (t) => {
     // a line's own blocker is not repeated as a "meanwhile" (its text already says so)
     const SB = { parts: [part('live', [line('log', 1, 'do'), line('found', 2, 'waits', 'log'), line('status', 3, 'waits', 'found'),
                                        line('qc', 4, 'waits'), line('alerts', 5, 'do')])] };
-    t.eq(RS.meanwhileText(SB, 'found'), 'Meanwhile you can do item 5.');
-    t.eq(RS.meanwhileText(SB, 'status'), 'Meanwhile you can do items 1 and 5.');
+    t.eq(RS.meanwhileText(SB, 'found'), 'Meanwhile you can do this: Alerts set up.');
+    t.eq(RS.meanwhileText(SB, 'status'), "Meanwhile you can do these: Read ChemStation's log and Alerts set up.");
     t.eq(RS.meanwhileText(null, 'status'), '');
     t.eq(RS.plainItem('nope', { gc: 'GC-2', view: V() }), { title: 'nope', text: '' });
 

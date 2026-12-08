@@ -93,6 +93,7 @@ class FakeHub:
         self.cs_next_script = []        # (status, body dict|bytes, delay_s) consumed first
         self.cs_next_default = (200, dict(HOLD))
         self.cs_run_reports = []        # (run_id, body)
+        self.cs_run_progress = []       # (run_id, body): v9.5.1, a block's progress (no state)
         self.cs_run_script = []         # (status, body) consumed first
         self.cs_control_idle_s = 0.05   # GET control waits this long before a 204
         self._server = None
@@ -323,6 +324,10 @@ class FakeHub:
                 return h._send(status, obj, "text/html")
             return h._send(status, obj)
         m = re.fullmatch(r"runs/(\d+)", p)
+        if method == "POST" and m and (body or {}).get("state") == "progress":
+            with self.lock:
+                self.cs_run_progress.append((int(m.group(1)), body))
+            return h._send(200, {"ok": True})
         if method == "POST" and m:
             with self.lock:
                 self.cs_run_reports.append((int(m.group(1)), body))

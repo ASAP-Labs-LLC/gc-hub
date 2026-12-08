@@ -102,6 +102,14 @@
             rack: b.rack && typeof b.rack === 'object' ? b.rack : null,
             agentLive: b.agent_live === true ? true : (b.agent_live === false ? false : null),
             instrumentName: seq && typeof seq.instrument_name === 'string' ? seq.instrument_name : null,
+            // v9.5.1/v9.5.2: the block's progress, the start's stage, someone's table and its
+            // copy, and when this was read (a stage's time moves on from here)
+            progress: b.progress && typeof b.progress === 'object' ? b.progress : null,
+            start_stage: b.start_stage && typeof b.start_stage === 'object' ? b.start_stage : null,
+            lab_table: b.lab_table && typeof b.lab_table === 'object' ? b.lab_table : null,
+            table_copy: b.table_copy && typeof b.table_copy === 'object' ? b.table_copy : null,
+            abort_words: b.abort_words && typeof b.abort_words === 'object' ? b.abort_words : null,
+            readAt: typeof readAtMs === 'number' ? readAtMs : null,
         };
     }
 
@@ -303,7 +311,10 @@
     function statePill(view, opts) {
         const seq = view && view.sequence;
         if (!seq || seq.state === 'draft') return { text: 'No sequence running', tone: '' };
-        if (seq.state === 'starting') return { text: 'Starting · waiting for the GC PC', tone: 'held' };
+        // v9.5.1: the GC's PC writing a block and reading it back, said as it goes
+        const prog = view.progress && typeof view.progress.text === 'string' && view.progress.text ? view.progress.text : null;
+        if (seq.state === 'starting') return { text: 'Starting · ' + (prog || 'waiting for the GC PC'), tone: 'held' };
+        if (prog && seq.state === 'running' && !inFlight(view.runs)) return { text: 'Next block · ' + prog, tone: 'run' };
         if (seq.state === 'paused') return { text: 'Paused', tone: 'held' };
         if (seq.state === 'finished') return { text: 'Finished', tone: 'final' };
         if (seq.state === 'cancelled') return { text: 'Cancelled', tone: '' };
@@ -763,13 +774,49 @@
         own answer (cs.bridgeLocked) says it too, so no fallback blames agent.json. */
     /** v9.1 (spec §24): the state read from ChemStation's own log; PRERUN with no
         sequence on is Ready (idle), never a stuck GC. */
-    function logStateText(cs, nowMs) {
+    // ── v9.5.2: what ChemStation is doing now (Ryan: "data capture: time elapsed:" with a
+    //    timer), from the agent's stage and ChemStation's own RT ─────────────────────
+    function localMs(text) {
+        const m = typeof text === 'string' && text.match(/^(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d):(\d\d)$/);
+        return m ? Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : null;   // compared only with each other
+    }
+    /** "Data capture · 6:18 of about 11:36 · vial 1 (Blank)": the run time counts on
+        from when the page read it (the GC's reading plus the seconds between it and the
+        GC's poll; never the browser's clock against the GC's); `nameOf(vial)` names it;
+        past AGE_SHOWN_S without word, how old it is. Null without a stage. */
+    // the agent's status arrives with its 30 s heartbeat: older than this only when one is
+    // missed (v9.6's STALE_S is the same 50 s)
+    const AGE_SHOWN_S = 50;
+    function runStatusText(cs, nowMs, nameOf) {
+        const b = cs && cs.block;
+        if (!b || typeof b.stage !== 'string' || !b.stage) return null;
+        const parts = [b.stage];
+        if (typeof b.run_time_min === 'number') {
+            const at = localMs(b.run_time_at), polled = localMs(b.polled_at);
+            const lag = at !== null && polled !== null ? Math.max(0, (polled - at) / 1000) : 0;
+            const since = typeof cs.readAt === 'number' ? Math.max(0, (nowMs - cs.readAt) / 1000) : 0;
+            let p = clockWords(b.run_time_min * 60 + lag + since);
+            if (typeof b.expected_run_min === 'number') p += ' of about ' + clockWords(b.expected_run_min * 60);
+            parts.push(p);
+        }
+        if (Number.isInteger(b.vial)) {
+            const name = typeof nameOf === 'function' ? nameOf(b.vial) : null;
+            parts.push('vial ' + b.vial + (name ? ' (' + name + ')' : ''));
+        }
+        const age = (cs.ageS || 0) + (typeof cs.readAt === 'number' ? Math.max(0, (nowMs - cs.readAt) / 1000) : 0);
+        if (age > AGE_SHOWN_S) parts.push('as of ' + durationWords(age) + ' ago');
+        return parts.join(' · ');
+    }
+
+    function logStateText(cs, nowMs, nameOf) {
         const b = cs.block;
         if (cs.live === false) return { text: 'No word from the GC PC for ' + durationWords(cs.ageS || 0) + '.', tone: 'error' };
         if (b.bridge !== 'ok') {
             const why = (typeof b.detail === 'string' && b.detail) || BRIDGE_WORDS[b.bridge] || 'ChemStation was not found';
             return { text: why.replace(/\.$/, '') + '.', tone: 'error' };
         }
+        const rs = runStatusText(cs, nowMs, nameOf);
+        if (rs) return { text: rs, tone: b.acq_status === 'ERROR' ? 'error' : 'final' };
         const seq = b.sequence_on === 1;
         const st = b.acq_status || 'status unknown';
         const parts = ['ChemStation ' + (st === 'PRERUN' && !seq ? 'Ready' : st)];
@@ -782,9 +829,9 @@
         return { text: parts.join(' · '), tone: st === 'ERROR' ? 'error' : 'final' };
     }
 
-    function gcStateText(cs, nowMs, settings, locked) {
+    function gcStateText(cs, nowMs, settings, locked, nameOf) {
         const lock = (typeof locked === 'string' && locked) ? locked : (cs && cs.bridgeLocked) || null;
-        if (cs && cs.block && cs.block.service === 'log') return logStateText(cs, nowMs);
+        if (cs && cs.block && cs.block.service === 'log') return logStateText(cs, nowMs, nameOf);
         if (lock) {
             // v9.0.1's lock: the DDE bridge can't be turned on, so the line is about the log
             if (settings && settings.log_bridge === true) return { text: "Waiting for the GC PC to read ChemStation's log.", tone: 'held' };
@@ -808,6 +855,44 @@
         return { text: parts.join(' · '), tone: b.acq_status === 'ERROR' || b.acq_status === 'BREAK' ? 'error' : 'final' };
     }
 
+    // ── v9.5.2: a sequence start in stages (Ryan: "it took forever to start and that
+    //    needs a loading bar too"), worded from the hub's start_stage ─────────────
+    const EMPTY_TABLE_LABEL = "Empty ChemStation's table (a copy is kept)";
+    const PUT_BACK_LABEL = 'Put that table back';
+
+    function agoWords(sec) {
+        const s = Math.max(0, Math.round(sec));
+        if (s < 60) return s + ' s';
+        const m = Math.floor(s / 60), r = s % 60;
+        return m + ' min' + (r ? ' ' + r + ' s' : '');
+    }
+    function clockWords(sec) {
+        const s = Math.max(0, Math.round(sec));
+        return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+    }
+
+    /** The hub's start_stage -> {step, text, slow, action}, its time moving on from when
+        the page read it (``loadedMs``): never the browser's clock against the hub's. */
+    function stageView(stage, nowMs, loadedMs) {
+        if (!stage || typeof stage !== 'object' || typeof stage.text !== 'string') return null;
+        const since = (Number(stage.since_s) || 0) + Math.max(0, ((nowMs || 0) - (loadedMs || nowMs || 0)) / 1000);
+        let text = stage.text;
+        if (stage.n === 1) text += ' (' + agoWords(since) + ' ago)';
+        if (stage.n === 4) text += ' (' + clockWords(since) + ' so far)';
+        return { step: stage.n, text, slow: typeof stage.slow === 'string' && stage.slow ? stage.slow : null,
+                 action: stage.action || null };
+    }
+
+    /** "Empty ChemStation's table": the confirmation names the rows and whether a sequence is on. */
+    function emptyTableConfirm(lab, gc) {
+        const first = (lab.first || []).join(', ') + (lab.count > (lab.first || []).length ? ' …' : '');
+        return "ChemStation's table on " + gc + ' holds ' + lab.count + ' row' + (lab.count === 1 ? '' : 's') +
+            (first ? ': ' + first : '') + (lab.seq_on ? ' A sequence is on in ChemStation: it is not emptied while one runs.'
+                                                     : ' No sequence is on.') +
+            ' ' + gc + "'s computer keeps a copy first, empties the table only while ChemStation is idle with no " +
+            'window open, and the hub then resumes this sequence. The copy can be put back with ' + PUT_BACK_LABEL + '.';
+    }
+
     /** An instrument card's run line from its /api/instruments row's `chemstation`
         (cs_status.live_summary: {state, since, sequence_id, gate_reason, eta, qc_only,
         service, sequence_on}). */
@@ -815,6 +900,13 @@
         if (!s || typeof s !== 'object') return '';
         const parts = [];
         if (s.qc_only) parts.push('QC only');
+        const sv = stageView(s.start_stage, nowMs, nowMs);
+        if (sv && sv.step !== 5 && s.sequence_id !== null && s.sequence_id !== undefined) {
+            return (s.qc_only ? 'QC only · ' : '') + sv.text + (sv.slow ? ' · ' + sv.slow : '');
+        }
+        // v9.5.2: what ChemStation is doing now, as of its last reading
+        const rs = s.run_status && s.run_status.stage ? runStatusText({ block: s.run_status, readAt: nowMs, ageS: 0 }, nowMs) : null;
+        if (rs) return (s.qc_only ? 'QC only · ' : '') + rs;
         if (s.sequence_id !== null && s.sequence_id !== undefined) {
             const r = s.gate_reason;
             if (!r || r === 'go' || r === 'run-in-progress') parts.push('sequence running');
@@ -842,6 +934,7 @@
         pauseReasonText, gateSentence, runMarks, runStatus, runActions, canMove, refusalText, shortCut, cutRows,
         fromQcView, focusTest, bannerView, endView, stagesView, calRowsView, batchRowsView, beforeView,
         fromChemstation, durationWords, gcStateText, logStateText, cardText,
+        stageView, emptyTableConfirm, EMPTY_TABLE_LABEL, PUT_BACK_LABEL, runStatusText, AGE_SHOWN_S,
     };
     root.GCRunView = api;
     if (typeof module !== 'undefined' && module.exports) module.exports = api;

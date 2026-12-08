@@ -365,7 +365,7 @@ def test_mm3_a_line_refused_in_the_second_pass_skips_the_commands_after_it(tmp_p
     def on_open(path, local):
         if path.lower().endswith("cmd-000008.run"):
             opens.append(path)
-            if len(opens) == 2:                          # the second pass reads it again
+            if len(opens) == 3:     # the second pass reads it again (v9.5.2: after the quick look)
                 data = open(local, "rb").read().decode("utf-16-le")
                 data = data.replace('SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", "A"',
                                     "SaveSequence")
@@ -471,8 +471,9 @@ def test_the_gchubstart_hint_says_what_unknown_means(tmp_path, clock):
     kit.start()
     (kit.box / "stop.txt").write_text("x")
     kit.mac.advance(3)
-    s = ms.read(kit.link, running=True, found=_installed(tmp_path),
-                cs_started=datetime.fromtimestamp(kit.clock() + 60))
+    started = datetime.fromtimestamp(kit.clock() + 5)        # ChemStation started after it,
+    kit.mac.advance(95)                                        # past v9.5.1's minute
+    s = ms.read(kit.link, running=True, found=_installed(tmp_path), cs_started=started)
     assert "doesn't know GCHubStart" in s.detail and "didn't load" in s.detail
     assert "restart ChemStation once" in s.detail and "Remove and Install again" in s.detail
 

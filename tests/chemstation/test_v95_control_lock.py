@@ -67,6 +67,9 @@ REASONS = [
      "isn't installed"),
     ({"block": dict(LOG_BLOCK, macro="installed-not-running", macro_detail=None)},
      "not-restarted", "restart ChemStation once"),
+    # v9.5.1: the minute after ChemStation's start, before the macro's first heartbeat
+    ({"block": dict(LOG_BLOCK, macro="starting", macro_detail=None)}, "starting",
+     "usually starts about 20 s after ChemStation opens"),
     ({"block": dict(LOG_BLOCK, macro="closed", macro_detail=None)}, "closed",
      "ChemStation is closed"),
     ({"block": dict(LOG_BLOCK, macro="offline", macro_detail=None)}, "offline", "offline"),
@@ -96,7 +99,7 @@ def test_the_rules_know_every_macro_state_the_hub_keeps():
 def test_every_reason_has_a_help_entry():
     assert set(rsr.LOCK_HELP) == {"not-reporting", "agent-old", "log-off", "not-installed",
                                   "not-restarted", "closed", "offline", "stopped",
-                                  "remote-control"}
+                                  "remote-control", "starting"}
     assert all(a.startswith("lock-") for a in rsr.LOCK_HELP.values())
 
 

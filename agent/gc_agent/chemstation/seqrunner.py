@@ -63,6 +63,7 @@ NEXT_TIMEOUT = 10
 START_WAIT_S = 120
 STOP_WAIT_S = 120        # StopMethod: the log must show it stopped by then
 STOP_TRIES = 3           # round 3, B6: then a person is asked and nothing more is typed
+ALS_WAIT_S = 60.0           # v9.5.2: an abort waits this long after the injection (phase0's)
 ABORT_WAIT_S = STOP_WAIT_S * STOP_TRIES + 30     # an abort's report waits for every try
 STOP_STUCK = ("StopMethod was typed %d times and ChemStation's log still shows its sequence on: "
               "stop it at the PC; the agent types nothing more for this block")
@@ -78,9 +79,10 @@ EDITED = ("someone edited ChemStation's sequence table while the hub's block ran
           "an edit collision): the block was stopped after the run in progress; nothing more ran")
 NOT_HUBS = ("ChemStation isn't running the hub's sequence: a run started at the PC is stopped "
             "at the PC, never from the hub; nothing was sent")
-SOMEONES = ("someone's sequence is in ChemStation's table (it isn't empty and isn't the hub's "
-            "last block): the agent never writes over it; empty ChemStation's sequence table "
-            "at the PC, then resume the hub's sequence; nothing was written")
+# v9.5.2 (Ryan read the old words as an error): the rule, said as the rule
+SOMEONES = ("ChemStation's sequence table still holds a sequence the hub didn't write: the hub "
+            "never writes over it. Empty it from the hub (a copy is kept) or at the PC, then "
+            "resume; nothing was written")
 HUBS_LEFT = ("the hub's own unfinished rows are still in ChemStation's table (left when %s%s): "
              "the agent empties them once nothing is open at the PC and no sequence is on; "
              "nothing was written")
@@ -130,6 +132,7 @@ class SeqRunner:
                  clock=time.time, next_timeout=NEXT_TIMEOUT, request_heartbeat=None,
                  consent_why_fn=None):
         self.outbox, self.ledger = outbox, ledger
+        self.abort_wait_s = ALS_WAIT_S          # the hub's abort_wait_s (logbridge)
         self.client_fn, self.cmd = client_fn, cmd
         self.consent_fn, self.block_fn, self.inst_name_fn = consent_fn, block_fn, inst_name_fn
         self.clock, self.next_timeout = clock, next_timeout
@@ -195,10 +198,12 @@ class SeqRunner:
         self.ledger.set_kv(KV, json.dumps(self.t) if self.t is not None else "")
 
     # ── reports ──────────────────────────────────────────────────────────
-    def _report(self, run, state, error=None):
+    def _report(self, run, state, error=None, table=None):
         body = {"state": state, "at": util.local_iso(self.clock()), "data_file": run["data_file"],
                 "error": error, "status_after": self.block_fn(),
                 "offline": bool(self.hub_unreachable)}
+        if table is not None:
+            body["table"] = table           # v9.5.2: what someone's table holds, for the hub
         self.outbox.add_run_report(run["id"], body)
         log.log(logging.INFO if state in ("started", "running", "ended") else logging.WARNING,
                 "run %d (%s): %s%s", run["id"], run["data_file"], state,
@@ -226,7 +231,12 @@ class SeqRunner:
         if not self._recovered:
             self._recover(st, now)
         if self.t is not None:
+            self._abort_queue(st, now)           # v9.5.2: a queued abort, once its time comes
+            q = (self.t or {}).get("abort_queued")
             self._watch(st, events, now)
+            if q and self.t is None:
+                self._final(q["rid"], "done", detail="ChemStation's sequence ended before the "
+                                                     "abort was due: nothing more runs")
             self._abort_check(st, now)
             return
         self._abort_check(st, now)
@@ -269,7 +279,14 @@ class SeqRunner:
                 # a stop already given up on: still nothing typed (B6), a person decides
                 self.t.update(stop_stuck=True, stopping=True, pause_sent=True,
                               stop_tries=t.get("stop_tries") or STOP_TRIES)
+            if t.get("abort_queued"):
+                # the review of 32cb3c6: an abort waiting for the autosampler still goes, at
+                # its time (or at once once the run is over)
+                self.t["abort_queued"] = t["abort_queued"]
             self._save()
+        elif t.get("abort_queued"):
+            self._final(t["abort_queued"]["rid"], "done", detail=(
+                "ChemStation's sequence had ended when the agent restarted: nothing more runs"))
 
     def _recover_abort(self):
         """An abort watched when the agent stopped: reported unknown (once, before
@@ -370,12 +387,16 @@ class SeqRunner:
         if why:
             return self._report(run, "refused", why)
         written = False
+        poster = self._poster(run)            # v9.5.1: writing the block, said as it goes
+        if hasattr(self.cmd, "progress"):
+            self.cmd.progress = poster
         try:
             with self.cmd.same_window():
                 seqtable.check_ready(self.cmd, run["instrument_name"])  # nothing read before
                 why = self._not_ours()               # round 3, B3: never over someone's table
                 if why:
-                    return self._report(run, "refused", why)
+                    return self._report(run, "refused", why,
+                                        table=self._someones() if why == SOMEONES else None)
                 rows, kinds = seqtable.write_block(self.cmd, [run] + table)
                 written = True
                 self._drop_pending()    # the table holds this block now, not rows left before
@@ -401,6 +422,10 @@ class SeqRunner:
                     why += ("; the hub's rows were left in ChemStation's table (%s)"
                             % self.clear_why)
             return self._report(run, "refused", why)
+        finally:
+            if hasattr(self.cmd, "progress"):
+                self.cmd.progress = None
+            poster.close()
         if not self.consent_fn():
             return self._report(run, "refused", self._consent_words())
         unsure = False
@@ -459,6 +484,16 @@ class SeqRunner:
         log.warning("ChemStation's table holds someone's sequence: not writing over it")
         return SOMEONES
 
+    def _someones(self):
+        """v9.5.2: what someone's table holds ({count, first, seq_on}), for the hub's
+        words and its "Empty ChemStation's table" confirmation; None if unreadable."""
+        from . import labtable
+        try:
+            return labtable.summary(self.cmd)
+        except (CmdError, seqtable.TableError) as exc:
+            log.warning("couldn't read what ChemStation's table holds: %s", exc.reason)
+            return None
+
     # ── the hub's rows left in ChemStation's table (the re-review of a07ae33) ──
     def _pending(self):
         raw = self.ledger.get_kv(KV_CLEAR)
@@ -474,6 +509,19 @@ class SeqRunner:
         self._clear_next, self._clear_warned = 0.0, False
         log.warning("the hub's rows stay in ChemStation's table for now (%s): emptied once "
                     "nothing is open at the PC and no sequence is on", why)
+
+    def _poster(self, run):
+        """v9.5.1: the block's progress (writing it, reading it back), posted to the hub
+        on the run's own report ("progress": no state changes); never relied on."""
+        from . import progress
+
+        def post(text):
+            client = self.client_fn()
+            if client is not None:
+                client.cs_run_report(run["id"], {"state": "progress",
+                                                 "data_file": run["data_file"],
+                                                 "progress": text})
+        return progress.Poster(post)
 
     def _drop_pending(self):
         self.ledger.set_kv(KV_CLEAR, "")
@@ -807,6 +855,75 @@ class SeqRunner:
             return self._final(rid, "refused", error=NOT_HUBS)
         if not self._accept(rid):
             return "not-accepted"
+        # v9.5.2 (GC-2's step 4: the vial stayed in the turret): never inside the
+        # autosampler's after-injection steps; queued until abort_wait_s after the injection
+        due = self._abort_due()
+        if due is not None and self.clock() < due:
+            self.t["abort_queued"] = {"rid": rid, "by": by, "due": due, "vial": self._vial_now(),
+                                      "inj": self.t.get("last_inj")}
+            self._save()
+            self._abort_say(self.clock())
+            return "queued"
+        return self._send_abort(rid, by)
+
+    def _abort_due(self):
+        """When an abort may stop the run in progress (its injection + abort_wait_s), or
+        None: no run in progress (between runs, before an injection: at once)."""
+        t = self.t
+        if t is None or not t.get("in_run") or not t.get("last_inj"):
+            return None
+        from .phase0 import injected_at
+        at = injected_at(t["last_inj"])
+        return None if at is None else at + self.abort_wait_s
+
+    def _vial_now(self):
+        try:
+            v = self._row(self.t["injected"] - 1).get("vial")     # the row in the injector
+        except (KeyError, IndexError, TypeError, AttributeError):
+            v = None
+        return "vial %s" % v if v is not None else "the vial"
+
+    def _abort_say(self, now):
+        """The queued abort's words, on its request ("accepted" + progress)."""
+        q = (self.t or {}).get("abort_queued")
+        client = self.client_fn() if q else None
+        if client is None:
+            return
+        from .phase0 import ALS_WAITING, left_words
+        try:
+            client.cs_control_report(q["rid"], {"state": "accepted", "detail": None, "error": None,
+                                                "status_after": None, "progress": ALS_WAITING % (
+                                                    q["vial"], left_words(q["due"] - now))})
+        except Exception as exc:                    # words only: never relied on
+            log.debug("the queued abort's words weren't posted: %s", exc)
+
+    def _abort_queue(self, st, now):
+        """A queued abort: StopMethod once its time comes, or at once when the run is over
+        (between runs: no autosampler at work); a new injection times the wait again from
+        it (the review of 32cb3c6); else its words (every 10 s)."""
+        t = self.t or {}
+        q = t.get("abort_queued")
+        if not q:
+            return
+        if t.get("last_inj") and t.get("last_inj") != q.get("inj"):
+            from .phase0 import injected_at
+            at = injected_at(t["last_inj"])
+            q["inj"] = t["last_inj"]
+            if at is not None:
+                q["due"] = at + self.abort_wait_s
+                q["vial"] = self._vial_now() if not t.get("drain") else q.get("vial")
+            self._save()
+        if st.acq_status not in ("RUN", "INJECTING"):
+            q["due"] = min(q["due"], now)              # the run is over: stop at once
+        if now >= q["due"]:
+            self.t.pop("abort_queued", None)
+            self._save()
+            self._send_abort(q["rid"], q["by"])
+        elif now - q.get("said", 0) >= 10:
+            q["said"] = now
+            self._abort_say(now)
+
+    def _send_abort(self, rid, by):
         unsure = False
         try:
             self.cmd.send(cb.stop_method())

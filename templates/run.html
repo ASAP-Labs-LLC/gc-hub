@@ -6,7 +6,7 @@
     over it (Task U5). Text only; no inline script. -#}
 {% block title %}{{ instrument_name or instrument_id }} · Run{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/gc_pages.css') }}?v=6">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/run.css') }}?v=1">{% endblock %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/run.css') }}?v=3">{% endblock %}
 {% block topbar %}
   <nav class="crumbs" aria-label="Breadcrumb">
     <a href="/instruments">Instruments</a><span class="sep ico ico-chev" aria-hidden="true"></span>
@@ -20,6 +20,8 @@
 {% endblock %}
 {% block content %}
 <main class="content run" id="main" data-testid="run-page" data-instrument="{{ instrument_id }}" data-name="{{ instrument_name or instrument_id }}">
+  {# v9.5.2: a start in stages, someone's table (empty it / put it back) #}
+  <div class="card run-stage" id="start-stage" data-testid="start-stage" role="status" aria-live="polite" hidden></div>
   <header class="card run-bar" data-testid="run-bar">
     <b class="run-gc" id="run-gc">{{ instrument_name or instrument_id }}</b>
     <span class="pill" id="state-pill" data-testid="state-pill">Loading…</span>
@@ -206,9 +208,9 @@
 {% endblock %}
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/sequence_logic.js') }}?v=1"></script>
-<script src="{{ url_for('static', filename='js/run_setup_logic.js') }}?v=10"></script>
-<script src="{{ url_for('static', filename='js/run_view.js') }}?v=7"></script>
+<script src="{{ url_for('static', filename='js/run_setup_logic.js') }}?v=11"></script>
+<script src="{{ url_for('static', filename='js/run_view.js') }}?v=11"></script>
 <script src="{{ url_for('static', filename='js/confirm_dialog.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/sequence_builder.js') }}?v=1"></script>
-<script src="{{ url_for('static', filename='js/run_page.js') }}?v=5"></script>
+<script src="{{ url_for('static', filename='js/run_page.js') }}?v=8"></script>
 {% endblock %}
