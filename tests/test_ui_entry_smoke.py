@@ -137,12 +137,19 @@ def _frame_checks(drv, where):
 
 
 # Every POST the page makes, recorded (login.js calls the global fetch).
+# Every sign-in request the page sends (window.__posts) and how many are still waiting for
+# their answer (window.__inflight): a step waits for the page to be idle again, never for a
+# fixed time (v10.1: login.js disables the form's buttons while a sign-in is in flight, so
+# an Enter typed meanwhile submits nothing).
 RECORD_FETCH_JS = r"""
 window.__posts = [];
+window.__inflight = 0;
 const f = window.fetch;
 window.fetch = function (url, opts) {
-  if (opts && opts.method === 'POST') window.__posts.push([String(url), JSON.parse(opts.body || '{}')]);
-  return f.apply(this, arguments);
+  if (!(opts && opts.method === 'POST')) return f.apply(this, arguments);
+  window.__posts.push([String(url), JSON.parse(opts.body || '{}')]);
+  window.__inflight += 1;
+  return f.apply(this, arguments).finally(() => { window.__inflight -= 1; });
 };
 """
 
@@ -159,6 +166,19 @@ return {lines: tops.size, l: r.left, r: r.right, size: parseFloat(getComputedSty
 
 def _posts(drv):
     return _js(drv, "return window.__posts;")
+
+
+def _idle(drv):
+    """Every sign-in request answered and the page ready for the next (its buttons back)."""
+    return wait_for(drv, lambda: _js(drv, "return window.__inflight === 0 && "
+                                          "document.getElementById('card').getAttribute('aria-busy') !== 'true';"))
+
+
+def _sent(drv, expected):
+    """The page sent exactly ``expected`` and has its answers: waits on the record."""
+    assert wait_for(drv, lambda: _posts(drv) == expected), _posts(drv)
+    assert _idle(drv)
+    assert _posts(drv) == expected                 # nothing else came after
 
 
 def _shown_text(drv, css):
@@ -310,7 +330,7 @@ def test_signing_in_works_as_before(hub):
     _js(drv, RECORD_FETCH_JS)
     # a stray Enter on the card area is not an attempt
     ActionChains(drv).send_keys(Keys.ENTER).perform()
-    time.sleep(0.3)
+    assert _idle(drv)
     assert _js(drv, "return document.getElementById('msg').textContent;") == "" and _posts(drv) == []
     # LabCore out of reach (the tests point it at a closed port): the hub's words,
     # the password field emptied, the break-glass opened (LAN only)
@@ -318,11 +338,11 @@ def test_signing_in_works_as_before(hub):
     drv.find_element("id", "username").send_keys("ryan c")
     drv.find_element("id", "password").send_keys("labpass-1")
     drv.find_element("id", "password-go").click()
+    # typed fast by the test, still typed: the fields' own words went to /api/login
+    _sent(drv, [["/api/login", {"next": "/results", "username": "ryan c", "password": "labpass-1"}]])
     assert wait_for(drv, lambda: _js(drv, "return document.getElementById('msg').className;") == "err")
     assert _js(drv, "return document.getElementById('msg').textContent;").strip()
     assert _js(drv, "return document.getElementById('password').value;") == ""
-    # typed fast by the test, still typed: the fields' own words went to /api/login
-    assert _posts(drv) == [["/api/login", {"next": "/results", "username": "ryan c", "password": "labpass-1"}]]
     assert wait_for(drv, lambda: _js(drv, "return document.getElementById('admin-details').open;") is True)
     _frame_checks(drv, "login 1366x768, break-glass open")
     _shot(drv, "login-1366x768-labcore-down.png")
@@ -359,8 +379,8 @@ def test_the_card_area_is_a_tap_area_not_a_text_box(hub):
 
     # a scan on the card area: the card sign-in, the number never on the page
     ActionChains(drv).send_keys("CARD-0042" + Keys.ENTER).perform()
+    _sent(drv, [["/api/login/card", {"next": "/", "code": "CARD-0042"}]])
     assert wait_for(drv, lambda: _js(drv, "return document.getElementById('msg').className;") == "err")
-    assert _posts(drv) == [["/api/login/card", {"next": "/", "code": "CARD-0042"}]]
     assert "CARD-0042" not in _js(drv, "return document.body.innerText;")
 
     # a scan while the username field has focus: out of the field, to the card sign-in
@@ -371,7 +391,7 @@ def test_the_card_area_is_a_tap_area_not_a_text_box(hub):
         time.sleep(0.15)
     _js(drv, "window.__posts = []; document.getElementById('msg').textContent = '';")
     ActionChains(drv).send_keys("55071234" + Keys.ENTER).perform()     # the reader
-    assert wait_for(drv, lambda: _posts(drv) == [["/api/login/card", {"next": "/", "code": "55071234"}]])
+    _sent(drv, [["/api/login/card", {"next": "/", "code": "55071234"}]])
     assert user.get_attribute("value") == "ry"
     assert _js(drv, "return document.activeElement.id;") == "username"
     # … and the person goes on typing where they were
@@ -387,7 +407,7 @@ def test_the_card_area_is_a_tap_area_not_a_text_box(hub):
     time.sleep(0.15)
     _js(drv, "window.__posts = [];")
     ActionChains(drv).send_keys("90817263" + Keys.ENTER).perform()
-    assert wait_for(drv, lambda: _posts(drv) == [["/api/login/card", {"next": "/", "code": "90817263"}]])
+    _sent(drv, [["/api/login/card", {"next": "/", "code": "90817263"}]])
     assert pw.get_attribute("value") == "p"
     assert all("9081" not in (e.get_attribute("value") or "")
                for e in drv.find_elements("css selector", "input"))
@@ -396,11 +416,8 @@ def test_the_card_area_is_a_tap_area_not_a_text_box(hub):
     # (which sends the code to LabCore as a username)
     _js(drv, "window.__posts = [];")
     ActionChains(drv).send_keys("Hunter2!x" + Keys.ENTER).perform()
-    assert wait_for(drv, lambda: _posts(drv) == [
-        ["/api/login", {"next": "/", "username": "ryan", "password": "pHunter2!x"}]])
+    _sent(drv, [["/api/login", {"next": "/", "username": "ryan", "password": "pHunter2!x"}]])
     assert wait_for(drv, lambda: _js(drv, "return document.getElementById('msg').className;") == "err")
-    time.sleep(0.3)
-    assert [c[0] for c in _posts(drv)] == ["/api/login"]
     assert pw.get_attribute("value") == ""                       # the submit empties it, as before
     # a quick burst that is not a scan (no Enter) is the person's: it stays typed
     user.click()
