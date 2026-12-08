@@ -1,7 +1,9 @@
-// v10.1.1: the cards' tray line never shows a dead GC's last run status as fresh. It says
+// v10.1.1: the cards' tray line never shows a GC's last run status as fresh. It says
 // "<GC>'s computer isn't reporting." while GCLive says that GC's agent isn't live, and it
-// ages a status from its own polled_at on the hub's clock (server_now), never from when
-// the page first saw it.
+// ages a run status by the hub's run_status.age_s (measured on the GC's own clock, plus
+// the hub's own time since: cs_status.run_status_age_s) and this browser's time since it
+// read it (read_at). No clock is ever compared with another: a GC whose clock is off by
+// minutes reads exactly like one in step.
 const SL = require('../../static/js/sequence_logic.js');
 global.GCSequenceLogic = SL;
 const RV = require('../../static/js/run_view.js');
@@ -9,46 +11,57 @@ global.GCRunView = RV;
 const T = require('../../static/js/tray_logic.js');
 const L = require('../../static/js/live.js');
 
+const pad = (n) => String(n).padStart(2, '0');
+const wall = (ms) => { const d = new Date(ms); return d.getUTCFullYear() + '-' + pad(d.getUTCMonth() + 1) + '-' + pad(d.getUTCDate()) +
+                                                     ' ' + pad(d.getUTCHours()) + ':' + pad(d.getUTCMinutes()) + ':' + pad(d.getUTCSeconds()); };
+
 module.exports = (t) => {
-    const NOW = Date.parse('2026-12-07T21:00:00Z');
-    const rs = { stage: 'Data capture', run_time_min: 6.3, run_time_at: '2026-12-07 20:58:50',
-                 polled_at: '2026-12-07 20:58:50', expected_run_min: 11.6, vial: 9, seq_line: 9 };
+    const NOW = 1000000;                                 // this browser's clock: only differences matter
+    const GC = Date.UTC(2026, 11, 8, 10, 0, 0);          // the GC's own clock when it read ChemStation
+    const status = (skewS, ageS) => ({
+        stage: 'Data capture', run_time_min: 6.3, run_time_at: wall(GC + skewS * 1000), polled_at: wall(GC + skewS * 1000),
+        expected_run_min: 11.6, vial: 9, seq_line: 9, age_s: ageS, read_at: NOW });
     const view = { runs: [{ id: 1, position: 1, vial: 9, kind: 'sample', name: '26-1189', state: 'running' }] };
-    const base = { summary: { sequence_id: 3, run_status: rs }, agentLive: true, name: 'GC-2',
-                   serverNow: '2026-12-07T21:00:00-08:00', serverSeenAt: NOW, summarySeenAt: NOW, nowMs: NOW,
-                   view, current: 9 };
+    const card = (rs, over) => T.cardStage(Object.assign({ summary: { sequence_id: 3, run_status: rs }, agentLive: true, name: 'GC-2',
+                                                           summarySeenAt: NOW, nowMs: NOW, view, current: 9 }, over || {}));
 
-    // the hub's clock against the GC's own polled_at (lab-local wall times): 70 s old
-    t.eq(T.statusAgeS(rs, '2026-12-07T21:00:00-08:00', NOW, NOW), 70);
-    t.eq(T.statusAgeS(rs, '2026-12-07T21:00:00-08:00', NOW, NOW + 5000), 75);
-    t.eq([T.statusAgeS(rs, null, NOW, NOW), T.statusAgeS({ stage: 'x' }, '2026-12-07T21:00:00', NOW, NOW)], [null, null]);
+    // the reviewer's skew probe: a live GC in step, 90 s behind, 5 min ahead, a day ahead, each
+    // read 10 s ago: the same line (the hub measured the 10 s on the GC's own clock)
+    const inStep = card(status(0, 10));
+    t.eq(inStep.text, 'Data capture · 6:28 of about 11:36 · vial 9 (26-1189)');
+    for (const skew of [-90, 90, 300, 86400]) t.eq(card(status(skew, 10)), inStep);
+    t.eq(inStep.onVial.timer, '6:28');
 
-    // a page opened now, a status polled 70 s ago: not fresh, and its timer counts from the poll
-    const late = Object.assign({}, base, { serverNow: '2026-12-07T21:00:00-08:00' });
-    const v = T.cardStage(late);
-    t.eq(v.text, 'Data capture · 7:28 of about 11:36 · vial 9 (26-1189) · as of 1 min ago');
-    t.eq(v.onVial.timer, '7:28');
-    // the same status polled 20 s ago reads fresh (the 30 s heartbeat)
-    t.eq(T.cardStage(Object.assign({}, base, { serverNow: '2026-12-07T20:59:10-08:00' })).text,
-         'Data capture · 6:38 of about 11:36 · vial 9 (26-1189)');
-    // no hub clock yet: from when the page saw it, as before
-    t.eq(T.cardStage(Object.assign({}, base, { serverNow: null })).text, 'Data capture · 6:18 of about 11:36 · vial 9 (26-1189)');
+    // a live agent that sent a status read 3 min before it sent it: 3 min old, never fresh
+    const old = card(status(-90, 180));
+    t.eq(old.text, 'Data capture · 9:18 of about 11:36 · vial 9 (26-1189) · as of 3 min ago');
+    t.eq(old.onVial.timer, '9:18');
+    t.eq(old.fraction.toFixed(3), (558 / 696).toFixed(3));
+    // the age ticks in the browser from when it was read, never from the browser's clock against a stamp
+    t.eq(card(status(0, 10), { nowMs: NOW + 45000 }).text, 'Data capture · 7:13 of about 11:36 · vial 9 (26-1189) · as of 55 s ago');
+    // a summary with no age (an older hub): from when the page saw it, as before
+    const noAge = Object.assign(status(0, 0), { age_s: undefined, read_at: undefined });
+    t.eq(card(noAge).text, 'Data capture · 6:18 of about 11:36 · vial 9 (26-1189)');
 
     // the agent isn't live: no stage, no timer, no ring, no bar; the words say why
-    const dead = T.cardStage(Object.assign({}, base, { agentLive: false }));
-    t.eq(dead, { text: "GC-2's computer isn't reporting.", fraction: null, onVial: null });
-    t.eq(T.cardStage(Object.assign({}, base, { agentLive: false, summary: { sequence_id: 3, start_stage: { n: 2, text: 'Writing the table', since_s: 5 } } })).text,
-         "GC-2's computer isn't reporting.");
-    // nothing to say: nothing said
-    t.eq(T.cardStage(Object.assign({}, base, { agentLive: false, summary: { sequence_id: null } })), null);
-    t.eq(T.cardStage(Object.assign({}, base, { summary: null })), null);
-    // a start in stages still reads as before while the agent is live
-    t.eq(T.cardStage(Object.assign({}, base, { summary: { sequence_id: 3, start_stage: { n: 2, text: 'Writing the table', since_s: 5 } } })).text,
-         'Writing the table');
+    t.eq(card(status(0, 10), { agentLive: false }), { text: "GC-2's computer isn't reporting.", fraction: null, onVial: null });
+    t.eq(T.cardStage({ summary: { sequence_id: 3, start_stage: { n: 2, text: 'Writing the table', since_s: 5 } }, agentLive: false,
+                       name: 'GC-2', summarySeenAt: NOW, nowMs: NOW, view, current: 9 }).text, "GC-2's computer isn't reporting.");
+    t.eq(T.cardStage({ summary: { sequence_id: null }, agentLive: false, name: 'GC-2', nowMs: NOW }), null);
+    t.eq(T.cardStage({ summary: null, agentLive: true, name: 'GC-2', nowMs: NOW }), null);
+    t.eq(T.cardStage({ summary: { sequence_id: 3, start_stage: { n: 2, text: 'Writing the table', since_s: 5 } }, agentLive: true,
+                       name: 'GC-2', summarySeenAt: NOW, nowMs: NOW, view, current: 9 }).text, 'Writing the table');
 
-    // GCLive keeps the hub's clock (server_now) without calling it news
-    let s = L.applyResponse(L.initialState(), { cursor: 'b:1', reset: true, server_now: '2026-12-07T13:00:00-08:00' }).state;
-    t.eq(s.server_now, '2026-12-07T13:00:00-08:00');
-    const r = L.applyResponse(s, { cursor: 'b:2', server_now: '2026-12-07T13:00:03-08:00' });
-    t.eq([r.update, r.state.server_now], [null, '2026-12-07T13:00:03-08:00']);
+    // the Run page's source carries the same age (GET /api/instruments/<id>/chemstation)
+    const cs = RV.fromChemstation({ block: status(-90, 0), age_s: 25, live: true, run_status_age_s: 180 }, NOW);
+    t.eq(cs.statusAgeS, 180);
+    t.eq(RV.runStatusText(cs, NOW, () => '26-1189'), 'Data capture · 9:18 of about 11:36 · vial 9 (26-1189) · as of 3 min ago');
+    t.eq(RV.runStatusAgeS(cs, NOW + 2000), 182);
+
+    // GCLive: an age that moved on is not news (it moves every answer); a new stage is
+    const a = { cursor: 'b:1', reset: true, chemstation: { gc2: { sequence_id: 3, run_status: { stage: 'Data capture', age_s: 10 } } } };
+    const s1 = L.applyResponse(L.initialState(), a).state;
+    t.eq(L.applyResponse(s1, { cursor: 'b:2', chemstation: { gc2: { sequence_id: 3, run_status: { stage: 'Data capture', age_s: 13 } } } }).update, null);
+    t.eq(L.applyResponse(s1, { cursor: 'b:2', chemstation: { gc2: { sequence_id: 3, run_status: { stage: 'Post-run (processing the run)', age_s: 1 } } } }).update !== null, true);
+    t.eq('serverNow' in L, false);
 };

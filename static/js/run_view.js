@@ -825,6 +825,7 @@
             state: strOrNull(b.state), since: strOrNull(b.since), timeInStateS: num(b.time_in_state_s),
             abortSupported: !!(block && block.abort_supported === true), readAt: readAtMs,
             bridgeLocked: strOrNull(b.bridge_locked),       // v9.0.1: the lock's reason, or null
+            statusAgeS: num(b.run_status_age_s),            // v10.1.1: the run status's age (GC clock + hub's since)
         };
     }
 
@@ -864,13 +865,23 @@
     /** v10.1: seconds into the run now (ChemStation's RT, plus the seconds between it and the
         GC's poll, plus the time since the page read it), or null: the one rule behind the
         line's timer and the round tray's ring, bar and timeline fill. */
+    /** v10.1.1: the run status's age now (s): the hub's statusAgeS (its age on the GC's own
+        clock when sent, plus the hub's own time since: cs_status.run_status_age_s), else the
+        block's age (ageS), plus this page's time since it read it. Never a browser clock against
+        any server or GC stamp (the hub's one-clock rule). */
+    function runStatusAgeS(cs, nowMs) {
+        if (!cs) return 0;
+        const base = typeof cs.statusAgeS === 'number' ? cs.statusAgeS : (typeof cs.ageS === 'number' ? cs.ageS : 0);
+        const since = typeof cs.readAt === 'number' ? Math.max(0, (nowMs - cs.readAt) / 1000) : 0;
+        return base + since;
+    }
     function runElapsedS(cs, nowMs) {
         const b = cs && cs.block;
         if (!b || typeof b.run_time_min !== 'number') return null;
+        // RT, then the GC's own seconds from its RT line to its poll (one clock), then the age
         const at = localMs(b.run_time_at), polled = localMs(b.polled_at);
         const lag = at !== null && polled !== null ? Math.max(0, (polled - at) / 1000) : 0;
-        const since = typeof cs.readAt === 'number' ? Math.max(0, (nowMs - cs.readAt) / 1000) : 0;
-        return b.run_time_min * 60 + lag + since;
+        return b.run_time_min * 60 + lag + runStatusAgeS(cs, nowMs);
     }
     function runStatusText(cs, nowMs, nameOf) {
         const b = cs && cs.block;
@@ -886,7 +897,7 @@
             const name = typeof nameOf === 'function' ? nameOf(b.vial) : null;
             parts.push('vial ' + b.vial + (name ? ' (' + name + ')' : ''));
         }
-        const age = (cs.ageS || 0) + (typeof cs.readAt === 'number' ? Math.max(0, (nowMs - cs.readAt) / 1000) : 0);
+        const age = runStatusAgeS(cs, nowMs);
         if (age > AGE_SHOWN_S) parts.push('as of ' + durationWords(age) + ' ago');
         return parts.join(' · ');
     }
@@ -1011,7 +1022,9 @@
             return (s.qc_only ? 'QC only · ' : '') + sv.text + (sv.slow ? ' · ' + sv.slow : '');
         }
         // v9.5.2: what ChemStation is doing now, as of its last reading
-        const rs = !tray && s.run_status && s.run_status.stage ? runStatusText({ block: s.run_status, readAt: nowMs, ageS: 0 }, nowMs) : null;
+        const rs = !tray && s.run_status && s.run_status.stage
+            ? runStatusText({ block: s.run_status, readAt: typeof s.run_status.read_at === 'number' ? s.run_status.read_at : nowMs,
+                              statusAgeS: typeof s.run_status.age_s === 'number' ? s.run_status.age_s : 0 }, nowMs) : null;
         if (rs) return (s.qc_only ? 'QC only · ' : '') + rs;
         if (s.sequence_id !== null && s.sequence_id !== undefined) {
             const r = s.gate_reason;
@@ -1041,7 +1054,7 @@
         fromQcView, focusTest, bannerView, endView, stagesView, calRowsView, batchRowsView, beforeView,
         fromChemstation, durationWords, gcStateText, logStateText, cardText,
         stageView, stageWords, emptyTableConfirm, EMPTY_TABLE_LABEL, PUT_BACK_LABEL, runStatusText, runStatusWords,
-        runElapsedS, AGE_SHOWN_S,
+        runElapsedS, runStatusAgeS, AGE_SHOWN_S,
     };
     root.GCRunView = api;
     if (typeof module !== 'undefined' && module.exports) module.exports = api;

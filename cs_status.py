@@ -219,20 +219,68 @@ def _state_of(block: Optional[dict]) -> Optional[str]:
     return block.get("bridge")
 
 
+# ── v10.1.1: a run status's age, on the GC's own clock ─────────────────────
+# The GC stamps polled_at and run_time_at on its own clock, which may be off the hub's by
+# minutes. The hub never compares the two clocks (its one-clock rule, as for agent ages):
+# at each heartbeat it takes agent_time − polled_at (both the GC's: skew cancels) and keeps
+# it in the stored block as ``polled_age_s``; the block's cs_seen is the hub's own receive
+# time, so the age when asked is that plus the hub's time since (hub clock − hub clock).
+POLLED_AGE_MAX_S = 86400.0
+
+
+def polled_age_s(block: Any, agent_time: Any) -> Optional[float]:
+    """How old the block's run status was when the agent sent it: ``agent_time −
+    polled_at`` on the GC's own clock (0 at least, a day at most); None if either is missing."""
+    pa = local_text((block or {}).get("polled_at")) if isinstance(block, dict) else None
+    at = local_text(agent_time)
+    if pa is None or at is None:
+        return None
+    d = (datetime.fromisoformat(at) - datetime.fromisoformat(pa)).total_seconds()
+    return max(0.0, min(d, POLLED_AGE_MAX_S))
+
+
+def run_status_age_s(block: Optional[dict], seen: Any, now: datetime) -> Optional[float]:
+    """The run status's age now: its age when sent (``polled_age_s``, 0 for an agent that
+    sends no agent_time) plus the hub's time since it received it (``seen``, the hub's
+    clock); None without a stage."""
+    if not block or not block.get("stage"):
+        return None
+    got = parse_iso(seen)
+    if got is None:
+        return None
+    age0 = block.get("polled_age_s")
+    age0 = float(age0) if isinstance(age0, (int, float)) and not isinstance(age0, bool) else 0.0
+    return round(age0 + max(0.0, (now - got).total_seconds()), 1)
+
+
+def _live_run_status(block: Optional[dict], seen: Any) -> Optional[dict]:
+    """The live summary's run_status (v9.5.2), with what its age needs (served as
+    ``age_s`` by ``live_summary``, never these internals)."""
+    if not block or not block.get("stage"):
+        return None
+    return dict(_run_status(block), polled_at=local_text(block.get("polled_at")),
+                _block_age={"stage": block.get("stage"), "polled_age_s": block.get("polled_age_s")},
+                _seen=seen)
+
+
 def record_block(iid: str, block: Optional[dict], *, db=None, now=None) -> None:
     """Store a cleaned block (``None``: nothing to store) and publish it live."""
     if block is None:
         return
     now = utc_now(now)
     cs_store.agent_cs.record(iid, block, iso(now), db=_db(db))
-    block_recorded(iid, block)
+    block_recorded(iid, block, seen=iso(now))
 
 
-def block_recorded(iid: str, block: dict) -> None:
+def block_recorded(iid: str, block: dict, *, seen: Any = None) -> None:
     """After a block was stored (by ``record_block``, or inside ``/next``'s
-    transaction): the live summary and the live event."""
-    note_live(iid, state=_state_of(block), since=local_text(block.get("acq_status_since")),
-              service=block.get("service"), sequence_on=block.get("sequence_on"))
+    transaction): the live summary and the live event. ``seen``: the hub's receive
+    time (v10.1.1: the run status with it, so the cards hear of it at once)."""
+    fields = dict(state=_state_of(block), since=local_text(block.get("acq_status_since")),
+                  service=block.get("service"), sequence_on=block.get("sequence_on"))
+    if seen is not None:
+        fields["run_status"] = _live_run_status(block, seen)
+    note_live(iid, **fields)
     live.publish("instrument", {"instrument_id": iid})
 
 
@@ -252,6 +300,8 @@ def status(iid: str, *, db=None, now=None) -> dict:
     return {"instrument_id": iid, "block": block, "seen": seen, "age_s": age,
             "live": age is not None and age <= live.LIVE_SECONDS, "state": _state_of(block),
             "since": since, "time_in_state_s": in_state,
+            # v10.1.1: the run status's age on the GC's own clock plus the hub's since (never mixed)
+            "run_status_age_s": run_status_age_s(block, seen, now),
             "bridge_locked": cs_rules.BRIDGE_LOCKED_TEXT if cs_rules.BRIDGE_LOCKED else None}
 
 
@@ -369,9 +419,17 @@ def note_live(iid: str, **fields) -> None:
 
 def live_summary(*, db=None, now=None) -> dict:
     """``{iid: {state, since, sequence_id, gate_reason, eta, qc_only}}`` from
-    memory (``/api/live`` never reads SQLite)."""
+    memory (``/api/live`` never reads SQLite). v10.1.1: a ``run_status`` carries
+    ``age_s`` (``run_status_age_s``), computed now, as ``/api/live``'s agents carry
+    ``last_seen_age_s``; its internals are never served."""
     with _live_lock:
-        return copy.deepcopy(_LIVE)
+        out = copy.deepcopy(_LIVE)
+    t = utc_now(now)
+    for entry in out.values():
+        rs = entry.get("run_status") if isinstance(entry, dict) else None
+        if isinstance(rs, dict):
+            rs["age_s"] = run_status_age_s(rs.pop("_block_age", None), rs.pop("_seen", None), t)
+    return out
 
 
 def reset_live() -> None:
@@ -742,9 +800,7 @@ def refresh_live(*, db=None, now=None) -> None:
             if block:
                 fields.update(state=_state_of(block), since=local_text(block.get("acq_status_since")),
                               # v9.5.2: what ChemStation is doing now (v9.6's tray and cards)
-                              run_status=dict(_run_status(block),
-                                              polled_at=local_text(block.get("polled_at")))
-                              if block.get("stage") else None)
+                              run_status=_live_run_status(block, _seen))
             if seq is not None:
                 v = sequences.view(seq["id"], db=db, now=now)
                 fields.update(gate_reason=(v["gate"] or {}).get("reason"), eta=v["eta"],

@@ -144,7 +144,7 @@ module.exports = (t) => {
                            vial: 'vial', line: 'seq_line', polledAt: 'polled_at' });
     const block = { stage: 'Data capture', run_time_min: 6.3, run_time_at: '2026-12-07 19:59:50',
                     polled_at: '2026-12-07 19:59:50', expected_run_min: 11.6, vial: 1, seq_line: 1 };
-    const fake = { block, readAt: READ, ageS: 2 };
+    const fake = { block, readAt: READ, ageS: 0 };
     const pr = T.runProgress(fake, READ);
     t.eq([pr.words, pr.short, pr.vial, pr.timer], ['Data capture', 'Capture', 1, '6:18']);
     t.eq(pr.fraction.toFixed(3), (378 / 696).toFixed(3));

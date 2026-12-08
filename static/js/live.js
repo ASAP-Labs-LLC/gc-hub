@@ -35,7 +35,6 @@
                            agentLive(agent, now) applies the hub's 90 s rule to
                            it (v4.0 lane E review: a timer re-renders from these).
      serverToday()         the hub's own date ("YYYY-MM-DD"; day headings).
-     serverNow()           the hub's clock at the last answer (server_now; v10.1.1).
      vetting()             v9 lane W: /api/live's vetting summary {iid: {on, waiting}}
      chemstation()         v9: /api/live's ChemStation summary per instrument
                            ({iid: {state, since, sequence_id, gate_reason, eta,
@@ -80,11 +79,27 @@
 
     function initialState() {
         return { cursor: null, agents: [], notifications_unread: null, hub: null, version: null,
-                 tasks: [], server_today: null, server_now: null, seen: false, chemstation: {}, vetting: {} };
+                 tasks: [], server_today: null, seen: false, chemstation: {}, vetting: {} };
     }
 
     function _same(a, b) {
         return JSON.stringify(a) === JSON.stringify(b);
+    }
+
+    // v10.1.1: a run status's age moves every answer (run_status.age_s, computed by the hub
+    // when asked) and read_at is this browser's: neither is news
+    function _csKey(cs) {
+        const out = {};
+        for (const [k, v] of Object.entries(cs || {})) {
+            const e = Object.assign({}, v);
+            if (e.run_status && typeof e.run_status === 'object') {
+                e.run_status = Object.assign({}, e.run_status);
+                delete e.run_status.age_s;
+                delete e.run_status.read_at;
+            }
+            out[k] = e;
+        }
+        return JSON.stringify(out);
     }
 
     function _arr(v) {
@@ -164,13 +179,10 @@
         const changed = reset || samples.length > 0 || instruments.length > 0 || kinds.length > 0
             || versionChanged || _agentsKey(state.agents) !== _agentsKey(agents)
             || state.notifications_unread !== unread || !_same(state.hub, hub)
-            || !_same(state.tasks || [], tasks) || dayChanged || !_same(state.chemstation || {}, chemstation)
+            || !_same(state.tasks || [], tasks) || dayChanged || _csKey(state.chemstation) !== _csKey(chemstation)
             || !_same(state.vetting || {}, vetting);
-        // v10.1.1: the hub's own clock at this answer (the tray ages a run status by it); kept
-        // without calling it news (it moves every poll)
-        const serverNow = typeof response.server_now === 'string' ? response.server_now : (state.server_now || null);
         const next = { cursor: response.cursor, agents, notifications_unread: unread, hub,
-                       version, tasks, server_today: today, server_now: serverNow, seen: true, chemstation, vetting };
+                       version, tasks, server_today: today, seen: true, chemstation, vetting };
         const update = changed
             ? { reset, samples, instruments, kinds, agents: agents.map(a => Object.assign({}, a)),
                 notifications_unread: unread, hub: Object.assign({}, hub), version,
@@ -288,6 +300,10 @@
                     const readAt = d.now();
                     for (const a of state.agents) a.read_at = readAt;
                     if (out.update) for (const a of out.update.agents) a.read_at = readAt;
+                    // v10.1.1: a run status's age (age_s) ticks from here too, like an agent's
+                    for (const e of Object.values(state.chemstation || {})) {
+                        if (e && e.run_status && typeof e.run_status === 'object') e.run_status.read_at = readAt;
+                    }
                     failures = 0;
                     status = { connected: true, last_ok_at: d.now(), error: null };
                     if (out.update) emit(out.update);
@@ -356,7 +372,6 @@
             tasks: () => _copyAll(state.tasks),
             hub: () => (state.hub ? Object.assign({}, state.hub) : null),
             serverToday: () => state.server_today,
-            serverNow: () => state.server_now || null,
             chemstation: () => JSON.parse(JSON.stringify(state.chemstation || {})),
             vetting: () => JSON.parse(JSON.stringify(state.vetting || {})),
             status: () => {
@@ -394,7 +409,7 @@
     const api = {
         start: () => page.start(), stop: () => page.stop(), subscribe: fn => page.subscribe(fn),
         agents: () => page.agents(), tasks: () => page.tasks(), hub: () => page.hub(),
-        serverToday: () => page.serverToday(), serverNow: () => page.serverNow(), chemstation: () => page.chemstation(),
+        serverToday: () => page.serverToday(), chemstation: () => page.chemstation(),
         vetting: () => page.vetting(), agentAge, agentLive, LIVE_SECONDS,
         status: () => page.status(), pollNow: () => page.pollNow(),
         bgFetch, nextDelay, initialState, applyResponse, pollUrl, statusText, agoText, createPoller,

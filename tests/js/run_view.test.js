@@ -432,7 +432,8 @@ module.exports = (t) => {
     t.eq([cs.abortSupported, cs.live, cs.ageS, cs.timeInStateS, cs.state, cs.since],
         [false, true, 4, 700, 'STANDBY', '2026-12-01 11:22:00']);
     t.eq(RV.fromChemstation(null, NOW), { block: null, ageS: null, live: null, state: null, since: null,
-                                          timeInStateS: null, abortSupported: false, readAt: NOW, bridgeLocked: null });
+                                          timeInStateS: null, abortSupported: false, readAt: NOW, bridgeLocked: null,
+                                          statusAgeS: null });
     t.eq(RV.durationWords(42), '42 s');
     t.eq(RV.durationWords(700), '11 min');
     t.eq(RV.durationWords(7500), '2 h 05 min');

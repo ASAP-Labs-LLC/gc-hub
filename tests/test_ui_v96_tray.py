@@ -401,32 +401,44 @@ def _agent_seen(db, iid, seconds_ago):
 
 
 def test_a_stale_run_status_never_reads_fresh(hub):
-    """v10.1.1: v10.0.0's summary keeps a GC's last run status after its agent stops
-    reporting. The card's tray line ages a status from its own polled_at on the hub's clock
-    (a page opened late shows "as of 3 min ago", not a fresh stage), and once GCLive says the
-    GC's agent isn't live (no check-in for 90 s) it says "GC-3's computer isn't reporting."
-    with no stage, timer, ring or bar. (GC-3: its agent never checked in before this test, so
-    its last check-in can be set in the past; the hub never moves one backwards.)"""
+    """v10.1.1: a run status's age is measured on the GC's own clock (the heartbeat's
+    agent_time − polled_at) plus the hub's own time since, never one clock against another.
+    GC-3's computer, its clock 90 s behind the hub's, sends a status it read 3 min before:
+    the card says "as of 3 min ago" and its timer counts those 3 min, not 90 s more or less.
+    Then no word for 90 s: "GC-3's computer isn't reporting." with no stage, timer, ring or
+    bar. (A real heartbeat through the hub's own route, with a token minted for GC-3.)"""
+    import json
+    import urllib.request
     from datetime import datetime, timedelta
     import cs_store
+    import ingest_api
     import run_ui_demo
     drv, port, demo, _pw = hub
-    now = datetime.now().astimezone()
-    old = (now - timedelta(minutes=3)).strftime("%Y-%m-%d %H:%M:%S")
-    block = run_ui_demo._block("GC-3", "RUN", now, stage="Data capture", run_time_min=2.0, run_time_at=old,
-                               expected_run_min=11.6, vial=2, seq_line=17, polled_at=old)
-    cs_store.agent_cs.record("gc3", block, now, db=demo.db)
-    _agent_seen(demo.db, "gc3", 55)                    # live for about another 35 s
+    token = ingest_api.mint_token("gc3", db=demo.db, by="tests")
+    gc_now = datetime.now() - timedelta(seconds=90)                   # the GC's own clock, 90 s behind
+    read = (gc_now - timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%S")
+    block = run_ui_demo._block("GC-3", "RUN", datetime.now().astimezone(), stage="Data capture", run_time_min=2.0,
+                               run_time_at=read, expected_run_min=11.6, vial=2, seq_line=17, polled_at=read)
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/api/agent/heartbeat", method="POST",
+                                 data=json.dumps({"version": "v10.1.0", "state": "idle",
+                                                  "agent_time": gc_now.strftime("%Y-%m-%dT%H:%M:%S"),
+                                                  "chemstation": block}).encode(),
+                                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        assert r.status == 200
+    sent = time.monotonic()
     stage = lambda: _js(drv, "const e = document.querySelector('[data-tray=gc3] [data-testid=tray-stage]');"  # noqa: E731
                              "return e && !e.closest('[hidden]') ? e.textContent : null;")
     try:
-        # opened after the status was read: its age is its own, not "fresh for 50 s"
         _open(drv, port, "/instruments")
         assert _card_ready(drv, "gc3")
-        assert _wait(lambda: (stage() or "").startswith("Data capture · 5:"), timeout=30), stage()
+        assert _wait(lambda: (stage() or "").startswith("Data capture · 5:"), timeout=20), stage()
+        # RT 2:00 + the 3 min it was old when sent + the seconds since: on one clock each
         assert re.fullmatch(r"Data capture · 5:\d\d of about 11:36 · vial 2 \(the QC sample\) · as of 3 min ago", stage()), stage()
-        # no word from the agent for 90 s: the line says so, and nothing ticks or fills
-        assert _wait(lambda: stage() == "GC-3's computer isn't reporting.", timeout=60), stage()
+        secs = int(stage().split(" · ")[1].split(" ")[0].split(":")[1])
+        assert secs <= int(time.monotonic() - sent) + 3, stage()
+        # no word from GC-3's computer for 90 s: the line says so, and nothing ticks or fills
+        assert _wait(lambda: stage() == "GC-3's computer isn't reporting.", timeout=110), stage()
         assert _js(drv, "return document.querySelector('[data-tray=gc3] .tray-progress').classList.contains('on');") is False
         assert _js(drv, "return document.querySelector('[data-tray=gc3] .stage-bar').hidden;") is True
         assert _js(drv, "return document.querySelector('[data-tray=gc3] [data-testid=tray-timer]').textContent;") == ""
@@ -434,4 +446,4 @@ def test_a_stale_run_status_never_reads_fresh(hub):
         _shot(drv, "v1011-card-not-reporting-1440-light.png")
         assert _page_errors(drv) == []
     finally:
-        cs_store.agent_cs.record("gc3", None, now, db=demo.db)
+        cs_store.agent_cs.record("gc3", None, datetime.now().astimezone(), db=demo.db)

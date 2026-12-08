@@ -422,24 +422,20 @@
         let view = null;
         let current = null;
         // the start's stage and the run status come with /api/live's ChemStation summary
-        // (GCLive.chemstation()[iid]: start_stage, sequence_id, run_status with polled_at);
-        // a run status is aged from its own polled_at on the hub's clock (GCTrayLogic.cardStage)
+        // (GCLive.chemstation()[iid]: start_stage, sequence_id, run_status with the hub's age_s
+        // and this browser's read_at: GCTrayLogic.cardStage ages it by those, one clock each)
         let summary = null;
         let summaryKey = '';
         let summaryAt = Date.now();
         function readSummary() {
             const all = window.GCLive && typeof window.GCLive.chemstation === 'function' ? window.GCLive.chemstation() : null;
             const s = all && all[iid] ? all[iid] : null;
-            const key = JSON.stringify(s && { st: s.start_stage, rs: s.run_status, seq: s.sequence_id });
-            if (key !== summaryKey) { summaryKey = key; summary = s; summaryAt = Date.now(); }
+            const rs = s && s.run_status ? Object.assign({}, s.run_status, { age_s: undefined, read_at: undefined }) : null;
+            const key = JSON.stringify(s && { st: s.start_stage, rs, seq: s.sequence_id });
+            if (key !== summaryKey) { summaryKey = key; summaryAt = Date.now(); }
+            summary = s;                    // the newest age_s and read_at, always
         }
-        // v10.1.1: the hub's clock (server_now), timed from when this page saw it change, and
-        // whether GCLive says this GC's agent is live
-        let server = { text: null, seenAt: 0 };
-        function readServer() {
-            const t = window.GCLive && typeof window.GCLive.serverNow === 'function' ? window.GCLive.serverNow() : null;
-            if (t !== server.text) server = { text: t, seenAt: Date.now() };
-        }
+        // v10.1.1: whether GCLive says this GC's agent is live
         function agentLive() {
             const G = window.GCLive;
             if (!G || typeof G.agents !== 'function') return false;
@@ -447,9 +443,8 @@
             return !!a && G.agentLive(a, Date.now());
         }
         function stageNow() {
-            readServer();
-            return TL.cardStage({ summary, agentLive: agentLive(), name, serverNow: server.text, serverSeenAt: server.seenAt,
-                                  summarySeenAt: summaryAt, nowMs: Date.now(), view, current });
+            return TL.cardStage({ summary, agentLive: agentLive(), name, summarySeenAt: summaryAt,
+                                  nowMs: Date.now(), view, current });
         }
         function tickStage() {
             readSummary();

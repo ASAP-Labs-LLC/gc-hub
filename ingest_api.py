@@ -515,7 +515,7 @@ def api_agent_heartbeat():
         return _err(f"bad heartbeat: {str(exc)[:200]}", 400)
     command = record_heartbeat(inst["id"], values, take_command=bool(inst.get("enabled", 1)))
     if "chemstation" in body:
-        _record_chemstation(inst["id"], body.get("chemstation"))
+        _record_chemstation(inst["id"], body.get("chemstation"), values["agent_time"])
     now = datetime.now()
     if values["agent_time"]:
         skew = (datetime.strptime(values["agent_time"], _AGENT_TIME)
@@ -539,11 +539,16 @@ def api_agent_heartbeat():
     return jsonify(answer)
 
 
-def _record_chemstation(instrument_id: str, raw) -> None:
-    """v9: store the heartbeat's chemstation block (never breaks a heartbeat)."""
+def _record_chemstation(instrument_id: str, raw, agent_time=None) -> None:
+    """v9: store the heartbeat's chemstation block (never breaks a heartbeat).
+    v10.1.1: with its run status's age on the GC's own clock (``polled_age_s`` =
+    agent_time − polled_at: the GC's clock skew cancels)."""
     try:
         import cs_status
-        cs_status.record_block(instrument_id, cs_status.clean_block(raw))
+        block = cs_status.clean_block(raw)
+        if block is not None and block.get("stage"):
+            block["polled_age_s"] = cs_status.polled_age_s(block, agent_time)
+        cs_status.record_block(instrument_id, block)
     except Exception:  # noqa: BLE001
         log.exception("heartbeat: the chemstation block of %s was not recorded", instrument_id)
 
