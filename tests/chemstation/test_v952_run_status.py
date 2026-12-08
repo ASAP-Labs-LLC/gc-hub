@@ -31,6 +31,10 @@ def test_the_live_summary_carries_it_for_the_cards(cshub):     # noqa: F811
     cshub.heartbeat("gc2", block=dict(BLOCK, polled_at="2026-12-07T17:44:48"))
     cs_status.refresh_live(db=cshub.db)
     rs = cs_status.live_summary()["gc2"]["run_status"]
+    # v10.1.1: with its age (cs_status.run_status_age_s, on the GC's own clock plus the hub's
+    # since: this block came with no agent_time, so the hub's since alone)
+    age = rs.pop("age_s")
+    assert isinstance(age, float) and 0 <= age < 5
     assert rs == {"stage": "Data capture", "run_time_min": 6.3, "run_time_at": "2026-12-07 17:44:47",
                   "expected_run_min": 11.6, "vial": 1, "seq_line": 1, "polled_at": "2026-12-07 17:44:48"}
 
