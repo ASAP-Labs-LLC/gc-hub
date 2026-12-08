@@ -42,18 +42,11 @@ log = logging.getLogger("labvision")
 KEY = "labvision_tests:{iid}"
 EVENT = "labvision_tests"
 MAX_TESTS = 20
-MAX_NAME = 80
+MAX_NAME = labvision.TEST_NAME_MAX          # 80
 ERR_NOT_A_LIST = "tests must be a list of test names"
 ERR_NONE = "Choose at least one test."
 ERR_TOO_MANY = f"Choose {MAX_TESTS} tests at most."
 ERR_NAME = f"A test's name is 1 to {MAX_NAME} printable characters."
-
-
-def valid_name(name: Any) -> bool:
-    """A test's name as the hub keeps it: already trimmed, 1 to ``MAX_NAME``
-    printable characters."""
-    return (isinstance(name, str) and 0 < len(name) <= MAX_NAME and name == name.strip()
-            and name.isprintable())
 
 
 def clean(raw: Any) -> list:
@@ -68,7 +61,7 @@ def clean(raw: Any) -> list:
         name = item.strip()
         if not name:
             continue
-        if not valid_name(name):
+        if not labvision.valid_test_name(name):
             raise BadRequest(ERR_NAME)
         key = name.casefold()
         if key in seen:
