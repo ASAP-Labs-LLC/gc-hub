@@ -365,7 +365,7 @@ def test_mm3_a_line_refused_in_the_second_pass_skips_the_commands_after_it(tmp_p
     def on_open(path, local):
         if path.lower().endswith("cmd-000008.run"):
             opens.append(path)
-            if len(opens) == 2:                          # the second pass reads it again
+            if len(opens) == 3:     # the second pass reads it again (v9.5.2: after the quick look)
                 data = open(local, "rb").read().decode("utf-16-le")
                 data = data.replace('SetTabText _SEQUENCE[1], "SeqTable1", 1, "SampleName", "A"',
                                     "SaveSequence")

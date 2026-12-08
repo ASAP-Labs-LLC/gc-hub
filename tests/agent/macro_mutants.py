@@ -43,7 +43,7 @@ MUTS = [
  # v9.5.1: a file of reads only is checked once, as each line runs
  ("M24 quick look takes any kind as a read", 'If ln$[6:6] <> "Q" Then', 'If 1 = 2 Then'),
  ("M25 a line no read in a reads-only file runs", 'If (GCHubQOnce = 1) And (kd$ <> "Q") Then', 'If 1 = 2 Then'),
- ("M26 a refused read doesn't stop its file", '            Print #93, "R" + Chr$(9) + tg$ + Chr$(9) + wy$' + N + '            ix = GCHubCount', '            Print #93, "R" + Chr$(9) + tg$ + Chr$(9) + wy$'),
+ ("M26 a refused read doesn't stop its file", '            ! v9.5.2: a file of reads only stops at its first refused line' + N + '            ix = GCHubCount', '            ! v9.5.2: a file of reads only stops at its first refused line'),
  ("M27 the whole check skipped after the quick look", '  If (GCHubQOnce <> 1) And (GCHubFatal$ = "") Then', '  If 1 = 2 Then'),
 ]
 BEH = ["tests/agent/test_cs_macro_review.py", "tests/agent/test_cs_macro_loop.py", "tests/agent/test_cs_macrolink.py",

@@ -51,6 +51,23 @@ Name GCHubOnly
   Return ok
 EndMacro
 
+Name GCHubNo$
+  ! Pass 2's answer for a line it refused: "S0000 REFUSED why"; in a file of
+  ! reads only (v9.5.2, GCHubQOnce) "R <its tag> why", as pass 1 refuses a
+  ! file (the reads before it changed nothing)
+  Parameter ln$, wy$
+  Local tg$
+  If GCHubQOnce <> 1 Then
+    Return "S0000" + Chr$(9) + "REFUSED" + Chr$(9) + wy$
+  EndIf
+  tg$ = "0000"
+  If Len(ln$) >= 4 Then
+    If GCHubOnly(ln$[1:4], "0123456789") = 1 Then
+      tg$ = ln$[1:4]
+    EndIf
+  EndIf
+  Return "R" + Chr$(9) + tg$ + Chr$(9) + wy$
+EndMacro
 Name GCHubTrim$
   ! s$ without a carriage return at its end (Input Using may keep one)
   Parameter s$
@@ -657,19 +674,11 @@ Name GCHubRunFile
           wy$ = "the line check stopped on an error (" + _ErrMsg$ + ")"
         EndIf
         If wy$ <> "" Then
-          Print #93, "S0000" + Chr$(9) + "REFUSED" + Chr$(9) + wy$
+          Print #93, GCHubNo$(ln$, wy$)
           bad = 1
           skip = 1
           If GCHubQOnce = 1 Then
-            ! v9.5.1: a file of reads only stops at its first refused line, refused
-            ! with its tag as pass 1 would have (the reads before it changed nothing)
-            tg$ = "0000"
-            If Len(ln$) >= 4 Then
-              If GCHubOnly(ln$[1:4], "0123456789") = 1 Then
-                tg$ = ln$[1:4]
-              EndIf
-            EndIf
-            Print #93, "R" + Chr$(9) + tg$ + Chr$(9) + wy$
+            ! v9.5.2: a file of reads only stops at its first refused line
             ix = GCHubCount
           EndIf
         Else
