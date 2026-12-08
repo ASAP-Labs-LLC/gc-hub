@@ -155,7 +155,7 @@ def test_the_old_address_lands_on_part_2_and_the_page_has_three_parts(hub):
     assert _item(drv, "alerts", "return li.querySelector('a[href=\"/settings#alerts\"]') !== null;")
     # meanwhile: what a person can do while a line waits (its blocker aside: it says so already)
     assert _item(drv, "status", "const m = li.querySelector('[data-testid=item-meanwhile]'); return m && m.textContent;") \
-        == "Meanwhile you can do items 1 and 5."
+        == "Meanwhile you can do these: Read ChemStation's log and Alerts set up."   # v9.5.2: by name
     # nothing a person reads in parts 2 and 3 uses the hub's internal words or names a QC sample
     words = _js(drv, "return document.getElementById('live').innerText + '\\n' + document.getElementById('control').innerText;")
     assert not BANNED.search(words), BANNED.search(words)

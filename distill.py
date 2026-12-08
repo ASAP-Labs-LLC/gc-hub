@@ -1463,10 +1463,13 @@ def compute(cdf_path: Path, conf: Dict[str, str], blank_path: Path | None = None
             LOGGER.warning("Blank subtraction failed: %s", exc)
             t, y = _apply_blank_and_clip(t, y, None)
         else:
-            if strict_blank and tb.size and t.size and tb[-1] < FULL_RUN_FRACTION * t[-1]:
-                # v9.5.1: the hub never subtracts a stopped run (v1's mode is unchanged)
-                raise BlankRejected(f"the blank's run ends at {tb[-1]:.2f} min and the sample's "
-                                    f"at {t[-1]:.2f} min: a stopped run, not a blank")
+            full = min(float(t[-1]), full_run_min(active_calibration_path(conf, honour_env=honour_env))) \
+                if strict_blank and t.size else None
+            if full is not None and tb.size and tb[-1] < FULL_RUN_FRACTION * full:
+                # v9.5.2: the hub never subtracts a stopped run, against a full run (the sample's,
+                # or the calibration run's when the sample ran longer); v1's mode is unchanged
+                raise BlankRejected(f"the blank's run ends at {tb[-1]:.2f} min and a full run at "
+                                    f"{full:.2f} min: a stopped run, not a blank")
             try:
                 LOGGER.debug("Applying blank from %s", blank_path)
                 t, y = _apply_blank_and_clip(t, y, (tb, yb))
