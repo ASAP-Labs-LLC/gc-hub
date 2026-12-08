@@ -26,7 +26,11 @@ options, matrix, meta}`` from ``samples`` (filtered by ``?test=``).
 ``"Device: <name>"`` with ``device: true``, as LabCore's ``_DEVICES`` does
 (``device_prefix = ""`` keeps only the flag).
 ``open_lan = True`` serves ``/api/samples`` without a session, as LabCore does
-for the lab network. ``POST /api/logout`` ends the request's session;
+for the lab network.
+
+v10.2: ``GET /api/test-names`` as LabCore's ``_serve_test_names`` answers it:
+``{"tests": [every distinct test name, ORDER BY test_name]}`` (from
+``samples`` plus ``more_tests``), behind the same sign-in as ``/api/samples``. ``POST /api/logout`` ends the request's session;
 ``GET /api/me`` names its user; ``expire(token=None)`` ends one session (or
 every one), as a password reset in LabCore does.
 """
@@ -61,6 +65,7 @@ class LabCoreStub:
         self.gets: list = []
         self.sessions: dict = {}           # token -> user name
         self.samples = [dict(r) for r in DEFAULT_SAMPLES]
+        self.more_tests: list = []         # v10.2: test names no sample here has
         self.open_lan = False
         self._lock = threading.Lock()
         stub = self
@@ -112,13 +117,16 @@ class LabCoreStub:
                 url = urlparse(self.path)
                 if url.path == "/api/me":
                     return self._send(200, {"username": self._user(), "team": ""})
-                if url.path != "/api/samples":
+                if url.path not in ("/api/samples", "/api/test-names"):
                     return self._send(404, {"error": "not found"})
                 if stub.mode == "slow":
                     time.sleep(stub.delay)
                 if self._user() is None and not stub.open_lan:
                     return self._send(401, {"error": SIGN_IN_ERROR, "signin": True},
                                       headers={"X-LabVision-Signin": "required"})
+                if url.path == "/api/test-names":
+                    names = {r["test"] for r in stub.samples if r.get("test")} | set(stub.more_tests)
+                    return self._send(200, {"tests": sorted(names)})
                 tests = parse_qs(url.query).get("test") or []
                 rows = [r for r in stub.samples if not tests or r.get("test") in tests]
                 return self._send(200, {"samples": rows, "options": {"tests": sorted(
