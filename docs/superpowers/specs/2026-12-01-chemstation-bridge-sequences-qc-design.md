@@ -1004,3 +1004,16 @@ runs' lengths; the block carries `stage`, `run_time_min`, `run_time_at`,
 `expected_run_min`, `vial`, `seq_line` (cs_status `RUN_STATUS_KEYS`; the live summary's
 `run_status` adds `polled_at`); the status line "Data capture · 6:18 of about 11:36 · vial
 1 (Blank)" ticks from the page's read.
+
+**The review of 32cb3c6.** A table over `cb.MAX_ROWS` (200) rows is never emptied (nor kept
+by phase 0), a copy must hold every row, the table is read again right before DelTabRow, an
+empty/put-back in hand is recorded (`cs_table_op`) and reported after a restart with the
+copy's name, put-back takes the newest copy emptied and not back and uses `fix_left`; the
+table routes need the GC's name typed (as Abort's) and the hub compares the first rows too. A
+queued abort survives a restart (the drain record carries it), goes at once once the run has
+left RUN, and a new injection times it again. A full run is the median of the GC's recent
+complete runs (its timeline, RUN to POSTRUN, at least three), else the calibration run; every
+sample is measured against it at processing time and a short one held `short_run` ("Short
+run: not computed"; `allow_short` on a reprocess computes it; the replay's `short-run-held`).
+`STOPPED_DETAILS` adds ChemStation's own cut-short runs ("sequence stopped during the run",
+failed; "closed during the run", unknown).

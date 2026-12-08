@@ -1002,17 +1002,28 @@ def full_run_min(cal_path) -> float:
     return _FULL_RUN_CACHE[key]
 
 
-def short_run_why(path: Path, full_min: float) -> str | None:
-    """Why the CDF at *path* is too short to be a blank (its trace ends before
-    ``FULL_RUN_FRACTION`` of *full_min*), else None."""
+def run_short(path: Path, full_min: float) -> tuple | None:
+    """``(end, full_min)`` when the CDF at *path* stops before ``FULL_RUN_FRACTION`` of a
+    full run (a stopped run), else None; ``(None, full_min)`` when it can't be read."""
     try:
-        end = run_end_min(path)
-    except Exception as exc:  # noqa: BLE001
-        return f"its CDF could not be read ({exc})"
-    if end < FULL_RUN_FRACTION * full_min:
-        return (f"its run ends at {end:.2f} min and a full run at {full_min:.1f} min: "
-                f"a stopped run, never used as a blank")
-    return None
+        tt, yy = _read_cdf(Path(path))
+    except Exception:  # noqa: BLE001
+        return None, full_min
+    if tt.size != yy.size:
+        return None                     # a malformed file: its computation says what is wrong
+    end = float(tt[-1]) if tt.size else 0.0
+    return (end, full_min) if end < FULL_RUN_FRACTION * full_min else None
+
+
+def short_run_why(path: Path, full_min: float) -> str | None:
+    """Why the CDF at *path* is too short to be a blank, else None."""
+    short = run_short(path, full_min)
+    if short is None:
+        return None
+    if short[0] is None:
+        return "its CDF could not be read"
+    return (f"its run ends at {short[0]:.2f} min and a full run at {full_min:.1f} min: "
+            f"a stopped run, never used as a blank")
 
 
 def is_plausible_blank(path: Path, max_intensity_pa: float | None = None) -> bool:

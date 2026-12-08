@@ -97,6 +97,7 @@
         raw_only: { glyph: 'held', text: 'Raw only' },
         error: { glyph: 'error', text: 'Error' },
         stopped: { glyph: 'held', text: 'Stopped run' },        // v9.5.1: never a blank or a result
+        short_run: { glyph: 'held', text: 'Short run: not computed' },   // v9.5.2 review
     };
     function sampleStatus(status) {
         return Object.assign({}, SAMPLE_STATUS[status] || { glyph: 'held', text: String(status || 'Unknown') });

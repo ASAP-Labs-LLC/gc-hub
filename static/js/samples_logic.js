@@ -87,6 +87,13 @@
         case 'raw_only':
             return { group: 'held', glyph: 'held', text: 'Held', reason: 'Held · stored without a result',
                      fix: { label: 'Re-process', action: 'reprocess' } };
+        case 'short_run':
+            // v9.5.2 review: far shorter than a full run (a stopped run): never a result unless asked
+            return { group: 'held', glyph: 'held', text: 'Held', reason: err || 'Short run: not computed',
+                     fix: { label: 'Compute anyway', action: 'reprocess-short' } };
+        case 'stopped':
+            return { group: 'held', glyph: 'held', text: 'Stopped run', reason: err || 'A stopped run: never a blank or a result',
+                     fix: null };
         case 'error':
             return { group: 'error', glyph: 'error', text: 'Error', reason: err || 'Processing failed',
                      fix: { label: 'Re-process', action: 'reprocess' } };

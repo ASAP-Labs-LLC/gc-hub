@@ -80,3 +80,12 @@ def test_a_run_that_failed_for_another_reason_is_not_a_stopped_run(cshub):
 
 def test_stopped_is_a_known_status():
     assert "stopped" in store.STATUSES
+
+
+@pytest.mark.parametrize("state, detail", [("failed", "ChemStation's sequence stopped during the run"),
+                                           ("unknown", "ChemStation closed during the run")])
+def test_the_runs_chemstation_cut_short_are_stopped_runs_too(cshub, state, detail):   # noqa: F811
+    """The review of 32cb3c6: these runs end before their end, too."""
+    rid = _run(cshub.db, state=state, detail=detail)
+    res = _submit(cshub, rid)
+    assert store.samples.get(res.sample_id, db=cshub.db)["status"] == "stopped"

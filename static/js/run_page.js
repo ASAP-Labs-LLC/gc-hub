@@ -499,20 +499,20 @@
     async function emptyTable() {
         const lab = st.view && st.view.lab_table;
         if (!lab) return;
-        const a = await C.ask({ title: RV.EMPTY_TABLE_LABEL + '?', ok: 'Empty it, keeping a copy',
+        const a = await C.ask({ title: RV.EMPTY_TABLE_LABEL + '?', ok: 'Empty it, keeping a copy', typed: NAME,
                                 text: RV.emptyTableConfirm(lab, NAME) });
         if (!a) return;
-        await post(ADMIN + '/chemstation/empty-table', { expect: { count: lab.count } },
+        await post(ADMIN + '/chemstation/empty-table', { expect: { count: lab.count, first: lab.first }, confirm: a.typed },
                    'Sent: ' + NAME + "'s computer keeps a copy, then empties ChemStation's table.", stageMsg);
     }
     async function putTableBack() {
         const c = st.view && st.view.table_copy;
         if (!c) return;
-        const a = await C.ask({ title: RV.PUT_BACK_LABEL + '?', ok: RV.PUT_BACK_LABEL,
+        const a = await C.ask({ title: RV.PUT_BACK_LABEL + '?', ok: RV.PUT_BACK_LABEL, typed: NAME,
                                 text: 'The table ' + (c.by ? c.by + ' had emptied' : 'emptied') + ' (' + c.rows + ' rows) goes back into ' +
                                       "ChemStation's table on " + NAME + ', only if that table is empty, and is read back.' });
         if (!a) return;
-        await post(ADMIN + '/chemstation/put-table-back', {}, 'Sent: the copy goes back once the table is empty.', stageMsg);
+        await post(ADMIN + '/chemstation/put-table-back', { confirm: a.typed }, 'Sent: the copy goes back once the table is empty.', stageMsg);
     }
 
     const seqPath = () => '/api/admin/sequences/' + st.view.sequence.id;

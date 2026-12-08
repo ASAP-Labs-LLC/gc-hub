@@ -759,11 +759,51 @@ def sweep_incoming(data_dir, min_age_seconds: float = 600) -> int:
 
 # ── submit ──────────────────────────────────────────────────────────────────
 
-def full_run_for(inst: Optional[dict], data_dir=None) -> float:
-    """A full run's length on this instrument (v9.5.1): its calibration run's, else
-    ``distill.D2887_FULL_RUN_MIN``."""
+FULL_RUN_RECENT = 10        # the GC's last complete runs a full run is the median of ...
+FULL_RUN_MIN_RUNS = 3       # ... when it has at least this many
+
+
+def _recent_runs_min(iid: str, db) -> Optional[float]:
+    """The median length of this GC's recent complete runs (its ChemStation timeline: RUN
+    to POSTRUN), or None with fewer than FULL_RUN_MIN_RUNS."""
+    try:
+        import cs_store
+        events = cs_store.timeline.list_for(iid, limit=400, db=db)
+    except Exception:  # noqa: BLE001 - no timeline (a GC without the log bridge, an old store)
+        return None
+    runs, start = [], None
+    for e in events:
+        if e.get("kind") != "state":
+            continue
+        try:
+            at = datetime.fromisoformat(str(e.get("at")).replace(" ", "T"))
+        except ValueError:
+            continue
+        frm, to = e.get("from_state"), e.get("to_state")        # the stored row's columns
+        if to == "RUN":
+            start = at
+        elif frm == "RUN" and start is not None:
+            if to == "POSTRUN":
+                runs.append((at - start).total_seconds() / 60.0)
+            start = None
+    runs = sorted(runs[-FULL_RUN_RECENT:])
+    if len(runs) < FULL_RUN_MIN_RUNS:
+        return None
+    mid = len(runs) // 2
+    return runs[mid] if len(runs) % 2 else (runs[mid - 1] + runs[mid]) / 2.0
+
+
+def full_run_for(inst: Optional[dict], data_dir=None, db=None) -> float:
+    """A full run's length on this instrument (v9.5.2 review): the median of its recent
+    complete runs, else its calibration run's, else ``distill.D2887_FULL_RUN_MIN``."""
+    recent = _recent_runs_min(inst["id"], db) if inst and inst.get("id") else None
+    if recent is not None:
+        return recent
     cal = instruments._calibration_path((inst or {}).get("calibration_cdf"), data_dir)
     return distill.full_run_min(cal)
+
+
+SHORT_RUN = "Short run: not computed (its run ends at {end:.2f} min and a full run at {full:.1f} min)"
 
 
 def genuine_blank(path: Path, lab_id: str, conf: dict, full_min: Optional[float] = None) -> int:
@@ -1096,7 +1136,7 @@ def _submit(instrument_id: str, cdf: Union[bytes, bytearray, memoryview, str, os
         else:   # v1 fell back to the file time
             legacy = raw_mtime.isoformat(sep=" ") if raw_mtime is not None else injection_dt
         conf = conf if conf is not None else load_conf()
-        full_min = full_run_for(inst, data_dir)
+        full_min = full_run_for(inst, data_dir, db)
         is_blank = genuine_blank(tmp, lab_id, conf, full_min)
         # v9.5.1: a blank-named stopped run says why it is not a blank
         stopped_why = distill.short_run_why(tmp, full_min) if is_blank_name(lab_id) else None
@@ -1218,7 +1258,8 @@ def _submit(instrument_id: str, cdf: Union[bytes, bytearray, memoryview, str, os
 # ── hooks ───────────────────────────────────────────────────────────────────
 
 def request_reprocess(sample_id: int, *, by: Optional[str] = None, use_current_blank: bool = False,
-                      use_current_corrections: bool = False, db: store.Db = None) -> int:
+                      use_current_corrections: bool = False, allow_short: bool = False,
+                      db: store.Db = None) -> int:
     """Queue a reprocess of one sample (last request wins while it is queued).
     A conflict Replace queued or running for the sample already recomputes it
     with the current blank and corrections: its job id is returned and it is
@@ -1232,6 +1273,8 @@ def request_reprocess(sample_id: int, *, by: Optional[str] = None, use_current_b
                 "sample_id": sample_id, "reason": "reprocess", "by": by,
                 "use_current_blank": bool(use_current_blank),
                 "use_current_corrections": bool(use_current_corrections),
+                # v9.5.2 review: a short run computed on a person's word
+                "allow_short": bool(allow_short),
             }, sample_id=sample_id, db=conn)
     live.publish("sample", {"sample_id": sample_id})
     return job
@@ -1510,7 +1553,7 @@ class Worker:
                    "is_blank": genuine_blank(
                        held, sample["lab_id"], self.conf_fn(),
                        full_run_for(store.instruments.get(sample["instrument_id"], db=self.db),
-                                    self.data_dir))}
+                                    self.data_dir, self.db))}
             self._process(job, sample, dict(payload, use_current_blank=True,
                                             use_current_corrections=True), True, src=src)
             return
@@ -1561,7 +1604,7 @@ class Worker:
         as a blank before the rule (GC-2's sample 15420, stopped at 0.012 min) is set
         aside for good (``is_blank`` 0, a note saying why) and the blank before it
         taken. Deterministic: the rule reads only the blank's CDF and the calibration."""
-        full = full_run_for(inst, self.data_dir)
+        full = full_run_for(inst, self.data_dir, self.db)
         for _ in range(self.PICK_TRIES):
             blank = store.samples.latest_blank(sample["instrument_id"], sample["injection_dt"],
                                                names, exclude_sample_id=sid, db=self.db)
@@ -1659,6 +1702,13 @@ class Worker:
                 raise _Hold("pending_corrections", exc.reason, PENDING_CORRECTIONS_RETRY) from exc
             except (sqlite3.Error, OSError) as exc:   # a read failure is not "not set"
                 raise _Transient(f"corrections read failed: {exc}") from exc
+
+        # v9.5.2 review: a run far shorter than a full run is never a result (a stopped run
+        # whose report came after its CDF); a person may compute it on purpose (allow_short)
+        if not blank_named and not payload.get("allow_short"):
+            short = distill.run_short(self.data_dir / rel, full_run_for(inst, self.data_dir, self.db))
+            if short is not None and short[0] is not None:
+                raise _Hold("short_run", SHORT_RUN.format(end=short[0], full=short[1]))
 
         # 5 compute (outside the transaction)
         cdf_path = self.data_dir / rel

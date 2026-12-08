@@ -312,6 +312,9 @@ STATUSES: tuple[str, ...] = (
     # v9.5.1: a run the agent reported stopped (the hub's abort, a person at the PC, an
     # instrument error): never a blank, never computed, exported or uploaded
     "stopped",
+    # v9.5.2 review: a run far shorter than a full run (a stopped run whose report came
+    # after its CDF): never computed, exported or uploaded unless a person asks
+    "short_run",
 )
 INJECTION_DT_SOURCES: tuple[str, ...] = ("cdf", "mtime", "csv")
 CONFLICT_RESOLUTIONS: tuple[str, ...] = ("kept-existing", "replaced")

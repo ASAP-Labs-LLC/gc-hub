@@ -279,7 +279,7 @@ def api_admin_empty_table(iid):
     body, err = _admin()
     if err:
         return err
-    _instrument(iid)
+    _confirm(_instrument(iid), body)              # the review: a typed confirm, as Abort's
     req = cs_table.empty(iid, by=_by(), expect=body.get("expect"), db=_db())
     return _ok({"request": cs_control.public(req)})
 
@@ -291,7 +291,7 @@ def api_admin_put_table_back(iid):
     body, err = _admin()
     if err:
         return err
-    _instrument(iid)
+    _confirm(_instrument(iid), body)
     return _ok({"request": cs_control.public(cs_table.put_back(iid, by=_by(), db=_db()))})
 
 

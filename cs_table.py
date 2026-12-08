@@ -139,7 +139,9 @@ def empty(iid: str, *, by: str, expect: Any, db=None) -> dict:
         raise Refused("no-table", "The hub has no word of someone's table in ChemStation on "
                                   "this GC; nothing was sent.")
     count = expect.get("count") if isinstance(expect, dict) else None
-    if count != t["count"]:
+    first = expect.get("first") if isinstance(expect, dict) else None
+    # the review: the rows the person was shown (as the page says them), not only how many
+    if count != t["count"] or first != _shown(t["first"], t.get("qc_names") or ()):
         raise Refused("table-changed", "The page showed another table than the hub last heard "
                                        "of; reload the page and look again. Nothing was sent.")
     req = cs_control.issue(iid, "empty-table", {"inst_name": _inst_name(iid, db),
@@ -161,7 +163,17 @@ def put_back(iid: str, *, by: str, db=None) -> dict:
 
 def reported(iid: str, req: dict, state: str, result: Any, *, db=None, now=None) -> None:
     """The GC's PC answered: a table emptied (who, the copy, then the sequence resumed
-    with its refused run tried again) or put back."""
+    with its refused run tried again) or put back. An empty that failed with a copy kept
+    (an agent restart in it) still offers the copy back."""
+    if state in ("failed", "refused") and req["op"] == "empty-table" and \
+            isinstance(result, dict) and isinstance(result.get("kept"), str):
+        db = _db(db)
+        t = _load(KV_TABLE.format(iid=iid), db) or {}
+        _save(KV_COPY.format(iid=iid), {
+            "rows": t.get("count"), "first": t.get("first") or [], "kept": result["kept"],
+            "by": req.get("issued_by") or "the hub", "at": iso(utc_now(now)),
+            "qc_names": t.get("qc_names") or [], "unsure": True}, db)
+        return
     if state != "done":
         return
     import sequences

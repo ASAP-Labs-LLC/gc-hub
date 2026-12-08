@@ -54,6 +54,10 @@ where numbers differ, proven by re-running v1 with the hub's input:
 ``method-excluded``,     v2.0.0 "Other methods are not processed" / no method
 ``review-method``        name is held for review
 ``truncated-refused``    v2.0.0 "Truncated CDFs are refused"
+``short-run-held``       v9.5.2 review: a run far shorter than a full run (80 %, against
+                         the reference blank's run when the GC has no recent runs on
+                         record) is held "Short run: not computed" (proven per case:
+                         the CDF's own end against the full run)
 ``no-new-row``           a duplicate file / same lab ID and time: neither side
                          writes a row
 ``both-failed``          neither side produces a result
@@ -746,7 +750,10 @@ def run_v1(items: list[Item], conf: dict, hub: dict, root: Path) -> dict:
                               "blank": str(by_id[blank_id].path) if blank_id else None})
 
     for it in items:
-        direct(it.id, it, hub[it.id].get("blank"))
+        # v9.5.2 review: a run the hub holds as short picked no blank; v1 is run as it always
+        # was, with the reference blank (it arrives first), so its side never changes
+        h = hub[it.id]
+        direct(it.id, it, h.get("blank") or ("BLANK" if h.get("status") == "short_run" else None))
     # A Re-process with the current blank that chose another blank (a newer
     # blank arrived late): v1 with that blank too.
     for it in items:
@@ -848,6 +855,7 @@ DOCUMENTED = {
     "method-excluded",     # v2.0.0 "Other methods are not processed"
     "review-method",       # v2.0.0 "... a run with no method name is held for review"
     "truncated-refused",   # v2.0.0 "Truncated CDFs are refused"
+    "short-run-held",      # v9.5.2 review: a stopped (short) run is held, never a result
     "no-new-row",          # a duplicate / same key: neither side writes a new row
     "both-failed",         # neither side produces a result
     "fp-platform",         # a Case.fp_fragile case vs a recording from another CPU, within tolerance
@@ -982,6 +990,14 @@ def compare(suite: str, config: str, items: list[Item], hub: dict, v1: dict,
         if hub_ok and h["row"].get("InjectionDateTime") != it.expect_dt:
             add("UNEXPLAINED", "the hub wrote the wrong injection time",
                 {"InjectionDateTime": (it.expect_dt, h["row"].get("InjectionDateTime"))})
+            continue
+        if status == "short_run" and lk["row"] is not None:
+            # v9.5.2 review: proven from the CDF itself: it ends before 80 % of a full run
+            import distill
+            m = re.search(r"a full run at ([0-9.]+) min", h.get("error") or "")
+            short = distill.run_short(it.path, float(m.group(1))) if m else None
+            add("short-run-held" if short is not None and short[0] is not None else "UNEXPLAINED",
+                f"hub held it: {h.get('error')}")
             continue
         if dr.get("blank_id") != h.get("blank"):
             add("UNEXPLAINED", f"v1 was run with blank {dr.get('blank_id')}, the hub chose "

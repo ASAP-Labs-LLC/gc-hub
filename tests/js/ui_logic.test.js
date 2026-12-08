@@ -62,6 +62,7 @@ module.exports = (t) => {
     t.eq(U.sampleStatus('final'), { glyph: 'final', text: 'Final' });
     t.eq(U.sampleStatus('received'), { glyph: 'working', text: 'Processing' });
     t.eq(U.sampleStatus('stopped'), { glyph: 'held', text: 'Stopped run' });       // v9.5.1
+    t.eq(U.sampleStatus('short_run'), { glyph: 'held', text: 'Short run: not computed' });
     t.eq(U.sampleStatus('awaiting_calibration').glyph, 'held');
     t.eq(U.sampleStatus('pending_corrections').text, 'Waiting for correction factors');
     t.eq(U.sampleStatus('error'), { glyph: 'error', text: 'Error' });

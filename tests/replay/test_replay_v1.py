@@ -75,7 +75,7 @@ PINNED = {
 PINNED_BY_SUITE = {
     "synthetic": {
         ('operator', 'diesel'): 'd86-monotonic',
-        ('operator', 'short_run_60pct'): 'd86-monotonic',
+        ('operator', 'short_run_60pct'): 'short-run-held',      # v9.5.2 review: a stopped run
         ('operator', 'float32'): 'd86-monotonic',
         ('operator', 'coarse_sampling_x10'): 'd86-monotonic',
         ('operator', 'misparsed_stamp'): 'd86-monotonic+injection-time-fix+late-blank-review',
@@ -86,7 +86,7 @@ PINNED_BY_SUITE = {
     },
     "real": {
         ('operator', 'diesel'): 'match',
-        ('operator', 'short_run_60pct'): 'match',
+        ('operator', 'short_run_60pct'): 'short-run-held',      # v9.5.2 review: a stopped run
         ('operator', 'float32'): 'match',
         ('operator', 'coarse_sampling_x10'): 'match',
         ('operator', 'misparsed_stamp'): 'injection-time-fix+late-blank-review',
