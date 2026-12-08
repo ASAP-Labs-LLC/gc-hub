@@ -939,3 +939,45 @@ The header is fixed-width (47 characters): protocol 1, the file's number, a fres
 - **The final check of 600ff3a (three lows).** When a block is offered and `_not_ours` finds the hub's own unfinished rows, readiness has just passed, so they are emptied right there (`_clear` checks everything again itself) and the block goes on; only if that fails is it refused, the words saying when the rows were left ("left when the Edit Method window was open"), never as if the window still were. A block written into the table drops any earlier record, so a later try never calls the hub's own new block "someone's now". A new record resets the minute's wait. Tests: B8 for a write that stopped part-way, C3 (a block written whole, then refused, is kept as whole), C7.
 
 **Release.** Nothing ships to production until phase 0 passes on GC-2 (from a test copy). The switch-over is v9.5.0 (release notes drafted in `docs/release-notes/v9.5.0.md`).
+
+## 29. v9.5.2: say what a step is doing; faster reads; stopped runs; Alerts never gate (2026-12-07)
+
+From Ryan's first full run of Setup part 3 on GC-2 (v9.5.0).
+
+**Progress while a step runs.** The agent says how far a step is as each command file comes
+back (`MacroLink.phase`: "Reading ChemStation's table: row 23 of 60", "Putting the lab's table
+back: row 20 of 60", "Checking every number: 120 of 400 numbers"), posted from a thread of its
+own (`progress.Poster`: the newest words, at most every 2 s, never waited on). A step's
+progress rides its control report (`accepted` + `progress`); a hub block's writing and readback
+ride the run's report (`state: "progress"`, no state change, kept 60 s in memory). The page
+shows the words, the time so far and the usual time (the last time the step took on this GC,
+else GC-2's: read 75 s, write 115 s, put back 165 s); past twice the usual time, "Taking longer
+than usual. ChemStation may be busy; nothing is wrong unless the GC's PC reports an error."
+An error shows only when the GC's PC reports one or the step's own time runs out. A table read
+back is one line first ("60 rows read: vial 1 Blank, vial 2 the QC sample, then 58 samples …")
+and the table behind "Show the table", in a box of its own that never widens the page.
+
+**`starting`.** For ChemStation's first 60 s, with the GC Hub block in `user.mac` before it
+opened, the macro's state is "starting… (the GC Hub macro usually starts about 20 s after
+ChemStation opens)", not "didn't start with it".
+
+**Reads checked once.** A command file of reads only (Q) gets a quick pass 1 (header, each
+line's kind, END) and the full check once, right before each line runs; its first refused line
+stops the file and answers `R` with its tag. A file with any C or P line is checked whole first,
+as before, and in a file passed as reads only a line that is no read never runs. The heartbeat
+says `skip,qonce`. `GCHubQWhy$` tries the table's cells first. `macroprobe --bench` (read only,
+idle GC) times files of 25/75/150 reads of three shapes, and the same lines refused by the
+check, so the share of each part per read line is measured on the GC itself.
+
+**A stopped run is never a blank, and never a result.** A blank's trace must reach 80 % of a
+full run (the instrument's calibration run, else 8.0 min): decided when the CDF arrives, and
+checked again when a stored blank is picked (one that fails is set aside for good: `is_blank` 0,
+a review note); the hub's subtraction refuses a blank that stops before 80 % of the sample's run.
+A run the agent reported stopped (the hub's abort, "A run was stopped at the PC", "… by an
+instrument error") is a sample with status `stopped`: never computed, exported or uploaded,
+shown as "Stopped run".
+
+**Alerts never gate remote control; lines by name.** Alerts set up is recommended, never needed:
+the trial needs lines 1–5, 7, 8 and the switch 1–5, 7–9 (rules' numbers); while no device has
+tested alerts, the Remote control line reminds, never locks. Nothing a person reads names an
+internal item number: lines by their title and part ("Next: Allowed at the PC (part 3)").
