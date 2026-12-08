@@ -981,3 +981,26 @@ shown as "Stopped run".
 the trial needs lines 1–5, 7, 8 and the switch 1–5, 7–9 (rules' numbers); while no device has
 tested alerts, the Remote control line reminds, never locks. Nothing a person reads names an
 internal item number: lines by their title and part ("Next: Allowed at the PC (part 3)").
+
+**From Ryan's first live sequence on GC-2 (2026-12-07).** *The abort waits for the
+autosampler:* StopMethod about 2 s after an injection landed in the autosampler's
+after-injection steps (the vial stayed in the turret); the log has no clear ALS-idle line
+(a normal injection logs no injector activity after RUN; NEWVIAL only at a sequence's load
+and after the abort), so an abort waits `abort_wait_s` (cs_settings, default 60, 20-600)
+after the injection: the runner queues the hub's Abort (its request's words "Stopping once
+the autosampler has put vial N back (m:ss left)", shown on the Run page), phase 0's
+abort-test waits the same; later, between runs or before an injection, at once. *Someone's
+table:* the agent's refusal carries `table {count, first, seq_on}`; the hub words it as
+the rule (`cs_table.words`), offers "Empty ChemStation's table (a copy is kept)" (admin,
+`POST /api/admin/instruments/<id>/chemstation/empty-table {expect: {count}}`, control
+request `empty-table`: the table still the one shown, a copy in `emptied-table-*.json`,
+`check_ready` before and right before DelTabRow), records who (`cs_table_emptied`), retries
+the refused run and resumes; "Put that table back" (`put-table-back`, only into an empty
+table). No check depends on ChemStation being in front. *A start in stages:* the view's
+`start_stage {n, text, since_s, usual_s, slow, action, run_id}` (0 refusal, 1 sent, 2
+writing, 3 read back, 4 getting the GC ready, 5 injected), also in the cards' live
+summary. *What ChemStation is doing now:* corelog reads `TOP: RT=` and keeps the last
+runs' lengths; the block carries `stage`, `run_time_min`, `run_time_at`,
+`expected_run_min`, `vial`, `seq_line` (cs_status `RUN_STATUS_KEYS`; the live summary's
+`run_status` adds `polled_at`); the status line "Data capture · 6:18 of about 11:36 · vial
+1 (Blank)" ticks from the page's read.
