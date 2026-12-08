@@ -1,5 +1,5 @@
 // /instruments/<id> (v4.0): the Setup card (v9.2, spec §25: the three parts of
-// the GC's one setup page, GCUi.setupSummary), then Agent, Calibration,
+// the GC's one setup page, GCUi.setupSummary), the Sampler (v9.6, GCTray), then Agent, Calibration,
 // Correction factors, Results file, Methods, Backfill and Conflicts, over the
 // existing routes (GET /api/instruments
 // /<id>[/…], /api/conflicts, and the admin POSTs through GCShell.adminPost).
@@ -693,6 +693,8 @@
     A.lemMachines().then(ans => { LEM = ans; if (D) renderHead(); });
     load().then(() => {
         if (new URLSearchParams(location.search).get('edit') === '1' && D) A.editDetails(D.instrument, LIST.hub_methods || [], load);
+        // v9.6: the sampler (the round tray, live through GCLive)
+        if (window.GCTray) window.GCTray.mount($('sampler-tray'), { iid: IID, name: D ? D.instrument.name : IID, legend: true });
     });
     if (window.GCLiveAdapter) window.GCLiveAdapter.subscribe(onLive);
     setInterval(tick, 1000);

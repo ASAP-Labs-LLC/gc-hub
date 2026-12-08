@@ -71,6 +71,7 @@
                 seqs: seqs.body, draftId: Number.isInteger(seqs.body.draft_id) ? seqs.body.draft_id : null,
                 qc: qc.status === 200 ? RV.fromQcView(qc.body) : null,
                 cs: cs.status === 200 ? RV.fromChemstation(cs.body, readAt) : null,
+                csBody: cs.status === 200 ? cs.body : null, csReadAt: readAt,       // v9.6: the live stage (GCTrayLogic.liveStage)
                 setup: setup.status === 200 ? RS.fromChecklist(setup.body, readAt) : null,
                 setupBody: setup.status === 200 ? setup.body : null,
                 view: null, problem: null,
@@ -264,31 +265,112 @@
         renderList();
     }
 
-    function kindClass(kind) { return kind === 'blank' || kind === 'qc' || kind === 'cal' ? ' k-' + kind : ''; }
-
+    // v9.6: the round tray, like ChemStation's (GCTray, shared with the Instruments cards and
+    // the GC page): it turns the vial injecting to the injector mark
+    let trayView = null;
+    let stageL = null;
+    let liveStage = null;               // GCTrayLogic.liveStage of the run in flight, or null
+    function stageNow() { return window.GCTrayLogic.stageView(liveStage, Date.now()); }
     function renderTray() {
         const s = settings();
-        const cells = RV.vialStates(st.view.runs, s, { qcOnly: qcOnly() });
+        if (!trayView) {
+            trayView = window.GCTray.create($('tray'), { label: NAME + "'s tray, vial by vial" });
+            stageL = window.GCTray.stageLine();
+            $('tray-stage-host').replaceChildren(stageL.el);
+        }
+        const { cells, current, run } = window.GCTray.cellsFromView(st.view, s, { nowMs: now(), qcOnly: qcOnly() });
+        // ChemStation's live stage and its timer, only while the hub's own run is in flight
+        liveStage = run ? window.GCTrayLogic.liveStage(st.csBody, st.csReadAt, run) : null;
+        trayView.draw({ size: s.tray_size, cells, current, stage: stageNow() });
+        stageL.show(stageNow());
+        trayView.highlight(hlVial);
         $('rack-cap').textContent = 'Tray · ' + s.tray_size + ' vials · ' + cells.filter(c => c.state !== 'empty').length + ' loaded';
-        $('tray').replaceChildren(...cells.map(c => h('li', {
-            className: 'vial' + kindClass(c.kind) + (hlVial === c.vial ? ' hl' : ''), 'data-vial': c.vial, 'data-state': c.state,
-            title: c.title, 'aria-label': c.title, text: String(c.vial) })));
         if (!$('legend').childElementCount) {
             $('legend').replaceChildren(...RV.LEGEND.map(l => h('li', {},
-                h('span', { className: 'vial' + kindClass(l.kind), 'data-state': l.state, 'aria-hidden': 'true' }), h('span', { text: l.label }))));
+                window.GCTray.swatch(l.state, l.kind), h('span', { text: l.label }))));
         }
         $('rack-note').textContent = 'Blank, QC and CAL use ' + NAME + "'s saved vials (" + s.blank_vial + ', ' + s.qc_vial + ', ' +
-            s.cal_vial + '). Point at a run to find its vial.';
+            s.cal_vial + '). The tray turns the vial injecting to the injector mark. Point at a run to find its vial.';
     }
 
+    // v9.6: the timeline reads at a glance (GCRunView.timelineLayout): each run as wide as
+    // its minutes (at least 44 px), the track scrolling inside its card with the run in
+    // flight kept in view (unless the person scrolled it in the last minute), "now" and the
+    // next QC marked; finished, running, queued and held in the round tray's colours
+    const TL_LEGEND = [['done', 'Done'], ['running', 'Running'], ['waiting', 'Queued'], ['held', 'Held'], ['qc', 'QC']];
+    let tlScrolledAt = 0;
+    let tlAuto = false;
     function renderTimeline() {
         const v = st.view;
+        // held (paused, needs a person, the hub's hold): its waiting runs read as held; QC only
+        // marks its waiting samples itself (qc-only-wait)
+        const held = RV.onHold(v, { qcOnly: false });
         const blocks = RV.timelineBlocks(v.runs, { nowMs: now(), cycleMin: cycle(), qcOnly: qcOnly(),
                                                    onHold: !!(v.eta && v.eta.on_hold), lease: v.lease });
-        $('timeline').replaceChildren(...blocks.map(b => h('li', {
-            className: 'tl-blk' + (b.kind === 'qc' ? ' k-qc' : '') + (hlRun === b.id ? ' hl' : ''), 'data-run': b.id, 'data-state': b.state,
-            'data-leased': b.leased ? 'true' : null, title: b.title, 'aria-label': b.title, text: b.label })));
+        tlBlocks = blocks;
+        const L = RV.timelineLayout(blocks, { nowMs: now(), cycleMin: cycle(), minPx: 48 });
+        $('tl-canvas').style.width = L.width + 'px';
+        $('timeline').replaceChildren(...blocks.map(b => {
+            const at = L.items[b.id];
+            const state = held && b.state === 'waiting' ? 'held' : b.state;
+            // a narrow block shows a lab ID's last part (26-1187 -> 1187); the whole run is in its title
+            const text = at.w < 66 && /^[^-\s]+-[^-\s]+$/.test(b.text) ? b.text.split('-').pop() : b.text;
+            return h('li', {
+                className: 'tl-blk' + (b.kind === 'qc' ? ' k-qc' : '') + (hlRun === b.id ? ' hl' : ''), 'data-run': b.id, 'data-state': state,
+                'data-vial': b.vial, 'data-leased': b.leased ? 'true' : null, title: b.title, 'aria-label': b.title,
+                style: 'left:' + at.x + 'px;width:' + at.w + 'px' + (state === 'running' ? ';--p:' + runFill(b) : '') },
+                h('span', { text }));
+        }));
+        $('tl-axis').replaceChildren(...L.ticks.filter(tk => L.now === null || Math.abs(tk.x - L.now) > 40)
+            .map(tk => h('span', { className: 'tl-tick', style: 'left:' + tk.x + 'px', text: tk.text })));
+        $('tl-flags').replaceChildren(...(L.nextQc ? [h('span', { className: 'tl-flag', 'data-testid': 'timeline-next-qc',
+            style: 'left:' + L.nextQc.x + 'px', text: L.nextQc.text })] : []));
+        $('tl-now').hidden = L.now === null;
+        if (L.now !== null) $('tl-now').style.left = L.now + 'px';
+        if (!$('tl-legend').childElementCount) {
+            $('tl-legend').replaceChildren(...TL_LEGEND.map(([state, label]) => h('li', {},
+                h('span', { className: 'tl-sw' + (state === 'qc' ? ' k-qc' : ''), 'data-state': state === 'qc' ? 'waiting' : state,
+                            'aria-hidden': 'true' }), h('span', { text: label }))));
+        }
         $('tl-caption').textContent = RV.timelineCaption(blocks, v.eta, now());
+        // keep the run in flight (else now, else the next run) in view, a third of the way in
+        const sc = $('tl-scroll');
+        if (Date.now() - tlScrolledAt > 60000 && sc.clientWidth) {
+            const want = Math.max(0, Math.min(L.focusX - sc.clientWidth / 3, L.width - sc.clientWidth));
+            if (Math.abs(sc.scrollLeft - want) > 2) { tlAuto = true; sc.scrollLeft = want; }
+        }
+    }
+    // how far the run in flight has gone: the live stage's "of about N min" when ChemStation
+    // says it, else its time since it started against the expected cycle
+    function runFill(b) {
+        const sv = stageNow();
+        let f = sv && sv.fraction !== null ? sv.fraction : null;
+        if (f === null && typeof b.start === 'number' && typeof b.end === 'number' && b.end > b.start) {
+            f = (now() - b.start) / (b.end - b.start);
+        }
+        return Math.round(Math.max(0, Math.min(1, f || 0)) * 100) + '%';
+    }
+    let tlBlocks = [];
+    function tickStage() {
+        if (!trayView || !liveStage) return;
+        const sv = stageNow();
+        trayView.setStage(sv);
+        stageL.show(sv);
+        const b = tlBlocks.find(x => x.state === 'running');
+        const li = b ? $('timeline').querySelector('[data-run="' + b.id + '"]') : null;
+        if (li) li.style.setProperty('--p', runFill(b));
+    }
+    function tlTip(li) {
+        const tip = $('tl-tip');
+        if (!li) { tip.hidden = true; return; }
+        tip.textContent = li.getAttribute('title');
+        tip.hidden = false;
+        const card = $('run-tl').getBoundingClientRect();
+        const r = li.getBoundingClientRect();
+        const w = tip.offsetWidth;
+        const left = Math.max(8, Math.min(r.left + r.width / 2 - w / 2 - card.left, card.width - w - 8));
+        tip.style.left = Math.round(left) + 'px';
+        tip.style.top = Math.round(r.bottom - card.top + 26) + 'px';
     }
 
     // a redraw waits only while a run is dragged or a text field in the list is being
@@ -617,8 +699,8 @@
         if (vial === hlVial && runId === hlRun) return;
         hlVial = vial;
         hlRun = runId;
-        document.querySelectorAll('#tray .vial.hl, #timeline .tl-blk.hl').forEach(e => e.classList.remove('hl'));
-        if (vial !== null) { const v = $('tray').querySelector('[data-vial="' + vial + '"]'); if (v) v.classList.add('hl'); }
+        document.querySelectorAll('#timeline .tl-blk.hl').forEach(e => e.classList.remove('hl'));
+        if (trayView) trayView.highlight(vial);
         if (runId !== null) { const b = $('timeline').querySelector('[data-run="' + runId + '"]'); if (b) b.classList.add('hl'); }
     }
     function rowHover(ev) {
@@ -628,6 +710,23 @@
     }
 
     // ── wiring ──────────────────────────────────────────────────────────────
+    // the timeline: a person's scroll is kept for a minute; a block lights its vial and says its run
+    const tlScroll = $('tl-scroll');
+    tlScroll.addEventListener('scroll', () => { if (tlAuto) tlAuto = false; else tlScrolledAt = Date.now(); }, { passive: true });
+    $('timeline').addEventListener('click', (ev) => {
+        const li = ev.target.closest('.tl-blk');
+        if (!li) return;
+        highlight(li.dataset.vial ? +li.dataset.vial : null, +li.dataset.run);
+        tlTip(li);
+    });
+    $('timeline').addEventListener('mouseover', (ev) => {
+        const li = ev.target.closest('.tl-blk');
+        if (li) highlight(li.dataset.vial ? +li.dataset.vial : null, +li.dataset.run);
+    });
+    $('timeline').addEventListener('mouseleave', () => { if ($('tl-tip').hidden) highlight(null, null); });
+    document.addEventListener('pointerdown', (ev) => {
+        if (!$('tl-tip').hidden && !ev.target.closest('#timeline')) { tlTip(null); highlight(null, null); }
+    }, true);
     const rows = $('run-rows');
     rows.addEventListener('mouseover', rowHover);
     rows.addEventListener('focusin', rowHover);
@@ -755,6 +854,8 @@
         if (st.view && (st.view.start_stage || st.view.abort_words || ticking)) renderStage();
         if (!st.view && ticking) renderIdle();
     }, 5000);
+    // v9.6: the live stage's timer ticks every second (the tray, its line, the timeline's run in flight)
+    setInterval(() => { if (!document.hidden && st.loaded) tickStage(); }, 1000);
     setInterval(safetyNet, 60000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) reloadSoon(0); });
     load(false);

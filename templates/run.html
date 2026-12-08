@@ -6,7 +6,8 @@
     over it (Task U5). Text only; no inline script. -#}
 {% block title %}{{ instrument_name or instrument_id }} · Run{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/gc_pages.css') }}?v=6">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/run.css') }}?v=3">{% endblock %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/run.css') }}?v=3">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/tray.css') }}?v=1">{% endblock %}
 {% block topbar %}
   <nav class="crumbs" aria-label="Breadcrumb">
     <a href="/instruments">Instruments</a><span class="sep ico ico-chev" aria-hidden="true"></span>
@@ -65,13 +66,26 @@
       <section class="card run-rack" aria-labelledby="rack-cap">
         <h2 class="cap" id="rack-cap">Tray</h2>
         <div class="rack-wrap">
-          <ol class="tray" id="tray" data-testid="tray" aria-label="The tray, vial by vial"></ol>
-          <div><ul class="legend" id="legend" data-testid="tray-legend"></ul><p class="rack-note" id="rack-note"></p></div>
+          <div id="tray" data-testid="tray"></div>
+          <div><div class="rack-stage" id="tray-stage-host" data-testid="run-stage"></div>
+            <ul class="legend" id="legend" data-testid="tray-legend"></ul><p class="rack-note" id="rack-note"></p></div>
         </div>
       </section>
-      <section class="card run-tl" aria-labelledby="tl-cap">
+      <section class="card run-tl" id="run-tl" aria-labelledby="tl-cap">
         <h2 class="cap" id="tl-cap">Timeline</h2>
-        <ol class="tl-track" id="timeline" data-testid="timeline" aria-label="The runs in order"></ol>
+        {#- v9.6: every run gets room for its minutes; the track scrolls sideways inside this card
+            (never the page) and keeps the run in flight in view; "now" and the next QC are marked -#}
+        <div class="tl-scroll" id="tl-scroll" data-testid="timeline-scroll" tabindex="0" role="region"
+             aria-label="The timeline: scroll sideways for more runs">
+          <div class="tl-canvas" id="tl-canvas">
+            <div class="tl-flags" id="tl-flags" aria-hidden="true"></div>
+            <ol class="tl-track" id="timeline" data-testid="timeline" aria-label="The runs in order"></ol>
+            <div class="tl-axis" id="tl-axis" aria-hidden="true"></div>
+            <div class="tl-now" id="tl-now" data-testid="timeline-now" aria-hidden="true" hidden><span>now</span></div>
+          </div>
+        </div>
+        <div class="tl-tip" id="tl-tip" data-testid="timeline-tip" role="status" hidden></div>
+        <ul class="tl-legend" id="tl-legend" data-testid="timeline-legend" aria-label="What the colours mean"></ul>
         <p class="tl-caption" id="tl-caption" data-testid="timeline-caption"></p>
       </section>
     </div>
@@ -187,7 +201,7 @@
     </section>
     <aside class="b-side" aria-labelledby="b-tray-cap">
       <h3 class="cap" id="b-tray-cap">Tray</h3>
-      <ol class="tray" id="b-tray" data-testid="builder-tray" aria-label="The tray as this sequence fills it"></ol>
+      <div id="b-tray" data-testid="builder-tray"></div>
       <ul class="legend" id="b-legend"></ul>
       <p class="b-help" id="b-help"></p>
     </aside>
@@ -228,6 +242,8 @@
 <script src="{{ url_for('static', filename='js/sequence_logic.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/run_setup_logic.js') }}?v=11"></script>
 <script src="{{ url_for('static', filename='js/run_view.js') }}?v=11"></script>
+<script src="{{ url_for('static', filename='js/tray_logic.js') }}?v=1"></script>
+<script src="{{ url_for('static', filename='js/tray.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/confirm_dialog.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/card_scan.js') }}?v=3"></script>
 <script src="{{ url_for('static', filename='js/sequence_builder.js') }}?v=1"></script>

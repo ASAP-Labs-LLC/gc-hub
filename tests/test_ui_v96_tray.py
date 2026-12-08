@@ -1,0 +1,301 @@
+"""v9.6 in a real browser: the round sampler tray (GCTray, like ChemStation's
+tray view) on the Instruments cards, the GC page and the Run page, and the Run
+page's readable timeline.
+
+On tests/run_ui_demo.py's hub (GC-1 idle, GC-2 running vial 9 of 40, GC-3 QC
+only): ChemStation's layout (vial N at ChemStation's angle, the every-5
+numbers), the turn to the injector (GC-2 by one spoke; GC-1 not at all), the
+tracker line, pointing and tapping a vial (position, lab ID or "QC sample",
+state, time; a run's vial opens its sample; the middle opens the Run page),
+the keyboard (roving tabindex), live updates through GCLive, reduced motion,
+and the timeline (each run its room, no overlap, the run in flight and now in
+view, the track scrolling in its card). Every page at 1366x768, 1440x900 and
+390x844 in both themes: no sideways scroll, nothing under the badge, AA.
+Screenshots go to GC_UI_SHOTS when it is set.
+"""
+from __future__ import annotations
+
+import re
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+TESTS = Path(__file__).resolve().parent
+for _p in (TESTS.parent, TESTS, TESTS / "golden"):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+pytest.importorskip("flask")
+pytest.importorskip("netCDF4")
+pytest.importorskip("selenium.webdriver")
+
+from bootapp import get, post  # noqa: E402
+from test_ui_run_smoke import (DESKTOP, PHONE, _frame, _js, _open, _page_errors,  # noqa: E402,F401
+                               _run_ready, _shot, _wait, hub)
+
+THEMES = ("light", "dark")
+
+
+def _frame_any(drv, theme, size, where, page):
+    """The run pages: the run smoke's frame. The GC page on a phone keeps the mobile
+    smoke's rule (its other sections' tables scroll inside their card, by design):
+    the page never scrolls sideways, nor does the sampler; nothing under the badge; AA."""
+    if size != PHONE or page not in ("gc1-page", "gc2-page"):
+        _frame(drv, theme, size, where)
+        return
+    from test_ui_mobile_smoke import BADGE_OVERLAP_JS as PHONE_BADGE
+    from test_ui_setup_pages_smoke import CONTRAST_JS
+    assert _js(drv, "return document.documentElement.dataset.theme;") == theme, where
+    assert _js(drv, "return document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1;"), where
+    assert _js(drv, "const s = document.getElementById('sampler'); return s.scrollWidth <= s.clientWidth + 1;"), where
+    _js(drv, "window.scrollTo(0, document.documentElement.scrollHeight);")
+    time.sleep(0.15)
+    assert _js(drv, PHONE_BADGE) == [], where
+    _js(drv, "document.getElementById('sampler').scrollIntoView({block: 'start'});")
+    assert _js(drv, CONTRAST_JS) == [], where
+SIZES = DESKTOP + [PHONE]
+
+
+def _card_ready(drv, iid):
+    return _wait(lambda: _js(drv, "const c = document.querySelector('[data-tray=\"' + arguments[0] + '\"] [data-testid=tray-tracker]');"
+                                  "return !!c && c.textContent !== 'Loading the tray…';", iid))
+
+
+def _tracker(drv, iid):
+    return _js(drv, "return document.querySelector('[data-tray=\"' + arguments[0] + '\"] [data-testid=tray-tracker]').textContent;", iid)
+
+
+def _turn(drv, scope):
+    return _js(drv, "const s = document.querySelector(arguments[0] + ' .tray-svg');"
+                    "return s ? s.style.getPropertyValue('--turn') : null;", scope)
+
+
+def test_cards_show_each_gcs_tray_and_tracker(hub):
+    from selenium.webdriver import ActionChains
+    drv, port, demo, _pw = hub
+    _open(drv, port, "/instruments")
+    for iid in ("gc1", "gc2", "gc3"):
+        assert _card_ready(drv, iid), iid
+        assert _js(drv, "return document.querySelectorAll('[data-tray=\"' + arguments[0] + '\"] .vial').length;", iid) == 100
+    assert _tracker(drv, "gc1") == "No sequence"
+    assert re.fullmatch(r"Vial 9 running · 8 done · 31 left · ends about .+ [ap]m", _tracker(drv, "gc2")), _tracker(drv, "gc2")
+    assert _tracker(drv, "gc3").startswith("Vial 2 running · ")
+    # idle: no turn; GC-2 turns one spoke (vial 9's spoke to the injector)
+    assert _turn(drv, "[data-tray=gc1]") == "0deg"
+    assert _turn(drv, "[data-tray=gc2]") == "18deg"
+    # ChemStation's numbers every 5, 100 and 5 at 7-8 o'clock on an idle tray
+    nums = _js(drv, "return Array.from(document.querySelectorAll('[data-tray=gc1] .tray-num')).map(t => t.textContent);")
+    assert nums == [str(5 * i) for i in range(1, 21)]
+    # the state of each vial, as on the Run page
+    state = lambda n: _js(drv, "return document.querySelector('[data-tray=gc2] [data-vial=\"' + arguments[0] + '\"]').dataset.state;", n)  # noqa: E731
+    assert (state(9), state(3), state(10), state(40)) == ("running", "done", "waiting", "empty")
+    # the middle opens the Run page; the run line keeps its link too
+    assert _js(drv, "return document.querySelector('[data-tray=gc2] a.tray-center').getAttribute('href');") == "/instruments/gc2/run"
+    assert _js(drv, "return document.querySelector('[data-instrument=gc2] [data-testid=card-run] a').getAttribute('href');") \
+        == "/instruments/gc2/run"
+    # pointing at a vial: its position, lab ID, state and time; the middle names it
+    v3 = drv.find_element("css selector", '[data-tray=gc2] [data-vial="3"] .v-dot')
+    ActionChains(drv).move_to_element(v3).perform()
+    assert _wait(lambda: _js(drv, "const t = document.querySelector('[data-tray=gc2] [data-testid=tray-tip]'); return !t.hidden;"))
+    tip = _js(drv, "return Array.from(document.querySelectorAll('[data-tray=gc2] [data-testid=tray-tip] > *')).map(e => e.textContent);")
+    assert tip[:2] == ["Vial 3", "26-1183"] and tip[2].startswith("Done · ended "), tip
+    assert _js(drv, "return document.querySelector('[data-tray=gc2] .tray-c-num').textContent;") == "3"
+    assert "Open in Samples" not in tip                    # this demo run has no sample of its own
+    # the QC sample is never named
+    v2 = drv.find_element("css selector", '[data-tray=gc2] [data-vial="2"] .v-dot')
+    ActionChains(drv).move_to_element(v2).perform()
+    assert _wait(lambda: "QC sample" in _js(drv, "return document.querySelector('[data-tray=gc2] [data-testid=tray-tip]').textContent;"))
+    assert "AF26" not in _js(drv, "return document.querySelector('[data-tray=gc2] .card-sampler, [data-tray=gc2]').textContent;")
+    assert "AF26" not in (_js(drv, "return document.querySelector('[data-tray=gc2] [data-vial=\"2\"]').getAttribute('aria-label');"))
+    _shot(drv, "v96-cards-1440-light.png")
+    # a run's vial with its sample: the tip links it and a click opens it in Samples (GC-3's vial 3)
+    g3 = drv.find_element("css selector", '[data-tray=gc3] [data-vial="3"] .v-dot')
+    ActionChains(drv).move_to_element(g3).perform()
+    assert _wait(lambda: _js(drv, "const a = document.querySelector('[data-tray=gc3] [data-testid=tray-tip-link]');"
+                                  "return a ? a.getAttribute('href') : null;") == f"/samples/{demo.samples['gc3-before-0']}")
+    assert _page_errors(drv) == []
+    ActionChains(drv).move_to_element(g3).click().perform()
+    assert _wait(lambda: drv.current_url.endswith(f"/samples/{demo.samples['gc3-before-0']}"))
+    time.sleep(1)
+    _page_errors(drv)          # drained: a result-only run's curve is a 404 on the Samples page (its own rule)
+
+
+def test_tapping_and_the_keyboard(hub):
+    drv, port, _demo, _pw = hub
+    _open(drv, port, "/instruments", size=PHONE)
+    assert _card_ready(drv, "gc2")
+    # a tap pins the tip with its link (a phone has no pointing)
+    _js(drv, "document.querySelector('[data-tray=gc2]').scrollIntoView({block: 'center'});")
+    time.sleep(0.3)
+    r = _js(drv, "const r = document.querySelector('[data-tray=gc2] [data-vial=\"4\"] .v-dot').getBoundingClientRect();"
+                 "return [r.left + r.width / 2, r.top + r.height / 2];")
+    drv.execute_cdp_cmd("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": r[0], "y": r[1]}]})
+    drv.execute_cdp_cmd("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+    assert _wait(lambda: _js(drv, "const t = document.querySelector('[data-tray=gc2] [data-testid=tray-tip]');"
+                                  "return !t.hidden && t.classList.contains('pinned');"))
+    assert _js(drv, "return document.querySelector('[data-tray=gc2] [data-testid=tray-tip] b').textContent;") == "Vial 4"
+    assert "/instruments" in drv.current_url                  # a tap shows, it does not leave
+    _shot(drv, "v96-card-tap-390-light.png")
+    _frame(drv, "light", PHONE, "cards with a pinned tip")
+    # the keyboard: one tab stop, arrows walk the vials, the tip follows, Escape hides it
+    _open(drv, port, "/instruments/gc2")
+    assert _wait(lambda: _js(drv, "return document.querySelectorAll('#sampler-tray .tray-svg .vial').length;") == 100)
+    assert _js(drv, "return document.querySelectorAll('#sampler-tray .tray-svg .vial[tabindex=\"0\"]').length;") == 1
+    _js(drv, "document.querySelector('#sampler-tray .tray-svg .vial[tabindex=\"0\"]').focus();")
+    start = _js(drv, "return +document.activeElement.dataset.vial;")
+    from selenium.webdriver.common.keys import Keys
+    drv.switch_to.active_element.send_keys(Keys.ARROW_RIGHT)
+    assert _wait(lambda: _js(drv, "return +document.activeElement.dataset.vial;") == start % 100 + 1)
+    drv.switch_to.active_element.send_keys(Keys.PAGE_DOWN)
+    assert _wait(lambda: _js(drv, "return +document.activeElement.dataset.vial;") == (start % 100 + 1 + 4) % 100 + 1)
+    assert _js(drv, "return document.querySelectorAll('#sampler-tray .tray-svg .vial[tabindex=\"0\"]').length;") == 1
+    assert _js(drv, "return !document.querySelector('#sampler-tray [data-testid=tray-tip]').hidden;")
+    assert _js(drv, "return getComputedStyle(document.querySelector('#sampler-tray .tray-cursor')).opacity;") == "1"
+    drv.switch_to.active_element.send_keys(Keys.ESCAPE)
+    assert _wait(lambda: _js(drv, "return document.querySelector('#sampler-tray [data-testid=tray-tip]').hidden;"))
+    # the GC page's short legend and its line
+    assert _js(drv, "return document.querySelector('#sampler-tray [data-testid=tray-legend]').textContent;").startswith("Empty")
+    assert _page_errors(drv) == []
+
+
+def test_live_through_gclive_and_reduced_motion(hub):
+    drv, port, demo, pw = hub
+    _open(drv, port, "/instruments")
+    assert _card_ready(drv, "gc2")
+    before = _tracker(drv, "gc2")
+    m = re.search(r"(\d+) left", before)
+    # a waiting run removed on the hub: the card follows by itself (GCLive names GC-2)
+    last = demo.runs["gc2"][-2]
+    code, body = post(port, f"/api/admin/sequences/{demo.seq['gc2']}/runs", {"password": pw, "remove": [last]})
+    assert code == 200, body
+    assert _wait(lambda: f"{int(m.group(1)) - 1} left" in _tracker(drv, "gc2"), timeout=20)
+    # reduced motion: the turn jumps
+    drv.execute_cdp_cmd("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-reduced-motion", "value": "reduce"}]})
+    try:
+        _open(drv, port, "/instruments/gc2/run")
+        assert _run_ready(drv)
+        # (shell.css's own reduced-motion rule makes every transition 0.001 ms: a jump)
+        assert float(_js(drv, "return getComputedStyle(document.querySelector('#tray .tray-turn')).transitionDuration;")
+                     .rstrip("s")) < 0.01
+    finally:
+        drv.execute_cdp_cmd("Emulation.setEmulatedMedia", {"features": []})
+    _open(drv, port, "/instruments/gc2/run")
+    assert _run_ready(drv)
+    assert _js(drv, "return getComputedStyle(document.querySelector('#tray .tray-turn')).transitionDuration;") != "0s"
+    assert _turn(drv, "#tray") == "18deg"
+
+
+def test_the_timeline_reads_at_a_glance(hub):
+    drv, port, _demo, _pw = hub
+    for size in SIZES:
+        _open(drv, port, "/instruments/gc2/run", size=size)
+        assert _run_ready(drv)
+        where = ("timeline", size)
+        sc = _js(drv, "const s = document.getElementById('tl-scroll');"
+                      "return [s.scrollWidth, s.clientWidth, s.scrollLeft];")
+        # many runs: the track scrolls inside its card, never the page
+        assert sc[0] > sc[1], where
+        assert _js(drv, "return document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1;"), where
+        # each run its room, none overlapping, none truncated
+        rects = _js(drv, "return Array.from(document.querySelectorAll('#timeline .tl-blk')).map(b => {"
+                         "const r = b.getBoundingClientRect(); const s = b.firstChild;"
+                         "return [r.left, r.right, r.width, s.scrollWidth <= s.clientWidth + 1]; });")
+        assert len(rects) == _js(drv, "return document.querySelectorAll('#run-rows tr[data-run]').length;") >= 39, where
+        assert all(r[2] >= 47 for r in rects), where
+        assert all(rects[i][0] >= rects[i - 1][1] for i in range(1, len(rects))), where
+        assert all(r[3] for r in rects), where
+        # the run in flight and "now" are in view
+        inview = _js(drv, "const s = document.getElementById('tl-scroll').getBoundingClientRect();"
+                          "const b = document.querySelector('#timeline .tl-blk[data-state=running]').getBoundingClientRect();"
+                          "const n = document.getElementById('tl-now').getBoundingClientRect();"
+                          "return [b.left >= s.left - 1 && b.right <= s.right + 1, n.left >= s.left && n.left <= s.right];")
+        assert inview == [True, True], where
+        assert _js(drv, "return document.querySelector('[data-testid=timeline-next-qc]').textContent;").startswith("Next QC ~")
+        assert _js(drv, "return document.querySelector('#tl-now span').textContent;") == "now"
+        # finished, running, queued and held each read at a glance (the legend says which)
+        assert _js(drv, "return Array.from(document.querySelectorAll('#tl-legend li')).map(l => l.textContent);") == \
+            ["Done", "Running", "Queued", "Held", "QC"]
+        # a tap on a block says its run and lights its vial in the tray
+        _js(drv, "document.querySelector('#timeline .tl-blk[data-run]:nth-child(4)').click();")
+        assert _wait(lambda: not _js(drv, "return document.getElementById('tl-tip').hidden;"))
+        assert _js(drv, "return document.querySelector('#tray [data-vial=\"4\"]').classList.contains('hl');")
+    assert _page_errors(drv) == []
+
+
+def test_every_tray_page_in_both_themes_at_three_sizes(hub):
+    drv, port, _demo, _pw = hub
+    pages = [("cards", "/instruments"), ("gc1-page", "/instruments/gc1"), ("gc2-page", "/instruments/gc2"),
+             ("run-gc2", "/instruments/gc2/run"), ("run-gc3", "/instruments/gc3/run")]
+    for theme in THEMES:
+        for size in SIZES:
+            for name, path in pages:
+                _open(drv, port, path, theme, size)
+                if path.endswith("/run"):
+                    assert _run_ready(drv)
+                    _js(drv, "document.getElementById('run-left').scrollIntoView({block: 'start'});")
+                else:
+                    assert _wait(lambda: _js(drv, "return Array.from(document.querySelectorAll('[data-testid=tray-tracker]'))"
+                                                  ".every(t => t.textContent !== 'Loading the tray…');"))
+                    if name != "cards":
+                        _js(drv, "document.getElementById('sampler').scrollIntoView({block: 'start'});")
+                time.sleep(0.4)
+                _frame_any(drv, theme, size, (name, theme, size), name)
+                _shot(drv, f"v96-{name}-{size[0]}-{theme}.png")
+    # the round tray at the run page's size, idle (the builder's, before a start) in both themes
+    for theme in THEMES:
+        _open(drv, port, "/instruments/gc1/run", theme)
+        assert _run_ready(drv)
+        _js(drv, "window.GCRunPage.openBuilder('draft');")
+        assert _wait(lambda: _js(drv, "return document.querySelectorAll('#b-tray .vial').length;") == 100)
+        assert _turn(drv, "#b-tray") == "0deg"
+        time.sleep(0.4)
+        _shot(drv, f"v96-builder-tray-1440-{theme}.png")
+        _js(drv, "document.getElementById('b-close').click();")
+    assert _page_errors(drv) == []
+
+
+def test_the_live_stage_with_a_fake_status(hub):
+    """ChemStation's live stage and its timer (GCTrayLogic.liveStage, the one adapter):
+    a fake status for GC-2 carrying v9.5.2's fields (placeholder names until they land)
+    shows on the card's line and bar, round the vial injecting, in the tray's middle, on
+    the Run page and in the timeline's run in flight, and the timer ticks in the browser."""
+    from datetime import datetime
+    import cs_store
+    import run_ui_demo
+    drv, port, demo, _pw = hub
+    now = datetime.now().astimezone()
+    block = run_ui_demo._block("GC-2", "RUN", now, stage="run", run_time_min=6.3, expected_min=11.6)
+    cs_store.agent_cs.record("gc2", block, now, db=demo.db)
+    try:
+        _open(drv, port, "/instruments")
+        assert _card_ready(drv, "gc2")
+        stage = lambda: _js(drv, "const e = document.querySelector('[data-tray=gc2] [data-testid=tray-stage]');"  # noqa: E731
+                                 "return e && !e.closest('[hidden]') ? e.textContent : null;")
+        assert _wait(lambda: (stage() or "").startswith("Data capture · 6:"))
+        assert re.fullmatch(r"Data capture · 6:\d\d of about 11:36 · vial 9 \(26-1189\)", stage()), stage()
+        first = stage()
+        assert _wait(lambda: stage() != first, timeout=5)                   # it ticks
+        bar = _js(drv, "return document.querySelector('[data-tray=gc2] .stage-bar').getAttribute('aria-valuenow');")
+        assert 50 <= int(bar) <= 60
+        assert _js(drv, "return document.querySelector('[data-tray=gc2] .tray-progress').classList.contains('on');")
+        assert _js(drv, "return document.querySelector('[data-tray=gc2] .tray-c-cap').textContent;") == "Capture"
+        assert re.fullmatch(r"6:\d\d", _js(drv, "return document.querySelector('[data-tray=gc2] [data-testid=tray-timer]').textContent;"))
+        assert "Data capture" in _js(drv, "return document.querySelector('[data-tray=gc2] [data-vial=\"9\"]').getAttribute('aria-label');")
+        # GC-1 has no hub run in flight: no stage
+        assert _js(drv, "return document.querySelector('[data-tray=gc1] [data-testid=tray-stage]').closest('[hidden]') !== null;")
+        _shot(drv, "v96-cards-stage-1440-light.png")
+        # the Run page: the same line, the run in flight filling in
+        _open(drv, port, "/instruments/gc2/run")
+        assert _run_ready(drv)
+        assert _wait(lambda: (_js(drv, "return document.querySelector('[data-testid=run-stage] [data-testid=tray-stage]').textContent;")
+                              or "").startswith("Data capture · 6:"))
+        p = _js(drv, "return document.querySelector('#timeline .tl-blk[data-state=running]').style.getPropertyValue('--p');")
+        assert 50 <= int(p.rstrip("%")) <= 60, p
+        _js(drv, "document.getElementById('run-left').scrollIntoView({block: 'start'});")
+        time.sleep(0.3)
+        _shot(drv, "v96-run-stage-1440-light.png")
+        assert _page_errors(drv) == []
+    finally:
+        cs_store.agent_cs.record("gc2", None, now, db=demo.db)

@@ -72,13 +72,14 @@ def _open(drv, port, path, theme="light", size=(1440, 900)):
 # Every box that scrolls sideways on the page, the builder sheet's included (lane U
 # review: a 390 px phone never scrolls a table sideways on the run pages). Settings
 # and Admin keep their own phone patterns: the section strip and the standards table
-# scroll in their card (mobile.css).
+# scroll in their card (mobile.css). v9.6: the Run page's timeline track scrolls
+# sideways inside its own card by design (each run gets its room; the page never does).
 SIDEWAYS_JS = r"""
 const out = [];
 for (const el of document.querySelectorAll('*')) {
   const cs = getComputedStyle(el);
   if (!/(auto|scroll)/.test(cs.overflowX) || cs.display === 'none' || el.closest('[hidden]')) continue;
-  if (el.id === 'set-nav' || el.classList.contains('adm-nav') || el.closest('#standards')) continue;
+  if (el.id === 'set-nav' || el.classList.contains('adm-nav') || el.closest('#standards') || el.id === 'tl-scroll') continue;
   if (!el.getBoundingClientRect().width) continue;
   if (el.scrollWidth > el.clientWidth + 1) out.push((el.id || el.className) + ' ' + el.scrollWidth + '>' + el.clientWidth);
 }
@@ -195,7 +196,7 @@ def test_run_page_idle_running_and_qc_only(hub):
 
     def vial(n):
         return _js(drv, "const v = document.querySelector('#tray [data-vial=\"' + arguments[0] + '\"]');"
-                        "return [v.dataset.state, v.className];", n)
+                        "return [v.dataset.state, v.getAttribute('class')];", n)     # v9.6: an SVG vial
     assert _js(drv, "return document.getElementById('run-idle').hidden;") is True
     assert _js(drv, "return document.querySelectorAll('#tray .vial').length;") == 100
     assert vial(9)[0] == "running" and vial(3)[0] == "done" and vial(10)[0] == "waiting" and vial(40)[0] == "empty"

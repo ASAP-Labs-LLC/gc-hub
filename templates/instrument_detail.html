@@ -1,6 +1,7 @@
 {% extends "_layout.html" %}
 {% block title %}Instrument{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/gc_pages.css') }}?v=6">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/gc_pages.css') }}?v=6">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/tray.css') }}?v=1">{% endblock %}
 {% block topbar %}
   <nav class="crumbs" aria-label="Breadcrumb">
     <a href="/instruments">Instruments</a><span class="sep ico ico-chev" aria-hidden="true"></span>
@@ -29,6 +30,16 @@
       <a class="btn btn-sm" id="setup-continue" data-testid="setup-continue" href="/setup?instrument={{ instrument_id|urlencode }}">Open setup</a>
     </div>
     <ol class="part-index" id="setup-parts" data-testid="setup-parts" aria-label="The three parts of setup"></ol>
+  </section>
+
+  {#- v9.6: the GC's sampler, live (GCTray.mount: the round tray like ChemStation's, its line) -#}
+  <section class="card sampler-card" id="sampler" data-testid="sampler-card" aria-labelledby="sampler-title">
+    <div class="bar">
+      <h2 id="sampler-title">Sampler</h2>
+      <span class="spacer"></span>
+      <a class="btn btn-sm" href="/instruments/{{ instrument_id|urlencode }}/run" data-testid="sampler-run">Run page</a>
+    </div>
+    <div id="sampler-tray" data-testid="gc-tray"></div>
   </section>
 
   <section class="sec" id="agent" data-testid="section-agent">
@@ -76,6 +87,9 @@
 <script src="{{ url_for('static', filename='js/backfill_logic.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/sequence_logic.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/run_setup_logic.js') }}?v=11"></script>
+<script src="{{ url_for('static', filename='js/run_view.js') }}?v=11"></script>
+<script src="{{ url_for('static', filename='js/tray_logic.js') }}?v=1"></script>
+<script src="{{ url_for('static', filename='js/tray.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/instrument_detail.js') }}?v=8"></script>
 <script src="{{ url_for('static', filename='js/confirm_dialog.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/vetting_logic.js') }}?v=3"></script>

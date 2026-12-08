@@ -174,6 +174,23 @@ PAIRS = [
     ("--pill-error-fg", ["--bg-elevated", "--bad-soft"], TEXT, "the approval pop-up's red warning"),
     ("--pill-error-fg", ["--bg-elevated"], TEXT, "approving needs your own account"),
     ("--text-muted", ["--bg-card"], TEXT, "a sample's approval line"),
+    # v9.6: the round tray (tray.css) and the Run page's timeline (run.css)
+    ("--text", ["--bg-card"], TEXT, "the tray's middle, the stage line, a queued run"),
+    ("--text-muted", ["--bg-card"], TEXT, "the tray's every-5 numbers, the timeline's ticks"),
+    ("--text", ["--bg-elevated"], TEXT, "a vial's tip"),
+    ("--text-inverse", ["--st-final"], TEXT, "a finished run on the timeline"),
+    ("--text-inverse", ["--accent"], TEXT, "the timeline's now"),
+    ("--text", ["--bg-card", "--accent-glow"], TEXT, "the run in flight, filled in"),
+    ("--text", ["--bg-card", "--warn-soft"], TEXT, "a held run"),
+    ("--text", ["--bg-card", "--bad-soft"], TEXT, "a run that needs a person"),
+    ("--text-muted", ["--bg-sunken"], UI, "an empty vial on the tray"),
+    ("--ink", ["--bg-sunken"], UI, "a loaded vial on the tray"),
+    ("--accent", ["--bg-sunken"], UI, "the vial injecting, the injector mark"),
+    ("--st-final", ["--bg-sunken"], UI, "a done vial"),
+    ("--st-error", ["--bg-sunken"], UI, "a failed QC's vial"),
+    ("--bad", ["--bg-sunken"], UI, "a vial that needs a person"),
+    ("--warn", ["--bg-sunken"], UI, "a vial run before a failed QC"),
+    ("--text-muted", ["--bg-card"], UI, "a queued run's edge on the timeline"),
     ("--accent", ["--bg-card"], UI, "a focused dot's ring"),
     ("--accent", ["--bg"], UI, "focus ring"),
     ("--accent", ["--sidebar-bg"], UI, "focus ring in the sidebar"),
@@ -232,6 +249,8 @@ PAGE_CSS = [ROOT / "static" / "css" / "admin.css", ROOT / "static" / "css" / "ca
             ROOT / "static" / "css" / "learn.css",
             # v9 lane U: the run page, the builder, run setup
             ROOT / "static" / "css" / "run.css",
+            # v9.6: the round sampler tray (the Run page, the Instruments cards, the GC page)
+            ROOT / "static" / "css" / "tray.css",
             # the pages outside the shell: /login (and its splash), /admin/setup, "No GC result"
             ROOT / "static" / "css" / "entry.css"]
 CHECKED_FG = {p[0] for p in PAIRS}

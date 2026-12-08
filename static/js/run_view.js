@@ -242,8 +242,80 @@
             const marks = (r.offline ? ' · ' + MARK_WORDS.offline : '') + (leased ? ' · ' + MARK_WORDS.leased : '');
             return { id: r.id, kind: r.kind, label: BLOCK_LABELS[r.kind] || '', state, start, end,
                      title: '#' + r.position + ' · ' + r.name + ' · ' + kindLabel(r.kind) + ' · ' + when + marks,
-                     offline: !!r.offline, leased };
+                     offline: !!r.offline, leased, vial: Number.isInteger(r.vial) ? r.vial : null,
+                     // v9.6: the words inside a block: a sample's lab ID, else its kind (never the QC sample's name)
+                     text: r.kind === 'qc' ? 'QC' : r.kind === 'blank' ? 'Blank' : r.kind === 'cal' ? 'CAL' : String(r.name || ''),
+                     held: !!o.onHold && r.state === 'waiting' };
         });
+    }
+
+    /** v9.6: where each block sits on the timeline, so it reads at a glance. Every run
+        gets room for its real (ended) or expected (cycle) minutes, at least minPx;
+        runs follow each other (a long wait between two shows as a short gap); the
+        time axis follows the blocks (its ticks never crowd); "now" sits inside the
+        run in flight or between the runs; the next QC is flagged. o = {nowMs,
+        cycleMin, pxPerMin, minPx, gapPx}. -> {width, items: {id: {x, w}}, now,
+        ticks: [{x, text}], nextQc: {x, text} | null, focusX}. */
+    function timelineLayout(blocks, o) {
+        const opts = o || {};
+        const nowMs = typeof opts.nowMs === 'number' ? opts.nowMs : Date.now();
+        const cyc = SL.cycleOf(opts.cycleMin) * 60000;
+        const ppm = opts.pxPerMin || 2.4;
+        const minPx = opts.minPx || 44;
+        const gap = opts.gapPx === undefined ? 3 : opts.gapPx;
+        const PAD = 8;
+        const items = {};
+        const anchors = [];                       // [time, x] in order
+        let x = PAD;
+        let prevEnd = null;
+        for (const b of blocks || []) {
+            let s = typeof b.start === 'number' ? b.start : null;
+            if (s === null) s = prevEnd !== null ? Math.max(prevEnd, b.state === 'waiting' ? nowMs : prevEnd) : nowMs;
+            let e = typeof b.end === 'number' && b.end > s ? b.end : s + cyc;
+            if (b.state === 'running' && e < nowMs) e = nowMs;              // an overrun: it is still going
+            if (prevEnd !== null && s > prevEnd) x += Math.min((s - prevEnd) / 60000 * ppm, 24);
+            const w = Math.max(minPx, Math.round((e - s) / 60000 * ppm));
+            items[b.id] = { x: Math.round(x), w };
+            anchors.push([s, x], [e, x + w]);
+            x += w + gap;
+            prevEnd = Math.max(prevEnd === null ? e : prevEnd, e);
+        }
+        const width = anchors.length ? Math.round(x - gap + PAD) : 0;
+        function xAt(t) {
+            if (!anchors.length) return null;
+            if (t <= anchors[0][0]) return anchors[0][1];
+            for (let i = 1; i < anchors.length; i++) {
+                const [t1, x1] = anchors[i];
+                const [t0, x0] = anchors[i - 1];
+                if (t <= t1) return t1 > t0 ? x0 + (x1 - x0) * (t - t0) / (t1 - t0) : x1;
+            }
+            return anchors[anchors.length - 1][1];
+        }
+        const first = anchors.length ? anchors[0][0] : null;
+        const last = anchors.length ? anchors[anchors.length - 1][0] : null;
+        const now = first !== null && nowMs >= first - cyc ? Math.round(xAt(nowMs)) : null;
+        // ticks on the half hour (the hour when runs are short), never closer than 64 px
+        const ticks = [];
+        if (first !== null) {
+            const step = (30 * ppm >= 64 ? 30 : 60) * 60000;
+            const d0 = new Date(first);
+            let t = new Date(d0.getFullYear(), d0.getMonth(), d0.getDate(), d0.getHours()).getTime();
+            let lastX = -Infinity;
+            for (; t <= last; t += step) {
+                if (t < first) continue;
+                const tx = Math.round(xAt(t));
+                if (tx - lastX < 64) continue;
+                ticks.push({ x: tx, text: SL.clock12(t) });
+                lastX = tx;
+            }
+        }
+        const qc = (blocks || []).find(b => b.kind === 'qc' && (b.state === 'waiting' || b.state === 'running'));
+        const nextQc = qc ? { x: items[qc.id].x, id: qc.id,
+                              text: qc.state === 'running' ? 'QC now' : 'Next QC' + (typeof qc.start === 'number' ? ' ~' + SL.clock12(qc.start) : '') } : null;
+        const cur = (blocks || []).find(b => b.state === 'running');
+        const firstWaiting = (blocks || []).find(b => b.state === 'waiting' || b.state === 'qc-only-wait');
+        const focusX = cur ? items[cur.id].x : (now !== null ? now : (firstWaiting ? items[firstWaiting.id].x : 0));
+        return { width: Math.max(width, 0), items, now, ticks, nextQc, focusX };
     }
 
     /** "now 11:34 am → next QC ~11:58 am → last run ends ~12:34 pm". */
@@ -929,7 +1001,7 @@
     const api = {
         ACTIVE, IN_FLIGHT, NEEDS_PERSON, LEGEND, STATE_WORDS, MARK_WORDS, HOLD_WORDS, REASONS,
         clock12, kindLabel, isActive, abortable, verdictOf, fromSequenceView, beforeFailIds, vialStates,
-        plannedStarts, isLeased, timelineBlocks, timelineCaption, progress, progressText, etaText,
+        plannedStarts, isLeased, timelineBlocks, timelineLayout, timelineCaption, progress, progressText, etaText,
         statePill, runningPill, qcPill, heldText, onHold, leaseText, cycleFromEta,
         pauseReasonText, gateSentence, runMarks, runStatus, runActions, canMove, refusalText, shortCut, cutRows,
         fromQcView, focusTest, bannerView, endView, stagesView, calRowsView, batchRowsView, beforeView,

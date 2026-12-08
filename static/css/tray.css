@@ -1,0 +1,135 @@
+/* tray.css (v9.6): the round sampler tray (static/js/tray.js, GCTrayLogic):
+   ChemStation's tray view in the hub's look. Checked tokens only (AA in both
+   themes: the numbers are --text-muted on the card, the middle --text on the
+   card; a vial's state is told by fill, ring and size, never colour alone).
+   Shared by the Run page (and its builder), the Instruments cards and the GC
+   page. The tray turns with --turn (set by tray.js); its numbers turn back so
+   they stay upright; under prefers-reduced-motion it jumps. */
+
+.tray-round { position: relative; width: min(100%, 340px); color: var(--text); }
+.tray-round.compact { width: min(100%, 230px); }
+.tray-svg { display: block; width: 100%; height: auto; overflow: visible; touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent; font-family: var(--font); }
+
+.tray-turn { transform: rotate(var(--turn, 0deg)); transform-origin: 0 0; transition: transform 1.1s var(--ease-std); }
+.tray-num {
+    transform-box: fill-box; transform-origin: center; transform: rotate(calc(-1 * var(--turn, 0deg)));
+    transition: transform 1.1s var(--ease-std);
+    font-size: 12px; font-weight: 600; color: var(--text-muted); fill: currentColor;
+    text-anchor: middle; dominant-baseline: central; font-variant-numeric: tabular-nums;
+}
+.tray-round.no-anim .tray-turn, .tray-round.no-anim .tray-num { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+    .tray-turn, .tray-num { transition: none; }
+}
+
+.tray-disc { fill: var(--bg-sunken); stroke: var(--border-strong); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.tray-hole { fill: var(--bg-card); stroke: var(--border-strong); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.tray-line { stroke: var(--border-strong); stroke-width: 1; vector-effect: non-scaling-stroke; }
+
+/* the fixed injector mark, at vial 1's spoke by the hole (ChemStation's turret square) */
+.tray-injector rect { fill: var(--accent); }
+
+/* the middle: the vial pointed at, else the one injecting, else the tray's size; a link
+   to the Run page on the cards and the GC page */
+.tray-c-cap { font-size: 11px; color: var(--text-muted); fill: currentColor; text-anchor: middle; dominant-baseline: central; }
+.tray-c-num { font-size: 24px; font-weight: 650; color: var(--text); fill: currentColor; text-anchor: middle;
+    dominant-baseline: central; font-variant-numeric: tabular-nums; }
+.tray-c-time { font-size: 11px; font-weight: 600; color: var(--text); fill: currentColor; text-anchor: middle;
+    dominant-baseline: central; font-variant-numeric: tabular-nums; }
+.tray-c-hit { fill: transparent; }
+/* the run in flight's progress, round its vial */
+.tray-progress { fill: none; stroke: var(--text); stroke-width: 1.8; stroke-linecap: round; opacity: 0; pointer-events: none; }
+.tray-progress.on { opacity: 1; }
+a.tray-center { cursor: pointer; outline: none; }
+a.tray-center:hover .tray-c-hit { fill: var(--bg-hover); }
+a.tray-center:focus-visible .tray-c-hit { stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; }
+
+/* ── a vial: a dot, a kind's ring (Blank dashed, QC thick, CAL dotted), a hit area ── */
+.vial { outline: none; }
+.vial[data-href] { cursor: pointer; }
+.v-hit { fill: transparent; }
+.v-dot { fill: none; stroke: var(--text-muted); stroke-width: 1; vector-effect: non-scaling-stroke;
+    transition: r var(--t-base) var(--ease-std); }
+.v-ring { fill: none; stroke: none; pointer-events: none; }
+/* loaded, waiting for its turn */
+.vial[data-state="waiting"] .v-dot, .vial[data-state="loaded"] .v-dot, .vial[data-state="blank"] .v-dot,
+.vial[data-state="qc"] .v-dot, .vial[data-state="cal"] .v-dot { fill: var(--ink); stroke: var(--ink); }
+/* waiting while QC only holds the samples */
+.vial[data-state="qc-only-wait"] .v-dot { fill: var(--bg-card); stroke: var(--warn); stroke-width: 2; stroke-dasharray: 2 1.5; }
+/* done */
+.vial[data-state="done"] .v-dot { fill: var(--st-final); stroke: var(--st-final); }
+/* ran before a failed QC */
+.vial[data-state="before-fail"] .v-dot { fill: var(--bg-card); stroke: var(--warn); stroke-width: 2.5; }
+/* a QC that failed */
+.vial[data-state="qc-fail"] .v-dot { fill: var(--st-error); stroke: var(--st-error); }
+/* needs a person; two runs on one vial (the builder) */
+.vial[data-state="problem"] .v-dot, .vial[data-state="clash"] .v-dot { fill: var(--bg-card); stroke: var(--bad); stroke-width: 2.5; }
+/* the kind's ring */
+.vial.k-blank .v-ring, .vial[data-state="blank"] .v-ring { stroke: var(--text); stroke-width: 1; stroke-dasharray: 2 1.6; vector-effect: non-scaling-stroke; }
+.vial.k-qc .v-ring, .vial[data-state="qc"] .v-ring { stroke: var(--text); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.vial.k-cal .v-ring, .vial[data-state="cal"] .v-ring { stroke: var(--text); stroke-width: 2.2; stroke-dasharray: 0.1 2.6;
+    stroke-linecap: round; vector-effect: non-scaling-stroke; }
+/* injecting now: larger, the accent, a halo */
+.vial[data-state="running"] .v-dot { fill: var(--accent); stroke: var(--accent); r: 5.6px; }
+.vial[data-state="running"] .v-ring { stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; opacity: 0.55; }
+@media (prefers-reduced-motion: no-preference) {
+    .vial[data-state="running"] .v-ring { animation: tray-pulse 1.6s var(--ease-std) infinite; }
+}
+@keyframes tray-pulse { 50% { opacity: 0.15; } }
+
+/* the vial pointed at, focused, or lit by a run row: the focus ring's look */
+.tray-cursor { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; opacity: 0; pointer-events: none; }
+.tray-cursor.on { opacity: 1; }
+
+/* the tip: position, who, state and time, the sample's link */
+.tray-tip {
+    position: absolute; z-index: 20; display: grid; gap: 2px; width: max-content; max-width: min(260px, calc(100vw - 16px));
+    padding: var(--s2) var(--s3); background: var(--bg-elevated); color: var(--text); font-size: var(--fs-sm);
+    border: 1px solid var(--border); border-radius: var(--radius-md); box-shadow: var(--e2); pointer-events: none;
+}
+.tray-tip[hidden] { display: none; }
+.tray-tip.pinned { pointer-events: auto; }
+.tray-tip b { font-weight: 650; }
+.tray-tip span { color: var(--text); overflow-wrap: anywhere; }
+.tray-tip span:empty { display: none; }
+.tray-tip a { margin-top: 2px; display: inline-flex; align-items: center; min-height: 24px; }
+
+/* ChemStation's live stage and its timer, with a thin bar for "of about N min" */
+.tray-stage { display: grid; gap: 4px; justify-items: center; margin: 0; font-size: var(--fs-sm); color: var(--text);
+    font-variant-numeric: tabular-nums; text-align: center; }
+.tray-stage[hidden] { display: none; }
+.tray-stage.stale .stage-text { color: var(--text-muted); }
+.stage-bar { display: block; width: min(100%, 220px); height: 4px; border-radius: 2px; background: var(--bg-sunken);
+    border: 1px solid var(--border); overflow: hidden; }
+.stage-bar[hidden] { display: none; }
+.stage-bar > span { display: block; height: 100%; width: 0; background: var(--accent); transition: width 0.9s linear; }
+@media (prefers-reduced-motion: reduce) { .stage-bar > span { transition: none; } }
+
+/* a legend's vial */
+.tray-swatch { width: 16px; height: 16px; flex: none; display: block; }
+
+/* ── the compact sampler (Instruments cards, the GC page): the tray, then its line ── */
+.sampler { position: relative; z-index: 1; display: grid; justify-items: center; gap: var(--s2); }
+.sampler-tray { width: 100%; display: grid; justify-items: center; }
+.sampler-side { display: grid; gap: var(--s3); justify-items: center; min-width: 0; }
+.sampler-legend { display: flex; flex-wrap: wrap; gap: 6px var(--s3); margin: 0; padding: 0; list-style: none;
+    font-size: var(--fs-xs); color: var(--text-muted); }
+.sampler-legend li { display: flex; align-items: center; gap: 6px; }
+.sampler-line { margin: 0; font-size: var(--fs-sm); color: var(--text); text-align: center; overflow-wrap: anywhere; }
+.sampler-line[data-tone="idle"] { color: var(--text-muted); }
+
+/* the GC page: the tray beside its line and legend while there is room */
+.sampler-card { padding: var(--s4) var(--s5); margin-bottom: var(--s5); }
+.sampler-card .bar { display: flex; align-items: center; gap: var(--s3); margin-bottom: var(--s3); }
+.sampler-card .bar h2 { font-size: var(--fs-lg); margin: 0; }
+.sampler-card .bar .spacer { flex: 1; }
+.sampler-card .tray-round.compact { width: min(100%, 280px); }
+@media (min-width: 760px) {
+    .sampler-card .sampler { grid-template-columns: auto minmax(0, 1fr); justify-items: start; align-items: center; gap: var(--s5); }
+    .sampler-card .sampler-side { justify-items: start; }
+    .sampler-card .sampler-line { text-align: left; font-size: var(--fs-md); }
+    .sampler-card .tray-stage { justify-items: start; text-align: left; }
+}
+/* the Instruments cards: under the stats, above the run line */
+.inst-card .card-sampler { padding-top: var(--s3); border-top: 1px solid var(--border-light); }

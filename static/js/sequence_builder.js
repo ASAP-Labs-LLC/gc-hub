@@ -189,7 +189,7 @@
     function renderLegend() {
         const items = [['empty', 'Empty'], ['loaded', 'Sample / test'], ['blank', 'Blank'], ['qc', 'QC'], ['cal', 'CAL'], ['clash', 'Two runs, one vial']];
         $('b-legend').replaceChildren(...items.map(([state, label]) => h('li', {},
-            h('span', { className: 'vial', 'data-state': state, 'aria-hidden': 'true' }), h('span', { text: label }))));
+            window.GCTray.swatch(state, ['blank', 'qc', 'cal'].includes(state) ? state : null), h('span', { text: label }))));
         const s = o.settings;
         $('b-help').textContent = (draftMode()
             ? 'CSV: one Lab ID per line, or columns Lab ID with optional Vial and Kind. '
@@ -247,16 +247,20 @@
         renderSaved();
     }
 
+    // v9.6: the round tray (GCTray, the Run page's own), not turned: nothing is injecting here
+    let trayView = null;
     function renderTray(a) {
         const cells = SL.builderTray(rows, a, o.settings, ctx());
         const used = new Set(draftMode() ? [] : o.used);
-        $('b-tray').replaceChildren(...cells.map(c => {
+        if (!trayView) trayView = window.GCTray.create($('b-tray'), { label: 'The tray as this sequence fills it' });
+        trayView.draw({ size: SL.withDefaults(o.settings).tray_size, current: null, cells: cells.map(c => {
             const loadedBefore = c.state === 'empty' && used.has(c.vial);
             const state = loadedBefore ? 'loaded' : c.state;
             const title = loadedBefore ? 'Vial ' + c.vial + ': a run of this sequence' : c.title;
-            return h('li', { className: 'vial' + (hlVial === c.vial ? ' hl' : ''), 'data-vial': c.vial, 'data-state': state,
-                             title, 'aria-label': title, text: String(c.vial) });
-        }));
+            return { vial: c.vial, state, kind: ['blank', 'qc', 'cal'].includes(state) ? state : null, text: title,
+                     lines: [title.replace(/^Vial \d+: /, '')] };
+        }) });
+        trayView.highlight(hlVial);
     }
 
     function renderDuration() {
@@ -293,8 +297,7 @@
     function highlight(vial) {
         if (vial === hlVial) return;
         hlVial = vial;
-        $('b-tray').querySelectorAll('.vial.hl').forEach(v => v.classList.remove('hl'));
-        if (vial !== null) { const v = $('b-tray').querySelector('[data-vial="' + vial + '"]'); if (v) v.classList.add('hl'); }
+        if (trayView) trayView.highlight(vial);
     }
 
     // ── changes ─────────────────────────────────────────────────────────────

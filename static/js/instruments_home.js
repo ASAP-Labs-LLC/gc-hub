@@ -1,5 +1,5 @@
-// /instruments (v4.0): the instrument cards, "Add a GC" and the live Activity
-// feed. Reads GET /api/instruments (through the shell, one request),
+// /instruments (v4.0): the instrument cards (v9.6: each with its sampler tray,
+// GCTray.mount), "Add a GC" and the live Activity feed. Reads GET /api/instruments (through the shell, one request),
 // /api/lem/machines and /api/instruments/activity; live updates through
 // GCLiveAdapter (lane A's GCLive, or a 5 s poll). Agent status and "checked
 // in N s ago" tick every second on the client. Text only (M5).
@@ -22,6 +22,20 @@
     const agents = {};                  // instrument_id -> {last_seen, version, host, state, last_error}
     let lem = null;
     let feed = [];
+
+    // v9.6: each card's sampler (GCTray: the round tray, its tracker line, a way to the
+    // Run page), made once per GC and moved into each redrawn card, so it keeps its
+    // turn and follows GCLive by itself
+    const samplers = new Map();
+    function samplerFor(inst) {
+        let el = samplers.get(inst.id);
+        if (!el) {
+            el = h('div', { className: 'card-sampler', 'data-testid': 'card-tray', 'data-tray': inst.id });
+            samplers.set(inst.id, el);
+            if (window.GCTray) window.GCTray.mount(el, { iid: inst.id, name: inst.name });
+        }
+        return el;
+    }
 
     // ── cards ───────────────────────────────────────────────────────────────
     function card(inst) {
@@ -49,6 +63,7 @@
             h('div', { className: 'stats' },
                 stat(inst.today, 'samples today', 'stat-today'), stat(inst.held, 'held', 'stat-held'),
                 stat(inst.export_pending, 'waiting to export', 'stat-export')),
+            samplerFor(inst),
             h('div', { className: 'run-row', 'data-testid': 'card-run' },
                 h('span', { 'data-role': 'card-run-text', text: runText(inst.id) }),
                 h('a', { className: 'link', href: '/instruments/' + enc(inst.id) + '/run', text: 'Run page' })),

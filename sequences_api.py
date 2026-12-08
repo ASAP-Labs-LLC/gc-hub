@@ -178,6 +178,12 @@ def api_sequences(iid):
                 "active_id": active["id"] if active else None})
 
 
+@bp.route("/api/instruments/<iid>/tray", methods=["GET"])
+def api_tray(iid):
+    """v9.6: the sampler on the Instruments cards and the GC page."""
+    return _ok(sequences.tray(iid, db=_db()))
+
+
 @bp.route("/api/sequences/<int:seq_id>", methods=["GET"])
 def api_sequence(seq_id):
     return _ok(sequences.view(seq_id, db=_db()))
