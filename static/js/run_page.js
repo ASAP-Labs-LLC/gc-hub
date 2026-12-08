@@ -272,7 +272,8 @@
     // injecting: the words are GCRunView's (the status line in this card, renderStage); the
     // ring, the bar and the middle's timer come from GCTrayLogic.runProgress
     function stageNow() {
-        if (!st.cs || trayCurrent === null) return null;
+        // v10.1.1: no ring or ticking timer from a GC PC that has stopped reporting
+        if (!st.cs || st.cs.live === false || trayCurrent === null) return null;
         const p = window.GCTrayLogic.runProgress(st.cs, Date.now());
         if (!p || (p.vial !== null && p.vial !== trayCurrent)) return null;
         return Object.assign(p, { text: RV.runStatusText(st.cs, Date.now(), vialName) });

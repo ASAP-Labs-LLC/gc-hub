@@ -422,8 +422,8 @@
         let view = null;
         let current = null;
         // the start's stage and the run status come with /api/live's ChemStation summary
-        // (GCLive.chemstation()[iid]: start_stage, sequence_id, run_status with polled_at),
-        // timed from when this page saw it change
+        // (GCLive.chemstation()[iid]: start_stage, sequence_id, run_status with polled_at);
+        // a run status is aged from its own polled_at on the hub's clock (GCTrayLogic.cardStage)
         let summary = null;
         let summaryKey = '';
         let summaryAt = Date.now();
@@ -433,19 +433,23 @@
             const key = JSON.stringify(s && { st: s.start_stage, rs: s.run_status, seq: s.sequence_id });
             if (key !== summaryKey) { summaryKey = key; summary = s; summaryAt = Date.now(); }
         }
+        // v10.1.1: the hub's clock (server_now), timed from when this page saw it change, and
+        // whether GCLive says this GC's agent is live
+        let server = { text: null, seenAt: 0 };
+        function readServer() {
+            const t = window.GCLive && typeof window.GCLive.serverNow === 'function' ? window.GCLive.serverNow() : null;
+            if (t !== server.text) server = { text: t, seenAt: Date.now() };
+        }
+        function agentLive() {
+            const G = window.GCLive;
+            if (!G || typeof G.agents !== 'function') return false;
+            const a = G.agents().find(x => x.instrument_id === iid);
+            return !!a && G.agentLive(a, Date.now());
+        }
         function stageNow() {
-            const now = Date.now();
-            const s = summary || {};
-            if (s.sequence_id !== null && s.sequence_id !== undefined) {
-                const sv = RV.stageView(s.start_stage, now, summaryAt);
-                if (sv && sv.step !== 5) return { text: sv.text + (sv.slow ? ' · ' + sv.slow : ''), fraction: null, onVial: null };
-            }
-            if (!s.run_status || !s.run_status.stage) return null;
-            const cs = { block: s.run_status, readAt: summaryAt, ageS: 0 };
-            const pr = TL.runProgress(cs, now);
-            const text = RV.runStatusText(cs, now, TL.vialNamer(view));
-            const mine = current !== null && (pr.vial === null || pr.vial === current);
-            return { text, fraction: pr.fraction, onVial: mine ? Object.assign(pr, { text }) : null };
+            readServer();
+            return TL.cardStage({ summary, agentLive: agentLive(), name, serverNow: server.text, serverSeenAt: server.seenAt,
+                                  summarySeenAt: summaryAt, nowMs: Date.now(), view, current });
         }
         function tickStage() {
             readSummary();

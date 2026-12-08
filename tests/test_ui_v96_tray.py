@@ -327,6 +327,7 @@ def test_the_live_stage_with_a_fake_status(hub):
     block = run_ui_demo._block("GC-2", "RUN", now, stage="Data capture", run_time_min=6.3, run_time_at=at,
                                expected_run_min=11.6, vial=9, seq_line=9, polled_at=at)
     cs_store.agent_cs.record("gc2", block, now, db=demo.db)
+    _agent_seen(demo.db, "gc2", 0)                     # v10.1.1: GC-2's agent reporting (GCLive: live)
     try:
         _open(drv, port, "/instruments")
         assert _card_ready(drv, "gc2")
@@ -381,3 +382,56 @@ def test_the_live_stage_with_a_fake_status(hub):
         assert _page_errors(drv) == []
     finally:
         cs_store.agent_cs.record("gc2", None, now, db=demo.db)
+        _agent_seen(demo.db, "gc2", None)
+
+
+def _agent_seen(db, iid, seconds_ago):
+    """Test plumbing: the agent's last check-in (None: never), as a heartbeat stores it;
+    the hub's live snapshot reads it within its 5 s refresh."""
+    import sqlite3
+    from datetime import datetime, timedelta, timezone
+    at = None if seconds_ago is None else \
+        (datetime.now(timezone.utc) - timedelta(seconds=seconds_ago)).isoformat(timespec="microseconds")
+    con = sqlite3.connect(db)
+    try:
+        con.execute("UPDATE agents SET last_seen=? WHERE instrument_id=?", (at, iid))
+        con.commit()
+    finally:
+        con.close()
+
+
+def test_a_stale_run_status_never_reads_fresh(hub):
+    """v10.1.1: v10.0.0's summary keeps a GC's last run status after its agent stops
+    reporting. The card's tray line ages a status from its own polled_at on the hub's clock
+    (a page opened late shows "as of 3 min ago", not a fresh stage), and once GCLive says the
+    GC's agent isn't live (no check-in for 90 s) it says "GC-3's computer isn't reporting."
+    with no stage, timer, ring or bar. (GC-3: its agent never checked in before this test, so
+    its last check-in can be set in the past; the hub never moves one backwards.)"""
+    from datetime import datetime, timedelta
+    import cs_store
+    import run_ui_demo
+    drv, port, demo, _pw = hub
+    now = datetime.now().astimezone()
+    old = (now - timedelta(minutes=3)).strftime("%Y-%m-%d %H:%M:%S")
+    block = run_ui_demo._block("GC-3", "RUN", now, stage="Data capture", run_time_min=2.0, run_time_at=old,
+                               expected_run_min=11.6, vial=2, seq_line=17, polled_at=old)
+    cs_store.agent_cs.record("gc3", block, now, db=demo.db)
+    _agent_seen(demo.db, "gc3", 55)                    # live for about another 35 s
+    stage = lambda: _js(drv, "const e = document.querySelector('[data-tray=gc3] [data-testid=tray-stage]');"  # noqa: E731
+                             "return e && !e.closest('[hidden]') ? e.textContent : null;")
+    try:
+        # opened after the status was read: its age is its own, not "fresh for 50 s"
+        _open(drv, port, "/instruments")
+        assert _card_ready(drv, "gc3")
+        assert _wait(lambda: (stage() or "").startswith("Data capture · 5:"), timeout=30), stage()
+        assert re.fullmatch(r"Data capture · 5:\d\d of about 11:36 · vial 2 \(the QC sample\) · as of 3 min ago", stage()), stage()
+        # no word from the agent for 90 s: the line says so, and nothing ticks or fills
+        assert _wait(lambda: stage() == "GC-3's computer isn't reporting.", timeout=60), stage()
+        assert _js(drv, "return document.querySelector('[data-tray=gc3] .tray-progress').classList.contains('on');") is False
+        assert _js(drv, "return document.querySelector('[data-tray=gc3] .stage-bar').hidden;") is True
+        assert _js(drv, "return document.querySelector('[data-tray=gc3] [data-testid=tray-timer]').textContent;") == ""
+        assert _js(drv, "return document.querySelector('[data-tray=gc3] .tray-c-cap').textContent;") == "Injecting"
+        _shot(drv, "v1011-card-not-reporting-1440-light.png")
+        assert _page_errors(drv) == []
+    finally:
+        cs_store.agent_cs.record("gc3", None, now, db=demo.db)

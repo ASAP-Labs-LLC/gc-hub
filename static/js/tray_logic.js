@@ -267,6 +267,46 @@
                  fraction: el !== null && typeof exp === 'number' && exp > 0 ? Math.max(0, Math.min(1, el / (exp * 60))) : null };
     }
 
+    // v10.1.1: a lab-local wall time ("YYYY-MM-DD HH:MM:SS", or the hub's server_now with its
+    // offset) as ms, compared only with another: the GC's polled_at and the hub's clock
+    function wallMs(text) {
+        const m = typeof text === 'string' && text.match(/^(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d):(\d\d)/);
+        return m ? Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : null;
+    }
+
+    /** Seconds since the GC's computer read this run status (its own polled_at), on the
+        hub's clock: server_now (seen by the page at serverSeenAtMs) less polled_at, plus the
+        time since; null when either is missing. Never from when the page first saw it. */
+    function statusAgeS(runStatus, serverNow, serverSeenAtMs, nowMs) {
+        const polled = wallMs(runStatus && runStatus.polled_at);
+        const srv = wallMs(serverNow);
+        if (polled === null || srv === null || typeof serverSeenAtMs !== 'number') return null;
+        return Math.max(0, (srv - polled) / 1000 + Math.max(0, ((nowMs || 0) - serverSeenAtMs) / 1000));
+    }
+
+    /** The cards' (and the GC page's) stage line from /api/live's ChemStation summary:
+        {text, fraction, onVial} or null. o = {summary, agentLive, name, serverNow,
+        serverSeenAt, summarySeenAt, nowMs, view, current}. While the GC's agent isn't live,
+        "<GC>'s computer isn't reporting." (no stage, timer, ring or bar): its last status
+        would read as fresh. A status is aged from its own polled_at (statusAgeS). */
+    function cardStage(o) {
+        const s = (o && o.summary) || {};
+        const onSeq = s.sequence_id !== null && s.sequence_id !== undefined;
+        const start = onSeq ? RV.stageView(s.start_stage, o.nowMs, o.summarySeenAt) : null;
+        const starting = !!(start && start.step !== 5);
+        const hasRun = !!(s.run_status && s.run_status.stage);
+        if (!starting && !hasRun) return null;
+        if (!o.agentLive) return { text: (o.name || 'The GC') + "'s computer isn't reporting.", fraction: null, onVial: null };
+        if (starting) return { text: start.text + (start.slow ? ' · ' + start.slow : ''), fraction: null, onVial: null };
+        const age = statusAgeS(s.run_status, o.serverNow, o.serverSeenAt, o.nowMs);
+        const cs = { block: s.run_status, readAt: age !== null ? o.nowMs - age * 1000 : o.summarySeenAt, ageS: 0 };
+        const pr = runProgress(cs, o.nowMs);
+        const text = RV.runStatusText(cs, o.nowMs, vialNamer(o.view));
+        const cur = o.current;
+        const mine = cur !== null && cur !== undefined && (pr.vial === null || pr.vial === cur);
+        return { text, fraction: pr.fraction, onVial: mine ? Object.assign(pr, { text }) : null };
+    }
+
     /** A vial's name in the status line: "the QC sample" (never its name), else the run's own. */
     function vialNamer(view) {
         return (vial) => {
@@ -310,7 +350,7 @@
     const api = { VIEW, R_OUT, R_IN, RINGS, R_LABEL, R_INJECTOR, HOME, PER_SPOKE, STATE_CUES, markPath,
                   geometry, turnFor, nearestTurn,
                   currentVial, runLabel, vialRuns, vialText, tracker, fromTray, stepVial, nearestVial,
-                  STAGE_FIELDS, runProgress, vialNamer };
+                  STAGE_FIELDS, runProgress, vialNamer, statusAgeS, cardStage };
     root.GCTrayLogic = api;
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);
