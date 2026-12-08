@@ -85,6 +85,10 @@
 .help .caption { margin-top: var(--s2); }
 /* v9.5: "Why is remote control locked?", one entry per reason (linked as /help#lock-…) */
 .help .help-reasons { margin: var(--s3) 0 0; display: grid; gap: var(--s1); }
+/* v10.0.1: an API call in Help wraps on a phone, never widening the page */
+.help .help-code { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 100%; margin: var(--s2) 0;
+  padding: var(--s2) var(--s3); background: var(--bg-sunken); color: var(--text); border-radius: 4px;
+  font-size: var(--fs-sm); }
 .help .help-reasons dt { font-weight: 600; color: var(--text); margin-top: var(--s3);
     scroll-margin-top: calc(var(--topbar-now, var(--topbar-h)) + var(--s4)); }
 .help .help-reasons dd { margin: 0; color: var(--text); }

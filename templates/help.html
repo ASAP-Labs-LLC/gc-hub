@@ -4,7 +4,7 @@
     v9.5: "Why is remote control locked?" (#remote-control, an entry per reason). -#}
 {% block title %}Help{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/gc_pages.css') }}?v=6">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/settings.css') }}?v=6">{% endblock %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/settings.css') }}?v=7">{% endblock %}
 {% block topbar %}<h1>Help</h1>{% endblock %}
 {% block content %}
 <main class="content help" id="main" data-testid="help-page">
@@ -82,7 +82,7 @@
       on its GC, else its calibration run's length, else 8 minutes; each result says which it
       was measured against. An admin sets a method's length on a GC through the hub's API (the
       whole list each time: it replaces the one saved):</p>
-    <pre>POST /api/admin/instruments/&lt;GC id&gt;/chemstation/settings
+    <pre class="help-code">POST /api/admin/instruments/&lt;GC id&gt;/chemstation/settings
 {"password": "&lt;admin password&gt;",
  "settings": {"run_minutes": {"SIMDISB": 11.6}}}</pre>
     <p>Minutes from 1 to 240 for each method; the method's name in any case, with or without
