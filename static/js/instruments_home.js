@@ -78,8 +78,13 @@
     function renderCards() {
         const grid = $('inst-grid');
         const add = $('add-card');
+        // a heartbeat redraws the cards; the sampler moves into the new card as it is, and
+        // a vial (or link) that had the keyboard gets it back (moving a node drops focus)
+        const had = document.activeElement;
+        const keep = had && had !== document.body && grid.contains(had) && had.closest('.card-sampler') ? had : null;
         grid.replaceChildren(...instruments.map(card), add);
         grid.setAttribute('aria-busy', 'false');
+        if (keep && keep.isConnected && document.activeElement !== keep) keep.focus({ preventScroll: true });
     }
 
     // tick: agent status text and the "checked in … ago" line

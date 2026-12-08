@@ -191,6 +191,11 @@ PAIRS = [
     ("--bad", ["--bg-sunken"], UI, "a vial that needs a person"),
     ("--warn", ["--bg-sunken"], UI, "a vial run before a failed QC"),
     ("--text-muted", ["--bg-card"], UI, "a queued run's edge on the timeline"),
+    # the review: a vial's mark and ring over its tint (never colour alone)
+    ("--st-final", ["--bg-sunken", "--good-soft"], UI, "a done vial's ring and check"),
+    ("--warn", ["--bg-sunken", "--warn-soft"], UI, "a vial run before a failed QC: its ring and dot"),
+    ("--bad", ["--bg-sunken", "--bad-soft"], UI, "a vial that needs a person: its ring and !"),
+    ("--text-inverse", ["--st-error"], UI, "a failed QC's cross"),
     ("--accent", ["--bg-card"], UI, "a focused dot's ring"),
     ("--accent", ["--bg"], UI, "focus ring"),
     ("--accent", ["--sidebar-bg"], UI, "focus ring in the sidebar"),

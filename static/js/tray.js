@@ -63,12 +63,17 @@
         return 'vial' + (KINDS.includes(kind) ? ' k-' + kind : '') + (extra || '');
     }
 
-    /** A legend's vial (the same classes as the tray's). */
+    // the mark inside a vial (review: a state is never told by colour alone)
+    function markOf(state) { return (TL.STATE_CUES[state] || TL.STATE_CUES.waiting).mark; }
+
+    /** A legend's vial (the same classes and marks as the tray's). */
     function swatch(state, kind) {
+        const mark = markOf(state);
         return svg('svg', { class: 'tray-swatch', viewBox: '-7 -7 14 14', 'aria-hidden': 'true', focusable: 'false' },
-            svg('g', { class: vialClass(kind), 'data-state': state },
+            svg('g', { class: vialClass(kind), 'data-state': state, 'data-mark': mark },
                 svg('circle', { class: 'v-ring', r: 6.6 }),
-                svg('circle', { class: 'v-dot', r: 4.3 })));
+                svg('circle', { class: 'v-dot', r: 4.3 }),
+                svg('path', { class: 'v-mark', d: TL.markPath(mark, 0, 0, 4.3) })));
     }
 
     function create(host, opts) {
@@ -102,7 +107,8 @@
                                      role: 'img', 'aria-label': 'Vial ' + p.vial + ': empty' },
                     svg('circle', { class: 'v-hit', cx: p.x, cy: p.y, r: geom.vialR + 2.4 }),
                     svg('circle', { class: 'v-ring', cx: p.x, cy: p.y, r: geom.vialR + 2.4 }),
-                    svg('circle', { class: 'v-dot', cx: p.x, cy: p.y, r: geom.vialR }));
+                    svg('circle', { class: 'v-dot', cx: p.x, cy: p.y, r: geom.vialR }),
+                    svg('path', { class: 'v-mark', d: '' }));
                 byVial.set(p.vial, g);
                 vials.appendChild(g);
             }
@@ -238,6 +244,10 @@
             g.focus();
         }
 
+        // how the last press came (a tap pins the tip; a mouse click opens the sample):
+        // from pointerdown, since a click's own pointerType is not set everywhere
+        let pressedBy = 'mouse';
+        root.addEventListener('pointerdown', (ev) => { pressedBy = ev.pointerType || 'mouse'; });
         root.addEventListener('pointerover', (ev) => {
             if (ev.pointerType !== 'mouse' || pinned) return;
             const g = ev.target.closest && ev.target.closest('.vial');
@@ -251,7 +261,8 @@
             const v = vialAt(ev);
             if (v === null) { setActive(null); hideTip(); return; }
             const c = cellOf(v);
-            const touch = ev.pointerType === 'touch' || ev.pointerType === 'pen';
+            const touch = pressedBy === 'touch' || pressedBy === 'pen';
+            pressedBy = 'mouse';
             if (c.href && !touch) { window.location.assign(c.href); return; }
             setActive(v, true);
             const old = els.byVial.get(tabVial);
@@ -302,7 +313,14 @@
                 const c = cellOf(v);
                 g.setAttribute('class', vialClass(c.kind, (hl === v ? ' hl' : '') + (s.current === v ? ' now' : '')));
                 g.setAttribute('data-state', c.state);
-                g.setAttribute('aria-label', c.text || ('Vial ' + v));
+                const mark = markOf(c.state);
+                if (g.getAttribute('data-mark') !== mark) {
+                    const p = geom.vials[v - 1];
+                    g.setAttribute('data-mark', mark);
+                    g.lastChild.setAttribute('d', TL.markPath(mark, p.x, p.y, geom.vialR));
+                }
+                const label = (c.text || ('Vial ' + v)) + (v === s.current && s.stage ? '. ' + s.stage.words : '');
+                if (g.getAttribute('aria-label') !== label) g.setAttribute('aria-label', label);
                 if (c.href) g.setAttribute('data-href', c.href); else g.removeAttribute('data-href');
             }
             current = Number.isInteger(s.current) && s.current <= size ? s.current : null;
@@ -317,8 +335,11 @@
             stage = sv && current !== null ? sv : null;
             if (!els) return;
             if (current !== null) {
+                // the stage's words only: the timer is shown, never put in a name that would change each second
                 const c = cellOf(current);
-                els.byVial.get(current).setAttribute('aria-label', (c.text || ('Vial ' + current)) + (stage ? '. ' + stage.text : ''));
+                const name = (c.text || ('Vial ' + current)) + (stage ? '. ' + stage.words : '');
+                const g = els.byVial.get(current);
+                if (g.getAttribute('aria-label') !== name) g.setAttribute('aria-label', name);
             }
             placeProgress();
             placeCursor();
@@ -416,7 +437,7 @@
             stage = run ? TL.liveStage(t.chemstation, readAt, run) : null;
             tray.draw({ size: t.rack.tray_size, cells, current, stage: TL.stageView(stage, Date.now()) });
             const tr = TL.tracker(t, nowMs);
-            line.textContent = tr.text;
+            if (line.textContent !== tr.text) line.textContent = tr.text;      // aria-live: only real news
             line.dataset.tone = tr.tone;
             host.dataset.state = tr.tone;
             tickStage();
@@ -445,7 +466,9 @@
         setInterval(() => { if (!document.hidden && stage) tickStage(); }, 1000);
         setInterval(() => { if (!document.hidden) load(true); }, 60000);
         load(false);
-        return { tray, reload: () => load(false), render };
+        const api = { tray, reload: () => load(false), render };
+        host.gcTray = api;                     // for the page's tests and a console
+        return api;
     }
 
     window.GCTray = { create, cellsFromView, swatch, mount, stageLine };

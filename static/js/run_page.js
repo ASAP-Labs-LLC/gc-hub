@@ -299,6 +299,7 @@
     // next QC marked; finished, running, queued and held in the round tray's colours
     const TL_LEGEND = [['done', 'Done'], ['running', 'Running'], ['waiting', 'Queued'], ['held', 'Held'], ['qc', 'QC']];
     let tlScrolledAt = 0;
+    let tlTabRun = null;
     let tlAuto = false;
     function renderTimeline() {
         const v = st.view;
@@ -308,16 +309,26 @@
         const blocks = RV.timelineBlocks(v.runs, { nowMs: now(), cycleMin: cycle(), qcOnly: qcOnly(),
                                                    onHold: !!(v.eta && v.eta.on_hold), lease: v.lease });
         tlBlocks = blocks;
-        const L = RV.timelineLayout(blocks, { nowMs: now(), cycleMin: cycle(), minPx: 48 });
+        // the keyboard: the runs are one tab stop (the focused one, else the run in flight, else the
+        // first); a redraw puts the focus back on the same run
+        const had = document.activeElement && document.activeElement.closest ? document.activeElement.closest('#timeline .tl-blk') : null;
+        const focusRun = had ? +had.dataset.run : null;
+        if (focusRun !== null) tlTabRun = focusRun;
+        if (!blocks.some(b => b.id === tlTabRun)) {
+            const cur = blocks.find(b => b.state === 'running');
+            tlTabRun = cur ? cur.id : (blocks.length ? blocks[0].id : null);
+        }
+        const L = RV.timelineLayout(blocks, { nowMs: now(), cycleMin: cycle(), minPx: 58 });
         $('tl-canvas').style.width = L.width + 'px';
         $('timeline').replaceChildren(...blocks.map(b => {
             const at = L.items[b.id];
             const state = held && b.state === 'waiting' ? 'held' : b.state;
             // a narrow block shows a lab ID's last part (26-1187 -> 1187); the whole run is in its title
-            const text = at.w < 66 && /^[^-\s]+-[^-\s]+$/.test(b.text) ? b.text.split('-').pop() : b.text;
+            const text = at.w < 72 && /^[^-\s]+-[^-\s]+$/.test(b.text) ? b.text.split('-').pop() : b.text;
             return h('li', {
                 className: 'tl-blk' + (b.kind === 'qc' ? ' k-qc' : '') + (hlRun === b.id ? ' hl' : ''), 'data-run': b.id, 'data-state': state,
                 'data-vial': b.vial, 'data-leased': b.leased ? 'true' : null, title: b.title, 'aria-label': b.title,
+                tabindex: b.id === tlTabRun ? '0' : '-1',
                 style: 'left:' + at.x + 'px;width:' + at.w + 'px' + (state === 'running' ? ';--p:' + runFill(b) : '') },
                 h('span', { text }));
         }));
@@ -333,6 +344,10 @@
                             'aria-hidden': 'true' }), h('span', { text: label }))));
         }
         $('tl-caption').textContent = RV.timelineCaption(blocks, v.eta, now());
+        if (focusRun !== null) {
+            const li = $('timeline').querySelector('[data-run="' + focusRun + '"]');
+            if (li) li.focus({ preventScroll: true });
+        }
         // keep the run in flight (else now, else the next run) in view, a third of the way in
         const sc = $('tl-scroll');
         if (Date.now() - tlScrolledAt > 60000 && sc.clientWidth) {
@@ -724,6 +739,30 @@
         if (li) highlight(li.dataset.vial ? +li.dataset.vial : null, +li.dataset.run);
     });
     $('timeline').addEventListener('mouseleave', () => { if ($('tl-tip').hidden) highlight(null, null); });
+    // the keyboard: focus says the run (the tip) and lights its vial; arrows, Home and End walk the runs
+    $('timeline').addEventListener('focusin', (ev) => {
+        const li = ev.target.closest('.tl-blk');
+        if (!li) return;
+        tlTabRun = +li.dataset.run;
+        highlight(li.dataset.vial ? +li.dataset.vial : null, +li.dataset.run);
+        tlTip(li);
+    });
+    $('timeline').addEventListener('keydown', (ev) => {
+        const li = ev.target.closest('.tl-blk');
+        if (!li) return;
+        if (ev.key === 'Escape') { tlTip(null); highlight(null, null); return; }
+        const all = Array.from($('timeline').querySelectorAll('.tl-blk'));
+        const i = all.indexOf(li);
+        const j = { ArrowRight: i + 1, ArrowDown: i + 1, ArrowLeft: i - 1, ArrowUp: i - 1, Home: 0, End: all.length - 1 }[ev.key];
+        if (j === undefined || j < 0 || j >= all.length) return;
+        ev.preventDefault();
+        li.setAttribute('tabindex', '-1');
+        all[j].setAttribute('tabindex', '0');
+        all[j].focus();
+    });
+    $('timeline').addEventListener('focusout', (ev) => {
+        if (!ev.relatedTarget || !$('timeline').contains(ev.relatedTarget)) { tlTip(null); highlight(null, null); }
+    });
     document.addEventListener('pointerdown', (ev) => {
         if (!$('tl-tip').hidden && !ev.target.closest('#timeline')) { tlTip(null); highlight(null, null); }
     }, true);

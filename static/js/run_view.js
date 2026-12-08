@@ -270,6 +270,8 @@
         let prevEnd = null;
         for (const b of blocks || []) {
             let s = typeof b.start === 'number' ? b.start : null;
+            // a run starting (no start yet) starts now; a waiting one after the last one, never before now
+            if (s === null && b.state === 'running') s = nowMs;
             if (s === null) s = prevEnd !== null ? Math.max(prevEnd, b.state === 'waiting' ? nowMs : prevEnd) : nowMs;
             let e = typeof b.end === 'number' && b.end > s ? b.end : s + cyc;
             if (b.state === 'running' && e < nowMs) e = nowMs;              // an overrun: it is still going

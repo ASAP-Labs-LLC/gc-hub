@@ -150,10 +150,10 @@ module.exports = (t) => {
     t.eq(T.stageView(stg, READ).fraction.toFixed(3), (378 / 696).toFixed(3));
     // the timer ticks in the browser from the reading
     t.eq(T.stageView(stg, READ + 42000).timer, '7:00');
-    // an old reading says how old
-    t.eq(T.stageView(stg, READ + 9000).stale, true);
-    t.eq(T.stageView(stg, READ + 9000).text.endsWith(' · as of 11 s ago'), true);
-    t.eq(T.stageView(stg, READ + 5000).stale, false);
+    // an old reading says how old (past STALE_S: two heartbeats missed)
+    t.eq(T.stageView(stg, READ + 49000).stale, true);
+    t.eq(T.stageView(stg, READ + 49000).text.endsWith(' · as of 51 s ago'), true);
+    t.eq(T.stageView(stg, READ + 9000).stale, false);
     // the same fields at the status's top level win
     t.eq(T.liveStage({ live: true, stage: 'not-ready', run_time_min: 2 + 10 / 60 }, READ).words, 'Waiting for the GC to be ready');
     t.eq(T.stageView(T.liveStage({ live: true, stage: 'not-ready', run_time_min: 2 + 10 / 60 }, READ), READ).text,
@@ -176,4 +176,33 @@ module.exports = (t) => {
     t.eq([T.clockSecs(0), T.clockSecs(59.9), T.clockSecs(378), T.clockSecs(3725)], ['0:00', '0:59', '6:18', '1:02:05']);
     // a tray answer carries the hub's ChemStation status
     t.eq(T.fromTray({ kind: null, chemstation: { state: 'RUN' } }, READ).chemstation, { state: 'RUN' });
+
+    // ── review fixes ──
+    // the status comes with the 30 s heartbeat: 25 s old is fresh, not "as of"; past a
+    // minute (two heartbeats missed) it says how old
+    const hb = T.liveStage({ live: true, age_s: 20, state: 'RUN', time_in_state_s: 100 }, READ, { vial: 3, label: '26-1183' });
+    t.eq(T.stageView(hb, READ + 5000).stale, false);
+    t.eq(T.stageView(hb, READ + 5000).text, 'Data capture · 1:45 · vial 3 (26-1183)');
+    t.eq(T.stageView(hb, READ + 45000).stale, true);
+    t.eq(T.stageView(hb, READ + 45000).text.endsWith(' · as of 65 s ago'), true);
+    t.eq(T.STALE_S >= 45 && T.STALE_S <= 60, true);
+
+    // every two vial states differ by more than hue: fill, ring, mark or size
+    const states = Object.keys(T.STATE_CUES);
+    for (const s of ['empty', 'waiting', 'running', 'done', 'before-fail', 'qc-fail', 'qc-only-wait', 'problem',
+                     'loaded', 'clash', 'blank', 'qc', 'cal']) t.eq(states.includes(s), true);
+    const shape = (c) => [c.fill, c.ring, c.mark, c.size].join('/');
+    // the builder's loaded/blank/qc/cal are the Run page's waiting (with the kind's ring); clash is problem
+    const SAME = [['waiting', 'loaded'], ['problem', 'clash']];
+    for (let i = 0; i < states.length; i++) {
+        for (let j = i + 1; j < states.length; j++) {
+            const a = states[i], b = states[j];
+            if (SAME.some(p => p.includes(a) && p.includes(b))) continue;
+            if (['blank', 'qc', 'cal'].includes(a) || ['blank', 'qc', 'cal'].includes(b)) continue;   // a kind, not a state
+            t.eq(shape(T.STATE_CUES[a]) !== shape(T.STATE_CUES[b]), true);
+        }
+    }
+    t.eq(T.STATE_CUES.done.mark, 'check');
+    t.eq(T.STATE_CUES['qc-fail'].mark, 'cross');
+    t.eq(T.STATE_CUES.waiting.mark, 'none');
 };

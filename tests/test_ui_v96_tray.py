@@ -256,6 +256,61 @@ def test_every_tray_page_in_both_themes_at_three_sizes(hub):
     assert _page_errors(drv) == []
 
 
+def test_review_fixes_focus_marks_and_screen_readers(hub):
+    """v9.6 review: a card redrawn by a heartbeat keeps the focus on its vial; the
+    polite tracker is not rewritten when nothing changed; every state carries a
+    mark or shape besides its colour; the timeline's runs are one tab stop, walked
+    with the arrows, and keep the focus across a redraw."""
+    from selenium.webdriver.common.keys import Keys
+    drv, port, _demo, _pw = hub
+    _open(drv, port, "/instruments")
+    assert _card_ready(drv, "gc2")
+    _js(drv, "document.querySelector('[data-tray=gc2] .vial[data-vial=\"5\"]').focus();")
+    assert _js(drv, "return document.activeElement.dataset.vial;") == "5"
+    _js(drv, "window.GCShell.loadInstruments(false);")
+    time.sleep(1.0)
+    assert _js(drv, "const a = document.activeElement; return [a.dataset.vial, !!a.closest('[data-tray=gc2]')];") == ["5", True]
+    # the tracker is aria-live: a redraw with the same words does not touch it
+    n = _js(drv, "const el = document.querySelector('[data-tray=gc2] [data-testid=tray-tracker]');"
+                 "window.__mut = 0; new MutationObserver(m => { window.__mut += m.length; })"
+                 ".observe(el, {childList: true, characterData: true, subtree: true});"
+                 "document.querySelector('[data-tray=gc2]').gcTray.render(); return window.__mut;")
+    time.sleep(0.3)
+    assert _js(drv, "return window.__mut;") == 0 == n
+    # marks: done a check, a failed QC a cross, a run that needs a person "!", a loaded vial none
+    marks = _js(drv, "const m = {}; for (const g of document.querySelectorAll('[data-tray=gc2] .tray-svg .vial, [data-tray=gc3] .tray-svg .vial'))"
+                     " { if (g.dataset.state !== 'empty') m[g.dataset.state] = [g.dataset.mark, g.querySelector('.v-mark').getAttribute('d') !== '']; }"
+                     " return m;")
+    assert marks["done"] == ["check", True] and marks["waiting"] == ["none", False]
+    assert marks["running"] == ["none", False]
+    assert marks["before-fail"] == ["dot", True]
+    # the dots differ by more than hue: done is a tint in a ring, loaded is solid
+    fills = _js(drv, "const f = s => getComputedStyle(document.querySelector('[data-tray=gc2] .vial[data-state=' + s + '] .v-dot'));"
+                     "return [f('done').fillOpacity, f('done').fill, f('done').stroke, f('waiting').fill, f('waiting').stroke];")
+    assert fills[1] != fills[2] and fills[3] == fills[4]
+    # the timeline: one tab stop, the arrows walk it, the tip says the run, a redraw keeps the focus
+    _open(drv, port, "/instruments/gc2/run")
+    assert _run_ready(drv)
+    assert _js(drv, "return document.querySelectorAll('#timeline .tl-blk[tabindex=\"0\"]').length;") == 1
+    # (no vial shows a failed QC in this demo: the legend's own vial carries the same marks)
+    legend = _js(drv, "return Array.from(document.querySelectorAll('#legend .vial')).map(g => g.dataset.state + ':' + g.dataset.mark);")
+    assert "qc-fail:cross" in legend and "done:check" in legend and "problem:bang" in legend and "waiting:none" in legend
+    _js(drv, "document.querySelector('#timeline .tl-blk[tabindex=\"0\"]').focus();")
+    first = _js(drv, "return +document.activeElement.dataset.run;")
+    drv.switch_to.active_element.send_keys(Keys.ARROW_RIGHT)
+    assert _wait(lambda: _js(drv, "return +document.activeElement.dataset.run;") != first)
+    now_run = _js(drv, "return document.activeElement.dataset.run;")
+    assert _wait(lambda: not _js(drv, "return document.getElementById('tl-tip').hidden;"))
+    assert _js(drv, "return document.getElementById('tl-tip').textContent;") == \
+        _js(drv, "return document.activeElement.getAttribute('title');")
+    _js(drv, "window.GCRunPage.tick();")
+    assert _js(drv, "return document.activeElement.dataset.run;") == now_run
+    assert _js(drv, "return document.querySelectorAll('#timeline .tl-blk[tabindex=\"0\"]').length;") == 1
+    drv.switch_to.active_element.send_keys(Keys.ESCAPE)
+    assert _wait(lambda: _js(drv, "return document.getElementById('tl-tip').hidden;"))
+    assert _page_errors(drv) == []
+
+
 def test_the_live_stage_with_a_fake_status(hub):
     """ChemStation's live stage and its timer (GCTrayLogic.liveStage, the one adapter):
     a fake status for GC-2 carrying v9.5.2's fields (placeholder names until they land)
@@ -282,7 +337,10 @@ def test_the_live_stage_with_a_fake_status(hub):
         assert _js(drv, "return document.querySelector('[data-tray=gc2] .tray-progress').classList.contains('on');")
         assert _js(drv, "return document.querySelector('[data-tray=gc2] .tray-c-cap').textContent;") == "Capture"
         assert re.fullmatch(r"6:\d\d", _js(drv, "return document.querySelector('[data-tray=gc2] [data-testid=tray-timer]').textContent;"))
-        assert "Data capture" in _js(drv, "return document.querySelector('[data-tray=gc2] [data-vial=\"9\"]').getAttribute('aria-label');")
+        name = _js(drv, "return document.querySelector('[data-tray=gc2] [data-vial=\"9\"]').getAttribute('aria-label');")
+        assert "Data capture" in name and not re.search(r"\d+:\d\d", name.split("Data capture", 1)[1])
+        time.sleep(2.2)                     # the timer ticks; the vial's accessible name does not
+        assert _js(drv, "return document.querySelector('[data-tray=gc2] [data-vial=\"9\"]').getAttribute('aria-label');") == name
         # GC-1 has no hub run in flight: no stage
         assert _js(drv, "return document.querySelector('[data-tray=gc1] [data-testid=tray-stage]').closest('[hidden]') !== null;")
         _shot(drv, "v96-cards-stage-1440-light.png")

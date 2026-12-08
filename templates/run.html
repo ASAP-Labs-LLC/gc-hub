@@ -75,8 +75,8 @@
         <h2 class="cap" id="tl-cap">Timeline</h2>
         {#- v9.6: every run gets room for its minutes; the track scrolls sideways inside this card
             (never the page) and keeps the run in flight in view; "now" and the next QC are marked -#}
-        <div class="tl-scroll" id="tl-scroll" data-testid="timeline-scroll" tabindex="0" role="region"
-             aria-label="The timeline: scroll sideways for more runs">
+        <div class="tl-scroll" id="tl-scroll" data-testid="timeline-scroll" role="region"
+             aria-label="The timeline: scroll sideways for more runs (the arrow keys walk its runs)">
           <div class="tl-canvas" id="tl-canvas">
             <div class="tl-flags" id="tl-flags" aria-hidden="true"></div>
             <ol class="tl-track" id="timeline" data-testid="timeline" aria-label="The runs in order"></ol>

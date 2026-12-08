@@ -255,7 +255,8 @@
         'pre-run': 'Ready', prerun: 'Ready', PRERUN: 'Ready', ready: 'Ready',
     };
     const TIMED = ['Data capture', 'Injecting', 'Waiting for the GC to be ready'];
-    const STALE_S = 10;
+    // the status comes with the agent's 30 s heartbeat: say how old it is only past about two
+    const STALE_S = 50;
     const numOr = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
 
     /** The stage now, from a status answer read at readAtMs: {words, elapsedS (at the
@@ -312,7 +313,38 @@
                  fraction: timed && stage.expectedS ? Math.max(0, Math.min(1, elapsed / stage.expectedS)) : null };
     }
 
-    const api = { VIEW, R_OUT, R_IN, RINGS, R_LABEL, R_INJECTOR, HOME, PER_SPOKE, geometry, turnFor, nearestTurn,
+    // Each vial state's look beyond its colour (review: never colour alone): the dot's
+    // fill (none, a tint, solid), its ring, a mark inside it and its size. tray.css draws
+    // these; tray.js puts the mark in. The builder's loaded/blank/qc/cal are "waiting"
+    // (blank/qc/cal add the kind's ring); its clash is "problem".
+    const WAITING = { fill: 'solid', ring: 'none', mark: 'none', size: 'normal' };
+    const PROBLEM = { fill: 'tint', ring: 'thick', mark: 'bang', size: 'normal' };
+    const STATE_CUES = {
+        empty: { fill: 'none', ring: 'thin', mark: 'none', size: 'normal' },
+        waiting: WAITING, loaded: WAITING, blank: WAITING, qc: WAITING, cal: WAITING,
+        running: { fill: 'solid', ring: 'halo', mark: 'none', size: 'large' },
+        done: { fill: 'tint', ring: 'thick', mark: 'check', size: 'normal' },
+        'before-fail': { fill: 'tint', ring: 'thick', mark: 'dot', size: 'normal' },
+        'qc-fail': { fill: 'solid', ring: 'none', mark: 'cross', size: 'normal' },
+        'qc-only-wait': { fill: 'tint', ring: 'dashed', mark: 'none', size: 'normal' },
+        problem: PROBLEM, clash: PROBLEM,
+    };
+    /** The mark inside a vial at (x, y) as an SVG path, or '' (r = the dot's radius). */
+    function markPath(mark, x, y, r) {
+        const k = (r || 4.3) / 4.3;
+        const p = (dx, dy) => round2(x + dx * k) + ' ' + round2(y + dy * k);
+        switch (mark) {
+        case 'check': return 'M' + p(-2.1, 0.1) + 'L' + p(-0.6, 1.7) + 'L' + p(2.2, -1.5);
+        case 'cross': return 'M' + p(-1.7, -1.7) + 'L' + p(1.7, 1.7) + 'M' + p(1.7, -1.7) + 'L' + p(-1.7, 1.7);
+        case 'bang': return 'M' + p(0, -2.3) + 'L' + p(0, 0.5) + 'M' + p(0, 1.9) + 'L' + p(0, 2.0);
+        case 'dot': return 'M' + p(-1, 0) + 'a' + round2(k) + ' ' + round2(k) + ' 0 1 0 ' + round2(2 * k) + ' 0' +
+                           'a' + round2(k) + ' ' + round2(k) + ' 0 1 0 ' + round2(-2 * k) + ' 0';
+        default: return '';
+        }
+    }
+
+    const api = { VIEW, R_OUT, R_IN, RINGS, R_LABEL, R_INJECTOR, HOME, PER_SPOKE, STALE_S, STATE_CUES, markPath,
+                  geometry, turnFor, nearestTurn,
                   currentVial, runLabel, vialRuns, vialText, tracker, fromTray, stepVial, nearestVial,
                   STAGE_FIELDS, liveStage, stageView, clockSecs };
     root.GCTrayLogic = api;

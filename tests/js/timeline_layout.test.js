@@ -70,4 +70,12 @@ module.exports = (t) => {
     t.eq(HL.items[10].x > HL.items[9].x && HL.focusX === HL.now, true);
     // nothing at all
     t.eq(RV.timelineLayout([], { nowMs: NOW }), { width: 0, items: {}, now: null, ticks: [], nextQc: null, focusX: 0 });
+
+    // review: a run that is starting (no start yet) after a long wait starts now, not at the last end
+    const st = RV.timelineBlocks([run(1, 'ended', 'sample', { started_at: new Date(NOW - 70 * MIN).toISOString(),
+                                                              ended_at: new Date(NOW - 52 * MIN).toISOString() }),
+                                  run(2, 'starting', 'sample'), run(3, 'waiting')], { nowMs: NOW, cycleMin: 18 });
+    const STL = RV.timelineLayout(st, { nowMs: NOW, cycleMin: 18, minPx: 48 });
+    t.eq(STL.items[2].w, 48);
+    t.eq(STL.now, STL.items[2].x);
 };

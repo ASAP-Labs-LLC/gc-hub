@@ -94,7 +94,7 @@
 .tl-track { position: absolute; left: 0; right: 0; top: 20px; height: 32px; margin: 0; padding: 0; list-style: none; }
 .tl-blk {
     position: absolute; top: 0; height: 32px; box-sizing: border-box; border-radius: 5px; display: flex; align-items: center;
-    justify-content: center; padding: 0 5px; font-size: var(--fs-xs); font-weight: 600; overflow: hidden; cursor: pointer;
+    justify-content: center; padding: 0 3px; font-size: var(--fs-xs); font-weight: 600; overflow: hidden; cursor: pointer;
     background: var(--bg-card); color: var(--text); border: 1.5px solid var(--text-muted);
 }
 .tl-blk span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -112,10 +112,15 @@
 .tl-blk[data-state="qc-fail"] { background: var(--st-error); color: var(--text-inverse); border-color: var(--st-error); }
 .tl-blk[data-state="problem"] { background: linear-gradient(var(--bad-soft), var(--bad-soft)), var(--bg-card); color: var(--text); border: 2px solid var(--bad); }
 .tl-blk[data-state="skipped"] { color: var(--text-muted); border-style: dotted; }
+/* never colour alone (review): finished runs carry a check, a failed QC a cross, a run
+   needing a person "!" (decoration: the block's name says it in words) */
+.tl-blk[data-state="done"] span::before { content: "\2713\00a0" / ""; }
+.tl-blk[data-state="qc-fail"] span::before { content: "\2715\00a0" / ""; }
+.tl-blk[data-state="problem"] span::before { content: "!\00a0" / ""; }
 .tl-blk.k-qc { border-width: 2.5px; }
 .tl-blk.k-qc[data-state="waiting"], .tl-blk.k-qc[data-state="held"] { border-color: var(--ink); border-style: solid; }
 .tl-blk[data-leased="true"] { border-style: dashed; }
-.tl-blk.hl { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tl-blk.hl, .tl-blk:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .tl-axis { position: absolute; left: 0; right: 0; top: 56px; height: 18px; }
 .tl-tick { position: absolute; top: 0; transform: translateX(-50%); font-size: var(--fs-xs); color: var(--text-muted);
     white-space: nowrap; line-height: 18px; font-variant-numeric: tabular-nums; }
@@ -132,7 +137,9 @@
     font-size: var(--fs-xs); color: var(--text-muted); }
 .tl-legend li { display: flex; align-items: center; gap: 6px; }
 .tl-sw { width: 18px; height: 12px; border-radius: 3px; box-sizing: border-box; background: var(--bg-card); border: 1.5px solid var(--text-muted); }
-.tl-sw[data-state="done"] { background: var(--st-final); border-color: var(--st-final); }
+.tl-sw[data-state="done"] { background: var(--st-final); border-color: var(--st-final); color: var(--text-inverse);
+    font-size: 10px; line-height: 9px; text-align: center; }
+.tl-sw[data-state="done"]::before { content: "\2713" / ""; }
 .tl-sw[data-state="running"] { background: linear-gradient(to right, var(--accent-glow) 55%, var(--bg-card) 55%); border: 2px solid var(--accent); }
 .tl-sw[data-state="held"] { background: linear-gradient(var(--warn-soft), var(--warn-soft)), var(--bg-card); border: 1.5px dashed var(--warn); }
 .tl-sw.k-qc { border: 2.5px solid var(--ink); }
