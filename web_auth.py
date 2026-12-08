@@ -676,9 +676,11 @@ DEVICE_KEY = "That is a device key. Sign in with your own LabLink account."
 
 
 def _is_device(signed: Any) -> bool:
-    """A LabCore device key (LabCore ▸ Users ▸ Devices) signs in as "Device: …":
-    a wall board, never a person. The hub is for people (v9.6 review)."""
-    return str(getattr(signed, "name", "") or "").strip().lower().startswith("device:")
+    """A LabCore device key (LabCore ▸ Users ▸ Devices) signs in as "Device: …" with
+    ``device: true``: a wall board, never a person. Either says so. The hub is for
+    people (v9.6 review; v10.1: the flag too)."""
+    return (getattr(signed, "device", False) is True
+            or str(getattr(signed, "name", "") or "").strip().lower().startswith("device:"))
 
 
 def _discard(signed: Any) -> None:

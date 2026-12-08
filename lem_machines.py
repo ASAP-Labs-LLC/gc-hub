@@ -312,7 +312,17 @@ def _request_once(url: str, method: str, data, headers, timeout: float, max_byte
     hdrs = {"Accept": "application/json", "User-Agent": USER_AGENT}
     hdrs.update(headers or {})
     req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
-    with _opener(holder).open(req, timeout=timeout) as resp:
+    try:
+        resp_cm = _opener(holder).open(req, timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        # v10.1: a refusal's first bytes are read here, inside the deadline (labvision tells
+        # LabVision's own "sign in" from a proxy's 403 by them); ``body_peek``
+        try:
+            exc.body_peek = exc.read(4096)
+        except Exception:  # noqa: BLE001 - unreadable: no body
+            exc.body_peek = b""
+        raise
+    with resp_cm as resp:
         mitigated = resp.headers.get("cf-mitigated")
         if resp.status != 200 or mitigated:
             raise _Unreadable(f"HTTP {resp.status}, cf-mitigated={mitigated!r}")

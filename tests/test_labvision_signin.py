@@ -321,3 +321,12 @@ def test_a_device_key_never_becomes_a_labvision_sign_in(env):
     assert r.status_code == 403
     assert r.get_json()["error"] == "That is a device key. Sign in with your own LabLink account."
     assert lvs.held_count() == 0
+
+
+
+def test_labcores_device_flag_alone_is_refused(env):
+    """v10.1: LabCore's own `device: true` is refused even under a name that doesn't say so."""
+    env["stub"].device_prefix = ""
+    r = post(env["client"], "/api/login", {"username": "DEVKEY-wallboard-0001", "password": "x"})
+    assert r.status_code == 403 and r.get_json()["error"] == web_auth.DEVICE_KEY
+    assert store.web_sessions.list_active(db=env["db"]) == []

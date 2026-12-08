@@ -2397,6 +2397,20 @@ class web_sessions:  # noqa: N801
         return web_sessions._revoke_where("method = ?", (method,), db)
 
     @staticmethod
+    def revoke_name_prefix(prefix: str, *, db: Db = None) -> list:
+        """v10.1: revoke every live session whose name starts with ``prefix`` (ASCII
+        case-insensitive: a LabCore device key's "Device: …"); ``[(id, name)]``."""
+        pat = prefix.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        with _writing(db) as conn:
+            rows = [(r[0], r[1]) for r in conn.execute(
+                "SELECT id, name FROM web_sessions WHERE revoked_at IS NULL AND lower(name) LIKE ? ESCAPE '\\'",
+                (pat,))]
+            if rows:
+                ids = [r[0] for r in rows]
+                conn.execute(f"UPDATE web_sessions SET revoked_at=? WHERE id IN ({_in(ids)})", (now_iso(), *ids))
+            return rows
+
+    @staticmethod
     def list_active(*, idle_seconds: Optional[float] = None, db: Db = None) -> list[dict]:
         """Sessions not revoked, not past ``expires_at`` and (with
         ``idle_seconds``) used within that long; most recently used first."""

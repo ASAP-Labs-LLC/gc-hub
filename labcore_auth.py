@@ -85,12 +85,13 @@ class SignIn:
     """A sign-in LabCore accepted: the canonical ``name``, LabVision's session
     ``token`` (or ``None``) and the ``origin`` that minted it."""
 
-    __slots__ = ("name", "token", "origin")
+    __slots__ = ("name", "token", "origin", "device")
 
-    def __init__(self, name: str, token: Optional[str], origin: Optional[str]):
+    def __init__(self, name: str, token: Optional[str], origin: Optional[str], device: bool = False):
         self.name = name
         self.token = token
         self.origin = origin
+        self.device = device            # LabCore's own "device: true": a device key, never a person
 
     def __repr__(self) -> str:          # never the token
         return f"<LabCore sign-in of {self.name!r}{'' if self.token else ', no session'}>"
@@ -178,7 +179,8 @@ def _login(username: str, password: str, *, base_url: Optional[str],
     name = parsed.get("username")
     if not isinstance(name, str) or not name.strip() or len(name.strip()) > MAX_NAME:
         raise LabCoreUnavailable("LabCore answered 200 without a usable username")
-    return SignIn(name.strip(), session_token(parsed, headers), origin_of(url))
+    return SignIn(name.strip(), session_token(parsed, headers), origin_of(url),
+                  device=parsed.get("device") is True)
 
 
 def sign_in_user(username: str, password: str, *, base_url: Optional[str] = None,

@@ -40,6 +40,16 @@ class LabVision:
 
             def do_GET(self):  # noqa: N802
                 lv.hits.append((self.path, self.headers))
+                if lv.mode == "403trickle":                 # a refusal whose body never ends in time
+                    self.send_response(403)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", "60")
+                    self.end_headers()
+                    for ch in b'{"error": "Sign in to LabVision to continue.", "signin": true}'[:60]:
+                        self.wfile.write(bytes([ch]))
+                        self.wfile.flush()
+                        time.sleep(0.25)
+                    return
                 if lv.delay:
                     time.sleep(lv.delay)
                 code, data, ctype = {
@@ -267,3 +277,16 @@ def test_a_403_that_is_not_about_the_sign_in_keeps_it(cshub, lv, cred):
     out = labvision.samples_for_date(DAY, db=cshub.db, credential=cred, on_rejected=lambda: dropped.append(1))
     assert dropped == [] and "sign_in" not in out
     assert out["error"] == labvision.ERR_UNREACHABLE
+
+
+def test_a_refusal_s_body_is_read_inside_the_deadline(cshub, lv, cred, monkeypatch):
+    """v10.1 (review nit): the 403's body that decides "sign in" or "couldn't reach" is
+    read on the fetch's own thread, inside its hard deadline: a body that trickles never
+    holds the list (or the page) past it."""
+    monkeypatch.setattr(labvision, "TIMEOUT_SECONDS", 0.6)
+    lv.mode = "403trickle"
+    dropped = []
+    t0 = time.monotonic()
+    out = labvision.samples_for_date(DAY, db=cshub.db, credential=cred, on_rejected=lambda: dropped.append(1))
+    assert time.monotonic() - t0 < 2.0
+    assert out["error"] == labvision.ERR_UNREACHABLE and dropped == []

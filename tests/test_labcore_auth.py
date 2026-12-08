@@ -152,3 +152,10 @@ def test_origin_of():
     assert labcore_auth.origin_of("http://127.0.0.1:8080/api/x") == "http://127.0.0.1:8080"
     assert labcore_auth.origin_of("https://h:443") == "https://h"
     assert labcore_auth.origin_of("ftp://h") is None
+
+
+
+def test_the_device_flag_is_kept(stub):
+    res = labcore_auth.sign_in_user("DEVKEY-wallboard-0001", "x", base_url=stub.url)
+    assert res.device is True and res.name.startswith("Device: ")
+    assert labcore_auth.sign_in_user("ryan c", "labpass-1", base_url=stub.url).device is False

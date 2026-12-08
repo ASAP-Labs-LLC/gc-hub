@@ -23,7 +23,8 @@ and ``X-LabVision-Signin: required``. Its 200 is LabVision's real shape:
 ``{samples: [one row per sample and test: {sample_id, customer, test, ...}],
 options, matrix, meta}`` from ``samples`` (filtered by ``?test=``).
 ``devices`` maps a device key to its name: a key in either field signs in as
-``"Device: <name>"`` (``device: true``), as LabCore's ``_DEVICES`` does.
+``"Device: <name>"`` with ``device: true``, as LabCore's ``_DEVICES`` does
+(``device_prefix = ""`` keeps only the flag).
 ``open_lan = True`` serves ``/api/samples`` without a session, as LabCore does
 for the lab network. ``POST /api/logout`` ends the request's session;
 ``GET /api/me`` names its user; ``expire(token=None)`` ends one session (or
@@ -53,6 +54,7 @@ class LabCoreStub:
                                           "jane doe": ("labpass-2", "Jane Doe")})
         self.cards = dict(cards or {"CARD-0042": "Ryan C"})
         self.devices = {"DEVKEY-wallboard-0001": "Wall board"}
+        self.device_prefix = "Device: "    # LabCore's display name; "" tests the device flag alone
         self.mode = "ok"
         self.delay = 0.0
         self.requests: list = []
@@ -95,13 +97,15 @@ class LabCoreStub:
                 with stub._lock:
                     return stub.sessions.get(tok) if tok else None
 
-            def _signed_in(self, name):
+            def _signed_in(self, name, device=False):
                 tok = secrets.token_hex(32)
                 with stub._lock:
                     stub.sessions[tok] = name
                 cookie = f"lv_session={tok}; Path=/; Max-Age=7776000; HttpOnly; SameSite=Lax"
-                return self._send(200, {"token": tok, "username": name, "team": ""},
-                                  headers={"Set-Cookie": cookie})
+                body = {"token": tok, "username": name, "team": ""}
+                if device:
+                    body["device"] = True
+                return self._send(200, body, headers={"Set-Cookie": cookie})
 
             def do_GET(self):  # noqa: N802
                 stub.gets.append((self.path, dict(self.headers.items())))
@@ -160,7 +164,7 @@ class LabCoreStub:
                 name = None
                 dev = stub.devices.get(pw.strip()) or stub.devices.get(user)
                 if dev and mode != "no-token":
-                    return self._signed_in("Device: " + dev)
+                    return self._signed_in(stub.device_prefix + dev, device=True)
                 if user and user == pw and user in stub.cards:
                     name = stub.cards[user]
                 acct = stub.accounts.get(user.strip().lower())

@@ -145,9 +145,13 @@ def _signed_in_refusal(exc: urllib.error.HTTPError) -> bool:
         return True
     if exc.code != 403:
         return False
+    # the body was read inside the fetch's deadline (lem_machines: ``body_peek``); never here
+    raw = getattr(exc, "body_peek", None)
+    if not isinstance(raw, bytes) or not raw:
+        return False
     try:
-        body = json.loads(exc.read(4096).decode("utf-8"))
-    except Exception:  # noqa: BLE001 - not JSON, not readable: not about the sign-in
+        body = json.loads(raw.decode("utf-8"))
+    except Exception:  # noqa: BLE001 - not JSON: not about the sign-in
         return False
     return isinstance(body, dict) and body.get("signin") is True
 

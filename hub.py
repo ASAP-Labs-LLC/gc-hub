@@ -440,6 +440,21 @@ def running() -> Optional[HubRuntime]:
     return _running
 
 
+def end_device_sessions(db) -> list:
+    """v10.1: the hub is for people. A LabCore device key ("Device: …", a wall
+    board) could sign in before v10.1; its hub sessions end at start-up (each
+    start: a no-op once there are none), logged with their names. ``[(id, name)]``."""
+    try:
+        ended = store.web_sessions.revoke_name_prefix("Device:", db=db)
+    except Exception:  # noqa: BLE001 - never stops the hub; the next start tries again
+        log.exception("hub: ending the hub sessions of LabCore device keys failed")
+        return []
+    if ended:
+        log.warning("hub: ended %d hub session(s) a LabCore device key had made (%s): "
+                    "the hub is for people", len(ended), ", ".join(sorted({n for _i, n in ended})))
+    return ended
+
+
 def start(app_conf: Optional[dict] = None, *, data_dir=None, notifier: Any = _DEFAULT,
           conf_fn: Optional[Callable[[], dict]] = None,
           on_final: Optional[Callable[[int], Any]] = None,
@@ -480,6 +495,7 @@ def start(app_conf: Optional[dict] = None, *, data_dir=None, notifier: Any = _DE
             cs_status.enforce_bridge_lock(db=db)
         except Exception:  # noqa: BLE001 - the heartbeat answer still sends it off
             log.exception("hub: storing the ChemStation bridge off (the lock) failed")
+        end_device_sessions(db)
         if paused is None:
             paused = processing_paused(db) is not None
         # A purge the process died in is finished (or abandoned) before the
