@@ -50,10 +50,12 @@ from .cmderrors import CONSENT_OFF as CONSENT_LOST, AnswerMissing, CmdError, Not
 
 log = logging.getLogger("gc_agent.chemstation.phase0")
 
-OPS = ("read-table", "write-test-table", "run-test", "abort-test", "restore-table")
+OPS = ("read-table", "write-test-table", "run-test", "abort-test", "restore-table",
+       "empty-table", "put-table-back")     # v9.5.2: a person's word from the hub (labtable)
 ARGS = {"read-table": set(), "write-test-table": {"qc_name", "method", "inst_name"},
         "run-test": {"qc_name", "inst_name"}, "abort-test": {"qc_name", "inst_name"},
-        "restore-table": {"inst_name"}}
+        "restore-table": {"inst_name"},
+        "empty-table": {"inst_name", "count", "first"}, "put-table-back": {"inst_name"}}
 BACKUP_DIR = "cs-table-backups"            # lab-table-<YYYYmmdd-HHMMSS>[-n].json, all kept
 NOT_BACK = ("The lab's table kept on %s hasn't been put back yet: press Put the lab's table "
             "back first (CLI: --restore-table); nothing was written")
@@ -79,6 +81,20 @@ PUT_BACK_SOON = (". The lab's table goes back by itself once ChemStation is idle
 OWED_TRIES = 3
 RESTARTED = ("unknown: the agent restarted during this step (%s); it may or may not have "
              "finished: check ChemStation at the PC")
+
+def _table_args_ok(args):
+    """v9.5.2: empty-table's count (a whole number) and first (up to three sample
+    names, each one a valid name or empty)."""
+    if "count" in args and (not isinstance(args["count"], int) or isinstance(args["count"], bool)
+                            or not 0 <= args["count"] <= 10000):
+        return False
+    if "first" in args:
+        f = args["first"]
+        if not isinstance(f, list) or len(f) > 3 or not all(
+                isinstance(x, str) and (x == "" or rules.valid_sample_name(x)) for x in f):
+            return False
+    return True
+
 
 class Refusal(Exception):
     def __init__(self, reason):
@@ -606,7 +622,10 @@ class Phase0:
                 or not RID_RE.fullmatch(req["id"]):
             return "ignored"
         rid, op, args = req["id"], req.get("op"), req.get("args") or {}
-        if op not in OPS or not isinstance(args, dict) or set(args) != ARGS[op] or any(
+        by = req.get("issued_by")
+        self._by = by[:100] if isinstance(by, str) and by.strip() else None
+        if op not in OPS or not isinstance(args, dict) or set(args) != ARGS.get(op) or not \
+                _table_args_ok(args) or any(
                 not rules.valid_sample_name(args[k]) for k in args if k in ("qc_name",
                                                                          "inst_name")) or (
                 "method" in args and not rules.valid_method(args["method"])):
@@ -660,6 +679,25 @@ class Phase0:
         return self._final(rid, "done", result={"rows": rows}, detail=(
             "%s Wrote the 2-line test table and read it back: row 1 vial 1 Blank, row 2 vial 2 "
             "%s. Nothing was run, and no sequence file was saved." % (kept, args["qc_name"])))
+
+    def _empty_table(self, rid, args):
+        """v9.5.2: a person asked from the hub (admin password, a confirmation naming the
+        rows): a copy kept, then ChemStation's table emptied (labtable.empty)."""
+        from . import labtable
+        out = labtable.empty(self.cmd, args["inst_name"], args["count"], args["first"],
+                             self._by or "the hub")
+        if not out["emptied"]:
+            return self._final(rid, "done", result=out,
+                               detail="ChemStation's table was already empty; nothing was changed.")
+        return self._final(rid, "done", result=out, detail=(
+            "Emptied ChemStation's table (%d rows); a copy is kept in the agent's folder "
+            "(%s)." % (out["rows"], out["kept"])))
+
+    def _put_table_back(self, rid, args):
+        from . import labtable
+        n = labtable.put_back(self.cmd, args["inst_name"])
+        return self._final(rid, "done", result={"restored": True, "rows": n}, detail=(
+            "Put the emptied table back: %d rows, read back and compared." % n))
 
     def _restore_table(self, rid, args):
         n = restore(self.cmd, args["inst_name"])

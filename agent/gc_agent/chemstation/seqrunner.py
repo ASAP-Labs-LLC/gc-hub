@@ -78,9 +78,10 @@ EDITED = ("someone edited ChemStation's sequence table while the hub's block ran
           "an edit collision): the block was stopped after the run in progress; nothing more ran")
 NOT_HUBS = ("ChemStation isn't running the hub's sequence: a run started at the PC is stopped "
             "at the PC, never from the hub; nothing was sent")
-SOMEONES = ("someone's sequence is in ChemStation's table (it isn't empty and isn't the hub's "
-            "last block): the agent never writes over it; empty ChemStation's sequence table "
-            "at the PC, then resume the hub's sequence; nothing was written")
+# v9.5.2 (Ryan read the old words as an error): the rule, said as the rule
+SOMEONES = ("ChemStation's sequence table still holds a sequence the hub didn't write: the hub "
+            "never writes over it. Empty it from the hub (a copy is kept) or at the PC, then "
+            "resume; nothing was written")
 HUBS_LEFT = ("the hub's own unfinished rows are still in ChemStation's table (left when %s%s): "
              "the agent empties them once nothing is open at the PC and no sequence is on; "
              "nothing was written")
@@ -195,10 +196,12 @@ class SeqRunner:
         self.ledger.set_kv(KV, json.dumps(self.t) if self.t is not None else "")
 
     # ── reports ──────────────────────────────────────────────────────────
-    def _report(self, run, state, error=None):
+    def _report(self, run, state, error=None, table=None):
         body = {"state": state, "at": util.local_iso(self.clock()), "data_file": run["data_file"],
                 "error": error, "status_after": self.block_fn(),
                 "offline": bool(self.hub_unreachable)}
+        if table is not None:
+            body["table"] = table           # v9.5.2: what someone's table holds, for the hub
         self.outbox.add_run_report(run["id"], body)
         log.log(logging.INFO if state in ("started", "running", "ended") else logging.WARNING,
                 "run %d (%s): %s%s", run["id"], run["data_file"], state,
@@ -378,7 +381,8 @@ class SeqRunner:
                 seqtable.check_ready(self.cmd, run["instrument_name"])  # nothing read before
                 why = self._not_ours()               # round 3, B3: never over someone's table
                 if why:
-                    return self._report(run, "refused", why)
+                    return self._report(run, "refused", why,
+                                        table=self._someones() if why == SOMEONES else None)
                 rows, kinds = seqtable.write_block(self.cmd, [run] + table)
                 written = True
                 self._drop_pending()    # the table holds this block now, not rows left before
@@ -465,6 +469,16 @@ class SeqRunner:
                                 if self.clear_why else "")
         log.warning("ChemStation's table holds someone's sequence: not writing over it")
         return SOMEONES
+
+    def _someones(self):
+        """v9.5.2: what someone's table holds ({count, first, seq_on}), for the hub's
+        words and its "Empty ChemStation's table" confirmation; None if unreadable."""
+        from . import labtable
+        try:
+            return labtable.summary(self.cmd)
+        except (CmdError, seqtable.TableError) as exc:
+            log.warning("couldn't read what ChemStation's table holds: %s", exc.reason)
+            return None
 
     # ── the hub's rows left in ChemStation's table (the re-review of a07ae33) ──
     def _pending(self):
