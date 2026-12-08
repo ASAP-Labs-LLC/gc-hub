@@ -891,6 +891,19 @@
         return parts.join(' · ');
     }
 
+    /** v10.1: the run status for a live region: the stage and the vial, never the ticking
+        timer or "as of": a screen reader hears it only when ChemStation's stage moves on. */
+    function runStatusWords(cs, nameOf) {
+        const b = cs && cs.block;
+        if (!b || typeof b.stage !== 'string' || !b.stage) return null;
+        const parts = [b.stage];
+        if (Number.isInteger(b.vial)) {
+            const name = typeof nameOf === 'function' ? nameOf(b.vial) : null;
+            parts.push('vial ' + b.vial + (name ? ' (' + name + ')' : ''));
+        }
+        return parts.join(' · ');
+    }
+
     function logStateText(cs, nowMs, nameOf) {
         const b = cs.block;
         if (cs.live === false) return { text: 'No word from the GC PC for ' + durationWords(cs.ageS || 0) + '.', tone: 'error' };
@@ -966,6 +979,13 @@
                  action: stage.action || null };
     }
 
+    /** v10.1: a start stage for a live region: its words and any "slow" note, never its
+        ticking "(N s ago)" / "(m:ss so far)". */
+    function stageWords(stage) {
+        if (!stage || typeof stage !== 'object' || typeof stage.text !== 'string') return null;
+        return stage.text + (typeof stage.slow === 'string' && stage.slow ? ' · ' + stage.slow : '');
+    }
+
     /** "Empty ChemStation's table": the confirmation names the rows and whether a sequence is on. */
     function emptyTableConfirm(lab, gc) {
         const first = (lab.first || []).join(', ') + (lab.count > (lab.first || []).length ? ' …' : '');
@@ -1020,7 +1040,8 @@
         pauseReasonText, gateSentence, runMarks, runStatus, runActions, canMove, refusalText, shortCut, cutRows,
         fromQcView, focusTest, bannerView, endView, stagesView, calRowsView, batchRowsView, beforeView,
         fromChemstation, durationWords, gcStateText, logStateText, cardText,
-        stageView, emptyTableConfirm, EMPTY_TABLE_LABEL, PUT_BACK_LABEL, runStatusText, runElapsedS, AGE_SHOWN_S,
+        stageView, stageWords, emptyTableConfirm, EMPTY_TABLE_LABEL, PUT_BACK_LABEL, runStatusText, runStatusWords,
+        runElapsedS, AGE_SHOWN_S,
     };
     root.GCRunView = api;
     if (typeof module !== 'undefined' && module.exports) module.exports = api;

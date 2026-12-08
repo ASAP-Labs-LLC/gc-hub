@@ -64,8 +64,10 @@
       <section class="card run-rack" aria-labelledby="rack-cap">
         <h2 class="cap" id="rack-cap">Tray</h2>
         {#- v9.5.2: a start in stages, someone's table (empty it / put it back), what ChemStation
-            is doing now; v10.1: in the tray's card, the one place the page says it -#}
-        <div class="run-stage" id="start-stage" data-testid="start-stage" role="status" aria-live="polite" hidden></div>
+            is doing now; v10.1: in the tray's card, the one place the page says it. It ticks, so
+            it is not live: #stage-live says its words, only when they change -#}
+        <div class="run-stage" id="start-stage" data-testid="start-stage" hidden></div>
+        <p class="visually-hidden" id="stage-live" data-testid="stage-live" role="status" aria-live="polite"></p>
         <div class="rack-wrap">
           <div id="tray" data-testid="tray"></div>
           <div><ul class="legend" id="legend" data-testid="tray-legend"></ul><p class="rack-note" id="rack-note"></p></div>

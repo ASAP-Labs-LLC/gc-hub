@@ -359,6 +359,19 @@ def test_the_live_stage_with_a_fake_status(hub):
         assert _wait(lambda: line().startswith("Data capture · 6:"))
         assert "(the QC sample)" not in line() and "vial 9 (26-1189)" in line()
         assert _js(drv, "return document.querySelectorAll('[data-testid=start-stage]').length;") == 1
+        # the line ticks but is not live; the live region says only its words, so two ticks of
+        # the same stage (v10.0.0 redraws it every 5 s) announce nothing
+        assert _js(drv, "const b = document.getElementById('start-stage');"
+                        "return [b.getAttribute('aria-live'), b.getAttribute('role')];") == [None, None]
+        said = _js(drv, "return document.querySelector('[data-testid=stage-live]').textContent;")
+        assert said == "Data capture · vial 9 (26-1189)"
+        _js(drv, "window.__said = 0; new MutationObserver(m => { window.__said += m.length; })"
+                 ".observe(document.querySelector('[data-testid=stage-live]'), {childList: true, characterData: true, subtree: true});")
+        before = line()
+        time.sleep(11)                                  # two of the line's 5 s redraws
+        assert line() != before                         # the line ticked …
+        assert _js(drv, "return window.__said;") == 0   # … the live region did not
+        assert _js(drv, "return document.querySelector('[data-testid=stage-live]').textContent;") == said
         p = _js(drv, "return document.querySelector('#timeline .tl-blk[data-state=running]').style.getPropertyValue('--p');")
         assert 50 <= int(p.rstrip("%")) <= 62, p
         assert re.fullmatch(r"6:\d\d", _js(drv, "return document.querySelector('#tray [data-testid=tray-timer]').textContent;"))

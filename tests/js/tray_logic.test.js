@@ -194,4 +194,17 @@ module.exports = (t) => {
     t.eq(T.STATE_CUES.done.mark, 'check');
     t.eq(T.STATE_CUES['qc-fail'].mark, 'cross');
     t.eq(T.STATE_CUES.waiting.mark, 'none');
+
+    // the live region's words: the stage and the vial, never the ticking timer or "as of",
+    // so two ticks of the same stage announce nothing
+    const at0 = RV.runStatusWords({ block, readAt: READ, ageS: 2 }, () => 'Blank');
+    t.eq(at0, 'Data capture · vial 1 (Blank)');
+    t.eq(RV.runStatusWords({ block, readAt: READ - 70000, ageS: 60 }, () => 'Blank'), at0);
+    t.eq(RV.runStatusText(fake, READ) !== RV.runStatusText(fake, READ + 5000), true);    // the line itself ticks
+    t.eq(RV.runStatusWords({ block: { stage: 'Post-run (processing the run)' } }, null), 'Post-run (processing the run)');
+    t.eq(RV.runStatusWords({ block: {} }, null), null);
+    const startStage = { n: 4, text: 'Injecting the first vial', since_s: 30, slow: 'Slower than usual' };
+    t.eq(RV.stageWords(startStage), 'Injecting the first vial · Slower than usual');
+    t.eq(RV.stageView(startStage, READ, READ).text !== RV.stageView(startStage, READ + 5000, READ).text, true);
+    t.eq([RV.stageWords(null), RV.stageWords({ n: 1 })], [null, null]);
 };

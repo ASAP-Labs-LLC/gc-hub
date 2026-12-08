@@ -591,6 +591,12 @@
         kids.push(h('p', { className: 'rs-msg', id: 'stage-msg', role: 'status' }));
         box.replaceChildren(...kids);
         box.hidden = kids.length <= 1;
+        // v10.1: the line above ticks (it is not live); a screen reader hears only its words,
+        // rewritten when they change (the stage, the vial, a slow start, an abort)
+        const said = aw || (sv && sv.step !== 5 ? RV.stageWords(v.start_stage)
+            : (rs ? RV.runStatusWords(st.cs, vialName) : (sv ? RV.stageWords(v.start_stage) : null))) || '';
+        const live = $('stage-live');
+        if (live && live.textContent !== said) live.textContent = said;
     }
     async function emptyTable() {
         const lab = st.view && st.view.lab_table;
