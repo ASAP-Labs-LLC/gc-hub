@@ -24,9 +24,11 @@ Rules:
   old session, and when it finds a session expired; its refresher runs
   ``sweep`` every minute for sessions that ended while nobody was looking.
   ``forget(end=True)`` (the default) also asks LabVision to end the token
-  (``sign_out``: ``POST <origin>/api/logout``) on a daemon thread, best effort.
+  (``sign_out``: ``POST <origin>/api/logout`` through ``lem_machines.fetch_bytes``:
+  no proxy and no redirects, so the token never goes anywhere else) on a daemon
+  thread, best effort. ``forget(only=cred)`` drops it only if it is still ``cred``.
 
-Keyed by the hub session's row id (``web_sessions.id``). Stdlib only.
+Keyed by the hub session's row id (``web_sessions.id``). Stdlib (and lem_machines') only.
 """
 from __future__ import annotations
 
@@ -34,7 +36,6 @@ import logging
 import re
 import threading
 import time
-import urllib.request
 from typing import Callable, Iterable, Optional
 
 log = logging.getLogger("labvision_session")
@@ -94,10 +95,14 @@ def get(session_id) -> Optional[Credential]:
         return _held.get(session_id)
 
 
-def forget(session_id, *, end: bool = True) -> bool:
+def forget(session_id, *, end: bool = True, only: Optional[Credential] = None) -> bool:
     """Drop the credential of hub session ``session_id``; True when one was
-    held. ``end`` (default True) also signs it out of LabVision."""
+    held. ``end`` (default True) also signs it out of LabVision. ``only``: drop
+    it only if it is still that credential (a request refused with an old token
+    must never drop the one the person has signed in with since)."""
     with _lock:
+        if only is not None and _held.get(session_id) is not only:
+            return False
         cred = _held.pop(session_id, None)
     if cred is None:
         return False
@@ -155,15 +160,13 @@ def sign_out(cred: Credential) -> None:
 
     def run():
         try:
-            from labcore_auth import user_agent
-            req = urllib.request.Request(
-                cred.origin + "/api/logout", data=b"{}", method="POST",
-                headers={"Authorization": "Bearer " + cred.token,
-                         "Content-Type": "application/json", "Accept": "application/json",
-                         "User-Agent": user_agent()})
-            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-            with opener.open(req, timeout=END_TIMEOUT) as r:
-                r.read(4096)
+            # lem_machines' one request: no proxy, NO redirects (a redirect must never
+            # carry the bearer to another host), a hard deadline
+            import lem_machines
+            lem_machines.fetch_bytes(cred.origin + "/api/logout", method="POST", data=b"{}",
+                                     headers={"Authorization": "Bearer " + cred.token,
+                                              "Content-Type": "application/json"},
+                                     timeout=END_TIMEOUT, max_bytes=4096)
         except Exception as exc:  # noqa: BLE001 - best effort; LabVision ends it in 90 days
             log.info("LabVision sign-out of %s not confirmed (%s)", cred.name,
                      type(exc).__name__)

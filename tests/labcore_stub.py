@@ -22,6 +22,8 @@ answers 401 ``{"error": "Sign in to LabVision to continue.", "signin": true}``
 and ``X-LabVision-Signin: required``. Its 200 is LabVision's real shape:
 ``{samples: [one row per sample and test: {sample_id, customer, test, ...}],
 options, matrix, meta}`` from ``samples`` (filtered by ``?test=``).
+``devices`` maps a device key to its name: a key in either field signs in as
+``"Device: <name>"`` (``device: true``), as LabCore's ``_DEVICES`` does.
 ``open_lan = True`` serves ``/api/samples`` without a session, as LabCore does
 for the lab network. ``POST /api/logout`` ends the request's session;
 ``GET /api/me`` names its user; ``expire(token=None)`` ends one session (or
@@ -50,6 +52,7 @@ class LabCoreStub:
         self.accounts = dict(accounts or {"ryan c": ("labpass-1", "Ryan C"),
                                           "jane doe": ("labpass-2", "Jane Doe")})
         self.cards = dict(cards or {"CARD-0042": "Ryan C"})
+        self.devices = {"DEVKEY-wallboard-0001": "Wall board"}
         self.mode = "ok"
         self.delay = 0.0
         self.requests: list = []
@@ -155,6 +158,9 @@ class LabCoreStub:
                 user = str(body.get("username", ""))
                 pw = str(body.get("password", ""))
                 name = None
+                dev = stub.devices.get(pw.strip()) or stub.devices.get(user)
+                if dev and mode != "no-token":
+                    return self._signed_in("Device: " + dev)
                 if user and user == pw and user in stub.cards:
                     name = stub.cards[user]
                 acct = stub.accounts.get(user.strip().lower())

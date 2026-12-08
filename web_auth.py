@@ -86,7 +86,10 @@ sessions that ended unseen. ``POST /api/labvision/sign-in`` (session; JSON
 ``{username, password}`` or ``{code}``; the sign-in throttle and the
 https-through-the-tunnel rule) asks LabCore again and keeps the new token for
 the caller's own session without touching that session: the "From LabVision"
-list's inline sign-in.
+list's inline sign-in. It must be the hub session's own person (any letter case;
+else 403 "Sign in to LabVision as <name>, or sign out of the hub first."),
+except for the break-glass. A LabCore device key ("Device: …") never signs in,
+to the hub or to LabVision (403); a session the hub will not keep is ended.
 """
 from __future__ import annotations
 
@@ -669,6 +672,23 @@ def _revoke_presented() -> None:
             _cache.pop(h, None)
 
 
+DEVICE_KEY = "That is a device key. Sign in with your own LabLink account."
+
+
+def _is_device(signed: Any) -> bool:
+    """A LabCore device key (LabCore ▸ Users ▸ Devices) signs in as "Device: …":
+    a wall board, never a person. The hub is for people (v9.6 review)."""
+    return str(getattr(signed, "name", "") or "").strip().lower().startswith("device:")
+
+
+def _discard(signed: Any) -> None:
+    """End a LabVision session the hub will not keep (best effort, never waits)."""
+    token = getattr(signed, "token", None)
+    if token:
+        labvision_session.sign_out(labvision_session.Credential(
+            token, getattr(signed, "origin", None) or "", getattr(signed, "name", ""), _clock()))
+
+
 def _keep_labvision(session_id: int, signed: Any, *, why: str) -> bool:
     """v9.6: hold LabCore's token from ``signed`` (a ``labcore_auth.SignIn``)
     for hub session ``session_id``; logged by name, never the token."""
@@ -758,6 +778,12 @@ def _labcore_sign_in(method: str, ask, user_key: str, next_url: str, failed_mess
             outcome = "fail"
             log.warning("failed sign-in (%s) from %s%s", method, netctx.client_ip(), detail)
             return _err(failed_message, 401)
+        if _is_device(signed):
+            outcome = "fail"
+            _discard(signed)
+            log.warning("sign-in (%s) from %s refused: a LabCore device key (%s)", method,
+                        netctx.client_ip(), netctx.log_safe(signed.name))
+            return _err(DEVICE_KEY, 403)
         outcome = "ok"
     finally:
         throttle.finish(ticket, outcome, reset=(pair,))
@@ -870,6 +896,13 @@ def api_labvision_sign_in():
         return _err(LABVISION_SIGN_IN_ASK, 400)
 
     def keep(signed):
+        # the person's own LabVision account (any letter case); only the break-glass,
+        # which names nobody, may sign in to LabVision as whoever is at the keyboard
+        if s.get("method") != "admin" and signed.name.casefold() != str(s["name"]).casefold():
+            _discard(signed)
+            log.warning("LabVision sign-in for the hub session of %s refused: it signed in as "
+                        "someone else", s["name"])
+            return _err(f"Sign in to LabVision as {s['name']}, or sign out of the hub first.", 403)
         if not _keep_labvision(s["id"], signed, why=f"LabVision sign-in by {s['name']}"):
             log.warning("LabVision sign-in (%s) for hub session %s gave no usable session",
                         method, s["id"])

@@ -16,7 +16,8 @@ only to the origin that minted it (an admin-set ``labvision_url`` elsewhere
 never receives it: ``elsewhere``). With no credential LabVision is not asked
 at all; the answer has ``sign_in: {reason, can_sign_in}`` (``none``,
 ``admin`` for the break-glass session, ``expired`` when LabVision refused it:
-401, or a 403 with a JSON body (a Cloudflare 403 is "couldn't reach")) and
+401, or a 403 whose JSON says ``signin: true``; any other 403 is "couldn't
+reach" and keeps the token) and
 its plain words in ``error``, and the page offers an inline sign-in. A
 refused credential is dropped (``on_rejected``) and holds nobody else back
 (only a network failure pauses asking for 30 s). The list is not per-person
@@ -24,6 +25,7 @@ data, so a fresh cached day serves anyone signed in to the hub; only an
 authenticated answer ever fills the cache."""
 from __future__ import annotations
 
+import json
 import logging
 import os
 import threading
@@ -136,14 +138,18 @@ def _fetch(url: str, headers: Optional[Mapping] = None) -> Any:
 
 
 def _signed_in_refusal(exc: urllib.error.HTTPError) -> bool:
-    """LabVision refused the sign-in: a 401, or a 403 with a JSON body (a
-    Cloudflare 403 is plain text or a page: LabVision couldn't be reached)."""
+    """LabVision ended the sign-in: a 401, or a JSON body saying ``signin: true``
+    (LabCore's own words). Any other 403 (Cloudflare, a proxy) is "couldn't
+    reach": the person's token is kept."""
     if exc.code == 401:
         return True
     if exc.code != 403:
         return False
-    ctype = (exc.headers.get("Content-Type") if exc.headers is not None else "") or ""
-    return "json" in ctype.lower() and not (exc.headers.get("cf-mitigated"))
+    try:
+        body = json.loads(exc.read(4096).decode("utf-8"))
+    except Exception:  # noqa: BLE001 - not JSON, not readable: not about the sign-in
+        return False
+    return isinstance(body, dict) and body.get("signin") is True
 
 
 def _sign_in(reason: str, hit, db) -> dict:

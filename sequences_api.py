@@ -216,7 +216,7 @@ def api_labvision_samples():
     missing = "admin" if s and s.get("method") == "admin" else "none"
     return _ok(labvision.samples_for_date(
         day, db=_db(), credential=cred, missing=missing,
-        on_rejected=lambda: labvision_session.forget(sid, end=False)))
+        on_rejected=lambda: labvision_session.forget(sid, end=False, only=cred)))
 
 
 @bp.route("/api/sequences/check", methods=["POST"])

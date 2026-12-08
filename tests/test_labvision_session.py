@@ -144,3 +144,69 @@ def _eventually(fn, timeout=3.0):
             return True
         time.sleep(0.02)
     return fn()
+
+
+# ── review fixes (v9.6 review) ──────────────────────────────────────────────
+
+def test_sign_out_never_follows_a_redirect():
+    """The token only ever goes to the origin that minted it: a LabCore that answers
+    the sign-out with a redirect does not get the bearer carried to another host."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    seen = []
+
+    class Evil(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):  # noqa: N802
+            seen.append(("evil", self.headers.get("Authorization")))
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+        do_POST = do_GET  # noqa: N815
+    evil = ThreadingHTTPServer(("127.0.0.1", 0), Evil)
+    threading.Thread(target=evil.serve_forever, daemon=True).start()
+    evil_url = f"http://127.0.0.1:{evil.server_address[1]}"
+
+    class Redirecting(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):  # noqa: N802
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            seen.append(("labcore", self.headers.get("Authorization")))
+            self.send_response(302)
+            self.send_header("Location", evil_url + "/collect")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+    lc = ThreadingHTTPServer(("127.0.0.1", 0), Redirecting)
+    threading.Thread(target=lc.serve_forever, daemon=True).start()
+    try:
+        origin = f"http://127.0.0.1:{lc.server_address[1]}"
+        lvs.sign_out(lvs.Credential(TOKEN, origin, "Ryan C", time.time()))
+        assert _eventually(lambda: seen and seen[0][0] == "labcore")
+        time.sleep(0.5)
+        assert seen == [("labcore", "Bearer " + TOKEN)]
+    finally:
+        for s in (lc, evil):
+            s.shutdown()
+            s.server_close()
+
+
+def test_a_late_refusal_never_drops_a_newer_sign_in():
+    """A request that used the old token gets LabVision's 401 after the person
+    signed in again: only the credential that request used is dropped."""
+    lvs.put(7, TOKEN, origin="https://lv", name="Ryan C")
+    used = lvs.get(7)
+    new = "cd" * 32
+    lvs.put(7, new, origin="https://lv", name="Ryan C")
+    assert lvs.forget(7, end=False, only=used) is False
+    assert lvs.get(7).token == new
+    assert lvs.forget(7, end=False, only=lvs.get(7)) is True
+    assert lvs.get(7) is None
+
+
+def test_sequences_api_drops_only_the_credential_it_used():
+    src = (TESTS.parent / "sequences_api.py").read_text(encoding="utf-8")
+    assert "labvision_session.forget(sid, end=False, only=cred)" in src

@@ -277,3 +277,47 @@ def test_no_token_password_or_card_in_any_log_line(env, caplog):
     assert "LabVision sign-in" in text                     # it is logged, by name
     for secret in tokens | {"labpass-1", "wrong-pw-xyz", "CARD-0042"}:
         assert secret not in text
+
+
+
+# ── review fixes: the LabVision sign-in is the person's own; never a device's ──
+
+def test_inline_sign_in_must_be_the_hub_sessions_person(env):
+    c = env["client"]
+    login(c, "jane doe", "labpass-2")
+    sid = _sid(env, "Jane Doe")
+    before = set(env["stub"].sessions)
+    r = post(c, "/api/labvision/sign-in", {"username": "ryan c", "password": "labpass-1"})
+    assert r.status_code == 403
+    assert r.get_json()["error"] == "Sign in to LabVision as Jane Doe, or sign out of the hub first."
+    assert lvs.get(sid).name == "Jane Doe"                 # her own is kept
+    minted = set(env["stub"].sessions) - before
+    assert _eventually(lambda: not (set(env["stub"].sessions) & minted))   # Ryan's new one ended
+    r = post(c, "/api/labvision/sign-in", {"code": "CARD-0042"})          # Ryan's card, too
+    assert r.status_code == 403
+    # her own account, any letter case, is fine
+    assert post(c, "/api/labvision/sign-in", {"username": "JANE DOE", "password": "labpass-2"}).status_code == 200
+
+
+@pytest.mark.parametrize("path,body", [
+    ("/api/login", {"username": "DEVKEY-wallboard-0001", "password": "anything"}),
+    ("/api/login", {"username": "someone", "password": "DEVKEY-wallboard-0001"}),
+    ("/api/login/card", {"code": "DEVKEY-wallboard-0001"}),
+])
+def test_a_device_key_never_signs_in_to_the_hub(env, path, body):
+    r = post(env["client"], path, body)
+    assert r.status_code == 403
+    assert r.get_json()["error"] == "That is a device key. Sign in with your own LabLink account."
+    assert store.web_sessions.list_active(db=env["db"]) == []
+    assert lvs.held_count() == 0
+    assert _eventually(lambda: not any(u.startswith("Device:") for u in env["stub"].sessions.values()))
+
+
+def test_a_device_key_never_becomes_a_labvision_sign_in(env):
+    set_admin(env)
+    c = env["client"]
+    assert post(c, "/api/login/admin", {"password": ADMIN_PW}).status_code == 200
+    r = post(c, "/api/labvision/sign-in", {"code": "DEVKEY-wallboard-0001"})
+    assert r.status_code == 403
+    assert r.get_json()["error"] == "That is a device key. Sign in with your own LabLink account."
+    assert lvs.held_count() == 0

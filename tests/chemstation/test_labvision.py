@@ -47,7 +47,9 @@ class LabVision:
                     "real": (200, json.dumps(REAL).encode(), "application/json"),
                     "401": (401, b'{"error": "Sign in to LabVision to continue.", "signin": true}',
                             "application/json"),
-                    "403json": (403, b'{"error": "Invalid or expired session."}', "application/json"),
+                    "403json": (403, b'{"error": "Access denied."}', "application/json"),
+                    "403signin": (403, b'{"error": "Sign in to LabVision to continue.", "signin": true}',
+                                  "application/json"),
                     "cf-1010": (403, b"error code: 1010", "text/plain; charset=UTF-8"),
                     "500": (500, b"boom", "application/json"),
                     "notjson": (200, b"<html>", "application/json")}[lv.mode]
@@ -203,7 +205,7 @@ def test_no_sign_in_never_asks_labvision(cshub, lv, missing):
     assert labvision._cache == {}
 
 
-@pytest.mark.parametrize("mode,why", [("401", "401"), ("403json", "json 403")])
+@pytest.mark.parametrize("mode,why", [("401", "401"), ("403signin", "a 403 that says sign in")])
 def test_labvision_refusing_the_sign_in_asks_for_a_new_one(cshub, lv, cred, mode, why):
     lv.mode = mode
     dropped = []
@@ -255,3 +257,13 @@ def test_labcores_real_rows(cshub, lv, cred):
 def test_the_sign_in_words_are_plain():
     for key, text in labvision.SIGN_IN_WORDS.items():
         assert len(text) <= 160 and "token" not in text.lower() and "401" not in text, key
+
+
+def test_a_403_that_is_not_about_the_sign_in_keeps_it(cshub, lv, cred):
+    """Review fix: only a 401 (or a body with signin: true) ends a sign-in; a JSON 403
+    from Cloudflare or a proxy is "couldn't reach", and the person's token is kept."""
+    lv.mode = "403json"
+    dropped = []
+    out = labvision.samples_for_date(DAY, db=cshub.db, credential=cred, on_rejected=lambda: dropped.append(1))
+    assert dropped == [] and "sign_in" not in out
+    assert out["error"] == labvision.ERR_UNREACHABLE
