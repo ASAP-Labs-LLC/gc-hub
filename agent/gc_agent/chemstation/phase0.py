@@ -63,6 +63,26 @@ TEST_PREFIX = "GCHUB_"       # the test table's data files: GCHUB_<yymmddHHMMSS>
 SETTLE_S = 5                 # after new data-file names: the log catches up before RunSequence
 TEST_COMMENT = "GC Hub test %d"
 START_WAIT_S = 120
+# v9.5.2 (Ryan, GC-2's step 4: "it didn't return the vial on the abort"): StopMethod about
+# 2 s after the injection landed in the autosampler's after-injection steps and the vial
+# stayed in the turret. ChemStation's log has no clear "autosampler idle" line, so an
+# abort waits this long after the injection (the hub's per-GC abort_wait_s; seqrunner too)
+ALS_WAIT_S = 60.0
+ALS_WAITING = "Stopping once the autosampler has put %s back (%s left)"
+
+
+def left_words(seconds):
+    """65 -> "1:05"."""
+    s = max(0, int(seconds + 0.999))
+    return "%d:%02d" % divmod(s, 60)
+
+
+def injected_at(iso):
+    """The log's injection time (a local ISO text) as the agent's clock reads it."""
+    try:
+        return datetime.fromisoformat(iso).timestamp() if iso else None
+    except (TypeError, ValueError):
+        return None
 BLOCK_WAIT_S = 3 * 3600      # the 2-row test block, start to its end
 BLANK_WAIT_S = 3600          # the blank's injection (ChemStation may wait to be ready)
 STOP_WAIT_S = 120
@@ -503,13 +523,17 @@ class Phase0:
     """The four steps as control requests, on the log bridge's thread."""
 
     def __init__(self, cmd, outbox, client_fn, consent_fn, block_fn, busy_fn, inst_name_fn,
-                 clock=time.time, ledger=None, consent_why_fn=None):
+                 clock=time.time, ledger=None, consent_why_fn=None, table_busy_fn=None):
         self.cmd, self.outbox, self.client_fn = cmd, outbox, client_fn
         self.consent_fn, self.block_fn, self.busy_fn = consent_fn, block_fn, busy_fn
         # v9.5: why consent is off, the real cause first (the macro, then the tray)
         self.consent_why_fn = consent_why_fn
         self.inst_name_fn, self.clock = inst_name_fn, clock
         self.ledger = ledger if ledger is not None else getattr(outbox, "ledger", None)
+        self.abort_wait_s = ALS_WAIT_S          # the hub's abort_wait_s (logbridge)
+        # v9.5.2: emptying or putting back a table waits only on a hub block in ChemStation
+        # (the hub's sequence is paused on the refusal it answers)
+        self.table_busy_fn = table_busy_fn or busy_fn
         self._pending = None
         self._recovered = False
         self.owed = None          # B7: the lab's table to put back once it is safe
@@ -600,7 +624,8 @@ class Phase0:
             raise Refusal(self._consent_words())
         if self.pending is not None:
             raise Refusal("another phase-0 step is still running")
-        if self.busy_fn():                 # review fix 8: not even a read
+        busy = self.table_busy_fn if op in ("empty-table", "put-table-back") else self.busy_fn
+        if busy():                         # review fix 8: not even a read
             raise Refusal("the hub's sequence is running on this GC; nothing was sent")
         # round 3, A3: every step, the read too (it types tens to hundreds of readback
         # commands), only while the log shows ChemStation idle; unknown is not idle
@@ -766,7 +791,7 @@ class Phase0:
                 live[1].close()
             live = self._live = (p["rid"], self._poster(p["rid"]))
         poster = live[1]
-        poster(self._stage_words(p))
+        poster(self._stage_words(p, self.clock()))
         if hasattr(self.cmd, "progress"):
             self.cmd.progress = poster
         try:
@@ -779,9 +804,13 @@ class Phase0:
                 self._live = None
 
     @staticmethod
-    def _stage_words(p):
+    def _stage_words(p, now=None):
         """The test block's progress in plain words."""
         n = len(p.get("injected") or [])
+        due = p.get("abort_due")
+        if p["stage"] == "running" and p["op"] == "abort-test" and n == 1 and due is not None \
+                and now is not None and now < due:
+            return ALS_WAITING % ("the blank (vial 1)", left_words(due - now))
         if p["stage"] in ("settle", "start"):
             return "Starting the test table in ChemStation"
         if p["stage"] == "stopping":
@@ -790,7 +819,7 @@ class Phase0:
             return "The test table is on: waiting for the blank (vial 1) to be injected"
         if n == 1:
             return "The blank (vial 1) is running" + (
-                "; it will be stopped once ChemStation says it started"
+                "; it will be stopped once the autosampler has put it back"
                 if p["op"] == "abort-test" else "")
         return "The QC sample (vial 2) is running; ChemStation stops by itself after it"
 
@@ -827,8 +856,13 @@ class Phase0:
             if p["stage"] == "start":
                 return
         if p["stage"] == "running" and p["op"] == "abort-test" and p["injected"]:
-            self._abort_now(p, now)
-            return
+            # v9.5.2: never inside the autosampler's after-injection steps
+            if p.get("abort_due") is None:
+                at = injected_at(p.get("last_inj"))
+                p["abort_due"] = (at if at is not None else now) + self.abort_wait_s
+            if now >= p["abort_due"]:
+                self._abort_now(p, now)
+                return
         if st.sequence_on == 1:
             limit = (BLANK_WAIT_S if p["stage"] == "running" and p["op"] == "abort-test"
                      else STOP_WAIT_S if p["stage"] == "stopping" else BLOCK_WAIT_S)

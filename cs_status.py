@@ -303,7 +303,8 @@ def heartbeat_answer(iid: str, *, db=None) -> dict:
                # v9.5: phase 0's choices for the GC Hub macro (safe defaults until then)
                "macro_mode": s["macro_mode"], "macro_cp_guard": bool(s["macro_cp_guard"]),
                "macro_cmd_encoding": s["macro_cmd_encoding"],
-               "macro_install_allowed": bool(s["macro_install_allowed"])}
+               "macro_install_allowed": bool(s["macro_install_allowed"]),
+               "abort_wait_s": s["abort_wait_s"]}
     elif cs_rules.BRIDGE_LOCKED:
         # never saved: an explicit off (the defaults), not None, so an agent
         # that still has chemstation.enabled on (v9.0.0's) turns it off
@@ -312,7 +313,8 @@ def heartbeat_answer(iid: str, *, db=None) -> dict:
                "stuck_minutes": d["stuck_minutes"], "log_enabled": False,
                "macro_mode": d["macro_mode"], "macro_cp_guard": d["macro_cp_guard"],
                "macro_cmd_encoding": d["macro_cmd_encoding"],
-               "macro_install_allowed": d["macro_install_allowed"]}
+               "macro_install_allowed": d["macro_install_allowed"],
+               "abort_wait_s": d["abort_wait_s"]}
     seq = cs_store.sequences.active_for(iid, db=db) if row.get("enabled", 1) else None
     # v9.4: the state too (paused pauses ChemStation's own sequence; older agents read the id)
     return {"cs_config": cfg,

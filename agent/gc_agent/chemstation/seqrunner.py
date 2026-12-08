@@ -63,6 +63,7 @@ NEXT_TIMEOUT = 10
 START_WAIT_S = 120
 STOP_WAIT_S = 120        # StopMethod: the log must show it stopped by then
 STOP_TRIES = 3           # round 3, B6: then a person is asked and nothing more is typed
+ALS_WAIT_S = 60.0           # v9.5.2: an abort waits this long after the injection (phase0's)
 ABORT_WAIT_S = STOP_WAIT_S * STOP_TRIES + 30     # an abort's report waits for every try
 STOP_STUCK = ("StopMethod was typed %d times and ChemStation's log still shows its sequence on: "
               "stop it at the PC; the agent types nothing more for this block")
@@ -131,6 +132,7 @@ class SeqRunner:
                  clock=time.time, next_timeout=NEXT_TIMEOUT, request_heartbeat=None,
                  consent_why_fn=None):
         self.outbox, self.ledger = outbox, ledger
+        self.abort_wait_s = ALS_WAIT_S          # the hub's abort_wait_s (logbridge)
         self.client_fn, self.cmd = client_fn, cmd
         self.consent_fn, self.block_fn, self.inst_name_fn = consent_fn, block_fn, inst_name_fn
         self.clock, self.next_timeout = clock, next_timeout
@@ -229,7 +231,12 @@ class SeqRunner:
         if not self._recovered:
             self._recover(st, now)
         if self.t is not None:
+            self._abort_queue(now)               # v9.5.2: a queued abort, once its time comes
+            q = (self.t or {}).get("abort_queued")
             self._watch(st, events, now)
+            if q and self.t is None:
+                self._final(q["rid"], "done", detail="ChemStation's sequence ended before the "
+                                                     "abort was due: nothing more runs")
             self._abort_check(st, now)
             return
         self._abort_check(st, now)
@@ -841,6 +848,61 @@ class SeqRunner:
             return self._final(rid, "refused", error=NOT_HUBS)
         if not self._accept(rid):
             return "not-accepted"
+        # v9.5.2 (GC-2's step 4: the vial stayed in the turret): never inside the
+        # autosampler's after-injection steps; queued until abort_wait_s after the injection
+        due = self._abort_due()
+        if due is not None and self.clock() < due:
+            self.t["abort_queued"] = {"rid": rid, "by": by, "due": due, "vial": self._vial_now()}
+            self._save()
+            self._abort_say(self.clock())
+            return "queued"
+        return self._send_abort(rid, by)
+
+    def _abort_due(self):
+        """When an abort may stop the run in progress (its injection + abort_wait_s), or
+        None: no run in progress (between runs, before an injection: at once)."""
+        t = self.t
+        if t is None or not t.get("in_run") or not t.get("last_inj"):
+            return None
+        from .phase0 import injected_at
+        at = injected_at(t["last_inj"])
+        return None if at is None else at + self.abort_wait_s
+
+    def _vial_now(self):
+        try:
+            v = self._row(self.t["injected"] - 1).get("vial")     # the row in the injector
+        except (KeyError, IndexError, TypeError, AttributeError):
+            v = None
+        return "vial %s" % v if v is not None else "the vial"
+
+    def _abort_say(self, now):
+        """The queued abort's words, on its request ("accepted" + progress)."""
+        q = (self.t or {}).get("abort_queued")
+        client = self.client_fn() if q else None
+        if client is None:
+            return
+        from .phase0 import ALS_WAITING, left_words
+        try:
+            client.cs_control_report(q["rid"], {"state": "accepted", "detail": None, "error": None,
+                                                "status_after": None, "progress": ALS_WAITING % (
+                                                    q["vial"], left_words(q["due"] - now))})
+        except Exception as exc:                    # words only: never relied on
+            log.debug("the queued abort's words weren't posted: %s", exc)
+
+    def _abort_queue(self, now):
+        """A queued abort: StopMethod once its time comes, else its words (every 10 s)."""
+        q = (self.t or {}).get("abort_queued")
+        if not q:
+            return
+        if now >= q["due"]:
+            self.t.pop("abort_queued", None)
+            self._save()
+            self._send_abort(q["rid"], q["by"])
+        elif now - q.get("said", 0) >= 10:
+            q["said"] = now
+            self._abort_say(now)
+
+    def _send_abort(self, rid, by):
         unsure = False
         try:
             self.cmd.send(cb.stop_method())
