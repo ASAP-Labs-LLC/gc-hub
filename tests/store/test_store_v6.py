@@ -255,3 +255,28 @@ def test_a_v5_database_written_by_v9_2_0_migrates_to_v6_like_a_fresh_one(tmp_pat
         assert conn.execute("SELECT value FROM settings_kv WHERE key='alerts_ntfy'"
                             ).fetchone()[0] == '{"topic": "t0pic"}'
     assert len(list((tmp_path / "backups").glob("pre-migrate-5-*.db"))) == 1
+
+
+def test_v10_2_s_labvision_tests_are_invisible_to_older_code(tmp_path):
+    """v10.2 keeps a GC's LabVision tests in ``settings_kv`` and records each
+    change as an ``instrument_events`` row of a new kind, with no schema step:
+    older code (v9.2.0's store here; v10.1.0's has the same tables) starts,
+    lists the event as it is and writes its own beside it."""
+    db = tmp_path / "gc.db"
+    store.migrate(db)
+    store.instruments.upsert({"id": "gc2", "name": "GC-2"}, db=db)
+    store.settings_kv.set("labvision_tests:gc2", json.dumps(
+        {"tests": ["D2887", "D2887 Ext."], "by": "Ryan C (10.0.0.5)", "at": NOW}), db=db)
+    store.instrument_events.add(db, "gc2", "labvision_tests", by="Ryan C (10.0.0.5)",
+                                detail={"tests": ["D2887", "D2887 Ext."], "before": ["D2887"]})
+    got = _v9_2_0(tmp_path, """
+        db = ARGS["db"]
+        v = store.migrate(db)
+        store.instrument_events.add(db, "gc2", "sequence_started", by="Jane Doe (10.0.0.6)")
+        kinds = [e["kind"] for e in store.instrument_events.list("gc2", db=db)]
+        print(json.dumps({"version": v, "kinds": sorted(kinds),
+                          "kv": store.settings_kv.get("labvision_tests:gc2", db=db)}))
+    """, db=db)
+    assert got["version"] == 6 and got["kinds"] == ["labvision_tests", "sequence_started"]
+    assert json.loads(got["kv"])["tests"] == ["D2887", "D2887 Ext."]
+    assert store.migrate(db) == 6

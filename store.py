@@ -342,6 +342,9 @@ EVENT_KINDS: tuple[str, ...] = (
     "vetting_on", "vetting_off", "vetting_approved",
     # v9.5.2: someone's table in ChemStation emptied from the hub (a copy kept), put back
     "cs_table_emptied", "cs_table_put_back",
+    # v10.2: the LabVision tests a GC's "From LabVision" list asks for (labvision_choice;
+    # no schema step: the kind is only text, and older code lists such a row as it is)
+    "labvision_tests",
 )
 
 Db = Union[None, str, os.PathLike, sqlite3.Connection]
