@@ -633,3 +633,28 @@ def test_the_end_line_says_an_early_end_with_no_stop_in_the_log(env):
     assert code == 1, out
     assert "by itself after its 2" not in out and "after 1 of 2 injections" in out
     assert "early" in out
+
+
+# ── v9.5.1: where a read line's time goes (GC-2: ~55 ms a read line) ──────────
+def test_bench_times_reads_and_their_check_alone_read_only(env):
+    env.start()
+    code, out = env.run("--bench")
+    assert code == 0, out
+    for shape in ('1', 'TabVal(_SEQUENCE[1], "SeqTable1", 1, "Vial")',
+                  'TabText$(_SEQUENCE[1], "SeqTable1", 1, "SampleName")'):
+        assert shape in out, shape
+    for n in (25, 75, 150):
+        assert (" %3d " % n) in out
+    assert "per read line" in out and "its check (pass 1)" in out
+    assert "An empty command file there and back" in out
+    assert "Only read: nothing in ChemStation was changed" in out
+    assert env.mac.ran == []                                  # no command ever ran
+    assert all(t.startswith("Print #") for t in env.cs.typed)
+
+
+def test_bench_only_on_an_idle_gc(env):
+    env.start()
+    env.cs.run_sequence()
+    env.mac.advance(2)
+    code, out = env.run("--bench")
+    assert code == 1 and "idle" in out and env.cs.typed == []

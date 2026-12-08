@@ -471,8 +471,9 @@ def test_the_gchubstart_hint_says_what_unknown_means(tmp_path, clock):
     kit.start()
     (kit.box / "stop.txt").write_text("x")
     kit.mac.advance(3)
-    s = ms.read(kit.link, running=True, found=_installed(tmp_path),
-                cs_started=datetime.fromtimestamp(kit.clock() + 60))
+    started = datetime.fromtimestamp(kit.clock() + 5)        # ChemStation started after it,
+    kit.mac.advance(95)                                        # past v9.5.1's minute
+    s = ms.read(kit.link, running=True, found=_installed(tmp_path), cs_started=started)
     assert "doesn't know GCHubStart" in s.detail and "didn't load" in s.detail
     assert "restart ChemStation once" in s.detail and "Remove and Install again" in s.detail
 

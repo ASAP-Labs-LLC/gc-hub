@@ -160,8 +160,9 @@ def test_a_hub_blocks_writing_is_said_on_its_run(tmp_path, hub, clock, monkeypat
     _seq(k, go(BLANK, [QC]))
     assert k.run_until(lambda: k.typed("RunSequence") == ["RunSequence"])
     time.sleep(0.2)
-    said = [b["progress"] for r, b in hub.cs_run_reports if b.get("state") == "progress"]
+    said = [b["progress"] for r, b in hub.cs_run_progress]
     assert any(s.startswith("Writing the hub's block") for s in said), said
     assert any(s.startswith("Reading it back: row") for s in said), said
-    assert all(r == BLANK["id"] for r, b in hub.cs_run_reports if b.get("state") == "progress")
+    assert all(r == BLANK["id"] for r, b in hub.cs_run_progress)
+    assert not any(b.get("state") == "progress" for r, b in hub.cs_run_reports)
     assert k.runner.cmd.progress is None

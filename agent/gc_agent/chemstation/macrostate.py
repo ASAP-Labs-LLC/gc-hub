@@ -52,6 +52,16 @@ class State:
         return {"macro": self.state, "macro_detail": self.detail, "macro_version": self.version}
 
 
+def _changed_since(found, started):
+    """user.mac (where the GC Hub block is) changed after ChemStation started."""
+    import os
+    path = getattr(found, "user_mac", None) if found is not None else None
+    try:
+        return bool(path) and os.path.getmtime(path) > started
+    except OSError:
+        return False
+
+
 def _epoch(dt):
     return time.mktime(dt.timetuple()) + dt.microsecond / 1e6
 
@@ -78,7 +88,10 @@ def read(link, running=None, found=None, cs_started=None):
                                 "analysis), which has no instrument", version)
     started = _epoch(cs_started) if cs_started is not None else None
     now = link.clock() if hasattr(link, "clock") else time.time()
-    starting = started is not None and now - started < START_GRACE_S
+    # starting: ChemStation opened under a minute ago, with the GC Hub block already in
+    # user.mac (one added since starts only at the next start)
+    starting = (started is not None and now - started < START_GRACE_S
+                and not _changed_since(found, started))
     if hb is not None and not stop_newer and not (starting and hb.mtime < started):
         if hb.age <= getattr(link, "fresh_s", 15.0):
             # a fresh heartbeat it couldn't take (half written, unreadable, another
