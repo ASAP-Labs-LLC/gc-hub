@@ -316,6 +316,7 @@ def view(seq_id: int, *, db=None, now=None) -> dict:
                                       "qc_vial": s["qc_vial"], "cal_vial": s["cal_vial"]},
             "agent_live": agent_live, "lease": lease,
             "progress": prog,                                                  # v9.5.1
+            "abort_words": _abort_words(inst["id"], now),                       # v9.5.2
             "start_stage": start_stage(inst["id"], _name(inst), run_rows, prog,
                                        cs_store.agent_cs.get(inst["id"], db=db)[0], now),
             **_table_view(inst["id"], db)}                                     # v9.5.2
@@ -816,10 +817,28 @@ ACQ_WORDS = {"NOTREADY": "Not Ready", "PRERUN": "Pre-run", "STANDBY": "Standby",
 _PROG = re.compile(r"^(Writing the hub's block|Reading it back): row (\d+) of (\d+)$")
 
 
+ABORT_WORDS: dict = {}  # iid -> {rid, text, at}: an abort waiting for the autosampler
+ABORT_WORDS_FRESH_S = 30.0
+
+
 def reset_stages() -> None:
     """Tests only."""
     STARTED.clear()
     INJECTED.clear()
+    ABORT_WORDS.clear()
+
+
+def note_abort_words(iid: str, rid: str, text: str, now) -> None:
+    """v9.5.2: the agent's words for an abort it holds until the autosampler has put the
+    vial back ("Stopping once the autosampler has put vial 1 back (0:40 left)")."""
+    ABORT_WORDS[iid] = {"rid": rid, "text": text, "at": now}
+
+
+def _abort_words(iid: str, now) -> Optional[dict]:
+    w = ABORT_WORDS.get(iid)
+    if not w or (now - w["at"]).total_seconds() > ABORT_WORDS_FRESH_S:
+        return None
+    return {"text": w["text"], "age_s": round((now - w["at"]).total_seconds(), 1)}
 
 
 def _since(at, now) -> float:

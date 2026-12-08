@@ -98,3 +98,16 @@ def test_the_gcs_card_gets_the_stage(cshub):   # noqa: F811
     seq_id, _ids, _df, _t0 = _go(cshub)
     cs_status.refresh_live(db=cshub.db)
     assert cs_status.live_summary()["gc2"]["start_stage"]["n"] == 1
+
+
+def test_an_abort_waiting_for_the_autosampler_shows_on_the_sequence(cshub):   # noqa: F811
+    import cs_control
+    seq_id, _ids, _df, t0 = _go(cshub)
+    req = cs_control.issue("gc2", "abort", {}, by="Ryan", db=cshub.db)
+    cs_control.report("gc2", req["id"], {"state": "accepted"}, db=cshub.db, now=t0)
+    cs_control.report("gc2", req["id"], {
+        "state": "accepted", "progress": "Stopping once the autosampler has put vial 1 back (0:40 left)"},
+        db=cshub.db, now=t0 + timedelta(seconds=20))
+    v = sequences.view(seq_id, db=cshub.db, now=t0 + timedelta(seconds=22))
+    assert v["abort_words"]["text"] == "Stopping once the autosampler has put vial 1 back (0:40 left)"
+    assert sequences.view(seq_id, db=cshub.db, now=t0 + timedelta(seconds=90))["abort_words"] is None

@@ -102,6 +102,14 @@
             rack: b.rack && typeof b.rack === 'object' ? b.rack : null,
             agentLive: b.agent_live === true ? true : (b.agent_live === false ? false : null),
             instrumentName: seq && typeof seq.instrument_name === 'string' ? seq.instrument_name : null,
+            // v9.5.1/v9.5.2: the block's progress, the start's stage, someone's table and its
+            // copy, and when this was read (a stage's time moves on from here)
+            progress: b.progress && typeof b.progress === 'object' ? b.progress : null,
+            start_stage: b.start_stage && typeof b.start_stage === 'object' ? b.start_stage : null,
+            lab_table: b.lab_table && typeof b.lab_table === 'object' ? b.lab_table : null,
+            table_copy: b.table_copy && typeof b.table_copy === 'object' ? b.table_copy : null,
+            abort_words: b.abort_words && typeof b.abort_words === 'object' ? b.abort_words : null,
+            readAt: typeof readAtMs === 'number' ? readAtMs : null,
         };
     }
 
@@ -811,6 +819,44 @@
         return { text: parts.join(' · '), tone: b.acq_status === 'ERROR' || b.acq_status === 'BREAK' ? 'error' : 'final' };
     }
 
+    // ── v9.5.2: a sequence start in stages (Ryan: "it took forever to start and that
+    //    needs a loading bar too"), worded from the hub's start_stage ─────────────
+    const EMPTY_TABLE_LABEL = "Empty ChemStation's table (a copy is kept)";
+    const PUT_BACK_LABEL = 'Put that table back';
+
+    function agoWords(sec) {
+        const s = Math.max(0, Math.round(sec));
+        if (s < 60) return s + ' s';
+        const m = Math.floor(s / 60), r = s % 60;
+        return m + ' min' + (r ? ' ' + r + ' s' : '');
+    }
+    function clockWords(sec) {
+        const s = Math.max(0, Math.round(sec));
+        return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+    }
+
+    /** The hub's start_stage -> {step, text, slow, action}, its time moving on from when
+        the page read it (``loadedMs``): never the browser's clock against the hub's. */
+    function stageView(stage, nowMs, loadedMs) {
+        if (!stage || typeof stage !== 'object' || typeof stage.text !== 'string') return null;
+        const since = (Number(stage.since_s) || 0) + Math.max(0, ((nowMs || 0) - (loadedMs || nowMs || 0)) / 1000);
+        let text = stage.text;
+        if (stage.n === 1) text += ' (' + agoWords(since) + ' ago)';
+        if (stage.n === 4) text += ' (' + clockWords(since) + ' so far)';
+        return { step: stage.n, text, slow: typeof stage.slow === 'string' && stage.slow ? stage.slow : null,
+                 action: stage.action || null };
+    }
+
+    /** "Empty ChemStation's table": the confirmation names the rows and whether a sequence is on. */
+    function emptyTableConfirm(lab, gc) {
+        const first = (lab.first || []).join(', ') + (lab.count > (lab.first || []).length ? ' …' : '');
+        return "ChemStation's table on " + gc + ' holds ' + lab.count + ' row' + (lab.count === 1 ? '' : 's') +
+            (first ? ': ' + first : '') + (lab.seq_on ? ' A sequence is on in ChemStation: it is not emptied while one runs.'
+                                                     : ' No sequence is on.') +
+            ' ' + gc + "'s computer keeps a copy first, empties the table only while ChemStation is idle with no " +
+            'window open, and the hub then resumes this sequence. The copy can be put back with ' + PUT_BACK_LABEL + '.';
+    }
+
     /** An instrument card's run line from its /api/instruments row's `chemstation`
         (cs_status.live_summary: {state, since, sequence_id, gate_reason, eta, qc_only,
         service, sequence_on}). */
@@ -818,6 +864,10 @@
         if (!s || typeof s !== 'object') return '';
         const parts = [];
         if (s.qc_only) parts.push('QC only');
+        const sv = stageView(s.start_stage, nowMs, nowMs);
+        if (sv && s.sequence_id !== null && s.sequence_id !== undefined) {
+            return (s.qc_only ? 'QC only · ' : '') + sv.text + (sv.slow ? ' · ' + sv.slow : '');
+        }
         if (s.sequence_id !== null && s.sequence_id !== undefined) {
             const r = s.gate_reason;
             if (!r || r === 'go' || r === 'run-in-progress') parts.push('sequence running');
@@ -845,6 +895,7 @@
         pauseReasonText, gateSentence, runMarks, runStatus, runActions, canMove, refusalText, shortCut, cutRows,
         fromQcView, focusTest, bannerView, endView, stagesView, calRowsView, batchRowsView, beforeView,
         fromChemstation, durationWords, gcStateText, logStateText, cardText,
+        stageView, emptyTableConfirm, EMPTY_TABLE_LABEL, PUT_BACK_LABEL,
     };
     root.GCRunView = api;
     if (typeof module !== 'undefined' && module.exports) module.exports = api;

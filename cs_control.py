@@ -215,6 +215,10 @@ def report(iid: str, rid: Any, body: Any, *, db=None, now=None) -> tuple:
                     import run_setup
                     run_setup.step_progress(iid, rid, progress, db=conn, now=now)
                     live.publish("instrument", {"instrument_id": iid})
+                elif progress is not None and req["op"] == "abort":
+                    import sequences         # v9.5.2: an abort waiting for the autosampler
+                    sequences.note_abort_words(iid, rid, progress, now)
+                    live.publish("instrument", {"instrument_id": iid})
                 return 200, {"ok": True}
             if cur in ENDED:
                 return 409, {"error": f"the request already ended ({cur})", "state": cur}

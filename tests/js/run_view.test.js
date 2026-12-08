@@ -55,7 +55,9 @@ module.exports = (t) => {
     t.eq(v.lease, { through_run_id: 2, through_vial: 2, run_ids: [1, 2], expires_at: iso(NOW + 30 * MIN) });
     t.eq(v.skewMs, 5000);
     t.eq(RV.fromSequenceView(null, NOW), { sequence: null, runs: [], gate: null, eta: null, lease: null, skewMs: 0,
-                                           rack: null, agentLive: null, instrumentName: null });
+                                           rack: null, agentLive: null, instrumentName: null,
+                                           progress: null, start_stage: null, lab_table: null, table_copy: null,
+                                           abort_words: null, readAt: NOW });        // v9.5.2
     // the per-run cycle: the eta's own, else read back from minutes_left (eta.estimate's sum), else 20
     t.eq(RV.cycleFromEta({ cycle_minutes: 15 }, A, NOW), 15);
     t.eq(RV.cycleFromEta({ minutes_left: 60, on_hold: false }, A, NOW), 18);          // (18-12) + 3 x 18

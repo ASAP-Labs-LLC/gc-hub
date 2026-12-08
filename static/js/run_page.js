@@ -134,6 +134,7 @@
 
     // the top bar: the sequence's state, QC only, the run injecting, the latest QC (mockups)
     function renderBar() {
+        renderStage();
         const pill = RV.statePill(st.view, { qcOnly: qcOnly() });
         const sp = $('state-pill');
         sp.textContent = pill.text;
@@ -452,6 +453,53 @@
         return null;
     }
 
+    // ── v9.5.2: the start in stages, never a bare spinner; someone's table ────────
+    const stageMsg = say('stage-msg');
+    function renderStage() {
+        const box = $('start-stage');
+        if (!box) return;
+        const v = st.view;
+        const kids = [];
+        const aw = v && v.abort_words && v.abort_words.text;
+        const sv = v ? RV.stageView(v.start_stage, Date.now(), v.readAt) : null;   // the page's own clock, from readAt
+        if (aw) kids.push(h('p', { className: 'stage-text', 'data-testid': 'stage-text', text: aw }));
+        else if (sv) {
+            kids.push(h('p', { className: 'stage-text', 'data-testid': 'stage-text', text: sv.text }));
+            if (sv.slow) kids.push(h('p', { className: 'rs-msg warn', 'data-testid': 'stage-slow', text: sv.slow }));
+        }
+        const acts = [];
+        if (v && v.lab_table) {
+            acts.push(h('button', { type: 'button', className: 'btn btn-primary', 'data-testid': 'empty-table',
+                                    text: RV.EMPTY_TABLE_LABEL, onclick: emptyTable }));
+        }
+        if (v && v.table_copy) {
+            acts.push(h('button', { type: 'button', className: 'btn', 'data-testid': 'put-table-back',
+                                    text: RV.PUT_BACK_LABEL, onclick: putTableBack }));
+        }
+        if (acts.length) kids.push(h('div', { className: 'stage-acts' }, ...acts));
+        kids.push(h('p', { className: 'rs-msg', id: 'stage-msg', role: 'status' }));
+        box.replaceChildren(...kids);
+        box.hidden = kids.length <= 1;
+    }
+    async function emptyTable() {
+        const lab = st.view && st.view.lab_table;
+        if (!lab) return;
+        const a = await C.ask({ title: RV.EMPTY_TABLE_LABEL + '?', ok: 'Empty it, keeping a copy',
+                                text: RV.emptyTableConfirm(lab, NAME) });
+        if (!a) return;
+        await post(ADMIN + '/chemstation/empty-table', { expect: { count: lab.count } },
+                   'Sent: ' + NAME + "'s computer keeps a copy, then empties ChemStation's table.", stageMsg);
+    }
+    async function putTableBack() {
+        const c = st.view && st.view.table_copy;
+        if (!c) return;
+        const a = await C.ask({ title: RV.PUT_BACK_LABEL + '?', ok: RV.PUT_BACK_LABEL,
+                                text: 'The table ' + (c.by ? c.by + ' had emptied' : 'emptied') + ' (' + c.rows + ' rows) goes back into ' +
+                                      "ChemStation's table on " + NAME + ', only if that table is empty, and is read back.' });
+        if (!a) return;
+        await post(ADMIN + '/chemstation/put-table-back', {}, 'Sent: the copy goes back once the table is empty.', stageMsg);
+    }
+
     const seqPath = () => '/api/admin/sequences/' + st.view.sequence.id;
     function pause() { return post(seqPath() + '/pause', {}, 'Pausing: the run in progress finishes, the next vial waits.', barMsg); }
     function resume() { return post(seqPath() + '/resume', {}, 'Resumed.', barMsg); }
@@ -685,6 +733,8 @@
     }
     function safetyNet() { if (!document.hidden) load(true); }
     setInterval(tick, 15000);
+    // v9.5.2: a stage's time moves on while it is shown
+    setInterval(() => { if (!document.hidden && st.view && (st.view.start_stage || st.view.abort_words)) renderStage(); }, 5000);
     setInterval(safetyNet, 60000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) reloadSoon(0); });
     load(false);
