@@ -15,7 +15,7 @@
     // v9 lane U: a GC's run line, from /api/live's ChemStation summary (GCLive.chemstation())
     function runText(id) {
         const all = window.GCLive && typeof window.GCLive.chemstation === 'function' ? window.GCLive.chemstation() : {};
-        return RV ? RV.cardText(all[id], Date.now()) : '';
+        return RV ? RV.cardText(all[id], Date.now(), { trayShows: true }) : '';   // v10.1: the tray's line says the stage
     }
 
     let instruments = [];

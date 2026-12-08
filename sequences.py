@@ -331,9 +331,9 @@ def _table_view(iid: str, db) -> dict:
 def tray(iid: str, *, db=None, now=None) -> dict:
     """v9.6 ``GET /api/instruments/<iid>/tray``: the GC's sampler for the
     Instruments cards and the GC page. ``rack`` (its "Tray and vials"
-    settings), ``qc_only``, ``chemstation`` (``cs_status.status``: the live
-    stage and its timer), and ``view``: ``view(...)`` of the active sequence
-    (``kind`` "active"), else of its draft ("draft"), else None."""
+    settings), ``qc_only`` and ``view``: ``view(...)`` of the active sequence
+    (``kind`` "active"), else of its draft ("draft"), else None. (The run status
+    comes with /api/live's ChemStation summary, not here.)"""
     db = _db(db)
     with store.connection(db) as conn:
         inst = _inst(iid, conn)
@@ -345,7 +345,6 @@ def tray(iid: str, *, db=None, now=None) -> dict:
             "rack": {"tray_size": s["tray_size"], "blank_vial": s["blank_vial"],
                      "qc_vial": s["qc_vial"], "cal_vial": s["cal_vial"]},
             "qc_only": inst.get("qc_only") is not None,
-            "chemstation": cs_status.status(iid, db=db, now=now),
             "kind": "active" if active else ("draft" if draft else None),
             "view": view(seq["id"], db=db, now=now) if seq else None}
 

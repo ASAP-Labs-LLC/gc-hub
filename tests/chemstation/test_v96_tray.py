@@ -26,12 +26,9 @@ def test_no_sequence(client):
     r = client.get("/api/instruments/gc2/tray")
     assert r.status_code == 200 and r.headers["Cache-Control"] == "no-store"
     body = r.get_json()
-    cs = body.pop("chemstation")
+    # (the run status comes with /api/live's ChemStation summary: never here)
     assert body == {"instrument_id": "gc2", "kind": None, "view": None, "qc_only": False,
                     "rack": {"tray_size": 100, "blank_vial": 1, "qc_vial": 2, "cal_vial": 100}}
-    # the live stage's source: the hub's ChemStation status, as /chemstation answers it
-    same = client.get("/api/instruments/gc2/chemstation").get_json()
-    assert cs["instrument_id"] == "gc2" and cs["state"] == same["state"] and set(cs) == set(same)
 
 
 def test_the_draft(client, cshub):

@@ -861,15 +861,24 @@
     // the agent's status arrives with its 30 s heartbeat: older than this only when one is
     // missed (v9.6's STALE_S is the same 50 s)
     const AGE_SHOWN_S = 50;
+    /** v10.1: seconds into the run now (ChemStation's RT, plus the seconds between it and the
+        GC's poll, plus the time since the page read it), or null: the one rule behind the
+        line's timer and the round tray's ring, bar and timeline fill. */
+    function runElapsedS(cs, nowMs) {
+        const b = cs && cs.block;
+        if (!b || typeof b.run_time_min !== 'number') return null;
+        const at = localMs(b.run_time_at), polled = localMs(b.polled_at);
+        const lag = at !== null && polled !== null ? Math.max(0, (polled - at) / 1000) : 0;
+        const since = typeof cs.readAt === 'number' ? Math.max(0, (nowMs - cs.readAt) / 1000) : 0;
+        return b.run_time_min * 60 + lag + since;
+    }
     function runStatusText(cs, nowMs, nameOf) {
         const b = cs && cs.block;
         if (!b || typeof b.stage !== 'string' || !b.stage) return null;
         const parts = [b.stage];
-        if (typeof b.run_time_min === 'number') {
-            const at = localMs(b.run_time_at), polled = localMs(b.polled_at);
-            const lag = at !== null && polled !== null ? Math.max(0, (polled - at) / 1000) : 0;
-            const since = typeof cs.readAt === 'number' ? Math.max(0, (nowMs - cs.readAt) / 1000) : 0;
-            let p = clockWords(b.run_time_min * 60 + lag + since);
+        const el = runElapsedS(cs, nowMs);
+        if (el !== null) {
+            let p = clockWords(el);
             if (typeof b.expected_run_min === 'number') p += ' of about ' + clockWords(b.expected_run_min * 60);
             parts.push(p);
         }
@@ -970,16 +979,19 @@
     /** An instrument card's run line from its /api/instruments row's `chemstation`
         (cs_status.live_summary: {state, since, sequence_id, gate_reason, eta, qc_only,
         service, sequence_on}). */
-    function cardText(s, nowMs) {
+    function cardText(s, nowMs, opts) {
         if (!s || typeof s !== 'object') return '';
         const parts = [];
         if (s.qc_only) parts.push('QC only');
-        const sv = stageView(s.start_stage, nowMs, nowMs);
+        // v10.1: on the Instruments cards the round tray's line says the start's stage and
+        // what ChemStation is doing now (opts.trayShows): this line never repeats them
+        const tray = !!(opts && opts.trayShows);
+        const sv = tray ? null : stageView(s.start_stage, nowMs, nowMs);
         if (sv && sv.step !== 5 && s.sequence_id !== null && s.sequence_id !== undefined) {
             return (s.qc_only ? 'QC only · ' : '') + sv.text + (sv.slow ? ' · ' + sv.slow : '');
         }
         // v9.5.2: what ChemStation is doing now, as of its last reading
-        const rs = s.run_status && s.run_status.stage ? runStatusText({ block: s.run_status, readAt: nowMs, ageS: 0 }, nowMs) : null;
+        const rs = !tray && s.run_status && s.run_status.stage ? runStatusText({ block: s.run_status, readAt: nowMs, ageS: 0 }, nowMs) : null;
         if (rs) return (s.qc_only ? 'QC only · ' : '') + rs;
         if (s.sequence_id !== null && s.sequence_id !== undefined) {
             const r = s.gate_reason;
@@ -1008,7 +1020,7 @@
         pauseReasonText, gateSentence, runMarks, runStatus, runActions, canMove, refusalText, shortCut, cutRows,
         fromQcView, focusTest, bannerView, endView, stagesView, calRowsView, batchRowsView, beforeView,
         fromChemstation, durationWords, gcStateText, logStateText, cardText,
-        stageView, emptyTableConfirm, EMPTY_TABLE_LABEL, PUT_BACK_LABEL, runStatusText, AGE_SHOWN_S,
+        stageView, emptyTableConfirm, EMPTY_TABLE_LABEL, PUT_BACK_LABEL, runStatusText, runElapsedS, AGE_SHOWN_S,
     };
     root.GCRunView = api;
     if (typeof module !== 'undefined' && module.exports) module.exports = api;

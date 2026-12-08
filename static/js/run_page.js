@@ -71,7 +71,6 @@
                 seqs: seqs.body, draftId: Number.isInteger(seqs.body.draft_id) ? seqs.body.draft_id : null,
                 qc: qc.status === 200 ? RV.fromQcView(qc.body) : null,
                 cs: cs.status === 200 ? RV.fromChemstation(cs.body, readAt) : null,
-                csBody: cs.status === 200 ? cs.body : null, csReadAt: readAt,       // v9.6: the live stage (GCTrayLogic.liveStage)
                 setup: setup.status === 200 ? RS.fromChecklist(setup.body, readAt) : null,
                 setupBody: setup.status === 200 ? setup.body : null,
                 view: null, problem: null,
@@ -268,21 +267,22 @@
     // v9.6: the round tray, like ChemStation's (GCTray, shared with the Instruments cards and
     // the GC page): it turns the vial injecting to the injector mark
     let trayView = null;
-    let stageL = null;
-    let liveStage = null;               // GCTrayLogic.liveStage of the run in flight, or null
-    function stageNow() { return window.GCTrayLogic.stageView(liveStage, Date.now()); }
+    let trayCurrent = null;
+    // the run status (v10.0.0's agent: its stage, RT, the run's likely length) on the vial
+    // injecting: the words are GCRunView's (the status line in this card, renderStage); the
+    // ring, the bar and the middle's timer come from GCTrayLogic.runProgress
+    function stageNow() {
+        if (!st.cs || trayCurrent === null) return null;
+        const p = window.GCTrayLogic.runProgress(st.cs, Date.now());
+        if (!p || (p.vial !== null && p.vial !== trayCurrent)) return null;
+        return Object.assign(p, { text: RV.runStatusText(st.cs, Date.now(), vialName) });
+    }
     function renderTray() {
         const s = settings();
-        if (!trayView) {
-            trayView = window.GCTray.create($('tray'), { label: NAME + "'s tray, vial by vial" });
-            stageL = window.GCTray.stageLine();
-            $('tray-stage-host').replaceChildren(stageL.el);
-        }
-        const { cells, current, run } = window.GCTray.cellsFromView(st.view, s, { nowMs: now(), qcOnly: qcOnly() });
-        // ChemStation's live stage and its timer, only while the hub's own run is in flight
-        liveStage = run ? window.GCTrayLogic.liveStage(st.csBody, st.csReadAt, run) : null;
+        if (!trayView) trayView = window.GCTray.create($('tray'), { label: NAME + "'s tray, vial by vial" });
+        const { cells, current } = window.GCTray.cellsFromView(st.view, s, { nowMs: now(), qcOnly: qcOnly() });
+        trayCurrent = current;
         trayView.draw({ size: s.tray_size, cells, current, stage: stageNow() });
-        stageL.show(stageNow());
         trayView.highlight(hlVial);
         $('rack-cap').textContent = 'Tray · ' + s.tray_size + ' vials · ' + cells.filter(c => c.state !== 'empty').length + ' loaded';
         if (!$('legend').childElementCount) {
@@ -355,7 +355,7 @@
             if (Math.abs(sc.scrollLeft - want) > 2) { tlAuto = true; sc.scrollLeft = want; }
         }
     }
-    // how far the run in flight has gone: the live stage's "of about N min" when ChemStation
+    // how far the run in flight has gone: the run status's "of about N min" when ChemStation
     // says it, else its time since it started against the expected cycle
     function runFill(b) {
         const sv = stageNow();
@@ -367,10 +367,9 @@
     }
     let tlBlocks = [];
     function tickStage() {
-        if (!trayView || !liveStage) return;
+        if (!trayView || trayCurrent === null) return;
         const sv = stageNow();
         trayView.setStage(sv);
-        stageL.show(sv);
         const b = tlBlocks.find(x => x.state === 'running');
         const li = b ? $('timeline').querySelector('[data-run="' + b.id + '"]') : null;
         if (li) li.style.setProperty('--p', runFill(b));

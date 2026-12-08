@@ -21,8 +21,6 @@
 {% endblock %}
 {% block content %}
 <main class="content run" id="main" data-testid="run-page" data-instrument="{{ instrument_id }}" data-name="{{ instrument_name or instrument_id }}">
-  {# v9.5.2: a start in stages, someone's table (empty it / put it back) #}
-  <div class="card run-stage" id="start-stage" data-testid="start-stage" role="status" aria-live="polite" hidden></div>
   <header class="card run-bar" data-testid="run-bar">
     <b class="run-gc" id="run-gc">{{ instrument_name or instrument_id }}</b>
     <span class="pill" id="state-pill" data-testid="state-pill">Loading…</span>
@@ -65,10 +63,12 @@
     <div class="run-left" id="run-left">
       <section class="card run-rack" aria-labelledby="rack-cap">
         <h2 class="cap" id="rack-cap">Tray</h2>
+        {#- v9.5.2: a start in stages, someone's table (empty it / put it back), what ChemStation
+            is doing now; v10.1: in the tray's card, the one place the page says it -#}
+        <div class="run-stage" id="start-stage" data-testid="start-stage" role="status" aria-live="polite" hidden></div>
         <div class="rack-wrap">
           <div id="tray" data-testid="tray"></div>
-          <div><div class="rack-stage" id="tray-stage-host" data-testid="run-stage"></div>
-            <ul class="legend" id="legend" data-testid="tray-legend"></ul><p class="rack-note" id="rack-note"></p></div>
+          <div><ul class="legend" id="legend" data-testid="tray-legend"></ul><p class="rack-note" id="rack-note"></p></div>
         </div>
       </section>
       <section class="card run-tl" id="run-tl" aria-labelledby="tl-cap">

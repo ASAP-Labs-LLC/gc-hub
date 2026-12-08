@@ -138,54 +138,43 @@ module.exports = (t) => {
     t.eq(T.nearestVial(g, 0, 0), null);
     t.eq(T.nearestVial(g, 200, 0), null);
 
-    // ── ChemStation's live stage and its timer (the adapter, with a fake status) ──
+    // ── the run status (v10.0.0's fields, a fake status): the ring's fraction and the timer ──
     const READ = Date.parse('2026-12-07T20:00:00');
-    // v9.5.2's fields (placeholders until their names land: STAGE_FIELDS)
-    t.eq(T.STAGE_FIELDS.stage, 'stage');
-    const fake = { live: true, age_s: 2, state: 'RUN', time_in_state_s: 400,
-                   block: { stage: 'run', run_time_min: 6.3, expected_min: 11.6, vial: 1 } };
-    const stg = T.liveStage(fake, READ, { vial: 1, label: 'Blank' });
-    t.eq([stg.words, stg.elapsedS, stg.expectedS, stg.vial], ['Data capture', 378, 696, 1]);
-    t.eq(T.stageView(stg, READ).text, 'Data capture · 6:18 of about 11:36 · vial 1 (Blank)');
-    t.eq(T.stageView(stg, READ).fraction.toFixed(3), (378 / 696).toFixed(3));
-    // the timer ticks in the browser from the reading
-    t.eq(T.stageView(stg, READ + 42000).timer, '7:00');
-    // an old reading says how old (past STALE_S: two heartbeats missed)
-    t.eq(T.stageView(stg, READ + 49000).stale, true);
-    t.eq(T.stageView(stg, READ + 49000).text.endsWith(' · as of 51 s ago'), true);
-    t.eq(T.stageView(stg, READ + 9000).stale, false);
-    // the same fields at the status's top level win
-    t.eq(T.liveStage({ live: true, stage: 'not-ready', run_time_min: 2 + 10 / 60 }, READ).words, 'Waiting for the GC to be ready');
-    t.eq(T.stageView(T.liveStage({ live: true, stage: 'not-ready', run_time_min: 2 + 10 / 60 }, READ), READ).text,
-         'Waiting for the GC to be ready · 2:10');
-    t.eq(T.stageView(T.liveStage({ live: true, stage: 'post-run' }, READ, { vial: 4, label: '26-1184' }), READ).text,
-         'Post-run (processing the run) · vial 4 (26-1184)');
-    // before v9.5.2: ChemStation's own state, timed from when it began; no "of about"
-    const old = T.liveStage({ live: true, age_s: 1, state: 'RUN', time_in_state_s: 125, block: { acq_status: 'RUN' } }, READ,
-                            { vial: 9, label: '26-1189' });
-    t.eq(T.stageView(old, READ).text, 'Data capture · 2:05 · vial 9 (26-1189)');
-    t.eq(T.stageView(old, READ).fraction, null);
-    t.eq(T.stageView(T.liveStage({ live: true, state: 'PRERUN', time_in_state_s: 5 }, READ), READ).text, 'Ready');
-    // the QC sample stays unnamed (the label is the tray's own words)
-    t.eq(T.stageView(T.liveStage({ live: true, state: 'RUN', time_in_state_s: 60 }, READ, { vial: 2, label: T.runLabel({ kind: 'qc', name: 'AF26' }) }), READ).text,
-         'Data capture · 1:00 · vial 2 (QC sample)');
-    // nothing to say: no status, an agent not live, a state with no words
-    t.eq([T.liveStage(null, READ), T.liveStage({ live: false, state: 'RUN' }, READ), T.liveStage({ live: true, state: 'STANDBY' }, READ)],
-         [null, null, null]);
-    t.eq(T.stageView(null, READ), null);
-    t.eq([T.clockSecs(0), T.clockSecs(59.9), T.clockSecs(378), T.clockSecs(3725)], ['0:00', '0:59', '6:18', '1:02:05']);
-    // a tray answer carries the hub's ChemStation status
-    t.eq(T.fromTray({ kind: null, chemstation: { state: 'RUN' } }, READ).chemstation, { state: 'RUN' });
+    t.eq(T.STAGE_FIELDS, { stage: 'stage', runMin: 'run_time_min', runAt: 'run_time_at', expectedMin: 'expected_run_min',
+                           vial: 'vial', line: 'seq_line', polledAt: 'polled_at' });
+    const block = { stage: 'Data capture', run_time_min: 6.3, run_time_at: '2026-12-07 19:59:50',
+                    polled_at: '2026-12-07 19:59:50', expected_run_min: 11.6, vial: 1, seq_line: 1 };
+    const fake = { block, readAt: READ, ageS: 2 };
+    const pr = T.runProgress(fake, READ);
+    t.eq([pr.words, pr.short, pr.vial, pr.timer], ['Data capture', 'Capture', 1, '6:18']);
+    t.eq(pr.fraction.toFixed(3), (378 / 696).toFixed(3));
+    // the timer ticks in the browser from the reading, and the GC's own lag (RT logged before its poll)
+    t.eq(T.runProgress(fake, READ + 42000).timer, '7:00');
+    t.eq(T.runProgress({ block: Object.assign({}, block, { polled_at: '2026-12-07 20:00:00' }), readAt: READ }, READ).timer, '6:28');
+    // the words are GCRunView's own, one rule: the same seconds as the ring
+    t.eq(RV.runStatusText(fake, READ, () => 'Blank'), 'Data capture · 6:18 of about 11:36 · vial 1 (Blank)');
+    t.eq(RV.runElapsedS(fake, READ), 378);
+    // a reading 25 s old (the heartbeat is 30 s) is not "as of"; past 50 s it is
+    t.eq(RV.runStatusText({ block, readAt: READ, ageS: 20 }, READ + 5000, null).includes('as of'), false);
+    t.eq(RV.runStatusText({ block, readAt: READ, ageS: 20 }, READ + 45000, null).endsWith('as of 1 min ago'), true);
+    t.eq(T.runProgress({ block: { stage: 'Waiting for the GC to be ready' }, readAt: READ }, READ),
+         { words: 'Waiting for the GC to be ready', short: 'Not ready', vial: null, timer: null, fraction: null });
+    t.eq([T.runProgress(null, READ), T.runProgress({ block: {} }, READ), T.runProgress({ block: { stage: '' } }, READ)], [null, null, null]);
+    // the status line's vial names: never the QC sample's own name
+    const namer = T.vialNamer({ runs: [run(1, 2, 'running', { kind: 'qc', name: 'AF26' }), run(2, 3, 'waiting')] });
+    t.eq([namer(2), namer(3), namer(9)], ['the QC sample', '26-1182', null]);
+    // the cards' line never repeats what the tray says (the start's stage, the run status)
+    const sum = { sequence_id: 4, start_stage: { n: 2, text: 'Writing the table', since_s: 3 },
+                  run_status: block, gate_reason: 'go', eta: null };
+    t.eq(RV.cardText(sum, READ).startsWith('Writing the table'), true);
+    t.eq(RV.cardText(sum, READ, { trayShows: true }), 'sequence running');
+    t.eq(RV.cardText({ sequence_id: null, run_status: block, service: 'log', state: 'RUN', sequence_on: 0 }, READ, { trayShows: true }),
+         'ChemStation RUN · no sequence');
+    // a tray answer never carries the run status (it comes with /api/live)
+    t.eq('chemstation' in T.fromTray({ kind: null, chemstation: { state: 'RUN' } }, READ), false);
 
     // ── review fixes ──
-    // the status comes with the 30 s heartbeat: 25 s old is fresh, not "as of"; past a
-    // minute (two heartbeats missed) it says how old
-    const hb = T.liveStage({ live: true, age_s: 20, state: 'RUN', time_in_state_s: 100 }, READ, { vial: 3, label: '26-1183' });
-    t.eq(T.stageView(hb, READ + 5000).stale, false);
-    t.eq(T.stageView(hb, READ + 5000).text, 'Data capture · 1:45 · vial 3 (26-1183)');
-    t.eq(T.stageView(hb, READ + 45000).stale, true);
-    t.eq(T.stageView(hb, READ + 45000).text.endsWith(' · as of 65 s ago'), true);
-    t.eq(T.STALE_S >= 45 && T.STALE_S <= 60, true);
+    t.eq(RV.AGE_SHOWN_S >= 45 && RV.AGE_SHOWN_S <= 60, true);
 
     // every two vial states differ by more than hue: fill, ring, mark or size
     const states = Object.keys(T.STATE_CUES);

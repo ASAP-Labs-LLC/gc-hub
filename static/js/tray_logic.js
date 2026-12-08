@@ -11,9 +11,9 @@
    Also the words: each vial's details (position, lab ID or "QC sample", its
    state and time, its sample) and the tracker line ("Vial 12 running · 8 done
    · 22 left · ends about 9:40 pm", "Idle · 30 vials loaded", "No sequence").
-   The QC sample is never named: it rotates (CLAUDE.md). And ChemStation's live
-   stage with a timer ("Data capture · 6:18 of about 11:36 · vial 1 (Blank)"),
-   read through one adapter (liveStage, STAGE_FIELDS) until v9.5.2's fields land.
+   The QC sample is never named: it rotates (CLAUDE.md). ChemStation's run status
+   (v10.0.0's agent: its stage, RT, the run's likely length) is worded by GCRunView;
+   runProgress (STAGE_FIELDS) reads only the ring's fraction and the middle's timer.
 
    No DOM: window.GCTrayLogic, module.exports for tests/js/tray_logic.test.js.
    Needs GCSequenceLogic and GCRunView (loaded first in the browser). The DOM
@@ -204,8 +204,7 @@
         const view = b.view ? RV.fromSequenceView(b.view, readAtMs) : null;
         if (view && view.rack) Object.assign(rack, view.rack);
         return { kind: b.kind === 'active' || b.kind === 'draft' ? b.kind : null, rack, view,
-                 qcOnly: b.qc_only === true, instrumentId: typeof b.instrument_id === 'string' ? b.instrument_id : null,
-                 chemstation: b.chemstation && typeof b.chemstation === 'object' ? b.chemstation : null };
+                 qcOnly: b.qc_only === true, instrumentId: typeof b.instrument_id === 'string' ? b.instrument_id : null };
     }
 
     /** Keyboard: the vial an arrow, Home/End or PageUp/PageDown goes to from `vial`
@@ -238,79 +237,44 @@
         return best;
     }
 
-    // ── ADAPTER: ChemStation's live stage and its timer ─────────────────────────
-    // The ONE place that reads the stage fields of the hub's ChemStation status
-    // (GET /api/instruments/<id>/chemstation, cs_status.status; also the tray answer's
-    // `chemstation`). v9.5.2 adds them (the agent parses ChemStation's log: its stages
-    // and RT= lines): until their names land these are PLACEHOLDERS, looked for at the
-    // status's top level, then in its `block`. Wiring the real names is this one line.
-    const STAGE_FIELDS = { stage: 'stage', runMin: 'run_time_min', expectedMin: 'expected_min', vial: 'vial', line: 'line' };
-    // Before v9.5.2 (and from an older agent) the stage is ChemStation's own state, timed
-    // from when it began (cs_status's `state` and `time_in_state_s`).
-    const STAGE_WORDS = {
-        run: 'Data capture', capture: 'Data capture', 'data-capture': 'Data capture', RUN: 'Data capture',
-        injecting: 'Injecting', INJECTING: 'Injecting',
-        'not-ready': 'Waiting for the GC to be ready', notready: 'Waiting for the GC to be ready', NOTREADY: 'Waiting for the GC to be ready',
-        'post-run': 'Post-run (processing the run)', postrun: 'Post-run (processing the run)', POSTRUN: 'Post-run (processing the run)',
-        'pre-run': 'Ready', prerun: 'Ready', PRERUN: 'Ready', ready: 'Ready',
-    };
-    const TIMED = ['Data capture', 'Injecting', 'Waiting for the GC to be ready'];
-    // the status comes with the agent's 30 s heartbeat: say how old it is only past about two
-    const STALE_S = 50;
-    const numOr = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
+    // ── ADAPTER: the run status v10.0.0's agent reports (cs_status.RUN_STATUS_KEYS) ──
+    // The words ("Data capture · 6:18 of about 11:36 · vial 1 (Blank)") are GCRunView's
+    // runStatusText and the start's stageView: written once there. This reads only what the
+    // round tray draws besides: the fraction of "of about N min" (the vial's ring, the bar,
+    // the timeline's fill) and the m:ss timer in its middle. cs = GCRunView.fromChemstation's
+    // {block, readAt, ageS}, or a card's {block: run_status (with polled_at), readAt}.
+    const STAGE_FIELDS = { stage: 'stage', runMin: 'run_time_min', runAt: 'run_time_at', expectedMin: 'expected_run_min',
+                           vial: 'vial', line: 'seq_line', polledAt: 'polled_at' };
+    const SHORT_WORDS = { 'Data capture': 'Capture', 'Waiting for the GC to be ready': 'Not ready',
+                          'Getting ready (GC not ready yet)': 'Getting ready', 'Post-run (processing the run)': 'Post-run',
+                          Injecting: 'Injecting', Ready: 'Ready' };
 
-    /** The stage now, from a status answer read at readAtMs: {words, elapsedS (at the
-        reading), expectedS, vial, line, at, ageS} or null (nothing to say). run = the
-        hub's run in flight ({vial, label}), for the vial when the status names none. */
-    function liveStage(status, readAtMs, run) {
-        const st = status && typeof status === 'object' ? status : null;
-        if (!st) return null;
-        const block = st.block && typeof st.block === 'object' ? st.block : {};
-        const pick = (k) => (st[STAGE_FIELDS[k]] !== undefined && st[STAGE_FIELDS[k]] !== null ? st[STAGE_FIELDS[k]] : block[STAGE_FIELDS[k]]);
-        const raw = pick('stage');
-        let words = typeof raw === 'string' ? (STAGE_WORDS[raw] || STAGE_WORDS[raw.toLowerCase()] || null) : null;
-        let elapsedS = null;
-        const runMin = numOr(pick('runMin'));
-        if (words) elapsedS = runMin !== null ? runMin * 60 : numOr(st.time_in_state_s);
-        else {
-            words = typeof st.state === 'string' ? (STAGE_WORDS[st.state] || null) : null;
-            elapsedS = numOr(st.time_in_state_s);
-        }
-        if (!words || st.live === false) return null;
-        const exp = numOr(pick('expectedMin'));
-        const v = pick('vial');
-        const line = pick('line');
-        return { words, elapsedS, expectedS: exp !== null && exp > 0 ? exp * 60 : null,
-                 vial: Number.isInteger(v) ? v : (run && Number.isInteger(run.vial) ? run.vial : null),
-                 label: run && run.label ? run.label : null, line: typeof line === 'string' ? line.slice(0, 200) : null,
-                 at: typeof readAtMs === 'number' ? readAtMs : Date.now(), ageS: numOr(st.age_s) || 0 };
+    function mmss(sec) {
+        const s = Math.max(0, Math.round(sec));
+        return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
     }
 
-    /** "6:18", "1:02:05". */
-    function clockSecs(sec) {
-        const s = Math.max(0, Math.floor(sec));
-        const h = Math.floor(s / 3600);
-        const m = Math.floor((s % 3600) / 60);
-        const ss = String(s % 60).padStart(2, '0');
-        return h ? h + ':' + String(m).padStart(2, '0') + ':' + ss : m + ':' + ss;
+    /** {words, short, vial, timer, fraction} for the tray, or null without a stage. */
+    function runProgress(cs, nowMs) {
+        const b = cs && cs.block;
+        const stage = b && b[STAGE_FIELDS.stage];
+        if (typeof stage !== 'string' || !stage) return null;
+        const el = RV.runElapsedS(cs, nowMs);
+        const exp = b[STAGE_FIELDS.expectedMin];
+        const v = b[STAGE_FIELDS.vial];
+        return { words: stage, short: SHORT_WORDS[stage] || null, vial: Number.isInteger(v) ? v : null,
+                 timer: el !== null ? mmss(el) : null,
+                 fraction: el !== null && typeof exp === 'number' && exp > 0 ? Math.max(0, Math.min(1, el / (exp * 60))) : null };
     }
 
-    /** The stage's line at nowMs (the timer ticks in the browser from the reading):
-        {text: "Data capture · 6:18 of about 11:36 · vial 1 (Blank)", timer, fraction
-        (0..1 of "about N", or null), stale (the reading is over 10 s old), words}. */
-    function stageView(stage, nowMs) {
-        if (!stage) return null;
-        const since = Math.max(0, ((typeof nowMs === 'number' ? nowMs : Date.now()) - stage.at) / 1000);
-        const timed = TIMED.includes(stage.words) && stage.elapsedS !== null;
-        const elapsed = timed ? stage.elapsedS + since : null;
-        const parts = [stage.words];
-        if (timed) parts.push(clockSecs(elapsed) + (stage.expectedS ? ' of about ' + clockSecs(stage.expectedS) : ''));
-        if (stage.vial !== null && stage.words !== 'Ready') parts.push('vial ' + stage.vial + (stage.label ? ' (' + stage.label + ')' : ''));
-        const age = stage.ageS + since;
-        const stale = age > STALE_S;
-        if (stale) parts.push('as of ' + Math.round(age) + ' s ago');
-        return { text: parts.join(' · '), words: stage.words, timer: timed ? clockSecs(elapsed) : null, stale,
-                 fraction: timed && stage.expectedS ? Math.max(0, Math.min(1, elapsed / stage.expectedS)) : null };
+    /** A vial's name in the status line: "the QC sample" (never its name), else the run's own. */
+    function vialNamer(view) {
+        return (vial) => {
+            const runs = live(view && view.runs);
+            const r = runs.find(x => x.vial === vial && IN_FLIGHT.includes(x.state)) || runs.find(x => x.vial === vial);
+            if (!r) return null;
+            return r.kind === 'qc' ? 'the QC sample' : runLabel(r);
+        };
     }
 
     // Each vial state's look beyond its colour (review: never colour alone): the dot's
@@ -343,10 +307,10 @@
         }
     }
 
-    const api = { VIEW, R_OUT, R_IN, RINGS, R_LABEL, R_INJECTOR, HOME, PER_SPOKE, STALE_S, STATE_CUES, markPath,
+    const api = { VIEW, R_OUT, R_IN, RINGS, R_LABEL, R_INJECTOR, HOME, PER_SPOKE, STATE_CUES, markPath,
                   geometry, turnFor, nearestTurn,
                   currentVial, runLabel, vialRuns, vialText, tracker, fromTray, stepVial, nearestVial,
-                  STAGE_FIELDS, liveStage, stageView, clockSecs };
+                  STAGE_FIELDS, runProgress, vialNamer };
     root.GCTrayLogic = api;
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

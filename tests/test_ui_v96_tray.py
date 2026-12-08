@@ -312,28 +312,33 @@ def test_review_fixes_focus_marks_and_screen_readers(hub):
 
 
 def test_the_live_stage_with_a_fake_status(hub):
-    """ChemStation's live stage and its timer (GCTrayLogic.liveStage, the one adapter):
-    a fake status for GC-2 carrying v9.5.2's fields (placeholder names until they land)
-    shows on the card's line and bar, round the vial injecting, in the tray's middle, on
-    the Run page and in the timeline's run in flight, and the timer ticks in the browser."""
-    from datetime import datetime
+    """The run status v10.0.0's agent reports (cs_status.RUN_STATUS_KEYS), written as a
+    fake block for GC-2: the cards read it from /api/live's ChemStation summary and show it
+    once, in the tray's line (worded by GCRunView.runStatusText; the card's run line no
+    longer repeats it), with the ring round the vial injecting, the middle's timer and the
+    bar; the Run page shows v10.0.0's status line inside the tray's card, the timeline's run
+    in flight fills in, and the timer ticks in the browser."""
+    from datetime import datetime, timedelta
     import cs_store
     import run_ui_demo
     drv, port, demo, _pw = hub
     now = datetime.now().astimezone()
-    block = run_ui_demo._block("GC-2", "RUN", now, stage="run", run_time_min=6.3, expected_min=11.6)
+    at = (now - timedelta(seconds=2)).strftime("%Y-%m-%d %H:%M:%S")
+    block = run_ui_demo._block("GC-2", "RUN", now, stage="Data capture", run_time_min=6.3, run_time_at=at,
+                               expected_run_min=11.6, vial=9, seq_line=9, polled_at=at)
     cs_store.agent_cs.record("gc2", block, now, db=demo.db)
     try:
         _open(drv, port, "/instruments")
         assert _card_ready(drv, "gc2")
         stage = lambda: _js(drv, "const e = document.querySelector('[data-tray=gc2] [data-testid=tray-stage]');"  # noqa: E731
                                  "return e && !e.closest('[hidden]') ? e.textContent : null;")
-        assert _wait(lambda: (stage() or "").startswith("Data capture · 6:"))
+        # the summary moves on with the hub's 15 s live refresh
+        assert _wait(lambda: (stage() or "").startswith("Data capture · 6:"), timeout=30)
         assert re.fullmatch(r"Data capture · 6:\d\d of about 11:36 · vial 9 \(26-1189\)", stage()), stage()
         first = stage()
         assert _wait(lambda: stage() != first, timeout=5)                   # it ticks
         bar = _js(drv, "return document.querySelector('[data-tray=gc2] .stage-bar').getAttribute('aria-valuenow');")
-        assert 50 <= int(bar) <= 60
+        assert 50 <= int(bar) <= 62
         assert _js(drv, "return document.querySelector('[data-tray=gc2] .tray-progress').classList.contains('on');")
         assert _js(drv, "return document.querySelector('[data-tray=gc2] .tray-c-cap').textContent;") == "Capture"
         assert re.fullmatch(r"6:\d\d", _js(drv, "return document.querySelector('[data-tray=gc2] [data-testid=tray-timer]').textContent;"))
@@ -341,19 +346,25 @@ def test_the_live_stage_with_a_fake_status(hub):
         assert "Data capture" in name and not re.search(r"\d+:\d\d", name.split("Data capture", 1)[1])
         time.sleep(2.2)                     # the timer ticks; the vial's accessible name does not
         assert _js(drv, "return document.querySelector('[data-tray=gc2] [data-vial=\"9\"]').getAttribute('aria-label');") == name
-        # GC-1 has no hub run in flight: no stage
+        # said once: the card's run line does not repeat it
+        assert "Data capture" not in _js(drv, "return document.querySelector('[data-instrument=gc2] [data-role=card-run-text]').textContent;")
+        # GC-1 says nothing it doesn't know
         assert _js(drv, "return document.querySelector('[data-tray=gc1] [data-testid=tray-stage]').closest('[hidden]') !== null;")
-        _shot(drv, "v96-cards-stage-1440-light.png")
-        # the Run page: the same line, the run in flight filling in
+        _shot(drv, "v101-cards-stage-1440-light.png")
+        # the Run page: v10.0.0's line, in the tray's card; the run in flight filling in
         _open(drv, port, "/instruments/gc2/run")
         assert _run_ready(drv)
-        assert _wait(lambda: (_js(drv, "return document.querySelector('[data-testid=run-stage] [data-testid=tray-stage]').textContent;")
-                              or "").startswith("Data capture · 6:"))
+        line = lambda: _js(drv, "const e = document.querySelector('.run-rack #start-stage [data-testid=run-status]');"  # noqa: E731
+                                "return e ? e.textContent : '';")
+        assert _wait(lambda: line().startswith("Data capture · 6:"))
+        assert "(the QC sample)" not in line() and "vial 9 (26-1189)" in line()
+        assert _js(drv, "return document.querySelectorAll('[data-testid=start-stage]').length;") == 1
         p = _js(drv, "return document.querySelector('#timeline .tl-blk[data-state=running]').style.getPropertyValue('--p');")
-        assert 50 <= int(p.rstrip("%")) <= 60, p
+        assert 50 <= int(p.rstrip("%")) <= 62, p
+        assert re.fullmatch(r"6:\d\d", _js(drv, "return document.querySelector('#tray [data-testid=tray-timer]').textContent;"))
         _js(drv, "document.getElementById('run-left').scrollIntoView({block: 'start'});")
         time.sleep(0.3)
-        _shot(drv, "v96-run-stage-1440-light.png")
+        _shot(drv, "v101-run-stage-1440-light.png")
         assert _page_errors(drv) == []
     finally:
         cs_store.agent_cs.record("gc2", None, now, db=demo.db)

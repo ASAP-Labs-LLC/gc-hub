@@ -12,9 +12,10 @@
    GCTray.cellsFromView(view, rack, {nowMs, qcOnly}) -> {cells, current}: a
      GCRunView.fromSequenceView answer as cells.
    GCTray.swatch(state, kind): a legend's vial.
-   GCTray.stageLine() -> {el, show(stageView)}: ChemStation's live stage and its timer
-     ("Data capture · 6:18 of about 11:36 · vial 1 (Blank)") with a thin bar; the tray's
-     setStage(stageView) shows the same on the vial injecting (a ring, the middle's timer).
+   GCTray.stageLine() -> {el, show({text, fraction})}: the start's stage or what ChemStation
+     is doing now, in GCRunView's words ("Data capture · 6:18 of about 11:36 · vial 1
+     (Blank)"), with a thin bar; the tray's setStage shows the same on the vial injecting
+     (a ring, the middle's timer).
    GCTray.mount(host, {iid, name}): the compact live sampler (Instruments cards,
      the GC page): GET /api/instruments/<iid>/tray, the tray, the tracker line
      and a way to the Run page; reloads when GCLive names the GC.
@@ -90,7 +91,7 @@
         let tabVial = 1;
         let drawn = false;
         let els = null;
-        let stage = null;               // GCTrayLogic.stageView of the run in flight, or null
+        let stage = null;               // the run status on the vial injecting: {words, short, timer, fraction, text}, or null
 
         const root = svg('svg', { class: 'tray-svg', role: 'group', 'aria-label': o.label || 'The tray, vial by vial' });
         const tip = html('div', { className: 'tray-tip', 'data-testid': 'tray-tip', hidden: true });
@@ -150,14 +151,12 @@
             if (!animate) requestAnimationFrame(() => requestAnimationFrame(() => host.classList.remove('no-anim')));
         }
 
-        const SHORT = { 'Data capture': 'Capture', 'Waiting for the GC to be ready': 'Not ready',
-                        'Post-run (processing the run)': 'Post-run', Injecting: 'Injecting', Ready: 'Ready' };
         function middleText() {
             const v = active !== null ? active : (hl !== null ? hl : current);
             const isCur = v !== null && v === current;
             if (v !== null && geom && v <= geom.size) {
                 els.capT.textContent = isCur && active === null && hl === null
-                    ? (stage ? (SHORT[stage.words] || 'Injecting') : 'Injecting') : 'Vial';
+                    ? (stage && stage.short ? stage.short : 'Injecting') : 'Vial';
                 els.numT.textContent = String(v);
             } else {
                 els.capT.textContent = 'Vials';
@@ -329,8 +328,9 @@
             setStage(s.stage || null);
         }
 
-        /** The run in flight's live stage (a GCTrayLogic.stageView, or null); cheap
-            enough for a one-second tick. */
+        /** The run status on the vial injecting ({words, short, timer, fraction, text}:
+            GCTrayLogic.runProgress plus GCRunView's line), or null; cheap enough for a
+            one-second tick. */
         function setStage(sv) {
             stage = sv && current !== null ? sv : null;
             if (!els) return;
@@ -389,7 +389,6 @@
             el.hidden = !sv;
             if (!sv) return;
             text.textContent = sv.text;
-            el.classList.toggle('stale', !!sv.stale);
             bar.hidden = sv.fraction === null;
             if (sv.fraction !== null) {
                 const pct = Math.round(sv.fraction * 100);
@@ -420,27 +419,56 @@
                                    label: name + "'s sampler tray, vial by vial" });
         let last = null;
         let readAt = Date.now();
-        let stage = null;               // GCTrayLogic.liveStage of the last answer
-
+        let view = null;
+        let current = null;
+        // the start's stage and the run status come with /api/live's ChemStation summary
+        // (GCLive.chemstation()[iid]: start_stage, sequence_id, run_status with polled_at),
+        // timed from when this page saw it change
+        let summary = null;
+        let summaryKey = '';
+        let summaryAt = Date.now();
+        function readSummary() {
+            const all = window.GCLive && typeof window.GCLive.chemstation === 'function' ? window.GCLive.chemstation() : null;
+            const s = all && all[iid] ? all[iid] : null;
+            const key = JSON.stringify(s && { st: s.start_stage, rs: s.run_status, seq: s.sequence_id });
+            if (key !== summaryKey) { summaryKey = key; summary = s; summaryAt = Date.now(); }
+        }
+        function stageNow() {
+            const now = Date.now();
+            const s = summary || {};
+            if (s.sequence_id !== null && s.sequence_id !== undefined) {
+                const sv = RV.stageView(s.start_stage, now, summaryAt);
+                if (sv && sv.step !== 5) return { text: sv.text + (sv.slow ? ' · ' + sv.slow : ''), fraction: null, onVial: null };
+            }
+            if (!s.run_status || !s.run_status.stage) return null;
+            const cs = { block: s.run_status, readAt: summaryAt, ageS: 0 };
+            const pr = TL.runProgress(cs, now);
+            const text = RV.runStatusText(cs, now, TL.vialNamer(view));
+            const mine = current !== null && (pr.vial === null || pr.vial === current);
+            return { text, fraction: pr.fraction, onVial: mine ? Object.assign(pr, { text }) : null };
+        }
         function tickStage() {
-            const sv = TL.stageView(stage, Date.now());
+            readSummary();
+            const sv = stageNow();
             stageL.show(sv);
-            tray.setStage(sv);
+            tray.setStage(sv ? sv.onVial : null);
         }
         function render() {
             if (!last) return;
             const t = TL.fromTray(last, readAt);
             const skew = t.view ? t.view.skewMs : 0;
             const nowMs = Date.now() + skew;
-            const { cells, current, run } = cellsFromView(t.view, t.rack, { nowMs, qcOnly: t.qcOnly });
-            // the live stage only while the hub's own run is in flight (a person's run at the PC is not this tray's)
-            stage = run ? TL.liveStage(t.chemstation, readAt, run) : null;
-            tray.draw({ size: t.rack.tray_size, cells, current, stage: TL.stageView(stage, Date.now()) });
+            const cv = cellsFromView(t.view, t.rack, { nowMs, qcOnly: t.qcOnly });
+            view = t.view;
+            current = cv.current;
+            readSummary();
+            const sv = stageNow();
+            tray.draw({ size: t.rack.tray_size, cells: cv.cells, current, stage: sv ? sv.onVial : null });
             const tr = TL.tracker(t, nowMs);
             if (line.textContent !== tr.text) line.textContent = tr.text;      // aria-live: only real news
             line.dataset.tone = tr.tone;
             host.dataset.state = tr.tone;
-            tickStage();
+            stageL.show(sv);
         }
         async function load(background) {
             try {
@@ -459,11 +487,14 @@
         let timer = null;
         function reloadSoon() { clearTimeout(timer); timer = setTimeout(() => load(true), 300); }
         if (window.GCLiveAdapter) {
-            window.GCLiveAdapter.subscribe((u) => { if (u.reset || (u.instruments || []).includes(iid)) reloadSoon(); });
+            window.GCLiveAdapter.subscribe((u) => {
+                if (u.reset || (u.instruments || []).includes(iid)) reloadSoon();
+                tickStage();                    // the summary may have moved on
+            });
         }
         // the tracker's times every 15 s; a reload every 60 s as a safety net (both rest while hidden)
         setInterval(() => { if (!document.hidden) render(); }, 15000);
-        setInterval(() => { if (!document.hidden && stage) tickStage(); }, 1000);
+        setInterval(() => { if (!document.hidden) tickStage(); }, 1000);
         setInterval(() => { if (!document.hidden) load(true); }, 60000);
         load(false);
         const api = { tray, reload: () => load(false), render };
