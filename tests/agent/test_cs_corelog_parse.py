@@ -149,7 +149,6 @@ def test_each_fact(text, fact):
     "MTH: MTH_WindowProc: WM_MethodStored success: DA.M",
     "MTH: MTH_WindowProc: WM_MethodStored success: ACQ.M",
     "SEQ: HandleSeqDoNext iSelectRunVial=0, bStopReq=1",      # a normal end, not a person
-    "TOP: RT=0.3",
     "ACQ: AcqRunState: WMU_ACQ_STA_RUNSTATE0:ACQ_STA_ERROR",
 ])
 def test_lines_that_are_no_fact(text):
@@ -199,3 +198,9 @@ def test_v94_edit_collision_and_paused_run_done_lines():
                                 "bStopped=1"):
         st.feed(ln)
     assert st.paused is False
+
+
+def test_rt_is_a_fact_since_v952():
+    """v9.5.2: "TOP: RT=<minutes>" is ChemStation's run time (test_cs_run_status.py)."""
+    [ln] = corelog.parse_physical("Instr 1[2026-12-07 17:44:47.000]: TOP: RT=0.3")
+    assert corelog.facts(ln) == [("rt", 0.3)]
