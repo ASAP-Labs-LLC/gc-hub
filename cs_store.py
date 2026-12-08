@@ -108,7 +108,9 @@ REQUEST_OPS: tuple[str, ...] = ("wake", "load-method", "abort",
                                 "read-table", "write-test-table", "run-test", "abort-test",
                                 "restore-table",
                                 # v9.5 (spec §28): the GC Hub macro, from the Setup page
-                                "macro-check", "install-macro")
+                                "macro-check", "install-macro",
+                                # v9.5.2: someone's table emptied (a copy kept) and put back
+                                "empty-table", "put-table-back")
 REQUEST_STATES: tuple[str, ...] = ("pending", "delivered", "accepted", "done", "refused",
                                    "failed", "expired", "cancelled")
 OUTBOX_STATES: tuple[str, ...] = ("pending", "sent", "failed")

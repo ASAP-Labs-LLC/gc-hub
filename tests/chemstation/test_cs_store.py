@@ -162,7 +162,8 @@ def test_the_contract_constants():
     assert cs_store.REQUEST_OPS == ("wake", "load-method", "abort", "read-table",
                                     "write-test-table", "run-test", "abort-test",
                                     "restore-table",           # v9.4: phase 0 from the hub
-                                    "macro-check", "install-macro")    # v9.5: the macro
+                                    "macro-check", "install-macro",    # v9.5: the macro
+                                    "empty-table", "put-table-back")   # v9.5.2: someone's table
     assert cs_store.REQUEST_STATES == ("pending", "delivered", "accepted", "done", "refused",
                                        "failed", "expired", "cancelled")
     assert cs_store.OUTBOX_STATES == ("pending", "sent", "failed")

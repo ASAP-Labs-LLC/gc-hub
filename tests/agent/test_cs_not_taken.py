@@ -48,6 +48,7 @@ def test_runsequence_never_taken_is_failed_after_the_log_shows_nothing(kit):
 
 
 def test_an_abort_not_seen_taken_is_reported_from_the_log(kit):
+    kit.runner.abort_wait_s = 0.0     # v9.5.2: the autosampler wait is test_cs_abort_waits.py's
     kit.hub.cs_next_script = [(200, go(BLANK, [QC]), 0)]
     assert kit.run_until(lambda: (1, "running") in kit.reports())
     _late(kit, "StopMethod")

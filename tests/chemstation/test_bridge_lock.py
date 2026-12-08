@@ -87,7 +87,8 @@ def test_the_heartbeat_sends_the_bridge_off_whatever_the_row_says(locked_hub):
         "enabled": False, "instrument": 2, "dde_service": None, "stuck_minutes": 15,
         "log_enabled": False,                                   # v9.1
         "macro_mode": "cp", "macro_cp_guard": True,
-        "macro_cmd_encoding": "utf-16-le", "macro_install_allowed": False}             # v9.5: until phase 0 says
+        "macro_cmd_encoding": "utf-16-le", "macro_install_allowed": False,
+        "abort_wait_s": 60}             # v9.5: until phase 0 says
 
 
 def test_the_heartbeat_guard_holds_on_its_own(locked_hub, monkeypatch):
@@ -231,7 +232,8 @@ def test_the_heartbeat_rewrites_an_on_row_it_reads(locked_hub):
 OFF = {"enabled": False, "instrument": 1, "dde_service": None, "stuck_minutes": 10,
        "log_enabled": False,                                    # v9.1
        "macro_mode": "cp", "macro_cp_guard": True,
-        "macro_cmd_encoding": "utf-16-le", "macro_install_allowed": False}              # v9.5: the safe defaults
+        "macro_cmd_encoding": "utf-16-le", "macro_install_allowed": False,
+        "abort_wait_s": 60}              # v9.5: the safe defaults
 
 
 @pytest.mark.parametrize("iid", ["gc1", "gc2", "gc3"])          # gc3 is disabled

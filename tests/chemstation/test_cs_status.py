@@ -80,7 +80,8 @@ def test_heartbeat_answer(cshub):
         "cs_config": {"enabled": True, "instrument": 2, "dde_service": "GC 2 Online",
                       "stuck_minutes": 15, "log_enabled": False,
                       "macro_mode": "cp", "macro_cp_guard": True,
-        "macro_cmd_encoding": "utf-16-le", "macro_install_allowed": False},            # v9.5
+        "macro_cmd_encoding": "utf-16-le", "macro_install_allowed": False,
+        "abort_wait_s": 60},            # v9.5
         "cs_sequence": {"id": seq_id, "state": "running"}}         # v9.4: and its state
 
 
@@ -149,7 +150,8 @@ def test_heartbeat_stores_the_block_and_answers(client, cshub):
     assert r.get_json()["cs_config"] == {"enabled": True, "instrument": 1, "dde_service": None,
                                          "stuck_minutes": 10, "log_enabled": False,
                                          "macro_mode": "cp", "macro_cp_guard": True,
-        "macro_cmd_encoding": "utf-16-le", "macro_install_allowed": False}   # v9.5
+        "macro_cmd_encoding": "utf-16-le", "macro_install_allowed": False,
+        "abort_wait_s": 60}   # v9.5
     assert r.get_json()["cs_sequence"] == {"id": seq_id, "state": "running"}     # v9.4
     assert cs_store.agent_cs.get("gc2", db=cshub.db)[0]["acq_status"] == "STANDBY"
 

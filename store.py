@@ -337,6 +337,8 @@ EVENT_KINDS: tuple[str, ...] = (
     "qc_only_started", "qc_only_ended",
     # lane W (spec D19, §23): LEM-down vetting on/off and each approval
     "vetting_on", "vetting_off", "vetting_approved",
+    # v9.5.2: someone's table in ChemStation emptied from the hub (a copy kept), put back
+    "cs_table_emptied", "cs_table_put_back",
 )
 
 Db = Union[None, str, os.PathLike, sqlite3.Connection]

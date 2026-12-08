@@ -97,7 +97,7 @@ def test_no_copy_nothing_to_put_back(kit):
 def test_bad_arguments_are_refused(kit):
     assert kit.req("empty-table", inst_name="D7096", count="2", first=["Blank"]) == "refused"
     assert kit.req("empty-table", rid="csr_2", inst_name="D7096", count=2,
-                   first=["a;b"]) == "refused"
+                   first=["a\nb"]) == "refused"
     assert len(kit.cs.table) == 2
 
 

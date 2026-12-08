@@ -55,7 +55,7 @@ _INT_KEYS = ("method_on", "sequence_on")
 _BOOL_KEYS = ("control_enabled", "abort_supported", "vial_supported")
 _RUN_STATES = ("starting", "running")
 LIVE_KEYS = ("state", "since", "sequence_id", "gate_reason", "eta", "qc_only",
-             "service", "sequence_on")      # v9.1: the log's own sequence, for the cards
+             "service", "sequence_on", "start_stage")      # v9.1: the log's own sequence, for the cards
 
 
 # ── refusals ────────────────────────────────────────────────────────────────
@@ -715,7 +715,8 @@ def refresh_live(*, db=None, now=None) -> None:
                 fields.update(state=_state_of(block), since=local_text(block.get("acq_status_since")))
             if seq is not None:
                 v = sequences.view(seq["id"], db=db, now=now)
-                fields.update(gate_reason=(v["gate"] or {}).get("reason"), eta=v["eta"])
+                fields.update(gate_reason=(v["gate"] or {}).get("reason"), eta=v["eta"],
+                              start_stage=v.get("start_stage"))          # v9.5.2
             note_live(iid, **fields)
         except Exception:  # noqa: BLE001 - one GC never stops the others
             log.exception("cs_status: live refresh for %s failed", iid)

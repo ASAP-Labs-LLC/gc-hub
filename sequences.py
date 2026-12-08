@@ -8,6 +8,7 @@ the commit, through ``cs_status.alert``. ``view`` is read-only."""
 from __future__ import annotations
 
 import logging
+import re
 import threading
 from datetime import datetime, timedelta
 from typing import Any, Optional
@@ -309,11 +310,22 @@ def view(seq_id: int, *, db=None, now=None) -> dict:
         agent_live = _agent_live(conn, inst["id"], now)
         lease = lease_view(seq, run_rows, agent_live=agent_live, now=now)
     s = inst["settings"]
+    prog = _progress_view(inst["id"], seq_id, run_rows, now)
     return {"sequence": dict(seq, instrument_name=_name(inst)), "runs": runs_out, "gate": gate_out,
             "eta": estimate, "rack": {"tray_size": s["tray_size"], "blank_vial": s["blank_vial"],
                                       "qc_vial": s["qc_vial"], "cal_vial": s["cal_vial"]},
             "agent_live": agent_live, "lease": lease,
-            "progress": _progress_view(inst["id"], seq_id, run_rows, now)}     # v9.5.1
+            "progress": prog,                                                  # v9.5.1
+            "start_stage": start_stage(inst["id"], _name(inst), run_rows, prog,
+                                       cs_store.agent_cs.get(inst["id"], db=db)[0], now),
+            **_table_view(inst["id"], db)}                                     # v9.5.2
+
+def _table_view(iid: str, db) -> dict:
+    """v9.5.2: someone's table the hub was refused over (the offer to empty it), and the
+    copy kept when it was emptied (to put it back): cs_table.view."""
+    import cs_table
+    return cs_table.view(iid, db=db)
+
 
 # ── start ───────────────────────────────────────────────────────────────────
 
@@ -794,6 +806,78 @@ def _report_progress(iid: str, run_id: int, report: dict, *, db, now) -> tuple:
     return 200, {"ok": True}
 
 
+# ── v9.5.2: a sequence start in stages (Ryan: "it took forever to start and that needs
+#    a loading bar too": GC-2's hub took ~7 s, then ChemStation waited ~3 min for the GC) ──
+STARTED: dict = {}      # (iid, run_id) -> when the agent said ChemStation started it
+INJECTED: dict = {}     # (iid, run_id) -> when the agent said its vial was injected
+STAGE_USUAL_S = {1: 30, 2: 120, 3: 60, 4: 240}
+ACQ_WORDS = {"NOTREADY": "Not Ready", "PRERUN": "Pre-run", "STANDBY": "Standby",
+             "RUN": "Run", "POSTRUN": "Post-run", "INJECTING": "Injecting", "ERROR": "Error"}
+_PROG = re.compile(r"^(Writing the hub's block|Reading it back): row (\d+) of (\d+)$")
+
+
+def reset_stages() -> None:
+    """Tests only."""
+    STARTED.clear()
+    INJECTED.clear()
+
+
+def _since(at, now) -> float:
+    return max(0.0, round((now - at).total_seconds(), 1)) if at is not None else 0.0
+
+
+def start_stage(iid: str, gc: str, run_rows: list, prog: Optional[dict], block: Optional[dict],
+                now) -> Optional[dict]:
+    """The run being started, in stages ({n, text, since_s, usual_s, slow, action}):
+    0 a refusal (its words; ``action`` "empty-table" for someone's table, else
+    "resolve"), 1 sent, 2 writing the block, 3 read back and checked, 4 ChemStation
+    getting the GC ready, 5 injected. None with nothing starting."""
+    r = next((x for x in run_rows if x["state"] in IN_FLIGHT), None)
+    if r is None:
+        last = next((x for x in reversed(run_rows) if x["state"] == "refused"
+                     and x.get("resolution") is None and x.get("note") != "retried"), None)
+        if last is None:
+            return None
+        import cs_table
+        lab = cs_table.view(iid)["lab_table"]
+        return {"n": 0, "text": last.get("state_detail") or "Refused.", "since_s": 0.0,
+                "usual_s": None, "slow": None, "run_id": last["id"],
+                "action": "empty-table" if lab and lab.get("run_id") == last["id"] else "resolve"}
+    key = (iid, r["id"])
+    sent = parse_iso(r.get("started_at"))
+    out = {"run_id": r["id"], "action": None, "slow": None}
+    if r["state"] == "running":
+        at = INJECTED.get(key) or sent
+        when = cs_status.to_local(at)[11:16] if at is not None else None
+        return dict(out, n=5, text="Injected vial %s" % r["vial"] + (" at " + when if when else ""),
+                    since_s=_since(at, now), usual_s=None)
+    m = _PROG.match(prog["text"]) if prog and prog.get("run_id") == r["id"] else None
+    started = STARTED.get(key)
+    if m and started is None:
+        k, n = int(m.group(2)), int(m.group(3))
+        if m.group(1).startswith("Writing"):
+            out.update(n=2, text="Writing the block to ChemStation (%d of %d)" % (k, n))
+        else:
+            out.update(n=3, text="Read back and checked" if k >= n else "Reading it back (%d of %d)"
+                       % (k, n))
+        since = sent
+    elif started is not None or (block or {}).get("sequence_on") == 1:
+        since = started or sent
+        out.update(n=4, text="Started: ChemStation is getting the GC ready")
+    else:
+        since = sent
+        out.update(n=1, text="Sent to %s's computer" % gc)
+    out["since_s"], out["usual_s"] = _since(since, now), STAGE_USUAL_S[out["n"]]
+    if out["since_s"] > 2 * out["usual_s"]:
+        if out["n"] == 1:
+            out["slow"] = "Taking longer than usual: %s's computer hasn't taken it yet" % gc
+        else:
+            acq = (block or {}).get("acq_status")
+            out["slow"] = "Taking longer than usual: ChemStation shows " + (
+                ACQ_WORDS.get(acq, acq) if acq else "nothing yet")
+    return out
+
+
 def _progress_view(iid: str, seq_id: int, run_rows: list, now) -> Optional[dict]:
     p = PROGRESS.get(iid)
     if not p or p["seq_id"] != seq_id or (now - p["at"]).total_seconds() > PROGRESS_FRESH_S:
@@ -848,6 +932,10 @@ def _report_run(iid: str, run_id: int, report: Any, *, db, now, late: list) -> t
             cur = run["state"]
             if run.get("data_file") != data_file or cur in ("removed", "skipped"):
                 return 409, {"error": "stale attempt"}
+            if report.get("state") == "started":                 # v9.5.2: the start's stages
+                STARTED.setdefault((iid, run_id), at or now)
+            elif report.get("state") == "running":
+                INJECTED.setdefault((iid, run_id), at or now)
             # Lane H review: the hub voided the lease (a hold the agent never got)
             # but the agent ran the run's current attempt from it: keep the
             # report, and pause the sequence for a person.
@@ -885,8 +973,18 @@ def _report_run(iid: str, run_id: int, report: Any, *, db, now, late: list) -> t
                 fields["started_at"] = stamp
             if _RANK[new] == 3:
                 fields["ended_at"] = stamp
+                STARTED.pop((iid, run_id), None)      # v9.5.2: its start is over
+                INJECTED.pop((iid, run_id), None)
             if new in PROBLEM_STATES:
                 fields["state_detail"] = error or new
+                if new == "refused":
+                    import cs_table          # v9.5.2: someone's table, said as the rule
+                    w = cs_table.note_refusal(conn, iid, seq, run, report.get("table"), now)
+                    if w:
+                        fields["state_detail"] = w
+            elif new == "started":
+                import cs_table
+                cs_table.forget_refusal(conn, iid)
             elif held:
                 fields["state_detail"] = HELD_TEXT
             cs_store.runs.update(run_id, db=conn, **fields)
@@ -1254,6 +1352,8 @@ def resolve_run(seq_id: int, run_id: int, *, action: Any, by: str, db=None) -> d
                     raise Refused("action", "Only a QC run that ended without a verdict can be "
                                             "re-run or treated as failed.")
             if action == "retry":
+                STARTED.pop((seq["instrument_id"], run_id), None)     # v9.5.2: a new start
+                INJECTED.pop((seq["instrument_id"], run_id), None)
                 # plan §3.9 "Attempts": the old attempt's sample, file and window
                 # go with it (a late CDF of it can't link to the new attempt)
                 cs_store.runs.update(run_id, state="waiting", resolution=None, resolved_by=by,

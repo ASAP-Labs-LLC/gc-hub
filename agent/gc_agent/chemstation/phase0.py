@@ -104,14 +104,16 @@ RESTARTED = ("unknown: the agent restarted during this step (%s); it may or may 
 
 def _table_args_ok(args):
     """v9.5.2: empty-table's count (a whole number) and first (up to three sample
-    names, each one a valid name or empty)."""
+    names as ChemStation holds them)."""
     if "count" in args and (not isinstance(args["count"], int) or isinstance(args["count"], bool)
                             or not 0 <= args["count"] <= 10000):
         return False
     if "first" in args:
         f = args["first"]
+        # compared with what ChemStation holds, never typed: any text but control characters
         if not isinstance(f, list) or len(f) > 3 or not all(
-                isinstance(x, str) and (x == "" or rules.valid_sample_name(x)) for x in f):
+                isinstance(x, str) and len(x) <= 100 and not any(ord(c) < 32 for c in x)
+                for x in f):
             return False
     return True
 
