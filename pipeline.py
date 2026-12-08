@@ -759,51 +759,35 @@ def sweep_incoming(data_dir, min_age_seconds: float = 600) -> int:
 
 # ── submit ──────────────────────────────────────────────────────────────────
 
-FULL_RUN_RECENT = 10        # the GC's last complete runs a full run is the median of ...
-FULL_RUN_MIN_RUNS = 3       # ... when it has at least this many
-
-
-def _recent_runs_min(iid: str, db) -> Optional[float]:
-    """The median length of this GC's recent complete runs (its ChemStation timeline: RUN
-    to POSTRUN), or None with fewer than FULL_RUN_MIN_RUNS."""
+def full_run_ref(inst: Optional[dict], method: Optional[str] = None, data_dir=None,
+                 db=None) -> tuple:
+    """A full run on this instrument for ``method``, and where it came from (the re-review
+    of b9162fb: a fixed reference, never the GC's recent runs): ``(minutes, source)`` from
+    the GC's own setting for the method (cs_settings ``run_minutes``), else the calibration
+    run's length, else ``distill.D2887_FULL_RUN_MIN``."""
+    import cs_settings
+    i = inst or {}
     try:
-        import cs_store
-        events = cs_store.timeline.list_for(iid, limit=400, db=db)
-    except Exception:  # noqa: BLE001 - no timeline (a GC without the log bridge, an old store)
-        return None
-    runs, start = [], None
-    for e in events:
-        if e.get("kind") != "state":
-            continue
-        try:
-            at = datetime.fromisoformat(str(e.get("at")).replace(" ", "T"))
-        except ValueError:
-            continue
-        frm, to = e.get("from_state"), e.get("to_state")        # the stored row's columns
-        if to == "RUN":
-            start = at
-        elif frm == "RUN" and start is not None:
-            if to == "POSTRUN":
-                runs.append((at - start).total_seconds() / 60.0)
-            start = None
-    runs = sorted(runs[-FULL_RUN_RECENT:])
-    if len(runs) < FULL_RUN_MIN_RUNS:
-        return None
-    mid = len(runs) // 2
-    return runs[mid] if len(runs) % 2 else (runs[mid - 1] + runs[mid]) / 2.0
+        runs = cs_settings.from_row(i.get("cs_settings")).get("run_minutes") or {}
+    except Exception:  # noqa: BLE001 - an unreadable settings row: the calibration decides
+        runs = {}
+    m = (method or "").strip().upper()
+    if m and isinstance(runs.get(m), (int, float)):
+        return float(runs[m]), "%s's run length for %s" % (i.get("name") or i.get("id") or "the GC", m)
+    cal = distill.calibration_run_min(instruments._calibration_path(i.get("calibration_cdf"), data_dir))
+    if cal is not None:
+        return cal, "the calibration run"
+    return distill.D2887_FULL_RUN_MIN, "the D2887 default"
 
 
-def full_run_for(inst: Optional[dict], data_dir=None, db=None) -> float:
-    """A full run's length on this instrument (v9.5.2 review): the median of its recent
-    complete runs, else its calibration run's, else ``distill.D2887_FULL_RUN_MIN``."""
-    recent = _recent_runs_min(inst["id"], db) if inst and inst.get("id") else None
-    if recent is not None:
-        return recent
-    cal = instruments._calibration_path((inst or {}).get("calibration_cdf"), data_dir)
-    return distill.full_run_min(cal)
+def full_run_for(inst: Optional[dict], data_dir=None, db=None, method: Optional[str] = None) -> float:
+    """``full_run_ref``'s minutes."""
+    return full_run_ref(inst, method, data_dir, db)[0]
 
 
-SHORT_RUN = "Short run: not computed (its run ends at {end:.2f} min and a full run at {full:.1f} min)"
+SHORT_RUN = ("Short run: not computed (its run ends at {end:.2f} min and a full run at {full:.1f} "
+             "min, from {source})")
+ON_PURPOSE = "Computed on purpose though its run ends at {end:.2f} of {full:.1f} min (by {by}, {day})"
 
 
 def genuine_blank(path: Path, lab_id: str, conf: dict, full_min: Optional[float] = None) -> int:
@@ -1136,7 +1120,7 @@ def _submit(instrument_id: str, cdf: Union[bytes, bytearray, memoryview, str, os
         else:   # v1 fell back to the file time
             legacy = raw_mtime.isoformat(sep=" ") if raw_mtime is not None else injection_dt
         conf = conf if conf is not None else load_conf()
-        full_min = full_run_for(inst, data_dir, db)
+        full_min = full_run_for(inst, data_dir, db, method_name)
         is_blank = genuine_blank(tmp, lab_id, conf, full_min)
         # v9.5.1: a blank-named stopped run says why it is not a blank
         stopped_why = distill.short_run_why(tmp, full_min) if is_blank_name(lab_id) else None
@@ -1259,7 +1243,7 @@ def _submit(instrument_id: str, cdf: Union[bytes, bytearray, memoryview, str, os
 
 def request_reprocess(sample_id: int, *, by: Optional[str] = None, use_current_blank: bool = False,
                       use_current_corrections: bool = False, allow_short: bool = False,
-                      db: store.Db = None) -> int:
+                      use_current_full_run: bool = False, db: store.Db = None) -> int:
     """Queue a reprocess of one sample (last request wins while it is queued).
     A conflict Replace queued or running for the sample already recomputes it
     with the current blank and corrections: its job id is returned and it is
@@ -1275,6 +1259,7 @@ def request_reprocess(sample_id: int, *, by: Optional[str] = None, use_current_b
                 "use_current_corrections": bool(use_current_corrections),
                 # v9.5.2 review: a short run computed on a person's word
                 "allow_short": bool(allow_short),
+                "use_current_full_run": bool(use_current_full_run),
             }, sample_id=sample_id, db=conn)
     live.publish("sample", {"sample_id": sample_id})
     return job
@@ -1553,7 +1538,7 @@ class Worker:
                    "is_blank": genuine_blank(
                        held, sample["lab_id"], self.conf_fn(),
                        full_run_for(store.instruments.get(sample["instrument_id"], db=self.db),
-                                    self.data_dir, self.db))}
+                                    self.data_dir, self.db, method_name))}
             self._process(job, sample, dict(payload, use_current_blank=True,
                                             use_current_corrections=True), True, src=src)
             return
@@ -1599,28 +1584,28 @@ class Worker:
 
     PICK_TRIES = 20      # stopped blanks set aside in one pick, at most
 
-    def _pick_blank(self, sample: dict, names, sid: int, inst: Optional[dict]) -> Optional[dict]:
-        """``latest_blank``, each blank checked again for a full run (v9.5.1): one stored
-        as a blank before the rule (GC-2's sample 15420, stopped at 0.012 min) is set
-        aside for good (``is_blank`` 0, a note saying why) and the blank before it
-        taken. Deterministic: the rule reads only the blank's CDF and the calibration."""
-        full = full_run_for(inst, self.data_dir, self.db)
+    def _pick_blank(self, sample: dict, names, sid: int, inst: Optional[dict]) -> tuple:
+        """``latest_blank``, each blank checked against a full run of its method (v9.5.2):
+        one that fails (a stopped run stored as a blank before the rule: GC-2's 15420) is
+        skipped for this pick only, never demoted (the re-review of b9162fb: the only
+        lasting decision is at arrival); ``(blank, skipped)``, skipped = [{sample_id,
+        reason}] for the revision's notes."""
+        skipped: list = []
         for _ in range(self.PICK_TRIES):
             blank = store.samples.latest_blank(sample["instrument_id"], sample["injection_dt"],
-                                               names, exclude_sample_id=sid, db=self.db)
+                                               names, exclude_sample_id=sid,
+                                               exclude_ids=[s["sample_id"] for s in skipped],
+                                               db=self.db)
             if blank is None:
-                return None
+                return None, skipped
             path = self.data_dir / blank["cdf_path"]
+            full = full_run_for(inst, self.data_dir, self.db, blank.get("method_name"))
             why = distill.short_run_why(path, full) if path.is_file() else None
             if why is None:
-                return blank                       # (a missing file: BlankUnreadable below)
-            log.warning("pipeline: sample %s: blank sample %s set aside: %s", sid, blank["id"], why)
-            note = "Not a blank: " + why + "."
-            old = (blank.get("review_note") or "").strip()
-            store.samples.update(blank["id"], is_blank=0,
-                                 review_note=(old + "\n" + note) if old and note not in old else note,
-                                 db=self.db)
-        return None
+                return blank, skipped                  # (a missing file: BlankUnreadable below)
+            log.warning("pipeline: sample %s: blank sample %s skipped: %s", sid, blank["id"], why)
+            skipped.append({"sample_id": blank["id"], "reason": why})
+        return None, skipped
 
     def _process(self, job: dict, sample: dict, payload: dict, reprocess: bool,
                  src: Optional[dict] = None) -> None:
@@ -1664,6 +1649,7 @@ class Worker:
         keep_blank = (not blank_named and reprocess and prev is not None and not legacy
                       and not payload.get("use_current_blank"))
         fresh_blank = not blank_named and not keep_blank
+        skipped: list = []
         try:
             if blank_named:
                 blank = None
@@ -1676,14 +1662,16 @@ class Worker:
                     else:                              # recorded before blank files were
                         blank = store.samples.get(prev["blank_used"], db=self.db)
             else:
-                blank = self._pick_blank(sample, methods.names_mapped_to(mm, hub_method), sid, inst)
+                blank, skipped = self._pick_blank(sample, methods.names_mapped_to(mm, hub_method),
+                                                  sid, inst)
         except sqlite3.Error as exc:
             raise _Transient(f"store read failed: {exc}") from exc
         blank_check = None
         if fresh_blank:
             blank_check = (methods.names_mapped_to(mm, hub_method),
                            blank["id"] if blank is not None else None,
-                           blank["cdf_sha256"] if blank is not None else None)
+                           blank["cdf_sha256"] if blank is not None else None,
+                           [s["sample_id"] for s in skipped])
         blank_path = self.data_dir / blank["cdf_path"] if blank is not None else None
         if blank_path is not None and not blank_path.is_file():
             raise distill.BlankUnreadable(f"blank sample {blank['id']}'s CDF is missing: {blank_path}")
@@ -1704,15 +1692,38 @@ class Worker:
                 raise _Transient(f"corrections read failed: {exc}") from exc
 
         # v9.5.2 review: a run far shorter than a full run is never a result (a stopped run
-        # whose report came after its CDF); a person may compute it on purpose (allow_short)
-        if not blank_named and not payload.get("allow_short"):
-            short = distill.run_short(self.data_dir / rel, full_run_for(inst, self.data_dir, self.db))
+        # whose report came after its CDF); a person may compute it on purpose (allow_short).
+        # A full run: the one a reprocess's revision recorded (unless the current one is
+        # asked for), else the reference for the sample's method now (full_run_ref)
+        ref = on_purpose = None
+        if not blank_named:
+            rec = None
+            if reprocess and prev is not None and not payload.get("use_current_full_run"):
+                try:
+                    rec = (json.loads(prev.get("notes") or "null") or {}).get("full_run")
+                except (ValueError, AttributeError):
+                    rec = None
+            if isinstance(rec, dict) and isinstance(rec.get("min"), (int, float)):
+                ref = (float(rec["min"]), str(rec.get("source") or "the recorded reference"))
+            else:
+                ref = full_run_ref(inst, sample.get("method_name"), self.data_dir, self.db)
+            short = distill.run_short(self.data_dir / rel, ref[0])
             if short is not None and short[0] is not None:
-                raise _Hold("short_run", SHORT_RUN.format(end=short[0], full=short[1]))
+                if not payload.get("allow_short"):
+                    raise _Hold("short_run", SHORT_RUN.format(end=short[0], full=ref[0], source=ref[1]))
+                who = re.sub(r"\s*\(.*\)\s*$", "", str(payload.get("by") or "the hub")) or "the hub"
+                on_purpose = ON_PURPOSE.format(end=short[0], full=ref[0], by=who,
+                                               day=datetime.now().strftime("%Y-%m-%d"))
 
         # 5 compute (outside the transaction)
         cdf_path = self.data_dir / rel
-        notes = None
+        notes: dict = {}
+        if ref is not None:
+            notes["full_run"] = {"min": round(ref[0], 3), "source": ref[1]}     # v9.5.2 review
+        if skipped:
+            notes["blank_skipped"] = skipped
+        if on_purpose:
+            notes["computed_on_purpose"] = on_purpose
         try:
             try:
                 result = method.compute(cdf_path, ctx, blank_path=blank_path,
@@ -1722,7 +1733,7 @@ class Worker:
                     raise
                 log.warning("pipeline: sample %s: blank sample %s rejected (%s); computed with no "
                             "blank", sid, blank["id"], exc)
-                notes = {"blank_rejected": {"sample_id": blank["id"], "reason": str(exc)}}
+                notes["blank_rejected"] = {"sample_id": blank["id"], "reason": str(exc)}
                 blank = None
                 result = method.compute(cdf_path, ctx, blank_path=None,
                                         corrections=dict(corr.values))
@@ -1759,8 +1770,13 @@ class Worker:
         else:
             reason = "processed"
         self._write_final(sample, job, results_json=results_json, line=line, reason=reason,
-                          by=payload.get("by"), extra=extra, notes=notes, clear_review=fresh_blank,
-                          blank_check=blank_check, src=src)
+                          by=payload.get("by"), extra=extra, notes=notes or None,
+                          clear_review=fresh_blank, blank_check=blank_check, src=src)
+        if on_purpose:                     # a lasting note wherever the result shows
+            old = (store.samples.get(sid, db=self.db) or {}).get("review_note") or ""
+            if on_purpose not in old:
+                store.samples.update(sid, review_note=(on_purpose + ("\n" + old if old else "")),
+                                     db=self.db)
 
     def _write_final(self, sample: dict, job: dict, *, results_json: str, line: str, reason: str,
                      by: Optional[str], extra: dict, notes: Any = None,
@@ -1786,9 +1802,10 @@ class Worker:
                         or cur["current_revision"] != sample["current_revision"]):
                     raise _Stale("changed while it was being computed")
                 if blank_check is not None:
-                    names, chosen, chosen_sha = blank_check
+                    names, chosen, chosen_sha, skipped_ids = blank_check
                     now = store.samples.latest_blank(cur["instrument_id"], cur["injection_dt"], names,
-                                                     exclude_sample_id=sid, db=conn)
+                                                     exclude_sample_id=sid, exclude_ids=skipped_ids,
+                                                     db=conn)
                     if ((now["id"] if now is not None else None) != chosen
                             or (now["cdf_sha256"] if now is not None else None) != chosen_sha):
                         raise _Stale("changed while it was being computed (the blank changed)")

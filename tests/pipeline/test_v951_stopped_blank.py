@@ -70,18 +70,20 @@ def test_the_next_sample_subtracts_the_full_blank_before_the_stub(hub):
 
 
 def test_a_stub_stored_as_a_blank_before_the_fix_is_never_picked_again(hub):
-    """The live hub's sample 15420: is_blank=1 already. Checked again when it is
-    picked, it is set aside for good, with a note, and the blank before it used."""
+    """The live hub's sample 15420: is_blank=1 already. Checked again each time it would
+    be picked: skipped, noted on the sample, and the blank before it used (the re-review
+    of b9162fb: never demoted for good by the length rule)."""
     hub.gc1()
     full = hub.submit(hub.cdf("blank", injected=FULL_AT)).sample_id
     stub = hub.submit(_stub(hub, 0.012)).sample_id
     store.samples.update(stub, is_blank=1, db=hub.db)            # as v9.5.0 stored it
     sid = hub.submit(hub.cdf(injected=S_AT)).sample_id
     _run(hub)
-    assert store.get_revision(sid, db=hub.db)["blank_used"] == full
-    row = hub.sample(stub)
-    assert row["is_blank"] == 0
-    assert "stopped" in (row["review_note"] or "") and "never used as a blank" in row["review_note"]
+    rev = store.get_revision(sid, db=hub.db)
+    assert rev["blank_used"] == full
+    assert hub.sample(stub)["is_blank"] == 1
+    import json
+    assert json.loads(rev["notes"])["blank_skipped"][0]["sample_id"] == stub
 
 
 def test_with_only_a_stub_before_it_the_sample_has_no_blank_rather_than_the_stub(hub):

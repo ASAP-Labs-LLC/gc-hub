@@ -981,25 +981,31 @@ def run_end_min(path: Path) -> float:
     return float(t[-1]) if t.size else 0.0
 
 
-def full_run_min(cal_path) -> float:
-    """A full run's length: the calibration CDF's (cached on its path, time and size),
-    else ``D2887_FULL_RUN_MIN`` (none set, missing or unreadable)."""
+def calibration_run_min(cal_path) -> float | None:
+    """The calibration CDF's run length (cached on its path, time and size), or None
+    (none set, missing or unreadable)."""
     if cal_path is None:
-        return D2887_FULL_RUN_MIN
+        return None
     p = Path(cal_path)
     try:
         st = p.stat()
     except OSError:
-        return D2887_FULL_RUN_MIN
+        return None
     key = (str(p), st.st_mtime_ns, st.st_size)
     if key not in _FULL_RUN_CACHE:
         try:
             end = run_end_min(p)
         except Exception as exc:  # noqa: BLE001 - netCDF raises many kinds
             LOGGER.warning("Cannot read the calibration run %s for its length: %s", p.name, exc)
-            return D2887_FULL_RUN_MIN
-        _FULL_RUN_CACHE[key] = end if end > 0 else D2887_FULL_RUN_MIN
+            end = 0.0
+        _FULL_RUN_CACHE[key] = end if end > 0 else None
     return _FULL_RUN_CACHE[key]
+
+
+def full_run_min(cal_path) -> float:
+    """A full run's length: the calibration CDF's, else ``D2887_FULL_RUN_MIN``."""
+    v = calibration_run_min(cal_path)
+    return v if v is not None else D2887_FULL_RUN_MIN
 
 
 def run_short(path: Path, full_min: float) -> tuple | None:

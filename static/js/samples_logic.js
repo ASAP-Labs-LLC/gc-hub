@@ -87,7 +87,7 @@
         case 'raw_only':
             return { group: 'held', glyph: 'held', text: 'Held', reason: 'Held · stored without a result',
                      fix: { label: 'Re-process', action: 'reprocess' } };
-        case 'short_run':
+        case 'short_run':     // (the confirmation: computeAnywayText)
             // v9.5.2 review: far shorter than a full run (a stopped run): never a result unless asked
             return { group: 'held', glyph: 'held', text: 'Held', reason: err || 'Short run: not computed',
                      fix: { label: 'Compute anyway', action: 'reprocess-short' } };
@@ -267,6 +267,15 @@
     }
 
     /** {title, body, ok} of a bulk action's confirmation. */
+    /** v9.5.2 review: "Compute anyway" on a short run: what it means, before it is done. */
+    function computeAnywayText(r) {
+        const why = r && typeof r.error === 'string' && r.error ? r.error.replace(/^Short run: not computed \(/, '').replace(/\)$/, '') : '';
+        return { title: 'Compute ' + ((r && r.lab_id) || 'this run') + ' anyway?',
+                 body: 'This run stopped short' + (why ? ' (' + why + ')' : '') + ', so its numbers may be wrong. ' +
+                       'It is computed on purpose, and the result keeps a note saying so, with your name and the date.',
+                 ok: 'Compute anyway' };
+    }
+
     function confirmText(kind, count, filter) {
         const n = plural(count, 'sample');
         const scope = filter ? 'Every sample matching this filter: ' + filter + '. ' : '';
@@ -858,7 +867,7 @@
     const api = {
         number, plural, fmt, rowStatus, rowDetail, flagText, reviewText, injectedText,
         selection, selectedIds, toggle, extend, paint, selectShown, selectAllMatching, clear, keepOnly, bulkBar,
-        CHUNK, BULK_LIMIT, chunks, runChunks, outcomeText, filterText, confirmText, countsText,
+        CHUNK, BULK_LIMIT, chunks, runChunks, outcomeText, filterText, confirmText, countsText, computeAnywayText,
         resultRows, dataRows, d86TableNote, dataTableText, curveFromTable, historyItems, carbonTicks, CHART_CONFIG, chartLayout, step, queueItem,
         isChecked, pressBox, chartReason, backfillReason, waitingForApproval, approvalLine, vettingLine,
         OVERLAY_MAX, overlayKey, overlayState, overlayParse, overlayStringify, overlayAdd, overlayRemove, overlayClear,

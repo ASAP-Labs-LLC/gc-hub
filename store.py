@@ -1618,7 +1618,8 @@ class samples:  # noqa: N801
 
     @staticmethod
     def latest_blank(instrument_id: str, at: str, method_names: Sequence[str], *,
-                     exclude_sample_id: Optional[int] = None, db: Db = None) -> Optional[dict]:
+                     exclude_sample_id: Optional[int] = None, exclude_ids: Sequence[int] = (),
+                     db: Db = None) -> Optional[dict]:
         """The latest genuine blank (``is_blank=1``, with a stored CDF) on this
         instrument injected at or before ``at``, whose ``method_name`` is one of
         ``method_names`` (the names mapped to the sample's hub method). Blanks
@@ -1633,6 +1634,10 @@ class samples:  # noqa: N801
         if exclude_sample_id is not None:
             sql += " AND id<>?"
             args.append(exclude_sample_id)
+        skip = [int(i) for i in (exclude_ids or ())]
+        if skip:                          # v9.5.2: blanks a pick skipped (too short a run)
+            sql += f" AND id NOT IN ({_in(skip)})"
+            args.extend(skip)
         with connection(db) as conn:
             return _row(conn.execute(sql + " ORDER BY injection_dt DESC, cdf_sha256 DESC LIMIT 1", args).fetchone())
 

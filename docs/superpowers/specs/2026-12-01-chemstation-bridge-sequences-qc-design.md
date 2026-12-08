@@ -1011,9 +1011,18 @@ empty/put-back in hand is recorded (`cs_table_op`) and reported after a restart 
 copy's name, put-back takes the newest copy emptied and not back and uses `fix_left`; the
 table routes need the GC's name typed (as Abort's) and the hub compares the first rows too. A
 queued abort survives a restart (the drain record carries it), goes at once once the run has
-left RUN, and a new injection times it again. A full run is the median of the GC's recent
-complete runs (its timeline, RUN to POSTRUN, at least three), else the calibration run; every
-sample is measured against it at processing time and a short one held `short_run` ("Short
-run: not computed"; `allow_short` on a reprocess computes it; the replay's `short-run-held`).
+left RUN, and a new injection times it again. **A full run (the re-review of b9162fb)** is a
+fixed reference, never the GC's recent runs: `pipeline.full_run_ref(inst, method)` → the GC's
+own setting for the method (`cs_settings.run_minutes`, minutes 1-240), else the calibration
+run's length, else 8.0 min, with its source. Every sample is measured against it at
+processing time; one under 80 % is held `short_run` ("Short run: not computed (… a full run
+at 8.0 min, from the calibration run)"); the revision's notes record `full_run {min,
+source}` and a reprocess reuses it unless `use_current_full_run`. "Compute anyway" (a
+confirmation, `allow_short`) records "Computed on purpose though its run ends at X of Y min
+(by <name>, <date>)" in the revision's notes and the sample's review note. `_pick_blank`
+never demotes a blank: one that fails is skipped for that pick (`blank_skipped` in the
+notes); the lasting decision stays at arrival. The replay's `short-run-held` is proven
+against each case's own `run_frac` (exactly those under 80 % are held). A copy is marked
+`emptying_at` before DelTabRow, and such a copy can go back into an empty table.
 `STOPPED_DETAILS` adds ChemStation's own cut-short runs ("sequence stopped during the run",
 failed; "closed during the run", unknown).

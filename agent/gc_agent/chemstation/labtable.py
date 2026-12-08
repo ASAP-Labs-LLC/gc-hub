@@ -124,6 +124,10 @@ def empty(cl, inst, count, first, by, on_kept=None):
         names2 = first_names(cl, n2)
         if n2 != n or names2 != names:
             raise p0.Refusal(CHANGED_AFTER % (n2, _names(names2), os.path.basename(path)))
+        # the re-review of b9162fb: marked before DelTabRow, so a copy whose table was emptied
+        # when the agent stopped (before "emptied" was written) can still go back
+        k["emptying_at"] = datetime.now().isoformat(timespec="seconds")
+        p0._write_json(path, k)
         cl.send(cb.clear_rows())
         left = seqtable.row_count(cl)
         if left != 0:
@@ -145,11 +149,13 @@ def _load(path):
 
 
 def newest_to_put_back(cl):
-    """(path, copy) of the newest copy whose table was emptied and not yet put back, or
-    (None, None): a copy written for a table that was then left (it changed) is not."""
+    """(path, copy) of the newest copy whose table was emptied (or was being emptied when
+    the agent stopped) and not yet put back, or (None, None): a copy written for a table
+    that was then left (it changed) is not."""
     for path in reversed(copies(cl)):
         k = _load(path)
-        if k is not None and k.get("emptied_at") and not k.get("restored_at"):
+        if k is not None and (k.get("emptied_at") or k.get("emptying_at")) \
+                and not k.get("restored_at"):
             return path, k
     return None, None
 

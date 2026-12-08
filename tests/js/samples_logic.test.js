@@ -28,6 +28,10 @@ module.exports = async (t) => {
          { group: 'held', glyph: 'held', text: 'Held', reason: 'Short run: not computed (its run ends at 2.00 min and a full run at 8.0 min)',
            fix: { label: 'Compute anyway', action: 'reprocess-short' } });
     t.eq(L.rowStatus(row(4, { status: 'stopped' })).text, 'Stopped run');
+    const ca = L.computeAnywayText({ lab_id: '42100', error: 'Short run: not computed (its run ends at 2.00 min and a full run at 8.0 min, from the calibration run)' });
+    t.eq(ca.title, 'Compute 42100 anyway?');
+    t.eq(ca.body.startsWith('This run stopped short (its run ends at 2.00 min and a full run at 8.0 min, from the calibration run), so its numbers may be wrong.'), true);
+    t.eq(ca.ok, 'Compute anyway');
     const err = L.rowStatus(row(5, { status: 'error', error: "Couldn't read the CDF file" }));
     t.eq(err, { group: 'error', glyph: 'error', text: 'Error', reason: "Couldn't read the CDF file",
                 fix: { label: 'Re-process', action: 'reprocess' } });

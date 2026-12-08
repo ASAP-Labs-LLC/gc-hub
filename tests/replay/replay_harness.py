@@ -54,10 +54,9 @@ where numbers differ, proven by re-running v1 with the hub's input:
 ``method-excluded``,     v2.0.0 "Other methods are not processed" / no method
 ``review-method``        name is held for review
 ``truncated-refused``    v2.0.0 "Truncated CDFs are refused"
-``short-run-held``       v9.5.2 review: a run far shorter than a full run (80 %, against
-                         the reference blank's run when the GC has no recent runs on
-                         record) is held "Short run: not computed" (proven per case:
-                         the CDF's own end against the full run)
+``short-run-held``       v9.5.2 review: a run far shorter than a full run is held "Short
+                         run: not computed" (proven per case against the case's own
+                         ``run_frac``: exactly the cases under 80 % are held)
 ``no-new-row``           a duplicate file / same lab ID and time: neither side
                          writes a row
 ``both-failed``          neither side produces a result
@@ -991,13 +990,15 @@ def compare(suite: str, config: str, items: list[Item], hub: dict, v1: dict,
             add("UNEXPLAINED", "the hub wrote the wrong injection time",
                 {"InjectionDateTime": (it.expect_dt, h["row"].get("InjectionDateTime"))})
             continue
+        # v9.5.2 review: a short run is held, proven against an independent reference (the
+        # case's own run_frac: the share of a full run it keeps): exactly those under 80 %
+        frac = case.run_frac if case is not None else 1.0
         if status == "short_run" and lk["row"] is not None:
-            # v9.5.2 review: proven from the CDF itself: it ends before 80 % of a full run
-            import distill
-            m = re.search(r"a full run at ([0-9.]+) min", h.get("error") or "")
-            short = distill.run_short(it.path, float(m.group(1))) if m else None
-            add("short-run-held" if short is not None and short[0] is not None else "UNEXPLAINED",
-                f"hub held it: {h.get('error')}")
+            add("short-run-held" if frac < 0.8 else "UNEXPLAINED",
+                f"hub held it ({frac:.0%} of a full run): {h.get('error')}")
+            continue
+        if 0 < frac < 0.8 and hub_ok:
+            add("UNEXPLAINED", f"a run of {frac:.0%} of a full run was computed, not held")
             continue
         if dr.get("blank_id") != h.get("blank"):
             add("UNEXPLAINED", f"v1 was run with blank {dr.get('blank_id')}, the hub chose "

@@ -256,8 +256,14 @@
                             onclick: (ev) => ev.stopPropagation() });
         }
         return h('button', { type: 'button', className: 'fix', 'data-testid': 'row-fix', text: fix.label,
-                             onclick: (ev) => { ev.stopPropagation();
-                                 reprocess([f.sample_id], fix.action === 'reprocess-short' ? { allow_short: true } : null); } });
+                             onclick: async (ev) => {
+                                 ev.stopPropagation();
+                                 if (fix.action === 'reprocess-short') {
+                                     // v9.5.2 review: on purpose, said so for good on the result
+                                     if (!(await askConfirm(L.computeAnywayText(f)))) return;
+                                     reprocess([f.sample_id], { allow_short: true });
+                                 } else reprocess([f.sample_id]);
+                             } });
     }
 
     function renderList() {

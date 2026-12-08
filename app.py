@@ -2513,7 +2513,8 @@ def api_reprocess():
         job_ids.append(pipeline.request_reprocess(
             s["id"], by=_who(), use_current_blank=bool(body.get("use_current_blank")),
             use_current_corrections=bool(body.get("use_current_corrections")),
-            allow_short=body.get("allow_short") is True, db=db))
+            allow_short=body.get("allow_short") is True,
+            use_current_full_run=body.get("use_current_full_run") is True, db=db))
         queued.append(s["id"])
     if queued:
         LOGGER.info("Reprocess of %d sample(s) requested by %s: %s", len(queued), _who(),

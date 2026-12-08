@@ -50,7 +50,11 @@ module.exports = (t) => {
         stage: 'Data capture', run_time_min: 6.3, run_time_at: '2026-12-07 17:44:47', polled_at: '2026-12-07T17:44:47',
         expected_run_min: 11.6, vial: 1, seq_line: 1 } };
     t.eq(RV.runStatusText(cs, NOW, v => (v === 1 ? 'Blank' : null)), 'Data capture · 6:18 of about 11:36 · vial 1 (Blank)');
-    t.eq(RV.runStatusText(cs, NOW + 12000, null), 'Data capture · 6:30 of about 11:36 · vial 1 · as of 13 s ago');
+    t.eq(RV.runStatusText(cs, NOW + 12000, null), 'Data capture · 6:30 of about 11:36 · vial 1');
+    // the 30 s heartbeat: a 25 s old reading is not stale; a 65 s one says how old it is
+    t.eq(RV.runStatusText(Object.assign({}, cs, { ageS: 25 }), NOW, null).indexOf('as of'), -1);
+    t.eq(RV.runStatusText(Object.assign({}, cs, { ageS: 65 }), NOW, null).endsWith('as of 1 min ago'), true);
+    t.eq(RV.AGE_SHOWN_S, 50);
     t.eq(RV.gcStateText(cs, NOW, null, null, () => 'Blank').text, 'Data capture · 6:18 of about 11:36 · vial 1 (Blank)');
     t.eq(RV.runStatusText({ readAt: NOW, ageS: 0, block: { stage: 'Waiting for the GC to be ready' } }, NOW),
          'Waiting for the GC to be ready');

@@ -11,9 +11,11 @@ from __future__ import annotations
 
 from pipeline_helpers import SIMDIS, hub  # noqa: F401  (hub: the fixture)
 
+import json
 from datetime import datetime, timedelta
 
 import numpy as np
+import pytest
 
 import cdf_fixtures as fx
 import pipeline
@@ -39,8 +41,8 @@ def test_a_short_sample_is_held_not_computed_and_never_exported(hub):
     _run(hub)
     s = hub.sample(sid)
     assert s["status"] == "short_run"
-    assert s["error"].startswith("Short run: not computed (its run ends at 2.00 min and a full "
-                                 "run at 8.0 min)")
+    assert s["error"] == ("Short run: not computed (its run ends at 2.00 min and a full run at "
+                          "8.0 min, from the calibration run)")
     assert store.get_revision(sid, db=hub.db) is None
     assert not store.samples.is_gated(sid, db=hub.db)
 
@@ -62,9 +64,11 @@ def test_a_full_sample_is_computed_as_before(hub):
     assert hub.sample(sid)["status"] == "final"
 
 
-def _timeline_runs(hub, iid, minutes, n=3):
+def _timeline_runs(hub, iid, minutes, n=3, start=datetime(2026, 12, 1, 8, 0, 0)):
+    """``n`` complete runs of ``minutes`` on the GC's timeline (another program, bake-outs)."""
     import cs_store
-    events, seq, t = [], 0, datetime(2026, 12, 1, 8, 0, 0)
+    have = len(cs_store.timeline.list_for(iid, limit=5000, db=hub.db))
+    events, seq, t = [], have, start
     for _ in range(n):
         for frm, to, at in (("PRERUN", "RUN", t), ("RUN", "POSTRUN", t + timedelta(minutes=minutes))):
             seq += 1
@@ -74,17 +78,83 @@ def _timeline_runs(hub, iid, minutes, n=3):
     cs_store.timeline.add_many(iid, events, received_at=store.now_iso(), db=hub.db)
 
 
-def test_a_full_run_is_this_gcs_recent_runs_then_the_calibration(hub):
+# ── the re-review of b9162fb: a fixed reference, never the GC's recent runs ──
+def test_the_reference_is_the_gcs_setting_for_the_method_then_the_calibration(hub):
+    import cs_settings
+    import cs_store
     inst = hub.gc1()
-    assert round(pipeline.full_run_for(inst, hub.data, db=hub.db), 1) == 8.0   # the calibration
-    _timeline_runs(hub, "gc1", 20.0, n=2)
-    assert round(pipeline.full_run_for(inst, hub.data, db=hub.db), 1) == 8.0   # two: not enough
-    _timeline_runs(hub, "gc1", 20.0, n=3)
-    assert pipeline.full_run_for(inst, hub.data, db=hub.db) == 20.0
+    ref = pipeline.full_run_ref(inst, SIMDIS, hub.data, db=hub.db)
+    assert round(ref[0], 1) == 8.0 and ref[1] == "the calibration run"
+    _timeline_runs(hub, "gc1", 20.0, n=6)                       # never moves it
+    assert round(pipeline.full_run_ref(inst, SIMDIS, hub.data, db=hub.db)[0], 1) == 8.0
+    s = cs_settings.clean({"run_minutes": {SIMDIS: 11.6}}, base={})
+    cs_store.cs_instrument.set_settings("gc1", s, db=hub.db)
+    inst = store.instruments.get("gc1", db=hub.db)
+    assert pipeline.full_run_ref(inst, SIMDIS, hub.data, db=hub.db) == \
+        (11.6, "GC-1's run length for %s" % SIMDIS)
+    assert pipeline.full_run_ref(inst, "OTHER.M", hub.data, db=hub.db)[1] == "the calibration run"
 
 
-def test_a_blank_shorter_than_this_gcs_runs_is_no_blank(hub):
+def test_the_run_minutes_setting_is_validated():
+    import cs_settings
+    import pytest
+    for bad in ({"X": 0}, {"X": 241}, {"X": "8"}, {"": 8}, ["X"], {"X": True}):
+        with pytest.raises(cs_settings.CsSettingsError):
+            cs_settings.clean({"run_minutes": bad}, base={})
+    assert cs_settings.clean({"run_minutes": {"simdisb.m": 9}}, base={})["run_minutes"] == {"SIMDISB.M": 9}
+
+
+def test_a_full_sample_is_never_held_after_runs_of_another_program(hub):
     hub.gc1()
-    _timeline_runs(hub, "gc1", 20.0)
-    res = hub.submit(hub.cdf("blank", injected=S_AT))             # 8 min against 20
-    assert hub.sample(res.sample_id)["is_blank"] == 0
+    _timeline_runs(hub, "gc1", 20.0, n=6)                  # six runs of a 20-min program
+    sid = hub.submit(hub.cdf(injected=S_AT)).sample_id    # a normal full D2887 run (8 min)
+    _run(hub)
+    assert hub.sample(sid)["status"] == "final"
+
+
+def test_a_stored_blank_is_skipped_for_a_pick_never_demoted(hub):
+    hub.gc1()
+    b = hub.submit(hub.cdf("blank", injected=S_AT - timedelta(hours=1))).sample_id
+    stub = hub.submit(_short_sample(hub, 0.012, name="Blank")).sample_id
+    store.samples.update(stub, is_blank=1, db=hub.db)           # as v9.5.0 stored GC-2's 15420
+    sid = hub.submit(hub.cdf(injected=S_AT + timedelta(minutes=30))).sample_id
+    _run(hub)
+    rev = store.get_revision(sid, db=hub.db)
+    assert rev["blank_used"] == b
+    assert hub.sample(stub)["is_blank"] == 1                    # never demoted by the length rule
+    notes = json.loads(rev["notes"])
+    assert notes["blank_skipped"][0]["sample_id"] == stub
+    assert "a stopped run" in notes["blank_skipped"][0]["reason"]
+
+
+def test_a_reprocess_keeps_the_recorded_reference(hub):
+    import cs_settings
+    import cs_store
+    hub.gc1()
+    sid = hub.submit(hub.cdf(injected=S_AT)).sample_id
+    _run(hub)
+    rev = store.get_revision(sid, db=hub.db)
+    assert json.loads(rev["notes"])["full_run"] == {"min": pytest.approx(8.0, abs=0.01),
+                                                    "source": "the calibration run"}
+    s = cs_settings.clean({"run_minutes": {SIMDIS: 20.0}}, base={})
+    cs_store.cs_instrument.set_settings("gc1", s, db=hub.db)
+    pipeline.request_reprocess(sid, by="Ryan", db=hub.db)
+    _run(hub)
+    assert hub.sample(sid)["status"] == "final"                 # the recorded 8 min, not 20
+    pipeline.request_reprocess(sid, by="Ryan", use_current_full_run=True, db=hub.db)
+    _run(hub)
+    assert hub.sample(sid)["status"] == "final"                 # a final result stays final
+
+
+def test_computed_on_purpose_is_noted_for_good(hub):
+    hub.gc1()
+    sid = hub.submit(_short_sample(hub)).sample_id
+    _run(hub)
+    pipeline.request_reprocess(sid, by="Ryan C (10.0.0.5)", allow_short=True, db=hub.db)
+    _run(hub)
+    s = hub.sample(sid)
+    note = "Computed on purpose though its run ends at 2.00 of 8.0 min (by Ryan C, "
+    assert (s["review_note"] or "").startswith(note)
+    rev = store.get_revision(sid, db=hub.db)
+    if rev is not None:
+        assert json.loads(rev["notes"])["computed_on_purpose"].startswith(note)

@@ -65,7 +65,9 @@ def test_a_rejected_blank_is_recomputed_without_a_blank_and_noted(hub, caplog):
     assert s["status"] == "final"
     rev = _rev(hub, sid)
     assert rev["blank_used"] is None                     # never an earlier blank either
-    assert json.loads(rev["notes"]) == {"blank_rejected": {
+    notes = json.loads(rev["notes"])
+    notes.pop("full_run")                       # v9.5.2: the reference it was measured against
+    assert notes == {"blank_rejected": {
         "sample_id": blank, "reason": "blank peak height is 90% of the sample's - not a blank"}}
     assert [c[0] is None for c in calls] == [False, True]
     assert all(strict for _, strict in calls)
@@ -109,7 +111,9 @@ def test_a_good_blank_has_no_notes(hub):
     sid = hub.submit(hub.cdf(injected=datetime(2026, 9, 25, 10, 0, 0))).sample_id
     _run(hub)
     rev = _rev(hub, sid)
-    assert (rev["blank_used"], rev["notes"]) == (b, None)
+    # v9.5.2: the full run the sample was measured against is recorded; nothing about a blank
+    assert rev["blank_used"] == b
+    assert set(json.loads(rev["notes"])) == {"full_run"}
 
 
 # ── 2: an empty sample name falls back to the sender's file name (v1) ───────

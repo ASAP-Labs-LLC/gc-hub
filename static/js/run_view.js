@@ -784,7 +784,9 @@
         from when the page read it (the GC's reading plus the seconds between it and the
         GC's poll; never the browser's clock against the GC's); `nameOf(vial)` names it;
         past AGE_SHOWN_S without word, how old it is. Null without a stage. */
-    const AGE_SHOWN_S = 10;
+    // the agent's status arrives with its 30 s heartbeat: older than this only when one is
+    // missed (v9.6's STALE_S is the same 50 s)
+    const AGE_SHOWN_S = 50;
     function runStatusText(cs, nowMs, nameOf) {
         const b = cs && cs.block;
         if (!b || typeof b.stage !== 'string' || !b.stage) return null;

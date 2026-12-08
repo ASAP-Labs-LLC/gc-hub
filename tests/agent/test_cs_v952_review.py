@@ -173,3 +173,98 @@ def test_a_run_that_ends_during_the_wait_stops_at_once(tmp_path, hub, clock):
     assert _abort(kit) == "queued"
     assert kit.run_until(lambda: kit.typed("StopMethod"), dt=1.0, limit=2000)
     assert len(kit.cs.injections) == 1                       # never into the next injection
+
+
+# ── the re-review of b9162fb ────────────────────────────────────────────────
+def test_a_copy_being_emptied_when_the_agent_stopped_goes_back(tmp_path, hub, clock, monkeypatch):
+    """Item 6: DelTabRow ran, the agent stopped before it wrote that the table was
+    emptied: the copy is marked "being emptied" first, so it can still go back."""
+    kit = Kit(tmp_path, hub, clock)
+    real = phase0._write_json
+
+    def wj(path, k):
+        if k.get("emptied_at"):                       # the last write: after DelTabRow
+            raise SystemExit("the PC lost power")
+        real(path, k)
+    monkeypatch.setattr(phase0, "_write_json", wj)
+    try:
+        kit.req("empty-table", inst_name="D7096", count=2, first=["Blank", "42100"])
+    except SystemExit:
+        pass
+    monkeypatch.setattr(phase0, "_write_json", real)
+    assert kit.cs.table == []
+    k = json.load(open(_copies(kit)[0], encoding="utf-8"))
+    assert k.get("emptying_at") and not k.get("emptied_at")
+    assert kit.req("put-table-back", rid="csr_2", inst_name="D7096") == "done"
+    assert [r["SampleName"] for r in kit.cs.table] == ["Blank", "42100"]
+
+
+def test_e4_a_copy_that_doesnt_read_back_exactly_never_empties(tmp_path, hub, clock, monkeypatch):
+    """Survivor E4: the copy's numbers are checked against ChemStation's own."""
+    kit = Kit(tmp_path, hub, clock)
+    real = labtable.seqtable.read
+
+    def read(cl, n, **kw):
+        rows = real(cl, n, **kw)
+        if "Vial" in rows[0]:
+            rows[0] = dict(rows[0], Vial="3")             # a number the copy got wrong
+        return rows
+    monkeypatch.setattr(labtable.seqtable, "read", read)
+    assert kit.req("empty-table", inst_name="D7096", count=2, first=["Blank", "42100"]) != "done"
+    assert len(kit.cs.table) == 2
+
+
+def test_a4_a_sequence_that_ends_during_the_wait_ends_the_abort(tmp_path, hub, clock):
+    """Survivor A4: ChemStation's sequence ended while an abort waited for the autosampler:
+    the request ends, said so (nothing more runs), never left open."""
+    kit = TableKit(tmp_path, hub, clock)
+    kit.runner.set_sequence(7)
+    kit.hub.cs_next_script = [(200, go(BLANK, [QC]), 0)]
+    assert kit.run_until(lambda: (1, "running") in kit.reports(), dt=1.0)
+    assert _abort(kit) == "queued"
+    kit.cs.log("ACQ", "Get _SEQUENCEON==0")             # the sequence ends, the log still in RUN
+    kit.runner.step(kit.rules.state, kit.rules.feed(kit.tail.poll(), t=clock()))
+    if kit.outbox.pending():
+        kit.outbox.deliver(kit.client)
+    got = [b for r, b in kit.hub.cs_control_reports if r == "csr_1" and b["state"] == "done"]
+    assert got and "nothing more runs" in got[-1]["detail"]
+    assert kit.typed("StopMethod") == []
+
+
+def test_a5_the_agent_takes_only_a_wait_from_20_to_600_s():
+    """Survivor A5: the hub's abort_wait_s checked again on the agent."""
+    from types import SimpleNamespace
+    from gc_agent.chemstation import logbridge
+    for given, want in ((30, 30.0), (600, 600.0), (19, 60.0), (601, 60.0), (True, 60.0),
+                        ("30", 60.0), (None, 60.0)):
+        lb = SimpleNamespace(runner=SimpleNamespace(), phase0=SimpleNamespace())
+        logbridge.LogBridge._apply_abort_wait(lb, {"abort_wait_s": given})
+        assert (lb.runner.abort_wait_s, lb.phase0.abort_wait_s) == (want, want), given
+
+
+def test_r13_put_back_sets_again_what_a_write_left(tmp_path, hub, clock, monkeypatch):
+    """Survivor R13: a put-back whose first compare fails over cells the write left is
+    fixed (seqtable.fix_left), never failed outright."""
+    kit = Kit(tmp_path, hub, clock)
+    kit.req("empty-table", rid="csr_1", inst_name="D7096", count=2, first=["Blank", "42100"])
+    real_put, real_check = labtable.seqtable.put_rows, phase0._check_put_back
+    calls = {"check": 0, "fix": 0}
+
+    def put_rows(cl, rows, cells, columns, **kw):
+        real_put(cl, rows, cells, columns, **kw)
+        return {(1, "SampleName")}                         # a cell it left as it was
+
+    def check(cl, k):
+        calls["check"] += 1
+        if calls["check"] == 1:
+            raise labtable.seqtable.Mismatch("row 1 SampleName differs")
+        return real_check(cl, k)
+
+    def fix_left(cl, rows, columns, left, inst, send, recheck):
+        calls["fix"] += 1
+        recheck()
+    monkeypatch.setattr(labtable.seqtable, "put_rows", put_rows)
+    monkeypatch.setattr(phase0, "_check_put_back", check)
+    monkeypatch.setattr(labtable.seqtable, "fix_left", fix_left)
+    assert kit.req("put-table-back", rid="csr_2", inst_name="D7096") == "done"
+    assert calls == {"check": 2, "fix": 1}
