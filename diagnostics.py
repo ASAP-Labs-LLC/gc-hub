@@ -77,7 +77,8 @@ hub knows (``known_secrets``: the admin password's hash salt and digest, the
 plaintext password the route was given, token hashes, the setup code, the
 QBench pair from the store and the environment, the Selenium login from
 ``qbench_pdf_uploader.CREDENTIALS_FILE`` on the share (and the data folder),
-secret-looking settings values) are replaced by ``[REDACTED]`` in every text
+secret-looking settings values, and (v9.6) every LabVision sign-in the hub
+holds in memory, ``labvision_session.known_secrets()``) are replaced by ``[REDACTED]`` in every text
 member, case-insensitively and in JSON-escaped form too; so are the shapes of
 secrets it doesn't know (``PATTERNS``: GitHub tokens, bearer tokens, JSON
 token/password fields, the setup-code log line). A value too short or too
@@ -692,6 +693,11 @@ def known_secrets(data_dir: Path, db: Optional[Path], extra: Iterable[str] = ())
                     exact.extend(str(v) for v in row if v)
         finally:
             conn.close()
+    try:                         # v9.6: people's LabVision sign-ins, held in memory
+        import labvision_session
+        exact.extend(labvision_session.known_secrets())
+    except Exception:  # noqa: BLE001 - never let it stop a bundle
+        pass
     exact.extend(str(e) for e in extra if e)
     out = Secrets([e for e in exact if e], fragments)
     out.selenium = selenium

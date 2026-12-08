@@ -254,6 +254,28 @@ tr.drop-above td { box-shadow: inset 0 2px 0 var(--ink); }
     height: 32px; padding: 0 var(--s2); border: 1px solid var(--border); border-radius: var(--radius-md);
     background: var(--bg-card); color: var(--text); font: inherit;
 }
+/* v9.6: the inline LabVision sign-in (the card as on the sign-in page, in the shell's tokens) */
+.lv-signin { display: grid; gap: var(--s2); padding: var(--s3) var(--s4); border-bottom: 1px solid var(--border-light); }
+.lv-signin[hidden] { display: none; }
+.lv-signin h4 { margin: 0; font-size: var(--fs-md); }
+.lv-why { margin: 0; font-size: var(--fs-sm); color: var(--text); }
+.lv-cardtap {
+    display: grid; gap: 2px; width: 100%; min-height: 44px; padding: var(--s2) var(--s3); margin: 0;
+    background: var(--bg-card); color: var(--text); font: inherit; font-size: var(--fs-sm); font-weight: 600;
+    text-align: left; cursor: pointer; border: 1px dashed var(--border-strong); border-radius: var(--radius-md);
+}
+.lv-cardtap[hidden], .lv-form[hidden] { display: none; }
+.lv-cardtap:hover { border-color: var(--text-muted); }
+.lv-cardtap:focus { border-style: solid; border-color: var(--text); }
+.lv-cardtap .lv-card-ready, .lv-cardtap:focus .lv-card-idle { display: none; }
+.lv-cardtap:focus .lv-card-ready { display: block; }
+.lv-form { display: grid; gap: 4px; }
+.lv-form label { font-size: var(--fs-xs); color: var(--text-muted); }
+.gc .lv-form input { width: 100%; }
+.lv-form .btn { justify-self: start; margin-top: var(--s1); }
+.lv-msg { margin: 0; font-size: var(--fs-sm); color: var(--text-muted); min-height: 1em; }
+.lv-msg:empty { display: none; }
+.lv-msg.err { color: var(--st-error); }
 .lv-list { flex: 1; overflow: auto; margin: 0; padding: 0; list-style: none; font-size: var(--fs-sm); }
 .lv-list label { display: flex; gap: var(--s2); align-items: flex-start; padding: var(--s2) var(--s4); border-bottom: 1px solid var(--border-light); cursor: pointer; color: var(--text); }
 .lv-list label.off { color: var(--text-muted); cursor: default; }

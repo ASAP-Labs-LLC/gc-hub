@@ -1,6 +1,11 @@
 """Spec §15 LabVision: a day's D2887 samples, server-side and read-only, 8 s
 deadline, 60 s cache, one plain error sentence; already-run Lab IDs marked;
-customers never passed on. Against a local stub (LABVISION_URL)."""
+customers never passed on. Against a local stub (LABVISION_URL).
+
+v9.6: every fetch carries the asking person's own LabVision sign-in
+(``labvision_session.Credential``, ``Authorization: Bearer``), only to the
+origin that minted it; with none, LabVision is not asked and the answer says
+to sign in; an unauthenticated call never fills the cache."""
 from __future__ import annotations
 
 import json
@@ -15,6 +20,7 @@ import pytest
 from lane_h_helpers import cshub  # noqa: F401
 
 import labvision
+import labvision_session
 import settings as settings_mod
 
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -36,11 +42,17 @@ class LabVision:
                 lv.hits.append((self.path, self.headers))
                 if lv.delay:
                     time.sleep(lv.delay)
-                code, data = {"good": (200, json.dumps(BODY).encode()),
-                              "401": (401, b'{"error": "sign in"}'),
-                              "500": (500, b"boom"), "notjson": (200, b"<html>")}[lv.mode]
+                code, data, ctype = {
+                    "good": (200, json.dumps(BODY).encode(), "application/json"),
+                    "real": (200, json.dumps(REAL).encode(), "application/json"),
+                    "401": (401, b'{"error": "Sign in to LabVision to continue.", "signin": true}',
+                            "application/json"),
+                    "403json": (403, b'{"error": "Invalid or expired session."}', "application/json"),
+                    "cf-1010": (403, b"error code: 1010", "text/plain; charset=UTF-8"),
+                    "500": (500, b"boom", "application/json"),
+                    "notjson": (200, b"<html>", "application/json")}[lv.mode]
                 self.send_response(code)
-                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
@@ -56,6 +68,14 @@ class LabVision:
         self.server.server_close()
 
 
+# LabCore's real /api/samples rows: one per sample and test (LabCore.py query_database)
+REAL = {"samples": [{"sample_id": "26-1190", "customer": "Acme Fuels", "test": "D2887"},
+                    {"sample_id": "26-1190", "customer": "Acme Fuels", "test": "D2887 (repeat)"},
+                    {"sample_id": "26-1191", "customer": "Bay", "test": "D2887"}],
+        "options": {}, "matrix": {}, "meta": {"count": 3}}
+TOKEN = "5e" * 32
+
+
 @pytest.fixture()
 def lv(monkeypatch):
     s = LabVision()
@@ -65,11 +85,20 @@ def lv(monkeypatch):
     s.close()
 
 
+def cred_for(url, token=TOKEN):
+    return labvision_session.Credential(token, url, "Ryan C", 0.0)
+
+
+@pytest.fixture()
+def cred(lv):
+    return cred_for(lv.url)
+
+
 DAY = date(2026, 12, 1)
 
 
-def test_a_days_samples(cshub, lv):
-    out = labvision.samples_for_date(DAY, db=cshub.db)
+def test_a_days_samples(cshub, lv, cred):
+    out = labvision.samples_for_date(DAY, db=cshub.db, credential=cred)
     assert out["source"] == "live" and "error" not in out
     assert out["samples"] == [{"lab_id": "26-1183", "tests": ["D2887"], "already_run": None},
                               {"lab_id": "26-1184", "tests": ["D2887"], "already_run": None}]
@@ -77,50 +106,51 @@ def test_a_days_samples(cshub, lv):
     path, headers = lv.hits[0]
     assert path == "/api/samples?start=2026-12-01&end=2026-12-01&test=D2887"
     assert headers["User-Agent"].startswith("gc-hub/")
+    assert headers["Authorization"] == "Bearer " + TOKEN
 
 
-def test_already_run_is_marked(cshub, lv):
+def test_already_run_is_marked(cshub, lv, cred):
     cshub.final_sample("gc1", "26-1183", "2026-11-30 10:00:00")
-    out = labvision.samples_for_date(DAY, db=cshub.db)
+    out = labvision.samples_for_date(DAY, db=cshub.db, credential=cred)
     assert out["samples"][0]["already_run"].startswith("Ran on ")
     assert out["samples"][1]["already_run"] is None
 
 
-def test_cached_for_60_seconds(cshub, lv, monkeypatch):
+def test_cached_for_60_seconds(cshub, lv, monkeypatch, cred):
     clock = [100.0]
     monkeypatch.setattr(labvision, "_clock", lambda: clock[0])
-    labvision.samples_for_date(DAY, db=cshub.db)
-    labvision.samples_for_date(DAY, db=cshub.db)
+    labvision.samples_for_date(DAY, db=cshub.db, credential=cred)
+    labvision.samples_for_date(DAY, db=cshub.db, credential=cred)
     assert len(lv.hits) == 1
     clock[0] += 61
-    labvision.samples_for_date(DAY, db=cshub.db)
+    labvision.samples_for_date(DAY, db=cshub.db, credential=cred)
     assert len(lv.hits) == 2
 
 
-def test_a_failure_keeps_the_last_answer(cshub, lv, monkeypatch):
+def test_a_failure_keeps_the_last_answer(cshub, lv, monkeypatch, cred):
     clock = [100.0]
     monkeypatch.setattr(labvision, "_clock", lambda: clock[0])
-    labvision.samples_for_date(DAY, db=cshub.db)
+    labvision.samples_for_date(DAY, db=cshub.db, credential=cred)
     lv.mode, clock[0] = "500", clock[0] + 61
-    out = labvision.samples_for_date(DAY, db=cshub.db)
+    out = labvision.samples_for_date(DAY, db=cshub.db, credential=cred)
     assert out["source"] == "cached" and len(out["samples"]) == 2
     assert out["error"] == labvision.ERR_UNREACHABLE
 
 
-@pytest.mark.parametrize("mode,error", [("401", "ERR_SIGN_IN"), ("500", "ERR_UNREACHABLE"),
+@pytest.mark.parametrize("mode,error", [("500", "ERR_UNREACHABLE"), ("cf-1010", "ERR_UNREACHABLE"),
                                         ("notjson", "ERR_UNREADABLE")])
-def test_the_error_sentence(cshub, lv, mode, error):
+def test_the_error_sentence(cshub, lv, cred, mode, error):
     lv.mode = mode
-    out = labvision.samples_for_date(DAY, db=cshub.db)
+    out = labvision.samples_for_date(DAY, db=cshub.db, credential=cred)
     assert out == {"samples": [], "source": "unavailable", "error": getattr(labvision, error)}
     assert "127.0.0.1" not in out["error"]
 
 
-def test_the_deadline(cshub, lv, monkeypatch):
+def test_the_deadline(cshub, lv, monkeypatch, cred):
     monkeypatch.setattr(labvision, "TIMEOUT_SECONDS", 0.5)
     lv.delay = 3.0
     t0 = time.monotonic()
-    out = labvision.samples_for_date(DAY, db=cshub.db)
+    out = labvision.samples_for_date(DAY, db=cshub.db, credential=cred)
     assert time.monotonic() - t0 < 2.0 and out["error"] == labvision.ERR_UNREACHABLE
 
 
@@ -138,25 +168,90 @@ def test_the_setting():
     assert '"labvision_url" in changed and not lem_machines.valid_setting_url' in src
 
 
-def test_a_failure_pauses_asking_for_30_seconds(cshub, lv, monkeypatch):
+def test_a_failure_pauses_asking_for_30_seconds(cshub, lv, monkeypatch, cred):
     """Lane H review: like LEM's list, a failed LabVision is not asked again
     for 30 s (each open builder page would otherwise wait 8 s on it)."""
     clock = [100.0]
     monkeypatch.setattr(labvision, "_clock", lambda: clock[0])
     lv.mode = "500"
-    first = labvision.samples_for_date(DAY, db=cshub.db)
+    first = labvision.samples_for_date(DAY, db=cshub.db, credential=cred)
     assert first["error"] == labvision.ERR_UNREACHABLE and len(lv.hits) == 1
     clock[0] += 10
-    again = labvision.samples_for_date(date(2026, 12, 2), db=cshub.db)
+    again = labvision.samples_for_date(date(2026, 12, 2), db=cshub.db, credential=cred)
     assert again == {"samples": [], "source": "unavailable", "error": labvision.ERR_UNREACHABLE}
     assert len(lv.hits) == 1
     lv.mode = "good"
     clock[0] += 21
-    assert labvision.samples_for_date(DAY, db=cshub.db)["source"] == "live" and len(lv.hits) == 2
+    assert labvision.samples_for_date(DAY, db=cshub.db, credential=cred)["source"] == "live" and len(lv.hits) == 2
 
 
-def test_the_cache_keeps_14_days_at_most(cshub, lv):
+def test_the_cache_keeps_14_days_at_most(cshub, lv, cred):
     for d in range(1, 21):
-        labvision.samples_for_date(date(2026, 11, d), db=cshub.db)
+        labvision.samples_for_date(date(2026, 11, d), db=cshub.db, credential=cred)
     assert len(labvision._cache) <= labvision.CACHE_DAYS == 14
     assert (labvision.resolve_url({}), "2026-11-20") in labvision._cache
+
+
+# ── v9.6: the person's own sign-in ──────────────────────────────────────────
+
+@pytest.mark.parametrize("missing", ["none", "admin"])
+def test_no_sign_in_never_asks_labvision(cshub, lv, missing):
+    out = labvision.samples_for_date(DAY, db=cshub.db, credential=None, missing=missing)
+    assert lv.hits == []
+    assert out["samples"] == [] and out["sign_in"] == {"reason": missing, "can_sign_in": True}
+    assert out["error"] == labvision.SIGN_IN_WORDS[missing]
+    assert labvision._cache == {}
+
+
+@pytest.mark.parametrize("mode,why", [("401", "401"), ("403json", "json 403")])
+def test_labvision_refusing_the_sign_in_asks_for_a_new_one(cshub, lv, cred, mode, why):
+    lv.mode = mode
+    dropped = []
+    out = labvision.samples_for_date(DAY, db=cshub.db, credential=cred,
+                                     on_rejected=lambda: dropped.append(True))
+    assert dropped == [True], why
+    assert out["sign_in"] == {"reason": "expired", "can_sign_in": True}
+    assert out["error"] == labvision.SIGN_IN_WORDS["expired"] and out["samples"] == []
+    assert labvision._cache == {} and labvision._failed == {}
+    # one person's ended sign-in never holds back the next person's list
+    lv.mode = "good"
+    again = labvision.samples_for_date(DAY, db=cshub.db, credential=cred_for(lv.url, "77" * 32))
+    assert again["source"] == "live" and len(again["samples"]) == 2
+
+
+def test_the_token_only_goes_back_where_it_came_from(cshub, lv):
+    other = cred_for("https://labvision.asaplabs.net")
+    out = labvision.samples_for_date(DAY, db=cshub.db, credential=other)
+    assert lv.hits == []
+    assert out["sign_in"] == {"reason": "elsewhere", "can_sign_in": False}
+    assert out["error"] == labvision.SIGN_IN_WORDS["elsewhere"]
+
+
+def test_a_fresh_list_is_shared_but_never_filled_without_a_sign_in(cshub, lv, cred, monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(labvision, "_clock", lambda: clock[0])
+    labvision.samples_for_date(DAY, db=cshub.db, credential=cred)
+    # the list isn't per-person: a fresh one serves someone with no sign-in
+    out = labvision.samples_for_date(DAY, db=cshub.db, credential=None, missing="admin")
+    assert out["source"] == "live" and len(out["samples"]) == 2 and "sign_in" not in out
+    assert len(lv.hits) == 1
+    # once it is old, the same person is asked to sign in, and sees the old list meanwhile
+    clock[0] += 61
+    stale = labvision.samples_for_date(DAY, db=cshub.db, credential=None, missing="admin")
+    assert len(lv.hits) == 1
+    assert stale["source"] == "cached" and len(stale["samples"]) == 2
+    assert stale["sign_in"]["reason"] == "admin"
+
+
+def test_labcores_real_rows(cshub, lv, cred):
+    lv.mode = "real"
+    out = labvision.samples_for_date(DAY, db=cshub.db, credential=cred)
+    assert out["samples"] == [
+        {"lab_id": "26-1190", "tests": ["D2887", "D2887 (repeat)"], "already_run": None},
+        {"lab_id": "26-1191", "tests": ["D2887"], "already_run": None}]
+    assert "Acme" not in json.dumps(out) and "Bay" not in json.dumps(out)
+
+
+def test_the_sign_in_words_are_plain():
+    for key, text in labvision.SIGN_IN_WORDS.items():
+        assert len(text) <= 160 and "token" not in text.lower() and "401" not in text, key

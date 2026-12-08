@@ -1,5 +1,6 @@
 /* card_scan.js: the sign-in page's card reader, as pure logic (window.GCCardScan
-   in the browser, module.exports for tests/js/card_scan.test.js).
+   in the browser, module.exports for tests/js/card_scan.test.js), plus attach(),
+   its DOM wiring (v9.6: shared by login.js and the inline LabVision sign-in).
 
    The reader is a keyboard wedge: it "types" the card number and Enter in a
    burst a few milliseconds apart. login.js feeds every keydown here with the
@@ -122,7 +123,99 @@
         };
     }
 
-    const api = { create, GAP_MS, MIN_LEN, IDLE_MS, SECRET_CARD };
+    /** The DOM wiring, shared by the sign-in page (login.js) and v9.6's inline
+        LabVision sign-in (sequence_builder.js). o = {card: the tap area (a
+        button), onCard(code), scope?: only keys typed while the focus is inside
+        it count (default: the whole page)}. Every keydown goes through
+        create()'s rules; a burst typed into a field is taken back out of it
+        and the field left as it was; held keys go back to their field on a
+        click, the field losing focus, a pause, or flush() (call it before a
+        form is submitted). Returns {flush, detach}. */
+    function attach(o) {
+        const scanner = create();
+        const card = o.card;
+        const scope = o.scope || null;
+        let snap = null;          // the field a run started in: {el, value, start, end}
+        let timer = null;
+
+        function whereOf(el) {
+            if (el === card) return 'card';
+            if (el && el.tagName === 'INPUT' && el.type === 'password') return 'secret';   // digits only
+            if (el && el.tagName === 'INPUT' && el.type === 'text') return 'field';
+            return 'other';
+        }
+        const isField = (w) => w === 'field' || w === 'secret';
+        const inScope = (el) => !scope || (!!el && scope.contains(el));
+
+        function apply(acts) {
+            for (const a of acts) {
+                if (a.type === 'start') {
+                    const el = document.activeElement;
+                    snap = isField(whereOf(el))
+                        ? { el, value: el.value, start: el.selectionStart, end: el.selectionEnd } : null;
+                } else if (a.type === 'hold' || a.type === 'scan') {
+                    // the burst's first key was typed before it was a burst: take it back
+                    if (snap) {
+                        snap.el.value = snap.value;
+                        snap.el.setSelectionRange(snap.start, snap.end);
+                    }
+                    if (a.type === 'scan') {
+                        snap = null;
+                        o.onCard(a.code);
+                    }
+                } else if (a.type === 'flush') {
+                    // not a card after all: the keys go where they were typed
+                    if (snap) {
+                        snap.el.setRangeText(a.chars, snap.start, snap.end, 'end');
+                        snap.el.dispatchEvent(new Event('input', { bubbles: true }));
+                    }
+                    snap = null;
+                } else if (a.type === 'card') {
+                    o.onCard(a.code);
+                }
+            }
+        }
+
+        function arm() {
+            clearTimeout(timer);
+            if (!scanner.held()) return;
+            timer = setTimeout(() => {
+                const acts = scanner.expire(performance.now());
+                if (acts.length) apply(acts); else arm();
+            }, GAP_MS + 10);
+        }
+
+        function onKey(ev) {
+            if (ev.isComposing || !inScope(document.activeElement)) return;
+            // a shortcut, or a key held down (auto-repeat: a reader never sends one), is not a character
+            const r = scanner.key(ev.key, ev.timeStamp, whereOf(document.activeElement),
+                                  ev.ctrlKey || ev.metaKey || ev.altKey || ev.repeat);
+            if (r.prevent) ev.preventDefault();
+            apply(r.acts);
+            arm();
+        }
+        // held keys go back before anything else can read the field
+        const onPointer = () => apply(scanner.flush());
+        const onFocusOut = (ev) => { if (snap && ev.target === snap.el) apply(scanner.flush()); };
+        // Safari does not focus a button on click
+        const onClick = () => card.focus();
+        document.addEventListener('keydown', onKey, true);
+        document.addEventListener('pointerdown', onPointer, true);
+        document.addEventListener('focusout', onFocusOut, true);
+        card.addEventListener('click', onClick);
+        return {
+            flush: () => apply(scanner.flush()),
+            detach() {
+                clearTimeout(timer);
+                document.removeEventListener('keydown', onKey, true);
+                document.removeEventListener('pointerdown', onPointer, true);
+                document.removeEventListener('focusout', onFocusOut, true);
+                card.removeEventListener('click', onClick);
+            },
+        };
+    }
+
+    const api = { create, attach, GAP_MS, MIN_LEN, IDLE_MS, SECRET_CARD };
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
     else root.GCCardScan = api;
 })(typeof window !== 'undefined' ? window : this);

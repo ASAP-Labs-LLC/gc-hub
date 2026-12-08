@@ -5,7 +5,23 @@ through ``lem_machines.fetch_json`` (no proxy, no redirects, 8 s hard
 deadline, 1 MB, ``User-Agent: gc-hub/<version>``), 60 s cache per day, the
 last answer kept when LabVision fails. ``LABVISION_URL`` (environment) wins
 over the ``labvision_url`` setting (admin, not this machine); tests point it
-at a stub. Only Lab IDs and test names are passed on (no customers)."""
+at a stub. Only Lab IDs and test names are passed on (no customers).
+
+**v9.6: the person's own sign-in.** From the internet LabVision answers
+``/api/samples`` only with a signed-in LabLink session (LabCore's
+``remote_access``: 401 ``{"error": "Sign in to LabVision to continue.",
+"signin": true}`` otherwise). Every fetch carries the asking person's
+``labvision_session.Credential`` as ``Authorization: Bearer <token>``, and
+only to the origin that minted it (an admin-set ``labvision_url`` elsewhere
+never receives it: ``elsewhere``). With no credential LabVision is not asked
+at all; the answer has ``sign_in: {reason, can_sign_in}`` (``none``,
+``admin`` for the break-glass session, ``expired`` when LabVision refused it:
+401, or a 403 with a JSON body (a Cloudflare 403 is "couldn't reach")) and
+its plain words in ``error``, and the page offers an inline sign-in. A
+refused credential is dropped (``on_rejected``) and holds nobody else back
+(only a network failure pauses asking for 30 s). The list is not per-person
+data, so a fresh cached day serves anyone signed in to the hub; only an
+authenticated answer ever fills the cache."""
 from __future__ import annotations
 
 import logging
@@ -19,6 +35,7 @@ from typing import Any, Callable, Mapping, Optional
 
 import admin_auth
 import cs_rules
+import labcore_auth
 import lem_machines
 import store
 from cs_status import BadRequest
@@ -37,6 +54,14 @@ MAX_SAMPLES = 1000
 ERR_UNREACHABLE = "LabVision could not be reached."
 ERR_UNREADABLE = "LabVision's answer could not be read."
 ERR_SIGN_IN = "LabVision asked for a sign-in, so the hub can't list its samples yet."
+# v9.6: why the list needs a sign-in, in plain words (the page shows them as they are)
+SIGN_IN_WORDS = {
+    "none": "Sign in to LabVision to see its samples. The hub asks again after it restarts.",
+    "admin": "You signed in with the admin password. Sign in to LabVision to see its samples.",
+    "expired": "Your LabVision sign-in has ended. Sign in again to see its samples.",
+    "elsewhere": ("The LabVision address in Settings isn't where people sign in, so the hub "
+                  "can't use your sign-in there. Ask an admin to check it."),
+}
 _LAB_KEYS = ("lab_id", "labId", "sample_id", "sampleId", "id")
 
 _lock = threading.Lock()
@@ -78,28 +103,55 @@ def normalise(payload: Any) -> list:
         raise lem_machines.Unreadable("no sample list")
     out, seen = [], set()
     for it in items:
-        if len(out) >= MAX_SAMPLES:
-            break
         if not isinstance(it, dict):
             continue
         lab = next((it[k] for k in _LAB_KEYS
                     if isinstance(it.get(k), (str, int)) and not isinstance(it.get(k), bool)), None)
         lab = str(lab).strip() if lab is not None else ""
-        if not cs_rules.valid_sample_name(lab) or lab.casefold() in seen:
+        if not cs_rules.valid_sample_name(lab):
             continue
-        seen.add(lab.casefold())
+        if len(out) >= MAX_SAMPLES and lab.casefold() not in seen:
+            continue
         tests = []
-        for t in it.get("tests") or []:
+        raw_tests = it.get("tests") if isinstance(it.get("tests"), list) else []
+        if isinstance(it.get("test"), str):          # LabCore's rows: one per sample and test
+            raw_tests = raw_tests + [it["test"]]
+        for t in raw_tests:
             name = t if isinstance(t, str) else (
                 (t.get("name") or t.get("test") or t.get("test_name")) if isinstance(t, dict) else None)
             if isinstance(name, str) and name.strip():
                 tests.append(name.strip()[:200])
+        key = lab.casefold()
+        if key in seen:                              # the same sample again: its other tests
+            row = next(o for o in out if o["lab_id"].casefold() == key)
+            row["tests"] = (row["tests"] + [t for t in tests if t not in row["tests"]])[:20]
+            continue
+        seen.add(key)
         out.append({"lab_id": lab, "tests": tests[:20]})
     return out
 
 
-def _fetch(url: str) -> Any:
-    return lem_machines.fetch_json(url, timeout=TIMEOUT_SECONDS)
+def _fetch(url: str, headers: Optional[Mapping] = None) -> Any:
+    return lem_machines.fetch_json(url, timeout=TIMEOUT_SECONDS, headers=headers)
+
+
+def _signed_in_refusal(exc: urllib.error.HTTPError) -> bool:
+    """LabVision refused the sign-in: a 401, or a 403 with a JSON body (a
+    Cloudflare 403 is plain text or a page: LabVision couldn't be reached)."""
+    if exc.code == 401:
+        return True
+    if exc.code != 403:
+        return False
+    ctype = (exc.headers.get("Content-Type") if exc.headers is not None else "") or ""
+    return "json" in ctype.lower() and not (exc.headers.get("cf-mitigated"))
+
+
+def _sign_in(reason: str, hit, db) -> dict:
+    out = {"samples": _annotate(hit[1], db) if hit is not None else [],
+           "source": "cached" if hit is not None else "unavailable",
+           "error": SIGN_IN_WORDS[reason],
+           "sign_in": {"reason": reason, "can_sign_in": reason != "elsewhere"}}
+    return out
 
 
 def _annotate(samples: list, db) -> list:
@@ -111,10 +163,17 @@ def _annotate(samples: list, db) -> list:
     return [dict(s, already_run=ran.get(s["lab_id"])) for s in samples]
 
 
-def samples_for_date(day: date, *, db=None, now=None, fetch: Optional[Callable] = None) -> dict:
-    """``{"samples": [...], "source": live|cached|unavailable, "error"?}``."""
+def samples_for_date(day: date, *, db=None, now=None, fetch: Optional[Callable] = None,
+                     credential=None, missing: str = "none",
+                     on_rejected: Optional[Callable[[], Any]] = None) -> dict:
+    """``{"samples": [...], "source": live|cached|unavailable, "error"?,
+    "sign_in"?: {reason, can_sign_in}}``. ``credential``: the asking person's
+    ``labvision_session.Credential`` (None: ``missing`` says why: ``none`` or
+    ``admin``); ``on_rejected`` is called when LabVision refuses it."""
     if not isinstance(day, date):
         raise BadRequest("date must be YYYY-MM-DD")
+    if missing not in ("none", "admin"):
+        missing = "none"
     import settings
     db = _db(db)
     base = resolve_url(settings.load_settings())
@@ -123,6 +182,10 @@ def samples_for_date(day: date, *, db=None, now=None, fetch: Optional[Callable] 
         hit = _cache.get(key)
     if hit is not None and _clock() - hit[0] <= CACHE_SECONDS:
         return {"samples": _annotate(hit[1], db), "source": "live"}
+    if credential is None:
+        return _sign_in(missing, hit, db)
+    if labcore_auth.origin_of(base) != getattr(credential, "origin", None):
+        return _sign_in("elsewhere", hit, db)
     with _lock:
         failed = _failed.get(base)
     if failed is not None and _clock() - failed[0] < RETRY_AFTER_FAILURE_SECONDS:
@@ -133,9 +196,18 @@ def samples_for_date(day: date, *, db=None, now=None, fetch: Optional[Callable] 
                                    + [("test", t) for t in D2887_TESTS])
     error = None
     try:
-        samples = normalise((fetch or _fetch)(f"{base}{PATH}?{query}"))
+        samples = normalise((fetch or _fetch)(f"{base}{PATH}?{query}",
+                                              {"Authorization": "Bearer " + credential.token}))
     except urllib.error.HTTPError as exc:
-        error = ERR_SIGN_IN if exc.code in (401, 403) else ERR_UNREACHABLE
+        if _signed_in_refusal(exc):
+            log.info("LabVision refused the sign-in of %s; asking for a new one", credential.name)
+            if on_rejected is not None:
+                try:
+                    on_rejected()
+                except Exception:  # noqa: BLE001
+                    log.exception("could not drop a refused LabVision sign-in")
+            return _sign_in("expired", hit, db)
+        error = ERR_UNREACHABLE
     except lem_machines.Unreadable:
         error = ERR_UNREADABLE
     except Exception as exc:  # noqa: BLE001 - network, deadline

@@ -74,6 +74,19 @@ tracker, which skips its non-activity paths). Sign out is ``POST
 **Logging**: a sign-in logs the name, method and client address; a failed
 one logs the address, the method and ``sha256(username)[:8]`` — never the
 username, a card code or a password. The cookie value is never logged.
+
+**v9.6: the person's own LabVision session** (``labvision_session``). A
+password or card sign-in keeps the token LabCore answered with, in memory,
+for the new session's row id (never stored, logged or sent to the browser);
+the break-glass has none. It is dropped with the session: sign-out (which
+also ends it at LabVision), ``revoke``/``revoke_name``/``revoke_method``, a
+new sign-in that revokes the browser's old session, ``lookup`` finding the
+session expired, and ``sweep_labvision`` (the refresher, every minute) for
+sessions that ended unseen. ``POST /api/labvision/sign-in`` (session; JSON
+``{username, password}`` or ``{code}``; the sign-in throttle and the
+https-through-the-tunnel rule) asks LabCore again and keeps the new token for
+the caller's own session without touching that session: the "From LabVision"
+list's inline sign-in.
 """
 from __future__ import annotations
 
@@ -91,6 +104,7 @@ from flask import Blueprint, g, jsonify, make_response, redirect, render_templat
 
 import admin_auth
 import labcore_auth
+import labvision_session
 import netctx
 import store
 
@@ -212,12 +226,13 @@ def clear_cache() -> None:
 
 def reset() -> None:
     """Forget everything held in memory (tests): the cache, the noted
-    activity and the sign-in throttle."""
+    activity, the sign-in throttle and the LabVision sign-ins."""
     with _lock:
         _cache.clear()
         _seen.clear()
         _pending.clear()
     throttle.clear()
+    labvision_session.clear()
 
 
 def _cache_get(h: str) -> Optional[dict]:
@@ -310,6 +325,27 @@ def _refresh_loop() -> None:
             flush_seen()
         except Exception:  # noqa: BLE001
             log.exception("session refresher failed")
+        try:
+            sweep_labvision()
+        except Exception:  # noqa: BLE001
+            log.exception("LabVision sign-in sweep failed")
+
+
+def session_alive(session_id: int) -> Optional[bool]:
+    """Is hub session ``session_id`` still live (not revoked, not past its
+    expiry, not idle out)? ``None`` when the store can't say."""
+    try:
+        row = store.web_sessions.get(int(session_id), db=_db())
+    except Exception:  # noqa: BLE001 - the store is down: ask again next round
+        return None
+    return row is not None and _valid(_row_view(row), _clock())
+
+
+def sweep_labvision() -> int:
+    """Drop the LabVision sign-ins of hub sessions that have ended."""
+    if not labvision_session.held_count():
+        return 0
+    return labvision_session.sweep(session_alive)
 
 
 def _ensure_refresher() -> None:
@@ -356,7 +392,10 @@ def lookup(token: Optional[str]) -> Optional[dict]:
             return None
         view = _row_view(row)
         _cache_put(h, view)
-    return view if _valid(view, _clock()) else None
+    if _valid(view, _clock()):
+        return view
+    labvision_session.forget(view["id"])          # v9.6: ended with its session
+    return None
 
 
 def _resolve() -> Optional[dict]:
@@ -622,14 +661,32 @@ def _revoke_presented() -> None:
             row = store.web_sessions.get_by_hash(h, db=_db())
             if row is not None and not row["revoked_at"]:
                 store.web_sessions.revoke(row["id"], db=_db())
+            if row is not None:
+                labvision_session.forget(row["id"])
         except Exception:  # noqa: BLE001 - best effort; the new session still starts
             log.exception("could not revoke the previous session")
         with _lock:
             _cache.pop(h, None)
 
 
-def _start_session(name: str, method: str, next_url: str):
-    """Mint a session for ``name``; the response sets its cookie."""
+def _keep_labvision(session_id: int, signed: Any, *, why: str) -> bool:
+    """v9.6: hold LabCore's token from ``signed`` (a ``labcore_auth.SignIn``)
+    for hub session ``session_id``; logged by name, never the token."""
+    token = getattr(signed, "token", None)
+    if not token:
+        return False
+    kept = labvision_session.put(session_id, token, origin=signed.origin or "",
+                                 name=signed.name)
+    if kept:
+        log.info("LabVision sign-in of %s kept for hub session %s (%s)", signed.name,
+                 session_id, why)
+        _ensure_refresher()
+    return kept
+
+
+def _start_session(name: str, method: str, next_url: str, labvision: Any = None):
+    """Mint a session for ``name``; the response sets its cookie. ``labvision``:
+    the ``labcore_auth.SignIn`` whose LabVision session to keep (v9.6)."""
     proxied = netctx.is_proxied()
     https = netctx.is_https()
     _revoke_presented()
@@ -637,12 +694,19 @@ def _start_session(name: str, method: str, next_url: str):
     lifetime = ABSOLUTE_PROXIED_SECONDS if proxied else ABSOLUTE_SECONDS
     now = _clock()
     try:
-        store.web_sessions.add(_hash(token), name=name, method=method,
-                               ip=netctx.client_ip(), user_agent=request.headers.get("User-Agent"),
-                               expires_at=_iso(now + lifetime), created_at=_iso(now), db=_db())
+        sid = store.web_sessions.add(_hash(token), name=name, method=method,
+                                     ip=netctx.client_ip(),
+                                     user_agent=request.headers.get("User-Agent"),
+                                     expires_at=_iso(now + lifetime), created_at=_iso(now),
+                                     db=_db())
     except Exception:  # noqa: BLE001
         log.exception("could not store a new session")
+        if labvision is not None and getattr(labvision, "token", None):
+            labvision_session.sign_out(labvision_session.Credential(
+                labvision.token, labvision.origin or "", labvision.name, now))
         return _err("The hub's database is unavailable; try again shortly.", 503)
+    if labvision is not None:
+        _keep_labvision(sid, labvision, why="hub sign-in")
     log.info("sign-in: %s (%s) from %s%s", name, method, netctx.client_ip(),
              " via Cloudflare" if proxied else "")
     resp = make_response(jsonify({"ok": True, "name": name, "method": method,
@@ -673,7 +737,10 @@ def _throttled(wait: float):
 
 
 def _labcore_sign_in(method: str, ask, user_key: str, next_url: str, failed_message: str,
-                     detail: str = ""):
+                     detail: str = "", after=None):
+    """Ask LabCore (``ask`` → a ``labcore_auth.SignIn`` or None) behind the
+    throttle; then start a session, or ``after(signed)`` (the inline
+    LabVision sign-in, v9.6)."""
     ip_key = netctx.throttle_key(netctx.client_ip())
     pair = f"pair:{ip_key}:{user_key}"
     keys = [(pair, LoginThrottle.PAIR_LIMIT), (f"ip:{ip_key}", LoginThrottle.IP_LIMIT)]
@@ -684,17 +751,19 @@ def _labcore_sign_in(method: str, ask, user_key: str, next_url: str, failed_mess
     outcome = "refund"
     try:
         try:
-            name = ask()
+            signed = ask()
         except labcore_auth.LabCoreUnavailable as exc:
             return _labcore_down(exc, method)
-        if not name:
+        if not signed:
             outcome = "fail"
             log.warning("failed sign-in (%s) from %s%s", method, netctx.client_ip(), detail)
             return _err(failed_message, 401)
         outcome = "ok"
     finally:
         throttle.finish(ticket, outcome, reset=(pair,))
-    return _start_session(name, method, next_url)
+    if after is not None:
+        return after(signed)
+    return _start_session(signed.name, method, next_url, labvision=signed)
 
 
 @bp.route("/api/login", methods=["POST"])
@@ -714,7 +783,7 @@ def api_login():
         return _err("That username or password is too long.", 400)
     uh = _user_hash(username)
     return _labcore_sign_in("password",
-                            lambda: labcore_auth.authenticate_user(username, password),
+                            lambda: labcore_auth.sign_in_user(username, password),
                             uh, body.get("next"), "Wrong username or password.",
                             f", user#{uh[:8]}")
 
@@ -732,7 +801,7 @@ def api_login_card():
         return _err("No card code received.", 400)     # a stray Enter is not an attempt
     if len(code) > 256:
         return _err("That card code is too long.", 400)
-    return _labcore_sign_in("card", lambda: labcore_auth.authenticate_card(code), "card",
+    return _labcore_sign_in("card", lambda: labcore_auth.sign_in_card(code), "card",
                             body.get("next"), "Card not recognised.")
 
 
@@ -761,6 +830,59 @@ def api_login_admin():
     return _start_session(ADMIN_NAME, "admin", body.get("next"))
 
 
+LABVISION_SIGN_IN_ASK = "Enter your LabLink username and password, or tap your card."
+LABVISION_DOWN = "LabVision can't be reached. Try again in a minute."
+LABVISION_NO_SESSION = "LabVision signed you in but gave the hub nothing it can use. Try again."
+
+
+@bp.route("/api/labvision/sign-in", methods=["POST"])
+def api_labvision_sign_in():
+    """v9.6: the "From LabVision" list's inline sign-in. Keeps the caller's
+    own LabVision session for their hub session; the hub session itself (its
+    name, cookie and expiry) is unchanged."""
+    s = current_user()
+    if s is None:                       # the gate refuses first; kept for safety
+        return _login_required()
+    refused = _refuse_plain_http_through_tunnel()
+    if refused:
+        return refused
+    body, err = _body()
+    if err:
+        return err
+    code = body.get("code")
+    username, password = body.get("username"), body.get("password")
+    if isinstance(code, str) and code.strip():
+        if len(code) > 256:
+            return _err("That card code is too long.", 400)
+        method, ask, key, wrong = ("card", lambda: labcore_auth.sign_in_card(code), "card",
+                                   "Card not recognised.")
+        detail = ""
+    elif (isinstance(username, str) and username.strip()
+          and isinstance(password, str) and password):
+        if len(username) > 200 or len(password) > 1024:
+            return _err("That username or password is too long.", 400)
+        uh = _user_hash(username)
+        method, ask, key, wrong = ("password",
+                                   lambda: labcore_auth.sign_in_user(username, password), uh,
+                                   "Wrong username or password.")
+        detail = f", user#{uh[:8]}"
+    else:
+        return _err(LABVISION_SIGN_IN_ASK, 400)
+
+    def keep(signed):
+        if not _keep_labvision(s["id"], signed, why=f"LabVision sign-in by {s['name']}"):
+            log.warning("LabVision sign-in (%s) for hub session %s gave no usable session",
+                        method, s["id"])
+            return _err(LABVISION_NO_SESSION, 502)
+        return jsonify({"ok": True, "name": signed.name})
+
+    resp = _labcore_sign_in(method, ask, key, "/", wrong, detail, after=keep)
+    body_json = resp[0].get_json(silent=True) if isinstance(resp, tuple) else None
+    if isinstance(body_json, dict) and body_json.get("labcore_unavailable"):
+        return _err(LABVISION_DOWN, 503, labcore_unavailable=True)
+    return resp
+
+
 @bp.route("/api/logout", methods=["POST"])
 def api_logout():
     s = current_user()
@@ -772,6 +894,7 @@ def api_logout():
             return _err("The hub's database is unavailable; try again shortly.", 503)
         with _lock:
             _cache.pop(s["token_hash"], None)
+        labvision_session.forget(s["id"])        # v9.6: and ended at LabVision
         log.info("sign-out: %s from %s", s["name"], netctx.client_ip())
     resp = make_response(jsonify({"ok": True}))
     for name in (COOKIE_HTTP, COOKIE_HTTPS):
@@ -819,18 +942,21 @@ def active_sessions() -> list:
 def revoke(session_id: int) -> bool:
     ok = store.web_sessions.revoke(int(session_id), db=_db())
     clear_cache()
+    labvision_session.forget(int(session_id))
     return ok
 
 
 def revoke_name(name: str) -> list:
     ids = store.web_sessions.revoke_name(name, db=_db())
     clear_cache()
+    labvision_session.forget_many(ids)
     return ids
 
 
 def revoke_method(method: str) -> list:
     ids = store.web_sessions.revoke_method(method, db=_db())
     clear_cache()
+    labvision_session.forget_many(ids)
     return ids
 
 

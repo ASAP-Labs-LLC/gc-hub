@@ -1,6 +1,7 @@
 /* sequence_builder.js (v9 lane U): the sequence builder, a sheet over the run
    page (spec §7, §16; the approved builder-v2 mockup): the run order and the
-   scan box in one panel, Upload CSV, From LabVision (a drawer by date), vial
+   scan box in one panel, Upload CSV, From LabVision (a drawer by date; v9.6:
+   with the person's own LabVision sign-in, asked for in the drawer), vial
    cells (typing pins a vial; clearing unpins), + to add below a row, × to
    remove, drag or arrow keys on the grip to reorder, the tray beside (a row
    lights its vial), the duration and "done ~… if started now", Check & start,
@@ -521,7 +522,58 @@
         return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
     }
 
-    async function loadLabVision() {
+    // v9.6: LabVision lists its samples only for the person's own sign-in. The hub
+    // keeps it for the hub session; when there is none (the break-glass, a hub
+    // restart) or LabVision ended it, the drawer says so and signs in right here
+    // (POST /api/labvision/sign-in: the hub session stays as it is), then asks again.
+    let lvScan = null;
+    let lvBusy = false;
+    function lvSay(text, bad) {
+        $('lv-msg').textContent = text || '';
+        $('lv-msg').className = 'lv-msg' + (bad ? ' err' : '');
+    }
+    function showSignIn(why, signIn, focusCard) {
+        const box = $('lv-signin');
+        const can = !!(signIn && signIn.can_sign_in);
+        box.hidden = false;
+        $('lv-why').textContent = why;
+        $('lv-card').hidden = !can;
+        $('lv-form').hidden = !can;
+        if (can && !lvScan && window.GCCardScan) {
+            lvScan = window.GCCardScan.attach({ card: $('lv-card'), scope: box, onCard: (code) => lvSignIn({ code }) });
+        }
+        if (can && focusCard) $('lv-card').focus();
+    }
+    function hideSignIn() {
+        $('lv-signin').hidden = true;
+        lvSay('');
+    }
+    async function lvSignIn(body) {
+        if (lvBusy) return;
+        lvBusy = true;
+        $('lv-go').disabled = true;
+        lvSay('Signing in to LabVision…');
+        try {
+            const r = await fetch('/api/labvision/sign-in', {
+                method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                body: JSON.stringify(body) });
+            const j = (await window.GCSession.readJson(r)).body || {};
+            if (r.ok && !j.error) {
+                hideSignIn();
+                S.toast('Signed in to LabVision as ' + (j.name || 'you') + '.');
+                loadLabVision();
+                return;
+            }
+            lvSay(j.error || ('The hub answered HTTP ' + r.status + '.'), true);
+        } catch (e) {
+            lvSay("The hub can't be reached (" + ((e && e.message) || 'no answer') + '). Try again.', true);
+        } finally {
+            lvBusy = false;
+            $('lv-go').disabled = false;
+        }
+    }
+
+    async function loadLabVision(opened) {
         const list = $('lv-list');
         list.replaceChildren(h('li', { className: 'empty', text: 'Asking LabVision…' }));
         let r;
@@ -533,7 +585,17 @@
             return;
         }
         const body = r.body || {};
-        if (r.status !== 200 || body.error) {
+        if (r.status === 200 && body.sign_in) {
+            // the words say why; a list kept from earlier still shows under them
+            showSignIn(String(body.error || 'Sign in to LabVision to see its samples.'), body.sign_in, opened === true);
+            if (!(body.samples || []).length) {
+                list.replaceChildren(h('li', { className: 'empty', text: body.sign_in.can_sign_in
+                    ? 'Its samples show here once you are signed in. Or scan or paste the Lab IDs instead.'
+                    : 'Scan or paste the Lab IDs instead.' }));
+                return;
+            }
+        } else hideSignIn();
+        if (r.status !== 200 || (body.error && !body.sign_in)) {
             list.replaceChildren(h('li', { className: 'empty', text: body.error ? String(body.error)
                 : "LabVision didn't answer (HTTP " + r.status + '). Scan or paste the Lab IDs instead.' }));
             return;
@@ -550,8 +612,8 @@
         if (!$('lv-date').value) $('lv-date').value = today();
         $('lv-all').checked = false;
         $('b-drawer').hidden = false;
-        loadLabVision();
         $('lv-date').focus();
+        loadLabVision(true);
     }
 
     // ── wiring ──────────────────────────────────────────────────────────────
@@ -596,7 +658,16 @@
     });
 
     $('b-lv-btn').addEventListener('click', openLabVision);
-    $('lv-date').addEventListener('change', loadLabVision);
+    $('lv-date').addEventListener('change', () => loadLabVision(false));
+    $('lv-form').addEventListener('submit', (ev) => {
+        ev.preventDefault();
+        if (lvScan) lvScan.flush();
+        const user = $('lv-user').value.trim();
+        const pw = $('lv-pass').value;
+        if (!user || !pw) { lvSay('Enter your LabLink username and password, or tap your card.', true); return; }
+        $('lv-pass').value = '';
+        lvSignIn({ username: user, password: pw });
+    });
     for (const id of ['lv-close', 'lv-cancel']) $(id).addEventListener('click', () => { $('b-drawer').hidden = true; $('b-lv-btn').focus(); });
     $('lv-all').addEventListener('change', () => {
         $('lv-list').querySelectorAll('input[data-lv]:not([disabled])').forEach(b => { b.checked = $('lv-all').checked; });

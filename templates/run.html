@@ -197,6 +197,24 @@
         <button type="button" class="icon-btn" id="lv-close" aria-label="Close LabVision">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
         <p class="caption">Samples logged that day with a D2887 test. Ones already on this rack or already run are greyed out, with why.</p></div>
+      {#- v9.6: LabVision needs the person's own sign-in (no session held, the break-glass,
+          or LabVision ended it): said in plain words, with an inline sign-in that keeps the
+          hub session (POST /api/labvision/sign-in; the card as on the sign-in page) -#}
+      <section class="lv-signin" id="lv-signin" data-testid="labvision-signin" aria-labelledby="lv-signin-title" hidden>
+        <h4 id="lv-signin-title">Sign in to LabVision</h4>
+        <p class="lv-why" id="lv-why" data-testid="labvision-why"></p>
+        <button type="button" class="lv-cardtap" id="lv-card" data-testid="labvision-card">
+          <span class="lv-card-ready">Ready for your card</span><span class="lv-card-idle">Click here, then tap your card</span>
+        </button>
+        <form class="lv-form" id="lv-form" data-testid="labvision-form">
+          <label for="lv-user">LabLink username</label>
+          <input id="lv-user" type="text" autocomplete="username" spellcheck="false">
+          <label for="lv-pass">Password</label>
+          <input id="lv-pass" type="password" autocomplete="current-password">
+          <button type="submit" class="btn btn-primary btn-sm" id="lv-go" data-testid="labvision-signin-go">Sign in to LabVision</button>
+        </form>
+        <p class="lv-msg" id="lv-msg" data-testid="labvision-signin-msg" role="status" aria-live="polite"></p>
+      </section>
       <ul class="lv-list" id="lv-list" data-testid="labvision-list"></ul>
       <div class="lv-foot"><label class="check"><input type="checkbox" id="lv-all"> All</label><span class="spacer"></span>
         <button type="button" class="btn btn-sm" id="lv-cancel">Cancel</button>
@@ -211,6 +229,7 @@
 <script src="{{ url_for('static', filename='js/run_setup_logic.js') }}?v=11"></script>
 <script src="{{ url_for('static', filename='js/run_view.js') }}?v=11"></script>
 <script src="{{ url_for('static', filename='js/confirm_dialog.js') }}?v=1"></script>
+<script src="{{ url_for('static', filename='js/card_scan.js') }}?v=3"></script>
 <script src="{{ url_for('static', filename='js/sequence_builder.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/run_page.js') }}?v=8"></script>
 {% endblock %}

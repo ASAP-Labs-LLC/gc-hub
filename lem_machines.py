@@ -362,9 +362,11 @@ def fetch_bytes(url: str, *, method: str = "GET", data: Optional[bytes] = None,
     return box["ok"]
 
 
-def fetch_json(url: str, *, timeout: float = TIMEOUT_SECONDS, max_bytes: int = MAX_BYTES):
-    """``fetch_bytes`` of a GET, parsed as JSON (``_Unreadable`` if it is not)."""
-    raw = fetch_bytes(url, timeout=timeout, max_bytes=max_bytes)
+def fetch_json(url: str, *, timeout: float = TIMEOUT_SECONDS, max_bytes: int = MAX_BYTES,
+               headers: Optional[Mapping] = None):
+    """``fetch_bytes`` of a GET, parsed as JSON (``_Unreadable`` if it is not).
+    ``headers`` are added to the request (v9.6: LabVision's bearer sign-in)."""
+    raw = fetch_bytes(url, timeout=timeout, max_bytes=max_bytes, headers=headers)
     try:
         return json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:

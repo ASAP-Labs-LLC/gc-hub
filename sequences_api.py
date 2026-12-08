@@ -21,6 +21,7 @@ import cs_status
 import cs_store
 import ingest_api
 import labvision
+import labvision_session
 import qc_check
 import run_setup
 import sequences
@@ -195,12 +196,21 @@ def api_run_setup(iid):
 
 @bp.route("/api/labvision/samples", methods=["GET"])
 def api_labvision_samples():
+    """v9.6: fetched with the asking person's own LabVision sign-in
+    (``labvision_session``); none, or one LabVision refuses, answers
+    ``sign_in`` and the page offers ``POST /api/labvision/sign-in``."""
     raw = request.args.get("date") or ""
     try:
         day = date.fromisoformat(raw)
     except ValueError:
         raise BadRequest("date must be YYYY-MM-DD") from None
-    return _ok(labvision.samples_for_date(day, db=_db()))
+    s = web_auth.current_user()
+    sid = s["id"] if s else None
+    cred = labvision_session.get(sid) if sid is not None else None
+    missing = "admin" if s and s.get("method") == "admin" else "none"
+    return _ok(labvision.samples_for_date(
+        day, db=_db(), credential=cred, missing=missing,
+        on_rejected=lambda: labvision_session.forget(sid, end=False)))
 
 
 @bp.route("/api/sequences/check", methods=["POST"])

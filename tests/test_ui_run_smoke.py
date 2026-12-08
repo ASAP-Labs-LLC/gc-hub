@@ -36,6 +36,7 @@ from test_ui_shell_admin_smoke import BADGE_OVERLAP_JS, _frame_checks  # noqa: E
 # at 390 px the mobile smoke's check: a closed <details> (Settings' server folders) is still laid
 # out by Chrome, and a box clipped by a scrolling ancestor is not under the badge
 from test_ui_mobile_smoke import BADGE_OVERLAP_JS as PHONE_BADGE_OVERLAP_JS  # noqa: E402
+from labcore_stub import LabCoreStub  # noqa: E402
 from ui_wait import click_when_ready  # noqa: E402
 from test_rollback_boot import _releases  # noqa: E402
 
@@ -133,7 +134,11 @@ def _unlock(drv, pw):
 def hub(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("run-ui")
     demo = run_ui_demo.build(tmp)
-    with booted(tmp) as (port, _proc, data, _home):
+    # v9.6: LabCore and LabVision are the stub (it models LabVision's sign-in): the
+    # browser's session is inserted by the test, so it holds no LabVision sign-in
+    with LabCoreStub() as stub, \
+            booted(tmp, extra_env={"LABCORE_URL": stub.url, "LABVISION_URL": stub.url}) \
+            as (port, _proc, data, _home):
         pw = setup_admin(port, data)
         drv = _driver()
         try:
@@ -398,10 +403,28 @@ def test_builder_scan_paste_csv_pin_clash_insert_save(hub, tmp_path):
     drv.find_element("id", "b-csv").send_keys(str(csv))
     assert _wait(lambda: [r[1:] for r in _brows(drv)][-2:] == [["26-1201", "sample"], ["26-1202", "test"]])
 
-    # LabVision: a drawer; unreachable on a test hub, so it says so (no dead end) and closes
+    # LabVision: a drawer. v9.6: this browser's hub session holds no LabVision sign-in,
+    # so it says so in plain words and signs in right there (no dead end, no sign-out),
+    # then lists the day's samples; the card area is ready for a card
     click_when_ready(drv, "[data-testid=builder-labvision]")
     assert _wait(lambda: not _js(drv, "return document.getElementById('b-drawer').hidden;"))
-    assert _wait(lambda: len(_text(drv, "labvision-list") or "") > 0)
+    assert _wait(lambda: _js(drv, "return !document.getElementById('lv-signin').hidden;"))
+    assert _text(drv, "labvision-why") == "Sign in to LabVision to see its samples. The hub asks again after it restarts."
+    assert _js(drv, "return document.activeElement.id;") == "lv-card"
+    assert _js(drv, "return document.getElementById('lv-card').innerText.trim();") == "Ready for your card"
+    _shot(drv, "builder-labvision-signin.png")
+    drv.find_element("id", "lv-user").send_keys("ryan c")
+    drv.find_element("id", "lv-pass").send_keys("wrong")
+    click_when_ready(drv, "[data-testid=labvision-signin-go]")
+    assert _wait(lambda: _text(drv, "labvision-signin-msg") == "Wrong username or password.")
+    drv.find_element("id", "lv-pass").send_keys("labpass-1")
+    click_when_ready(drv, "[data-testid=labvision-signin-go]")
+    assert _wait(lambda: _js(drv, "return document.getElementById('lv-signin').hidden;"))
+    assert _wait(lambda: _js(drv, "return Array.from(document.querySelectorAll('#lv-list input[data-lv]'))"
+                                  ".map(i => i.dataset.lv);") == ["26-1183", "26-1184"])
+    assert _js(drv, "return document.getElementById('lv-pass').value;") == ""
+    assert _js(drv, "return document.cookie;").find("lv_session") < 0
+    _shot(drv, "builder-labvision-list.png")
     _js(drv, "document.getElementById('lv-close').click();")
     assert _wait(lambda: _js(drv, "return document.getElementById('b-drawer').hidden;"))
 
