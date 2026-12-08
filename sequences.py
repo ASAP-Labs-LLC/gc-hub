@@ -312,7 +312,8 @@ def view(seq_id: int, *, db=None, now=None) -> dict:
     return {"sequence": dict(seq, instrument_name=_name(inst)), "runs": runs_out, "gate": gate_out,
             "eta": estimate, "rack": {"tray_size": s["tray_size"], "blank_vial": s["blank_vial"],
                                       "qc_vial": s["qc_vial"], "cal_vial": s["cal_vial"]},
-            "agent_live": agent_live, "lease": lease}
+            "agent_live": agent_live, "lease": lease,
+            "progress": _progress_view(inst["id"], seq_id, run_rows, now)}     # v9.5.1
 
 # ── start ───────────────────────────────────────────────────────────────────
 
@@ -762,8 +763,54 @@ def _record_late(conn, iid: str, seq: dict, run: dict, new: str, stamp: Optional
                 iid, new)
 
 
+# v9.5.1: what the GC's PC is doing for a block it was sent (writing it into ChemStation,
+# reading it back), said on the run page while it lasts; in memory only (it is gone in a
+# minute anyway), the newest per GC
+PROGRESS: dict = {}
+PROGRESS_FRESH_S = 60.0
+PROGRESS_STATES = ("waiting", "starting")
+PROGRESS_MAX = 200
+
+
+def reset_progress() -> None:
+    PROGRESS.clear()
+
+
+def _report_progress(iid: str, run_id: int, report: dict, *, db, now) -> tuple:
+    """A block's progress (no state changes): kept for its sequence's view."""
+    text, data_file = report.get("progress"), report.get("data_file")
+    if not isinstance(text, str) or not text.strip() or not cs_rules.valid_data_file(data_file):
+        return 400, {"error": "progress must be words, with the run's data file"}
+    with store.connection(db) as conn:
+        run = cs_store.runs.get(run_id, db=conn)
+        seq = cs_store.sequences.get(run["sequence_id"], db=conn) if run else None
+        if run is None or seq is None or seq["instrument_id"] != iid:
+            return 404, {"error": "unknown run"}
+        if run.get("data_file") != data_file or run["state"] not in PROGRESS_STATES:
+            return 409, {"error": "the run isn't being started"}
+    PROGRESS[iid] = {"seq_id": seq["id"], "run_id": run_id, "text": text.strip()[:PROGRESS_MAX],
+                     "at": now}
+    _published(iid)
+    return 200, {"ok": True}
+
+
+def _progress_view(iid: str, seq_id: int, run_rows: list, now) -> Optional[dict]:
+    p = PROGRESS.get(iid)
+    if not p or p["seq_id"] != seq_id or (now - p["at"]).total_seconds() > PROGRESS_FRESH_S:
+        return None
+    run = next((r for r in run_rows if r["id"] == p["run_id"]), None)
+    if run is None or run["state"] not in PROGRESS_STATES:
+        return None
+    return {"run_id": p["run_id"], "text": p["text"],
+            "age_s": round((now - p["at"]).total_seconds(), 1)}
+
+
 def report_run(iid: str, run_id: int, report: Any, *, db=None, now=None) -> tuple:
     """``POST /api/agent/chemstation/runs/<id>`` (contract §5): ``(status, answer)``."""
+    if isinstance(report, dict) and report.get("state") == "progress":
+        return _report_progress(iid, run_id, report, db=_db(db), now=utc_now(now))
+    if (PROGRESS.get(iid) or {}).get("run_id") == run_id:
+        PROGRESS.pop(iid, None)            # the run's own report (started, refused...) says it
     late: list = []
     try:
         return _report_run(iid, run_id, report, db=db, now=now, late=late)

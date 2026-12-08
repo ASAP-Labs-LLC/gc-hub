@@ -638,7 +638,7 @@ def view(f: Mapping, item_list: list | None = None) -> dict:
         "macro_setup": _macro_setup_view((g("step_runs") or {}).get("macro")
                                          if isinstance(g("step_runs"), Mapping) else None),
         "steps": [_step_view(f, n) for n in STEP_ITEMS],
-        "restore": _restore_view(g("step_runs"), block),
+        "restore": _restore_view(g("step_runs"), block, g("now_iso")),
     }
 
 
@@ -658,23 +658,108 @@ def _macro_setup_view(run) -> dict | None:
     return out
 
 
-def _restore_view(runs, block) -> dict | None:
+def _restore_view(runs, block, now_iso=None) -> dict | None:
     """The last "Put the lab's table back" request, or (v9.4 round 3) the GC
     PC's note on why it didn't put the lab's table back by itself, unless a
     request is in hand."""
-    run = _run_view((runs or {}).get("restore"))
+    run = _run_view((runs or {}).get("restore"), now_iso, "restore")
     note = _text(block.get("table_note")) if isinstance(block, Mapping) else None
     if note and not (run and run.get("state") in ("pending", "delivered", "accepted")):
         return dict(run or {}, state="refused", detail=None, error=note)
     return run
 
 
-def _run_view(run) -> dict | None:
-    """The last request for a step from the Setup page, as the page shows it."""
+def _run_view(run, now_iso=None, key=None) -> dict | None:
+    """The last request for a step from the Setup page, as the page shows it; v9.5.1:
+    with the agent's progress, the time so far and the usual time for the step."""
     if not isinstance(run, Mapping):
         return None
-    return {k: run.get(k) for k in ("request_id", "state", "detail", "error", "result",
-                                    "issued_by", "issued_at", "finished_at", "person")}
+    out = {k: run.get(k) for k in ("request_id", "state", "detail", "error", "result",
+                                   "issued_by", "issued_at", "finished_at", "person")}
+    out.update(_timing(run, now_iso, key))
+    return out
+
+
+def _seconds_between(a, b):
+    """Seconds from ISO time ``a`` to ``b`` (both the hub's own UTC stamps), or None."""
+    from datetime import datetime
+    try:
+        return (datetime.fromisoformat(str(b).replace("Z", "+00:00"))
+                - datetime.fromisoformat(str(a).replace("Z", "+00:00"))).total_seconds()
+    except (TypeError, ValueError):
+        return None
+
+
+def _timing(run, now_iso, key) -> dict:
+    """v9.5.1: ``progress`` (the agent's words, while it is on the step), ``running_s``
+    (since it took it), ``usual_s`` (the last time it took on this GC, else GC-2's)."""
+    live = run.get("state") == "accepted"
+    running = _seconds_between(run.get("accepted_at"), now_iso) if live else None
+    usual = run.get("usual_s")
+    if not isinstance(usual, (int, float)) or usual <= 0:
+        usual = USUAL_S.get(str(key)) if key is not None else None
+    return {"progress": _text(run.get("progress")) if live else None,
+            "running_s": round(running, 1) if running is not None else None,
+            "usual_s": usual}
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def table_summary(rows, qc_name, ncols, what) -> str | None:
+    """v9.5.1 (Ryan: the table read back stretched the page): a table's rows in one
+    line, the QC sample said as "the QC sample", never by its name. ``what``: "read"
+    (step 1) or "written" (the test table read back)."""
+    rows = [r for r in (rows or []) if isinstance(r, Mapping)]
+    if not rows:
+        return None
+
+    def kind(r):
+        name = str(r.get("SampleName") or "").strip()
+        if name.casefold() == "blank":
+            return "blank"
+        if qc_name and name == str(qc_name).strip():
+            return "qc"
+        return "sample"
+    label = {"blank": "Blank", "qc": "the QC sample", "sample": "a sample"}
+    first = ", ".join(f"vial {str(r.get('Vial') or '?').strip()} {label[kind(r)]}"
+                      for r in rows[:2])
+    rest = [kind(r) for r in rows[2:]]
+    tail = []
+    if rest.count("sample"):
+        tail.append(_plural(rest.count("sample"), "sample"))
+    if rest.count("blank"):
+        tail.append(_plural(rest.count("blank"), "blank"))
+    if rest.count("qc"):
+        tail.append("the QC sample" + ("" if rest.count("qc") == 1 else
+                                       f" {rest.count('qc')} times"))
+    head = f"{_plural(len(rows), 'row')} " + ("read" if what == "read" else
+                                               "written and read back")
+    text = f"{head}: {first}" + (", then " + " and ".join(tail) if tail else "") + "."
+    if what == "read":
+        text += f" Every column read ({_plural(ncols, 'column')}); nothing was changed."
+    return text
+
+
+# v9.5.1: how long a step usually takes, until it has been done on the GC (GC-2 on v9.5.0:
+# reading the table about 75 s, writing the test table 115 s, putting the lab's table
+# back 165 s; the test table's run about 40 min; run and abort about 7 min)
+USUAL_S = {"1": 75, "2": 115, "3": 40 * 60, "4": 7 * 60, "restore": 165}
+
+
+def _step_summary(f: Mapping, n: int, run: Mapping) -> str | None:
+    """The one line the page shows before its "Show the table" (v9.5.1)."""
+    result = run.get("result") if isinstance(run.get("result"), Mapping) else None
+    if not result or not isinstance(result.get("rows"), list):
+        return None
+    runs = f.get("step_runs") if isinstance(f.get("step_runs"), Mapping) else {}
+    qc = ((runs.get(str(n)) or {}).get("qc_name") if isinstance(runs.get(str(n)), Mapping)
+          else None) or f.get("qc_name")
+    cols = result.get("columns")
+    ncols = len(cols) if isinstance(cols, Mapping) else len(result["rows"][0]) if \
+        result["rows"] and isinstance(result["rows"][0], Mapping) else 0
+    return table_summary(result["rows"], qc, ncols, "read" if n == 1 else "written")
 
 
 def _step_view(f: Mapping, n: int) -> dict:
@@ -682,8 +767,12 @@ def _step_view(f: Mapping, n: int) -> dict:
     stale = rec is None and _step_record(f.get("ticks"), n) is not None
     runs = f.get("step_runs")
     title, flag = PHASE0_STEPS[n - 1]
-    run = _run_view(runs.get(str(n)) if isinstance(runs, Mapping) else None) or {}
+    run = _run_view(runs.get(str(n)) if isinstance(runs, Mapping) else None,
+                    f.get("now_iso"), n) or {}
     return {"n": n, "title": title, "flag": flag, "done": rec is not None, "stale": stale,
+            "progress": run.get("progress"), "running_s": run.get("running_s"),
+            "summary": _step_summary(f, n, run),
+            "usual_s": run.get("usual_s") or USUAL_S.get(str(n)),
             "by": _text(rec.get("done_by")) if rec else None,
             "person": _text(rec.get("note")) if rec else run.get("person"),
             "at": rec.get("done_at") if rec else None,

@@ -303,7 +303,10 @@
     function statePill(view, opts) {
         const seq = view && view.sequence;
         if (!seq || seq.state === 'draft') return { text: 'No sequence running', tone: '' };
-        if (seq.state === 'starting') return { text: 'Starting · waiting for the GC PC', tone: 'held' };
+        // v9.5.1: the GC's PC writing a block and reading it back, said as it goes
+        const prog = view.progress && typeof view.progress.text === 'string' && view.progress.text ? view.progress.text : null;
+        if (seq.state === 'starting') return { text: 'Starting · ' + (prog || 'waiting for the GC PC'), tone: 'held' };
+        if (prog && seq.state === 'running' && !inFlight(view.runs)) return { text: 'Next block · ' + prog, tone: 'run' };
         if (seq.state === 'paused') return { text: 'Paused', tone: 'held' };
         if (seq.state === 'finished') return { text: 'Finished', tone: 'final' };
         if (seq.state === 'cancelled') return { text: 'Cancelled', tone: '' };

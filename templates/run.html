@@ -6,7 +6,7 @@
     over it (Task U5). Text only; no inline script. -#}
 {% block title %}{{ instrument_name or instrument_id }} · Run{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/gc_pages.css') }}?v=6">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/run.css') }}?v=1">{% endblock %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/run.css') }}?v=2">{% endblock %}
 {% block topbar %}
   <nav class="crumbs" aria-label="Breadcrumb">
     <a href="/instruments">Instruments</a><span class="sep ico ico-chev" aria-hidden="true"></span>
@@ -207,7 +207,7 @@
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/sequence_logic.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/run_setup_logic.js') }}?v=10"></script>
-<script src="{{ url_for('static', filename='js/run_view.js') }}?v=7"></script>
+<script src="{{ url_for('static', filename='js/run_view.js') }}?v=8"></script>
 <script src="{{ url_for('static', filename='js/confirm_dialog.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/sequence_builder.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/run_page.js') }}?v=5"></script>

@@ -191,6 +191,7 @@ def cshub(tmp_path, monkeypatch):
     h = CsHub(tmp_path)
     monkeypatch.setenv("GC_DATA_DIR", str(h.data))
     for name, reset in (("qc_check", "reset_cache"), ("cs_status", "reset_live"),
+                        ("sequences", "reset_progress"),
                         ("labvision", "reset_cache")):
         mod = sys.modules.get(name)
         if mod is not None and hasattr(mod, reset):

@@ -227,10 +227,48 @@
         return { columns, rows: rows.map(r => columns.map(c => (r[c] === null || r[c] === undefined) ? '' : String(r[c]))) };
     }
 
+    // ── v9.5.1: a step's progress while the GC's PC works on it ──────────────
+    const SLOW_TEXT = "Taking longer than usual. ChemStation may be busy; nothing is wrong unless the GC's PC reports an error.";
+    const TABLE_DISCLOSURE = 'Show the table';
+    const WORKING_TEXT = "The GC's PC is working on it.";
+
+    /** 5 -> "5 s", 65 -> "1 min 5 s", 600 -> "10 min". */
+    function durationWords(sec) {
+        const s = Math.max(0, Math.round(Number(sec) || 0));
+        if (s < 60) return s + ' s';
+        if (s >= 600) return Math.round(s / 60) + ' min';
+        const m = Math.floor(s / 60), r = s % 60;
+        return m + ' min' + (r ? ' ' + r + ' s' : '');
+    }
+
+    /** A step's usual time: 40 -> "about 40 s", 75 or 90 -> "about 1½ min", 165 -> "about 3 min". */
+    function usualWords(sec) {
+        const s = Math.max(0, Number(sec) || 0);
+        if (s < 60) return 'about ' + Math.max(5, Math.round(s / 5) * 5) + ' s';
+        const halves = Math.round(s / 30);
+        const whole = Math.floor(halves / 2);
+        return 'about ' + whole + (halves % 2 ? '½' : '') + ' min';
+    }
+
+    /** A step taken by the GC's PC: {text, timing, slow} from the hub's progress, the
+        seconds since it took it (``running_s`` when the view was loaded, plus the time
+        since: never the browser's clock against the hub's) and its usual time. */
+    function progressWords(s, nowMs, loadedMs) {
+        const ran = typeof s.running_s === 'number'
+            ? s.running_s + Math.max(0, ((nowMs || 0) - (loadedMs || nowMs || 0)) / 1000) : null;
+        const usual = typeof s.usual_s === 'number' && s.usual_s > 0 ? s.usual_s : null;
+        const text = s.progress ? String(s.progress).replace(/\.$/, '') + '.' : WORKING_TEXT;
+        const timing = ran === null ? null
+            : durationWords(ran) + ' so far' + (usual ? '; usually ' + usualWords(usual) : '') + '.';
+        const slow = ran !== null && usual !== null && ran > 2 * usual ? SLOW_TEXT : null;
+        return { text, timing, slow };
+    }
+
     /** The view's steps -> one card each: {n, label, status (done|sent|refused|failed|todo),
-        text (plain words), rows ({columns, rows} of the table read back, or null), canRun
-        (no step is out at the GC's PC now), needsPerson (3 and 4)}. */
-    function stepsView(steps, nowMs) {
+        text (plain words), timing and slow (v9.5.1: while the GC's PC works on it), summary
+        (the table read back, in one line), rows ({columns, rows} of the table read back, or
+        null), canRun (no step is out at the GC's PC now), needsPerson (3 and 4)}. */
+    function stepsView(steps, nowMs, loadedMs) {
         const list = Array.isArray(steps) ? steps : [];
         const out = [1, 2, 3, 4].map(n => {
             const s = list.find(x => x && x.n === n) || { n };
@@ -238,7 +276,14 @@
             const live = LIVE_STATES.includes(state);
             let status = s.done === true ? 'done' : 'todo';
             let text = 'Not done yet.';
-            if (live) {
+            let timing = null, slow = null;
+            if (state === 'accepted') {
+                status = 'sent';
+                const w = progressWords(s, nowMs, loadedMs);
+                text = w.text;
+                timing = w.timing;
+                slow = w.slow;
+            } else if (live) {
                 status = 'sent';
                 text = 'Sent' + (s.issued_by ? ' by ' + s.issued_by : '') +
                        (s.issued_at ? ' ' + U.relTime(s.issued_at, nowMs) : '') + ": waiting for the GC's PC.";
@@ -254,17 +299,21 @@
             if (r && Array.isArray(r.missing_columns) && r.missing_columns.length) {
                 text += " ChemStation's table has no column " + r.missing_columns.join(', ') + '.';
             }
-            return { n, label: STEP_BUTTONS[n - 1], status, text, rows: tableOf(r), needsPerson: n >= 3, canRun: false };
+            return { n, label: STEP_BUTTONS[n - 1], status, text, timing, slow,
+                     summary: typeof s.summary === 'string' && s.summary ? s.summary : null,
+                     rows: tableOf(r), needsPerson: n >= 3, canRun: false };
         });
         const busy = out.some(s => s.status === 'sent');
         for (const s of out) s.canRun = !busy;
         return out;
     }
 
-    /** The view's restore (the lab's table put back) -> {text, status}. */
-    function restoreView(r) {
+    /** The view's restore (the lab's table put back) -> {text, status} (v9.5.1: and, while
+        the GC's PC works on it, timing and slow). */
+    function restoreView(r, nowMs, loadedMs) {
         if (!r || typeof r !== 'object') return { text: '', status: 'none' };
         const state = str(r.state);
+        if (state === 'accepted') return Object.assign({ status: 'sent' }, progressWords(r, nowMs, loadedMs));
         if (LIVE_STATES.includes(state)) return { text: "Sent: waiting for the GC's PC.", status: 'sent' };
         if (state === 'done') return { text: str(r.detail) || "The lab's table is back.", status: 'done' };
         return { text: (state === 'refused' ? 'Refused: ' : 'It failed: ') + String(r.error || 'no reason given').replace(/\.$/, '') + '.',
@@ -587,6 +636,7 @@
         TITLES, CONTROL_ITEMS, TRIAL_NEEDS, SWITCH_NEEDS, TRY_OPS, CS_NAME_LABEL, PHASE0_WHY, phase0Ok, tickView,
         itemTitle, listText, lowerFirst, typedMatches, fromChecklist, bridgeSwitchView, logSwitchView, LOG_EXPLAIN,
         itemStates, STEP_BUTTONS, BEFORE_STEP_2, stepsView, restoreView,
+        durationWords, usualWords, progressWords, SLOW_TEXT, TABLE_DISCLOSURE,
         macroView, macroSettingsView, MACRO_MODES, MACRO_ENCODINGS, MACRO_WORDS, lockOf, helpHref,
         INSTALL_SWITCH_TEXT,
         whoText, trialCountdown, trialView, controlView, tryRows, pairingRows, csNameView,

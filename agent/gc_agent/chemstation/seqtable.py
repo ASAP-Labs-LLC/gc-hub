@@ -15,6 +15,8 @@ from GC-2's DEF_GC1.S and are confirmed by phase 0's read-only ``--read-
 table`` (``macroprobe`` CLI; v9.4: ``cmdline``) before anything is written."""
 from __future__ import annotations
 
+import contextlib
+
 from . import cmdbuild as cb
 from .cmderrors import CmdError
 from .runner import check_run
@@ -73,12 +75,13 @@ def discover(cl):
     n = _int_answer(cl.ask([cb.table_dim("SeqTable1", "NumberOfCol")])[0], "column count")
     if not 1 <= n <= 99:
         raise TableError("ChemStation's sequence table has %d columns" % n)
-    names = [x.strip() for x in cl.ask([cb.col_name(i) for i in range(1, n + 1)])]
-    for nm in names:
-        if not cb.COLNAME_RE.fullmatch(nm):
-            raise TableError("ChemStation's sequence table has a column the agent won't name in a "
-                             "command (%r); nothing was written" % nm[:40])
-    codes = cl.ask([cb.col_type(nm) for nm in names])
+    with phase(cl, "Finding the table's columns", "column", n, per=2):
+        names = [x.strip() for x in cl.ask([cb.col_name(i) for i in range(1, n + 1)])]
+        for nm in names:
+            if not cb.COLNAME_RE.fullmatch(nm):
+                raise TableError("ChemStation's sequence table has a column the agent won't name "
+                                 "in a command (%r); nothing was written" % nm[:40])
+        codes = cl.ask([cb.col_type(nm) for nm in names])
     return {nm: _int_answer(c, "type of column %s" % nm) for nm, c in zip(names, codes)}
 
 
@@ -127,11 +130,11 @@ def _cell_cmd(i, col, v):
     return cb.set_number(i, col, v) if isinstance(v, int) else cb.set_text(i, col, v)
 
 
-def write(cl, rows, kinds=None, every=False):
+def write(cl, rows, kinds=None, every=False, words="Writing ChemStation's table"):
     """Make ChemStation's table ``rows`` (every command built first: a bad value
     types nothing). The cells left as an inserted row held them: [(row, column)]."""
     cmds = [[_cell_cmd(i, col, v) for col, v in row.items()] for i, row in enumerate(rows, 1)]
-    return put_rows(cl, rows, cmds, kinds, every)
+    return put_rows(cl, rows, cmds, kinds, every, words=words)
 
 
 def _sender(cl):
@@ -175,7 +178,7 @@ def _text(v):
     return v
 
 
-def put_rows(cl, rows, cmds, kinds=None, every=False):
+def put_rows(cl, rows, cmds, kinds=None, every=False, words="Writing ChemStation's table"):
     """Make ChemStation's table ``rows`` ([{column: value}]) with ``cmds`` (per row,
     per column in order: the command that sets that cell). GC-2 on 6d0b69f
     (finding 5): one command a file, 60 rows took 16.7 min. Now the rows are inserted
@@ -185,11 +188,13 @@ def put_rows(cl, rows, cmds, kinds=None, every=False):
     25a9af7); ``every``: every cell. The caller's readback compare decides. Returns the
     cells left: [(row, column)]."""
     send = _sender(cl)
-    send([cb.clear_rows()] + [cb.add_row() for _ in rows])
+    n = len(rows)
+    with phase(cl, words + " (making its rows)", "row", n, per=1):
+        send([cb.clear_rows()] + [cb.add_row() for _ in rows])
     held = None
     if rows and not every:
         held = _inserted(cl, len(rows), tuple(rows[0]), kinds)
-    out, left = [], []
+    out, left, row_of = [], [], []
     for i, (row, row_cmds) in enumerate(zip(rows, cmds), 1):
         for (col, v), c in zip(row.items(), row_cmds):
             if (held is not None and col in held and col not in ALWAYS_WRITTEN
@@ -197,8 +202,14 @@ def put_rows(cl, rows, cmds, kinds=None, every=False):
                 left.append((i, col))
                 continue
             out.append(c)
+            row_of.append(i)
     if out:
-        send(out)
+        # its progress in rows: the commands go row by row ("<words>: row 20 of 60"); a
+        # row is said once its last command is in
+        with phase(cl, words, "row", n, per=1) as ph:
+            if ph is not None:
+                ph["rows_of"] = row_of
+            send(out)
     return left
 
 
@@ -253,9 +264,17 @@ def row_count(cl):
         raise TableError("ChemStation's row count reads %r" % raw[:40])
 
 
-def read(cl, n=None, columns=cb.COLUMNS, kinds=None):
+def phase(cl, words, unit, total, per=1):
+    """v9.5.1: ``cl.phase`` (a step's progress, said as files come back), or nothing for
+    a link without one."""
+    ph = getattr(cl, "phase", None)
+    return ph(words, unit, total, per) if ph is not None else contextlib.nullcontext()
+
+
+def read(cl, n=None, columns=cb.COLUMNS, kinds=None, words="Reading ChemStation's table"):
     """Every row of ChemStation's table as ``{column: text}`` (``kinds``:
-    ``{column: TabColType code or "number"/"text"}``, else each column's guess)."""
+    ``{column: TabColType code or "number"/"text"}``, else each column's guess).
+    ``words``: what its progress says ("Reading ChemStation's table: row 23 of 60")."""
     n = row_count(cl) if n is None else n
     if n <= 0:
         return []
@@ -263,7 +282,8 @@ def read(cl, n=None, columns=cb.COLUMNS, kinds=None):
     kinds = kinds or {}
     exprs = [cb.cell(i, c, number=(kind(kinds[c]) == "number") if c in kinds else None)
              for i in range(1, n + 1) for c in columns]
-    vals = cl.ask(exprs)
+    with phase(cl, words, "row", n, per=max(1, len(columns))):
+        vals = cl.ask(exprs)
     k = len(columns)
     return [dict(zip(columns, vals[i * k:(i + 1) * k])) for i in range(n)]
 
@@ -304,20 +324,22 @@ def check_back(cl, rows, kinds=None, what="the sequence table"):
         raise Mismatch("ChemStation's table has %d rows after writing %d; nothing was run"
                        % (n, len(rows)))
     cols = tuple(rows[0]) if rows else ()
-    diffs = compare(rows, read(cl, n, columns=cols, kinds=kinds), kinds) if rows else []
+    diffs = compare(rows, read(cl, n, columns=cols, kinds=kinds, words="Reading it back"),
+                    kinds) if rows else []
     if diffs:
         raise Mismatch("%s did not read back as written (%s); nothing was run"
                        % (what, "; ".join(diffs[:5])))
 
 
-def write_and_check(cl, runs, comment=COMMENT, expected_inst=None):
+def write_and_check(cl, runs, comment=COMMENT, expected_inst=None,
+                    words="Writing the hub's block"):
     """Find the table's columns, write the hub's ``runs`` into them and read
     them back; ``Mismatch`` on any difference. First ``check_ready`` (the
     window named ``expected_inst``, else the runs' instrument name)."""
-    return write_block(cl, runs, comment, expected_inst)[0]
+    return write_block(cl, runs, comment, expected_inst, words)[0]
 
 
-def write_block(cl, runs, comment=COMMENT, expected_inst=None):
+def write_block(cl, runs, comment=COMMENT, expected_inst=None, words="Writing the hub's block"):
     """``write_and_check`` returning ``(rows, kinds)``: the rows as written, by
     ChemStation's column names, and those columns' TabColType codes. A
     TableError carries ``wrote``: True once a command that changes the table
@@ -338,7 +360,7 @@ def write_block(cl, runs, comment=COMMENT, expected_inst=None):
                                      % (col, -code, longest))
             kinds = {c: cols[c] for c in rows[0]}
             wrote = True
-            left = write(cl, rows, kinds)
+            left = write(cl, rows, kinds, words=words)
             try:
                 check_back(cl, rows, kinds)
             except Mismatch:

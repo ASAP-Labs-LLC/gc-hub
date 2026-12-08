@@ -158,6 +158,13 @@ module.exports = (t) => {
     t.eq(RV.statePill({ sequence: { state: 'paused' }, runs: A, gate: null }), { text: 'Paused', tone: 'held' });
     t.eq(RV.statePill({ sequence: { state: 'starting' }, runs: [], gate: null }), { text: 'Starting · waiting for the GC PC', tone: 'held' });
     t.eq(RV.statePill({ sequence: { state: 'finished' }, runs: [], gate: null }), { text: 'Finished', tone: 'final' });
+    // v9.5.1: while the GC's PC writes a block and reads it back, it says so
+    t.eq(RV.statePill({ sequence: { state: 'starting' }, runs: [], gate: null,
+                        progress: { run_id: 1, text: "Writing the hub's block: row 2 of 3", age_s: 4 } }),
+         { text: "Starting · Writing the hub's block: row 2 of 3", tone: 'held' });
+    t.eq(RV.statePill({ sequence: { state: 'running' }, runs: [], gate: { reason: 'go' },
+                        progress: { run_id: 4, text: 'Reading it back: row 3 of 5', age_s: 2 } }),
+         { text: 'Next block · Reading it back: row 3 of 5', tone: 'run' });
     t.eq(RV.runningPill(A), '26-4 · vial 4');
     t.eq(RV.runningPill(B), null);
     // QC only: the sequence is held before the first waiting sample's vial

@@ -307,7 +307,8 @@ def _exact(cl, k, what):
     if not checks:
         return
     _trust_compare(cl)
-    got = cl.ask([cb.same_number(i, col, v) for i, col, v in checks])
+    with seqtable.phase(cl, "Checking every number", "number", len(checks)):
+        got = cl.ask([cb.same_number(i, col, v) for i, col, v in checks])
     for (i, col, v), g in zip(checks, got):
         if g.strip() != "1":
             raise seqtable.TableError("%s: row %d %s isn't exactly %s in ChemStation; nothing "
@@ -329,7 +330,8 @@ def keep_lab_table(cl, qc_name, inst_name=None, test_rows=None):
                                   "nothing was written" % ", ".join(bad))
     n = seqtable.row_count(cl)
     names = tuple(cols)
-    rows = seqtable.read(cl, n, columns=names, kinds=cols) if n > 0 else []
+    rows = seqtable.read(cl, n, columns=names, kinds=cols,
+                         words="Keeping a copy of the lab's table") if n > 0 else []
     k = {"saved_at": datetime.now().isoformat(timespec="seconds"), "columns": dict(cols),
          "rows": rows, "qc_name": qc_name, "inst_name": inst_name, "test_written": False,
          "test_rows": test_rows}
@@ -416,7 +418,8 @@ def _restore(cl, expected_inst):
     # exactly (read, not assumed), several commands to a file; the compare decides. If it
     # differs after cells were left, never a rewrite (the review of 25a9af7): readiness
     # again, then only differing cells this write left are set and compared again
-    left = seqtable.put_rows(cl, k["rows"], cells, k["columns"])
+    left = seqtable.put_rows(cl, k["rows"], cells, k["columns"],
+                             words="Putting the lab's table back")
     try:
         _check_put_back(cl, k)
     except seqtable.TableError:
@@ -441,7 +444,8 @@ def _check_put_back(cl, k):
                                 % (n, len(k["rows"])))
     texts = [c for c, code in k["columns"].items() if seqtable.kind(code) == "text"]
     if k["rows"] and texts:
-        got = seqtable.read(cl, n, columns=tuple(texts), kinds=k["columns"])
+        got = seqtable.read(cl, n, columns=tuple(texts), kinds=k["columns"],
+                            words="Reading it back")
         for i, (row, g) in enumerate(zip(k["rows"], got), 1):
             for c in texts:
                 if g[c] != row[c]:
@@ -463,7 +467,8 @@ def write_test(cl, qc_name, method, expected_inst, stamp=None):
         seqtable.check_ready(cl, expected_inst)
         kept = keep_lab_table(cl, qc_name, expected_inst, test_rows)
         rows = seqtable.write_and_check(cl, test_runs(qc_name, method, expected_inst, files),
-                                        comment=TEST_COMMENT, expected_inst=expected_inst)
+                                        comment=TEST_COMMENT, expected_inst=expected_inst,
+                                        words="Writing the test table")
     k = _kept(cl)
     if k is not None and not k.get("restored_at"):
         k["test_written"] = True                 # B7: from now on, only over the test table
@@ -614,6 +619,9 @@ class Phase0:
             return "not-accepted"
         self._st = st                     # the log's state now: a test run's baseline
         log.info("phase 0 from the hub: %s (%s)", op, rid)
+        poster = self._poster(rid)        # v9.5.1: what it is doing, while it does it
+        if hasattr(self.cmd, "progress"):
+            self.cmd.progress = poster
         try:
             return getattr(self, "_" + op.replace("-", "_"))(rid, args)
         except (Refusal, seqtable.NotReady) as exc:
@@ -623,6 +631,23 @@ class Phase0:
                 self._owe("the test run did not start")
                 return self._final(rid, "failed", error=exc.reason + PUT_BACK_SOON)
             return self._final(rid, "failed", error=exc.reason)
+        finally:
+            if hasattr(self.cmd, "progress"):
+                self.cmd.progress = None
+            poster.close()
+
+    def _poster(self, rid):
+        """v9.5.1: posts the step's progress to the hub ("accepted", with the words),
+        in the background: never waited on, never relied on."""
+        from . import progress
+
+        def post(text):
+            client = self.client_fn()
+            if client is not None:
+                client.cs_control_report(rid, {"state": "accepted", "detail": None,
+                                               "error": None, "status_after": None,
+                                               "progress": text})
+        return progress.Poster(post)
 
     def _read_table(self, rid, args):
         t = read_table(self.cmd)
@@ -692,6 +717,46 @@ class Phase0:
 
     # ── what the log shows afterwards ────────────────────────────────────
     def step(self, st):
+        """The test block, followed in ChemStation's log (v9.5.1: and said to the hub as
+        it goes: what is running, then the lab's table going back)."""
+        p = self.pending
+        if p is None or not self._recovered:
+            return self._step(st)
+        live = getattr(self, "_live", None)
+        if live is None or live[0] != p["rid"]:
+            if live is not None:
+                live[1].close()
+            live = self._live = (p["rid"], self._poster(p["rid"]))
+        poster = live[1]
+        poster(self._stage_words(p))
+        if hasattr(self.cmd, "progress"):
+            self.cmd.progress = poster
+        try:
+            return self._step(st)
+        finally:
+            if hasattr(self.cmd, "progress"):
+                self.cmd.progress = None
+            if self.pending is None:
+                poster.close()
+                self._live = None
+
+    @staticmethod
+    def _stage_words(p):
+        """The test block's progress in plain words."""
+        n = len(p.get("injected") or [])
+        if p["stage"] in ("settle", "start"):
+            return "Starting the test table in ChemStation"
+        if p["stage"] == "stopping":
+            return "Stopping it during the blank (vial 1), as asked"
+        if n == 0:
+            return "The test table is on: waiting for the blank (vial 1) to be injected"
+        if n == 1:
+            return "The blank (vial 1) is running" + (
+                "; it will be stopped once ChemStation says it started"
+                if p["op"] == "abort-test" else "")
+        return "The QC sample (vial 2) is running; ChemStation stops by itself after it"
+
+    def _step(self, st):
         if not self._recovered:
             self._recover()
         p = self.pending

@@ -178,6 +178,8 @@ def report(iid: str, rid: Any, body: Any, *, db=None, now=None) -> tuple:
     raw_after = body.get("status_after")
     after = cs_status.clean_block(raw_after) if raw_after is not None else None
     result = _result(body.get("result"))
+    # v9.5.1: what the GC's PC is doing, while it does it (a step accepted, words only)
+    progress = _text(body.get("progress")) if state == "accepted" else None
     db = _db(db)
     now = utc_now(now)
     with store.connection(db) as conn:
@@ -194,6 +196,10 @@ def report(iid: str, rid: Any, body: Any, *, db=None, now=None) -> tuple:
             if cur in DEAD:
                 return 409, {"error": f"the request was {cur}; do not run it", "state": cur}
             if cur == state:
+                if progress is not None and req["op"] in STEP_ARGS:
+                    import run_setup
+                    run_setup.step_progress(iid, rid, progress, db=conn, now=now)
+                    live.publish("instrument", {"instrument_id": iid})
                 return 200, {"ok": True}
             if cur in ENDED:
                 return 409, {"error": f"the request already ended ({cur})", "state": cur}

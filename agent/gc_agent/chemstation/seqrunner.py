@@ -370,6 +370,9 @@ class SeqRunner:
         if why:
             return self._report(run, "refused", why)
         written = False
+        poster = self._poster(run)            # v9.5.1: writing the block, said as it goes
+        if hasattr(self.cmd, "progress"):
+            self.cmd.progress = poster
         try:
             with self.cmd.same_window():
                 seqtable.check_ready(self.cmd, run["instrument_name"])  # nothing read before
@@ -401,6 +404,10 @@ class SeqRunner:
                     why += ("; the hub's rows were left in ChemStation's table (%s)"
                             % self.clear_why)
             return self._report(run, "refused", why)
+        finally:
+            if hasattr(self.cmd, "progress"):
+                self.cmd.progress = None
+            poster.close()
         if not self.consent_fn():
             return self._report(run, "refused", self._consent_words())
         unsure = False
@@ -474,6 +481,19 @@ class SeqRunner:
         self._clear_next, self._clear_warned = 0.0, False
         log.warning("the hub's rows stay in ChemStation's table for now (%s): emptied once "
                     "nothing is open at the PC and no sequence is on", why)
+
+    def _poster(self, run):
+        """v9.5.1: the block's progress (writing it, reading it back), posted to the hub
+        on the run's own report ("progress": no state changes); never relied on."""
+        from . import progress
+
+        def post(text):
+            client = self.client_fn()
+            if client is not None:
+                client.cs_run_report(run["id"], {"state": "progress",
+                                                 "data_file": run["data_file"],
+                                                 "progress": text})
+        return progress.Poster(post)
 
     def _drop_pending(self):
         self.ledger.set_kv(KV_CLEAR, "")

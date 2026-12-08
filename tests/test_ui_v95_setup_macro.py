@@ -304,9 +304,69 @@ def test_the_help_entries_on_a_phone(hub):
     _open(drv, port, "/help#lock-stopped", size=PHONE)
     assert _wait(lambda: _js(drv, "const t = document.querySelector(':target');"
                                   "return t && t.id;") == "lock-stopped")
-    assert _js(drv, "return document.querySelectorAll('.help-reasons dt').length;") == 9
+    assert _js(drv, "return document.querySelectorAll('.help-reasons dt').length;") == 10
     assert _wait(lambda: _js(drv, "return document.documentElement.scrollWidth <= "
                                   "document.documentElement.clientWidth + 1;"))
     if SHOTS:
         drv.save_screenshot(str(Path(SHOTS) / "v95-help-locks-390.png"))
     assert _page_errors(drv) == []
+
+
+# ── v9.5.1: a 60-row, 22-column table read back never widens the page ─────────
+def _wide_rows():
+    rows = [{"Vial": "1", "SampleName": "Blank"}, {"Vial": "2", "SampleName": "AF26"}]
+    rows += [{"Vial": str(i), "SampleName": str(42097 + i)} for i in range(3, 61)]
+    extra = ["Method", "InjVial", "InjVolume", "SampleType", "CalLevel", "UpdateRF", "UpdateRT",
+             "Interval", "DataFilename", "Amount", "Multiplier", "ISTDAmt", "Dilution",
+             "SampleInfo", "TargetMassCol", "LimsKField1", "LimsKField2", "LimsKField3",
+             "CFSeqLineID", "CalLine"]
+    return [dict(r, **{c: ("SIMDISTB" if c == "Method" else "a-long-cell-value") for c in extra})
+            for r in rows]
+
+
+def _widest(drv):
+    return _js(drv, "const w = document.documentElement.clientWidth; return Array.from("
+                    "document.querySelectorAll('body *')).filter(e => e.getBoundingClientRect().right > w + 1)"
+                    ".slice(0, 6).map(e => e.tagName + '.' + e.className + ' ' + Math.round("
+                    "e.getBoundingClientRect().right) + ' ' + (e.dataset.testid || ''));")
+
+
+def _no_sideways_scroll(drv):
+    return _js(drv, "return document.documentElement.scrollWidth <= "
+                    "document.documentElement.clientWidth + 1;")
+
+
+@pytest.mark.parametrize("size", [(1366, 768), PHONE], ids=["1366x768", "390x844"])
+def test_a_60_by_22_table_read_back_never_widens_the_page(hub, size):
+    """Ryan: "step 5.1 stretches past the screen when it gets the sequence back"."""
+    drv, port, demo, _pw, _block = hub
+    key = "cs_steps:gc3"
+    saved = store.settings_kv.get(key, db=demo.db)
+    runs = json.loads(saved)
+    runs["1"] = dict(runs["1"], qc_name="AF26",
+                     result={"rows": _wide_rows(), "count": 60, "missing_columns": [],
+                                        "columns": {c: 0 for c in _wide_rows()[0]}})
+    store.settings_kv.set(key, json.dumps(runs), db=demo.db)
+    try:
+        drv.set_window_size(*size)
+        _open(drv, port, "/setup?instrument=gc3#control")
+        assert _ready(drv)
+        assert _wait(lambda: len(_steps(drv)) == 4, timeout=30)
+        summary = _wait(lambda: _text(drv, "step-summary"), timeout=30)
+        assert summary and summary.startswith("60 rows read: vial 1 Blank, vial 2 the QC sample")
+        assert "AF26" not in summary                       # the QC sample, never its name
+        assert _js(drv, "return document.querySelector('[data-testid=step-table-box]').open;") is False
+        assert _no_sideways_scroll(drv), _widest(drv)
+        _js(drv, "document.querySelector('[data-testid=step-table-box] summary').click();")
+        assert _wait(lambda: _js(drv, "return document.querySelector('[data-testid=step-table-box]').open;"))
+        assert _no_sideways_scroll(drv), _widest(drv)
+        box = _js(drv, "const b = document.querySelector('.rs-tablebox');"
+                       "return [b.scrollWidth > b.clientWidth, b.clientHeight <= window.innerHeight * 0.61,"
+                       " getComputedStyle(b.querySelector('thead th')).position,"
+                       " getComputedStyle(b.querySelector('tbody td')).position];")
+        assert box == [True, True, "sticky", "sticky"], box
+        if SHOTS:
+            drv.save_screenshot(str(Path(SHOTS) / ("v951-table-%dx%d.png" % size)))
+        assert _page_errors(drv) == []
+    finally:
+        store.settings_kv.set(key, saved, db=demo.db)
