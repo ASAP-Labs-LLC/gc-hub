@@ -428,6 +428,19 @@ def _require_sequence(conn: sqlite3.Connection, seq_id: int) -> str:
     return r[0]
 
 
+# v9.5.1: how the agent says a run was stopped before its end (seqrunner: the hub's
+# abort; logrules.ABORT_PERSON / ABORT_INSTRUMENT)
+STOPPED_DETAILS = ("aborted", "A run was stopped at the PC", "A run was stopped by an instrument error")
+
+
+def stopped_run_why(run: Optional[dict]) -> Optional[str]:
+    """Why ``run`` is a stopped run (failed, with one of ``STOPPED_DETAILS``), else None."""
+    detail = str((run or {}).get("state_detail") or "")
+    if (run or {}).get("state") == "failed" and detail.startswith(STOPPED_DETAILS):
+        return "a stopped run (%s): never a blank or a result" % detail
+    return None
+
+
 class runs:  # noqa: N801
     """A sequence's runs (``RUN_STATES``), ordered by ``position``. A row given
     to ``replace_all``/``insert`` carries only ``RUN_ROW_KEYS`` (``name`` and

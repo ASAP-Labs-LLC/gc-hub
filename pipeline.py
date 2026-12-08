@@ -759,9 +759,22 @@ def sweep_incoming(data_dir, min_age_seconds: float = 600) -> int:
 
 # ── submit ──────────────────────────────────────────────────────────────────
 
-def genuine_blank(path: Path, lab_id: str, conf: dict) -> int:
-    """``is_blank`` for a CDF: a blank name and a plausible blank signal."""
+def full_run_for(inst: Optional[dict], data_dir=None) -> float:
+    """A full run's length on this instrument (v9.5.1): its calibration run's, else
+    ``distill.D2887_FULL_RUN_MIN``."""
+    cal = instruments._calibration_path((inst or {}).get("calibration_cdf"), data_dir)
+    return distill.full_run_min(cal)
+
+
+def genuine_blank(path: Path, lab_id: str, conf: dict, full_min: Optional[float] = None) -> int:
+    """``is_blank`` for a CDF: a blank name, a full run (v9.5.1: a stopped run is never a
+    blank; ``full_min`` a full run's length, default ``distill.D2887_FULL_RUN_MIN``) and a
+    plausible blank signal."""
     if not is_blank_name(lab_id):
+        return 0
+    why = distill.short_run_why(path, distill.D2887_FULL_RUN_MIN if full_min is None else full_min)
+    if why:
+        log.warning("pipeline: %s (%s) is not a blank: %s", Path(path).name, lab_id, why)
         return 0
     try:
         limit = float(conf.get("blank_max_intensity_pa", distill.BLANK_MAX_INTENSITY_PA))
@@ -1083,7 +1096,10 @@ def _submit(instrument_id: str, cdf: Union[bytes, bytearray, memoryview, str, os
         else:   # v1 fell back to the file time
             legacy = raw_mtime.isoformat(sep=" ") if raw_mtime is not None else injection_dt
         conf = conf if conf is not None else load_conf()
-        is_blank = genuine_blank(tmp, lab_id, conf)
+        full_min = full_run_for(inst, data_dir)
+        is_blank = genuine_blank(tmp, lab_id, conf, full_min)
+        # v9.5.1: a blank-named stopped run says why it is not a blank
+        stopped_why = distill.short_run_why(tmp, full_min) if is_blank_name(lab_id) else None
         backfill = int(force_backfill or store.is_backfill(inst.get("live_since"), injection_dt))
         month_dir = data_dir / "cdf" / instrument_id / f"{inj.year:04d}" / f"{inj.month:02d}"
 
@@ -1146,6 +1162,8 @@ def _submit(instrument_id: str, cdf: Union[bytes, bytearray, memoryview, str, os
                 month_dir.mkdir(parents=True, exist_ok=True)
                 final = month_dir / f"{safe_stem(lab_id)}_{sid}.CDF"
                 store.samples.update(sid, cdf_path=rel_path(final, data_dir), db=conn)
+                if stopped_why:
+                    store.samples.update(sid, review_note="Not a blank: " + stopped_why + ".", db=conn)
                 store.jobs.enqueue(PROCESS, {"sample_id": sid}, sample_id=sid, db=conn)
                 _link_run(conn, instrument_id, sid, run_id, lab_id, injection_dt, source_name,
                           run_folder)
@@ -1427,6 +1445,9 @@ class Worker:
         if sample is None:
             store.jobs.fail(job["id"], f"sample {sid} does not exist", db=self.db)
             return
+        if sample["status"] == "stopped":
+            store.jobs.complete(job["id"], db=self.db)      # v9.5.1: a stopped run: no result
+            return
         if payload.get("reason") == "replace":
             self._handle_replace(job, sample, payload)
             return
@@ -1486,7 +1507,10 @@ class Worker:
             _name, _dt, _src, method_name, _raw = distill.cdf_identity(held)
             src = {"conflict_id": c["id"], "cdf_sha256": c["cdf_sha256"],
                    "cdf_path": c["cdf_path"], "method_name": method_name,
-                   "is_blank": genuine_blank(held, sample["lab_id"], self.conf_fn())}
+                   "is_blank": genuine_blank(
+                       held, sample["lab_id"], self.conf_fn(),
+                       full_run_for(store.instruments.get(sample["instrument_id"], db=self.db),
+                                    self.data_dir))}
             self._process(job, sample, dict(payload, use_current_blank=True,
                                             use_current_corrections=True), True, src=src)
             return
@@ -1529,6 +1553,31 @@ class Worker:
                     sample["id"], sample["current_revision"], message)
         store.samples.update(sample["id"], error=f"last reprocess failed: {message}", db=self.db)
         store.jobs.fail(job["id"], message, db=self.db)
+
+    PICK_TRIES = 20      # stopped blanks set aside in one pick, at most
+
+    def _pick_blank(self, sample: dict, names, sid: int, inst: Optional[dict]) -> Optional[dict]:
+        """``latest_blank``, each blank checked again for a full run (v9.5.1): one stored
+        as a blank before the rule (GC-2's sample 15420, stopped at 0.012 min) is set
+        aside for good (``is_blank`` 0, a note saying why) and the blank before it
+        taken. Deterministic: the rule reads only the blank's CDF and the calibration."""
+        full = full_run_for(inst, self.data_dir)
+        for _ in range(self.PICK_TRIES):
+            blank = store.samples.latest_blank(sample["instrument_id"], sample["injection_dt"],
+                                               names, exclude_sample_id=sid, db=self.db)
+            if blank is None:
+                return None
+            path = self.data_dir / blank["cdf_path"]
+            why = distill.short_run_why(path, full) if path.is_file() else None
+            if why is None:
+                return blank                       # (a missing file: BlankUnreadable below)
+            log.warning("pipeline: sample %s: blank sample %s set aside: %s", sid, blank["id"], why)
+            note = "Not a blank: " + why + "."
+            old = (blank.get("review_note") or "").strip()
+            store.samples.update(blank["id"], is_blank=0,
+                                 review_note=(old + "\n" + note) if old and note not in old else note,
+                                 db=self.db)
+        return None
 
     def _process(self, job: dict, sample: dict, payload: dict, reprocess: bool,
                  src: Optional[dict] = None) -> None:
@@ -1584,9 +1633,7 @@ class Worker:
                     else:                              # recorded before blank files were
                         blank = store.samples.get(prev["blank_used"], db=self.db)
             else:
-                blank = store.samples.latest_blank(
-                    sample["instrument_id"], sample["injection_dt"],
-                    methods.names_mapped_to(mm, hub_method), exclude_sample_id=sid, db=self.db)
+                blank = self._pick_blank(sample, methods.names_mapped_to(mm, hub_method), sid, inst)
         except sqlite3.Error as exc:
             raise _Transient(f"store read failed: {exc}") from exc
         blank_check = None

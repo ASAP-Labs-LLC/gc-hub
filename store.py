@@ -309,6 +309,9 @@ BUSY_TIMEOUT_MS = 10000
 STATUSES: tuple[str, ...] = (
     "received", "awaiting_calibration", "pending_corrections", "final",
     "raw_only", "error", "other_method", "review_method",
+    # v9.5.1: a run the agent reported stopped (the hub's abort, a person at the PC, an
+    # instrument error): never a blank, never computed, exported or uploaded
+    "stopped",
 )
 INJECTION_DT_SOURCES: tuple[str, ...] = ("cdf", "mtime", "csv")
 CONFLICT_RESOLUTIONS: tuple[str, ...] = ("kept-existing", "replaced")
@@ -1598,6 +1601,15 @@ class samples:  # noqa: N801
                 "AND (legacy_injection_dt=? OR injection_dt=?) "
                 "ORDER BY (legacy_injection_dt IS ?) DESC, id",
                 (instrument_id, lab_id, dt, dt, dt)))
+
+    @staticmethod
+    def mark_stopped(sample_id: int, why: str, *, db: Db = None) -> bool:
+        """v9.5.1: ``sample_id`` is a stopped run (status ``stopped``, ``is_blank`` 0,
+        ``error`` why). True when it changed."""
+        with _writing(db) as conn:
+            cur = conn.execute("UPDATE samples SET status='stopped', is_blank=0, error=? "
+                               "WHERE id=? AND status<>'stopped'", (why, sample_id))
+            return cur.rowcount > 0
 
     @staticmethod
     def latest_blank(instrument_id: str, at: str, method_names: Sequence[str], *,

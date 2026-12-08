@@ -689,6 +689,9 @@ def link_sample(conn, iid: str, sample_id: int, *, run_id: Optional[int], lab_id
     if run is None:
         return None
     cs_store.runs.update(run["id"], sample_id=sample_id, db=conn)
+    why = cs_store.stopped_run_why(run)            # v9.5.1: reported stopped before its CDF came
+    if why:
+        store.samples.mark_stopped(sample_id, why, db=conn)
     return run["id"]
 
 

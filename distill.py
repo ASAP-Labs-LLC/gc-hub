@@ -964,6 +964,57 @@ def _peak_height_outside_solvent(t: np.ndarray, y: np.ndarray,
     return float(resid[mask].max()) if mask.any() else 0.0
 
 
+# v9.5.1 (Ryan's trial on GC-2, 2026-12-07): a stopped run is never a blank. Step 4's
+# blank, stopped at 0.012 min, has no signal at all, so is_plausible_blank took it;
+# as the latest blank it was then subtracted from GC-2's samples (np.interp holds its
+# last value across the run, so the bleed is never taken off). A blank must reach
+# FULL_RUN_FRACTION of a full run: the instrument's calibration run (the same D2887
+# program; every result already needs it), else D2887_FULL_RUN_MIN.
+FULL_RUN_FRACTION = 0.8
+D2887_FULL_RUN_MIN = 8.0     # ASAP's D2887 runs: the n-alkanes 8.57 min, a blank 9.60 min
+_FULL_RUN_CACHE: Dict[tuple, float] = {}
+
+
+def run_end_min(path: Path) -> float:
+    """Where a CDF's trace ends, in minutes (0 for an empty one)."""
+    t, _y = _read_cdf(Path(path))
+    return float(t[-1]) if t.size else 0.0
+
+
+def full_run_min(cal_path) -> float:
+    """A full run's length: the calibration CDF's (cached on its path, time and size),
+    else ``D2887_FULL_RUN_MIN`` (none set, missing or unreadable)."""
+    if cal_path is None:
+        return D2887_FULL_RUN_MIN
+    p = Path(cal_path)
+    try:
+        st = p.stat()
+    except OSError:
+        return D2887_FULL_RUN_MIN
+    key = (str(p), st.st_mtime_ns, st.st_size)
+    if key not in _FULL_RUN_CACHE:
+        try:
+            end = run_end_min(p)
+        except Exception as exc:  # noqa: BLE001 - netCDF raises many kinds
+            LOGGER.warning("Cannot read the calibration run %s for its length: %s", p.name, exc)
+            return D2887_FULL_RUN_MIN
+        _FULL_RUN_CACHE[key] = end if end > 0 else D2887_FULL_RUN_MIN
+    return _FULL_RUN_CACHE[key]
+
+
+def short_run_why(path: Path, full_min: float) -> str | None:
+    """Why the CDF at *path* is too short to be a blank (its trace ends before
+    ``FULL_RUN_FRACTION`` of *full_min*), else None."""
+    try:
+        end = run_end_min(path)
+    except Exception as exc:  # noqa: BLE001
+        return f"its CDF could not be read ({exc})"
+    if end < FULL_RUN_FRACTION * full_min:
+        return (f"its run ends at {end:.2f} min and a full run at {full_min:.1f} min: "
+                f"a stopped run, never used as a blank")
+    return None
+
+
 def is_plausible_blank(path: Path, max_intensity_pa: float | None = None) -> bool:
     """True if *path* looks like a blank run (no sample peaks after the solvent).
 
@@ -1412,6 +1463,10 @@ def compute(cdf_path: Path, conf: Dict[str, str], blank_path: Path | None = None
             LOGGER.warning("Blank subtraction failed: %s", exc)
             t, y = _apply_blank_and_clip(t, y, None)
         else:
+            if strict_blank and tb.size and t.size and tb[-1] < FULL_RUN_FRACTION * t[-1]:
+                # v9.5.1: the hub never subtracts a stopped run (v1's mode is unchanged)
+                raise BlankRejected(f"the blank's run ends at {tb[-1]:.2f} min and the sample's "
+                                    f"at {t[-1]:.2f} min: a stopped run, not a blank")
             try:
                 LOGGER.debug("Applying blank from %s", blank_path)
                 t, y = _apply_blank_and_clip(t, y, (tb, yb))

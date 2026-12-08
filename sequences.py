@@ -890,6 +890,9 @@ def _report_run(iid: str, run_id: int, report: Any, *, db, now, late: list) -> t
             elif held:
                 fields["state_detail"] = HELD_TEXT
             cs_store.runs.update(run_id, db=conn, **fields)
+            why = cs_store.stopped_run_why(dict(run, **fields))
+            if why and run.get("sample_id") is not None:     # v9.5.1: its CDF came first
+                store.samples.mark_stopped(run["sample_id"], why, db=conn)
             inst = _inst(iid, conn)
             if held:
                 log.warning("sequences: run %s of %s ran while the hub had held it", run_id, iid)
