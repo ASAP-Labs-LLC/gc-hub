@@ -771,7 +771,8 @@ def full_run_ref(inst: Optional[dict], method: Optional[str] = None, data_dir=No
         runs = cs_settings.from_row(i.get("cs_settings")).get("run_minutes") or {}
     except Exception:  # noqa: BLE001 - an unreadable settings row: the calibration decides
         runs = {}
-    m = (method or "").strip().upper()
+    m = cs_settings.method_key(method)
+    runs = {cs_settings.method_key(k): v for k, v in runs.items()}   # (stored before v10.0.1)
     if m and isinstance(runs.get(m), (int, float)):
         return float(runs[m]), "%s's run length for %s" % (i.get("name") or i.get("id") or "the GC", m)
     cal = distill.calibration_run_min(instruments._calibration_path(i.get("calibration_cdf"), data_dir))

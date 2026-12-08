@@ -4,7 +4,7 @@
     v9.5: "Why is remote control locked?" (#remote-control, an entry per reason). -#}
 {% block title %}Help{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/gc_pages.css') }}?v=6">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/settings.css') }}?v=6">{% endblock %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/settings.css') }}?v=7">{% endblock %}
 {% block topbar %}<h1>Help</h1>{% endblock %}
 {% block content %}
 <main class="content help" id="main" data-testid="help-page">
@@ -72,6 +72,23 @@
     <p>Changes that affect every result (calibration, correction factors, best fit and findings settings,
       standards) ask for the admin password. It is asked once and kept in that browser tab for 15 minutes,
       never saved. <a class="link" href="/settings">Settings</a> shows which sections need it.</p>
+  </section>
+
+  <section aria-labelledby="run-length" data-testid="help-run-length">
+    {#- v10.0.1: until the GC's page has its own entry for it #}
+    <h2 id="run-length">A full run's length, per method</h2>
+    <p>A run much shorter than a full run (under 80&nbsp;%) is held as <b>Short run: not computed</b>,
+      and a blank that short is never used. A full run is the length set for the sample's method
+      on its GC, else its calibration run's length, else 8 minutes; each result says which it
+      was measured against. An admin sets a method's length on a GC through the hub's API (the
+      whole list each time: it replaces the one saved):</p>
+    <pre class="help-code">POST /api/admin/instruments/&lt;GC id&gt;/chemstation/settings
+{"password": "&lt;admin password&gt;",
+ "settings": {"run_minutes": {"SIMDISB": 11.6}}}</pre>
+    <p>Minutes from 1 to 240 for each method; the method's name in any case, with or without
+      <code>.M</code> or its folder (<code>SIMDISB</code> and <code>SIMDISB.M</code> are the same).
+      It applies to results computed from then on: a re-process keeps the length its result was
+      computed with, unless it is asked for the current one.</p>
   </section>
 
   <section aria-labelledby="remote-control" class="help-locks" data-testid="help-locks">

@@ -64,6 +64,13 @@ QC_TEST_NAME_MAX = 200
 _VIAL_WORDS = {"blank_vial": "Blank", "qc_vial": "QC", "cal_vial": "CAL"}
 
 
+def method_key(name) -> str:
+    """A method as ``run_minutes`` knows it (v10.0.1): any folder and a ".M" ignored, in any
+    case: "C:\\Chem32\\1\\METHODS\\simdisb.m", "SIMDISB.M" and "SIMDISB" are "SIMDISB"."""
+    text = str(name or "").strip().replace("\\", "/").rsplit("/", 1)[-1].strip().upper()
+    return text[:-2].strip() if text.endswith(".M") else text
+
+
 class CsSettingsError(ValueError):
     """A setting that can't be saved: ``field`` names it (``"_"`` for the whole
     object), ``message`` says why in plain words."""
@@ -161,11 +168,15 @@ def clean(raw: Mapping | None, *, base: Mapping | None = None) -> dict:
                                                     '"utf-16-le" or "ansi".')
     runs = out["run_minutes"]
     if not isinstance(runs, Mapping) or len(runs) > 50 or not all(
-            isinstance(k, str) and 0 < len(k.strip()) <= 64 and isinstance(v, (int, float))
+            isinstance(k, str) and 0 < len(method_key(k)) <= 64 and isinstance(v, (int, float))
             and not isinstance(v, bool) and 1 <= v <= 240 for k, v in runs.items()):
         raise CsSettingsError("run_minutes", "A run's length must be minutes from 1 to 240 for "
                                              "each method name.")
-    out["run_minutes"] = {k.strip().upper(): v for k, v in runs.items()}
+    keyed = {method_key(k): v for k, v in runs.items()}
+    if len(keyed) != len(runs):
+        raise CsSettingsError("run_minutes", "Each method once: SIMDISB and SIMDISB.M are the "
+                                             "same method.")
+    out["run_minutes"] = keyed
     if not _whole(out["abort_wait_s"], 20, 600):
         raise CsSettingsError("abort_wait_s", "Abort waits for the autosampler must be a whole "
                                               "number of seconds from 20 to 600.")

@@ -91,7 +91,7 @@ def test_the_reference_is_the_gcs_setting_for_the_method_then_the_calibration(hu
     cs_store.cs_instrument.set_settings("gc1", s, db=hub.db)
     inst = store.instruments.get("gc1", db=hub.db)
     assert pipeline.full_run_ref(inst, SIMDIS, hub.data, db=hub.db) == \
-        (11.6, "GC-1's run length for %s" % SIMDIS)
+        (11.6, "GC-1's run length for SIMDISB")                # v10.0.1: the method alone
     assert pipeline.full_run_ref(inst, "OTHER.M", hub.data, db=hub.db)[1] == "the calibration run"
 
 
@@ -101,7 +101,7 @@ def test_the_run_minutes_setting_is_validated():
     for bad in ({"X": 0}, {"X": 241}, {"X": "8"}, {"": 8}, ["X"], {"X": True}):
         with pytest.raises(cs_settings.CsSettingsError):
             cs_settings.clean({"run_minutes": bad}, base={})
-    assert cs_settings.clean({"run_minutes": {"simdisb.m": 9}}, base={})["run_minutes"] == {"SIMDISB.M": 9}
+    assert cs_settings.clean({"run_minutes": {"simdisb.m": 9}}, base={})["run_minutes"] == {"SIMDISB": 9}
 
 
 def test_a_full_sample_is_never_held_after_runs_of_another_program(hub):
