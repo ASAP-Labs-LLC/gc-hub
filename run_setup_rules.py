@@ -21,7 +21,10 @@ from collections.abc import Mapping
 
 ITEMS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10)
 CONTROL_ITEMS = (1, 2, 3, 5, 8)      # re-derived every time; any failing -> gate control-off
-TRIAL_ITEMS = (1, 2, 3, 4, 5, 6, 7, 8)
+# v9.5.1 (Ryan: "alerts should not stop GC setup"): item 6 (Alerts) is recommended,
+# never needed: the trial and the switch don't wait on it (a reminder on item 10)
+TRIAL_ITEMS = (1, 2, 3, 4, 5, 7, 8)
+SWITCH_ITEMS = (1, 2, 3, 4, 5, 7, 8, 9)
 BLOCK_MAX_AGE_S = 300                # an older ChemStation block does not count
 TRIAL_OPS = ("load-method", "run-vial", "pause", "abort")
 TITLES = {
@@ -46,7 +49,7 @@ WHO = {
     7: "Admin tick, name logged",
     8: "The person at the GC PC (tray: Allow remote control)",
     9: "Admin tick, name logged",
-    10: "Admin; the switch unlocks when items 1–9 are done",
+    10: "Admin; the switch unlocks when the rest of the setup is done",
 }
 # v9.1 (spec §24): while the DDE bridge is locked (as shipped), item 1 is the
 # switch that has the GC PC read ChemStation's own log; the lock's reason moves
@@ -129,6 +132,18 @@ LINE_TITLES = {
     9: "Each control tried once",
     10: "Remote control on",
 }
+
+
+# v9.5.1: the page's part for each line (Ryan read "next: item 6" as the page's numbering)
+LINE_PARTS = {1: 2, 2: 2, 3: 2, 5: 2, 6: 2, 4: 3, 7: 3, 8: 3, 9: 3, 10: 3}
+ALERTS_REMINDER = ("No phone or computer gets alerts yet: you won't hear about a failed QC or "
+                   "a stuck run. Settings → Alerts.")
+
+
+def line_ref(n: int) -> str:
+    """A run setup item as the page shows it: "Allowed at the PC (part 3)"."""
+    part = LINE_PARTS.get(n)
+    return LINE_TITLES.get(n, "a setup line") + (f" (part {part})" if part else "")
 
 
 def lines_text(numbers) -> str:
@@ -398,7 +413,7 @@ def items(f: Mapping) -> list[dict]:
     # item 2 (a control item) needs them to match
     two = one and bridge == "ok" and names_match
     if not one:
-        detail = "Waits for item 1."
+        detail = "Waits for " + line_ref(1) + "."
     elif bridge != "ok":
         detail = BRIDGE_WORDS.get(bridge, "ChemStation was not found.")
     else:
@@ -422,7 +437,7 @@ def items(f: Mapping) -> list[dict]:
     method = _text(block.get("method")) if block else None
     three = two and acq is not None and method is not None and starts >= 1 and ends >= 1
     if not two:
-        detail = "Waits for item 2."
+        detail = "Waits for " + line_ref(2) + "."
     elif acq is None or method is None:
         detail = "ChemStation's ACQSTATUS$ or method did not read."
     else:
@@ -487,7 +502,7 @@ def items(f: Mapping) -> list[dict]:
     consent = g("consent")
     eight = one and consent is True
     if not one:
-        detail = "Waits for item 1."
+        detail = "Waits for " + line_ref(1) + "."
     elif consent is True:
         detail = "Allow remote control is on at the GC PC."
     elif consent is False:
@@ -497,8 +512,8 @@ def items(f: Mapping) -> list[dict]:
     out.append(_item(8, eight, detail, None if one else 1, None))
 
     # 9 Each control tried once; v9.4/v9.5 while DDE is locked: the four phase-0 steps
-    done_1_8 = [i["done"] for i in out]
-    first_open = next((i["item"] for i in out if not i["done"]), None)
+    done_1_8 = [i["done"] for i in out if i["item"] in TRIAL_ITEMS]
+    first_open = next((i["item"] for i in out if not i["done"] and i["item"] in TRIAL_ITEMS), None)
     if locked is not None:
         lock = control_locked(f)
         nine = lock is None and steps_done(f)
@@ -535,20 +550,25 @@ def items(f: Mapping) -> list[dict]:
 
 
 def _item_10(g, out: list) -> list:
-    # 10 Remote control on
-    first_open_9 = next((i["item"] for i in out if not i["done"]), None)
+    # 10 Remote control on: needs SWITCH_ITEMS (v9.5.1: never Alerts, a reminder instead);
+    # its words name each line as the page does, never "item <n>"
+    first_open_9 = next((i["item"] for i in out if not i["done"] and i["item"] in SWITCH_ITEMS),
+                        None)
+    alerts = next((i["done"] for i in out if i["item"] == 6), False)
     control = g("control_enabled") is True
     ten = control and first_open_9 is None
     if ten:
         detail = "Remote control is on."
     elif control:
-        detail = f"The switch is on, but item {first_open_9} is not done."
+        detail = f"The switch is on, but {line_ref(first_open_9)} is not done."
         if first_open_9 in CONTROL_ITEMS:
             detail += " The GC holds until it is."
     elif first_open_9 is None:
-        detail = "Items 1–9 are done; an admin can turn remote control on."
+        detail = "Everything it needs is done; an admin can turn remote control on."
     else:
-        detail = f"Unlocks when items 1–9 are done (next: item {first_open_9})."
+        detail = f"Unlocks when the rest is done. Next: {line_ref(first_open_9)}."
+    if not alerts and (control or first_open_9 is None):
+        detail += " " + ALERTS_REMINDER
     out.append(_item(10, ten, detail, first_open_9,
                      "control" if control or first_open_9 is None else None))
     return out

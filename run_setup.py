@@ -30,7 +30,7 @@ log = logging.getLogger("run_setup")
 
 TRIAL_MINUTES = 60
 TICKABLE = (7, 9)
-SWITCH_ITEMS = tuple(range(1, 10))
+SWITCH_ITEMS = run_setup_rules.SWITCH_ITEMS     # v9.5.1: never Alerts
 ALLOWED = frozenset({"settings", "control_enabled", "password"})
 PHASE0_ITEM = 9
 PHASE0_TEXT = ("Not yet: starting runs from the hub waits for the supervised test at this GC's "
@@ -385,7 +385,7 @@ def trial(iid: str, *, confirm: Any, end: bool, by: str, db=None, now=None) -> d
 def save_settings(iid: str, body: Any, *, by: str, db=None) -> dict:
     """``POST /api/admin/instruments/<id>/chemstation/settings``: ``settings``
     (merged into the saved ones, ``cs_settings.clean``) and ``control_enabled``
-    (on only when items 1-9 are done; off always)."""
+    (on only when ``SWITCH_ITEMS`` are done; off always)."""
     if not isinstance(body, dict):
         raise BadRequest("expected a JSON object")
     unknown = set(body) - ALLOWED

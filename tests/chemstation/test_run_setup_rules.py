@@ -148,7 +148,7 @@ def test_item2_offers_no_name_otherwise(change):
 
 def test_item2_blocked_by_item1():
     item = by_item(rsr.items(facts(bridge_enabled=False)))[2]
-    assert (item["detail"], item["blocked_by"]) == ("Waits for item 1.", 1)
+    assert (item["detail"], item["blocked_by"]) == ("Waits for Read ChemStation's log (part 2).", 1)
 
 
 @pytest.mark.parametrize("change", [{"block": dict(BLOCK, acq_status="")},
@@ -228,7 +228,7 @@ def test_item5_done_detail():
 
 def test_item6():
     f = facts(alerts_ready=False)
-    assert not_done(f) == {6, 10}
+    assert not_done(f) == {6}                     # v9.5.1: Alerts never hold remote control
     six = by_item(rsr.items(f))[6]
     assert six["action"] == "alerts"
     # v9.3 (spec §26): Web Push; anyone signed in turns it on for their own device
@@ -309,8 +309,15 @@ def test_item9_blocked_by_phase_0():
 
 
 def test_item9_blocked_by_the_first_open_item():
+    item = by_item(rsr.items(facts(consent=False, ticks={7: TICK})))[9]
+    assert (item["done"], item["blocked_by"], item["action"]) == (False, 8, None)
+
+
+def test_item9_never_waits_on_alerts():
+    """v9.5.1 (Ryan: "alerts should not stop GC setup"): the trial needs no alerts."""
     item = by_item(rsr.items(facts(alerts_ready=False, ticks={7: TICK})))[9]
-    assert (item["done"], item["blocked_by"], item["action"]) == (False, 6, None)
+    assert (item["done"], item["blocked_by"], item["action"]) == (False, None, "trial")
+    assert rsr.trial_allowed(rsr.items(facts(alerts_ready=False, ticks={7: TICK})))
 
 
 def test_item9_ticked():
@@ -324,22 +331,34 @@ def test_item10_switch_off():
     assert not_done(f) == {10}
     item = by_item(rsr.items(f))[10]
     assert (item["action"], item["detail"]) == (
-        "control", "Items 1–9 are done; an admin can turn remote control on.")
+        "control", "Everything it needs is done; an admin can turn remote control on.")
     assert rsr.control_gate(rsr.items(f), False) == (False, None)
 
 
-def test_item10_locked_until_1_to_9():
+def test_item10_locked_names_the_next_line_and_its_part():
+    item = by_item(rsr.items(facts(control_enabled=False, consent=False)))[10]
+    assert (item["done"], item["blocked_by"], item["action"]) == (False, 8, None)
+    assert item["detail"] == "Unlocks when the rest is done. Next: Allowed at the PC (part 3)."
+
+
+def test_item10_alerts_open_never_locks_it_and_reminds():
+    """v9.5.1: Alerts no longer gate remote control; a reminder, never a lock."""
     item = by_item(rsr.items(facts(control_enabled=False, alerts_ready=False)))[10]
-    assert (item["done"], item["blocked_by"], item["action"]) == (False, 6, None)
-    assert item["detail"] == "Unlocks when items 1–9 are done (next: item 6)."
+    assert (item["done"], item["blocked_by"], item["action"]) == (False, None, "control")
+    assert item["detail"] == ("Everything it needs is done; an admin can turn remote control on. "
+                              + rsr.ALERTS_REMINDER)
+    item = by_item(rsr.items(facts(alerts_ready=False)))[10]
+    assert item["done"] is True and item["detail"] == "Remote control is on. " + rsr.ALERTS_REMINDER
+    assert 6 not in rsr.SWITCH_ITEMS and 6 not in rsr.TRIAL_ITEMS
 
 
 def test_item10_switch_on_with_an_item_open():
     item = by_item(rsr.items(facts(ticks={9: TICK})))[10]
     assert (item["done"], item["action"]) == (False, "control")
-    assert item["detail"] == "The switch is on, but item 7 is not done."
+    assert item["detail"] == "The switch is on, but A week of runs watched (part 3) is not done."
     item = by_item(rsr.items(facts(consent=False)))[10]
-    assert item["detail"] == "The switch is on, but item 8 is not done. The GC holds until it is."
+    assert item["detail"] == ("The switch is on, but Allowed at the PC (part 3) is not done. "
+                              "The GC holds until it is.")
 
 
 def test_control_gate_first_failing_control_item():

@@ -318,7 +318,7 @@ module.exports = (t) => {
     t.eq(said.filter(x => /AF26/.test(x)), []);
 
     // "Meanwhile you can do …": while a line waits (or is blocked), the other lines a person can
-    // do now, from the summary's states and blocked_by (the page's own numbers)
+    // do now, from the summary's states and blocked_by (v9.5.1: by name, never a number)
     const line = (key, n, state, blocked_by, done) => ({ key, n, title: key, state, blocked_by: blocked_by || null, done: !!done });
     const part = (key, items, extra) => Object.assign({ key, title: key === 'live' ? 'Live status and alerts' : 'Results', available: true,
                                                         complete: false, items }, extra || {});
@@ -326,10 +326,10 @@ module.exports = (t) => {
                          part('live', [line('log', 1, 'done', null, true), line('found', 2, 'done', null, true), line('status', 3, 'waits'),
                                        line('qc', 4, 'do'), line('alerts', 5, 'do')]),
                          part('control', [], { available: false })] };
-    t.eq(RS.meanwhileText(SM, 'status'), 'Meanwhile you can do items 4 and 5.');
+    t.eq(RS.meanwhileText(SM, 'status'), 'Meanwhile you can do these: QC check paired with LEM and Alerts set up.');
     t.eq(RS.meanwhileText(SM, 'qc'), '');                       // a line you can do needs no "meanwhile"
     SM.parts[1].items[4] = line('alerts', 5, 'done', null, true);
-    t.eq(RS.meanwhileText(SM, 'status'), 'Meanwhile you can do item 4.');
+    t.eq(RS.meanwhileText(SM, 'status'), 'Meanwhile you can do this: QC check paired with LEM.');
     SM.parts[1].items[3] = line('qc', 4, 'do', 'found');        // blocked: not offered
     t.eq(RS.meanwhileText(SM, 'status'), '');
     // nothing left to do in this part: the next part with something to do
@@ -339,8 +339,8 @@ module.exports = (t) => {
     // a line's own blocker is not repeated as a "meanwhile" (its text already says so)
     const SB = { parts: [part('live', [line('log', 1, 'do'), line('found', 2, 'waits', 'log'), line('status', 3, 'waits', 'found'),
                                        line('qc', 4, 'waits'), line('alerts', 5, 'do')])] };
-    t.eq(RS.meanwhileText(SB, 'found'), 'Meanwhile you can do item 5.');
-    t.eq(RS.meanwhileText(SB, 'status'), 'Meanwhile you can do items 1 and 5.');
+    t.eq(RS.meanwhileText(SB, 'found'), 'Meanwhile you can do this: Alerts set up.');
+    t.eq(RS.meanwhileText(SB, 'status'), "Meanwhile you can do these: Read ChemStation's log and Alerts set up.");
     t.eq(RS.meanwhileText(null, 'status'), '');
     t.eq(RS.plainItem('nope', { gc: 'GC-2', view: V() }), { title: 'nope', text: '' });
 

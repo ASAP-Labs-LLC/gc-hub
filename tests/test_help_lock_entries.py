@@ -36,3 +36,13 @@ def test_the_section_and_dde_are_there():
                   "Allow remote control is off", "older than v9.5", "Why not DDE?",
                   "The GC Hub macro is starting"):
         assert words in HELP, words
+
+
+def test_why_is_remote_control_locked_never_names_alerts():
+    """v9.5.1 (Ryan: "alerts should not stop GC setup"): Alerts never lock remote control."""
+    import re
+    from pathlib import Path
+    html = (Path(__file__).resolve().parent.parent / "templates" / "help.html").read_text(encoding="utf-8")
+    start = html.index('id="remote-control"')
+    end = html.index("<h2", start + 10) if "<h2" in html[start + 10:] else len(html)
+    assert not re.search(r"(?i)alert", html[start:end])

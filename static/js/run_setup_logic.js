@@ -18,8 +18,11 @@
         9: 'Try each control once, with someone at the PC', 10: 'Remote control on',
     };
     const CONTROL_ITEMS = [1, 2, 3, 5, 8];           // run_setup_rules.CONTROL_ITEMS
-    const TRIAL_NEEDS = [1, 2, 3, 4, 5, 6, 7, 8];
-    const SWITCH_NEEDS = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+    // v9.5.1 (Ryan: "alerts should not stop GC setup"): Alerts (6) recommended, never needed
+    const TRIAL_NEEDS = [1, 2, 3, 4, 5, 7, 8];               // run_setup_rules.TRIAL_ITEMS
+    const SWITCH_NEEDS = [1, 2, 3, 4, 5, 7, 8, 9];           // run_setup_rules.SWITCH_ITEMS
+    const ALERTS_REMINDER = "No phone or computer gets alerts yet: you won't hear about a failed QC or a stuck run.";
+    const ALERTS_LINK = { text: 'Open Settings → Alerts', href: '/settings#alerts' };
     const TRY_OPS = [['load-method', 'Load a method'], ['run-vial', 'Run one vial'],
                      ['pause', 'Pause before the next'], ['abort', 'Abort']];
 
@@ -505,9 +508,10 @@
         const it = part.items.find(i => i.key === key);
         if (it.done || (it.state === 'do' && !it.blocked_by)) return '';
         if (it.state === 'na') return '';
+        // v9.5.1: the lines by name, never their numbers
         const can = part.items.filter(i => i.key !== key && i.key !== it.blocked_by && !i.done && i.state === 'do' && !i.blocked_by)
-            .map(i => i.n);
-        if (can.length) return 'Meanwhile you can do item' + (can.length === 1 ? ' ' : 's ') + listText(can) + '.';
+            .map(i => (U.setupItemTitle(i.key) !== String(i.key) ? U.setupItemTitle(i.key) : i.title || String(i.key)));
+        if (can.length) return 'Meanwhile you can do ' + (can.length === 1 ? 'this: ' : 'these: ') + listText(can) + '.';
         const other = parts.find(p => p !== part && p.available && !p.complete && p.next && !p.next.waiting);
         return other ? 'Meanwhile you can carry on with ' + other.title + ': ' + other.next.title + '.' : '';
     }
@@ -635,7 +639,7 @@
         acqWord, plainItem, meanwhileText, CONTROL_LOCKED, RUN_MINUTES, lineTitle, linesText,
         TITLES, CONTROL_ITEMS, TRIAL_NEEDS, SWITCH_NEEDS, TRY_OPS, CS_NAME_LABEL, PHASE0_WHY, phase0Ok, tickView,
         itemTitle, listText, lowerFirst, typedMatches, fromChecklist, bridgeSwitchView, logSwitchView, LOG_EXPLAIN,
-        itemStates, STEP_BUTTONS, BEFORE_STEP_2, stepsView, restoreView,
+        itemStates, STEP_BUTTONS, BEFORE_STEP_2, stepsView, restoreView, ALERTS_REMINDER,
         durationWords, usualWords, progressWords, SLOW_TEXT, TABLE_DISCLOSURE,
         macroView, macroSettingsView, MACRO_MODES, MACRO_ENCODINGS, MACRO_WORDS, lockOf, helpHref,
         INSTALL_SWITCH_TEXT,

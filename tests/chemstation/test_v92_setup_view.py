@@ -265,9 +265,10 @@ def test_no_user_facing_text_uses_old_item_numbers():
     import ast
     from pathlib import Path
     root = Path(__file__).resolve().parent.parent.parent
-    bad = re.compile(r"\bitems? \d|run setup (item|page)|phase 0\)")
+    bad = re.compile(r"\bitems? (\d|\{)|run setup (item|page)|phase 0\)")
     found = []
-    for name in ("run_setup.py", "sequences.py", "qc_check.py"):
+    for name in ("run_setup.py", "sequences.py", "qc_check.py", "run_setup_rules.py",
+                 "gate.py", "cs_control.py", "agent/gc_agent/tray.py"):   # v9.5.1: and the rules
         tree = ast.parse((root / name).read_text(encoding="utf-8"))
         docstrings = {id(n.body[0].value) for n in ast.walk(tree)
                       if isinstance(n, (ast.Module, ast.FunctionDef, ast.ClassDef)) and n.body

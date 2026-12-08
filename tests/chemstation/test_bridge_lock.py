@@ -167,7 +167,7 @@ def test_the_rules_keep_item_1_open_while_locked():
     # the log switch there, and the lock's reason is on item 9
     assert (one["done"], one["detail"], one["action"]) == (False, run_setup_rules.LOG_OFF_TEXT,
                                                            "log-bridge")
-    assert run_setup_rules.items(dict(facts, bridge_locked=TEXT))[1]["detail"] == "Waits for item 1."
+    assert run_setup_rules.items(dict(facts, bridge_locked=TEXT))[1]["detail"] == "Waits for Read ChemStation's log (part 2)."
     assert run_setup_rules.items(dict(facts, bridge_locked=TEXT))[8]["detail"].startswith(
         "Remote control is locked: ")                            # v9.4/v9.5: not DDE
 
