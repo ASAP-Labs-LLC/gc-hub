@@ -364,7 +364,9 @@
             }
             return { on: true, canChange: true, text: 'On · turning it off stops control at once' };
         }
-        if (phase0Blocks(opts)) return { on: false, canChange: false, text: 'Off · ' + PHASE0_WHY[0].toLowerCase() + PHASE0_WHY.slice(1) };
+        // v9.5.1: on the macro route (the four steps) the DDE-era phase 0 flags (the vial variable,
+        // the abort command) are never set: item 9 (the four steps, done) is the server's rule there
+        if (cl.fourSteps !== true && phase0Blocks(opts)) return { on: false, canChange: false, text: 'Off · ' + PHASE0_WHY[0].toLowerCase() + PHASE0_WHY.slice(1) };
         const missing = _missing(cl.items, SWITCH_NEEDS);
         if (missing.length) {
             return { on: false, canChange: false, text: 'Off · unlocks when these are done: ' + linesText(missing, cl.view) };

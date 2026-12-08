@@ -139,6 +139,17 @@ module.exports = (t) => {
     const nine = RS.fromChecklist({ items: Array.from({ length: 10 }, (_, i) => item(i + 1, i < 9)), done: 9, total: 10 }, NOW);
     t.eq(RS.controlView(nine, false), { on: false, canChange: true, text: 'Off · ready to turn on' });
     t.eq(RS.controlView(nine, true), { on: true, canChange: true, text: 'On · turning it off stops control at once' });
+    // v9.5.1: the macro route (four steps): the DDE-era phase 0 flags never block the switch
+    const nineFour = RS.fromChecklist({ items: Array.from({ length: 10 }, (_, i) => item(i + 1, i < 9)), done: 9, total: 10,
+                                        control_locked: null, bridge_locked: 'DDE stays locked' }, NOW);
+    t.eq(nineFour.fourSteps, true);
+    t.eq(RS.controlView(nineFour, false, { phase0: false }), { on: false, canChange: true, text: 'Off · ready to turn on' });
+    // the DDE route keeps its phase 0 rule
+    t.eq(RS.controlView(nine, false, { phase0: false }).canChange, false);
+    // still locked on the macro route until 1-9 are done
+    const eightFour = RS.fromChecklist({ items: Array.from({ length: 10 }, (_, i) => item(i + 1, i !== 8)), done: 9, total: 10,
+                                         control_locked: null, bridge_locked: 'DDE stays locked' }, NOW);
+    t.eq(RS.controlView(eightFour, false, { phase0: false }).canChange, false);
     const eight = RS.fromChecklist({ items: Array.from({ length: 10 }, (_, i) => item(i + 1, i !== 8)), done: 9, total: 10 }, NOW);
     t.eq(RS.controlView(eight, false).text, 'Off · unlocks when these are done: Each control tried once');
     // a GC LEM never reads: the switch names the QC line the same way, and why it can't tick
