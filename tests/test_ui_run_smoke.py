@@ -137,7 +137,9 @@ def hub(tmp_path_factory):
     demo = run_ui_demo.build(tmp)
     # v9.6: LabCore and LabVision are the stub (it models LabVision's sign-in): the
     # browser's session is inserted by the test, so it holds no LabVision sign-in
-    with LabCoreStub() as stub, \
+    # (the browser's hub session is bootapp's "Test Operator": its LabLink account is in the stub)
+    accounts = {"ryan c": ("labpass-1", "Ryan C"), "test operator": ("labpass-3", "Test Operator")}
+    with LabCoreStub(accounts=accounts) as stub, \
             booted(tmp, extra_env={"LABCORE_URL": stub.url, "LABVISION_URL": stub.url}) \
             as (port, _proc, data, _home):
         pw = setup_admin(port, data)
@@ -414,11 +416,18 @@ def test_builder_scan_paste_csv_pin_clash_insert_save(hub, tmp_path):
     assert _js(drv, "return document.activeElement.id;") == "lv-card"
     assert _js(drv, "return document.getElementById('lv-card').innerText.trim();") == "Ready for your card"
     _shot(drv, "builder-labvision-signin.png")
+    # someone else's account is refused (the review: the person's own sign-in), then a wrong password
     drv.find_element("id", "lv-user").send_keys("ryan c")
+    drv.find_element("id", "lv-pass").send_keys("labpass-1")
+    click_when_ready(drv, "[data-testid=labvision-signin-go]")
+    assert _wait(lambda: _text(drv, "labvision-signin-msg")
+                 == "Sign in to LabVision as Test Operator, or sign out of the hub first.")
+    drv.find_element("id", "lv-user").clear()
+    drv.find_element("id", "lv-user").send_keys("test operator")
     drv.find_element("id", "lv-pass").send_keys("wrong")
     click_when_ready(drv, "[data-testid=labvision-signin-go]")
     assert _wait(lambda: _text(drv, "labvision-signin-msg") == "Wrong username or password.")
-    drv.find_element("id", "lv-pass").send_keys("labpass-1")
+    drv.find_element("id", "lv-pass").send_keys("labpass-3")
     click_when_ready(drv, "[data-testid=labvision-signin-go]")
     assert _wait(lambda: _js(drv, "return document.getElementById('lv-signin').hidden;"))
     assert _wait(lambda: _js(drv, "return Array.from(document.querySelectorAll('#lv-list input[data-lv]'))"
