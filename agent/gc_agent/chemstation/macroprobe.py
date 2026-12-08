@@ -652,6 +652,11 @@ def _bench(say, link, log_path, instrument, sent):
     if state != "ok":
         say("The GC Hub macro isn't running in ChemStation (%s). Nothing was sent." % why)
         return 1
+    hb = link.heartbeat()
+    once = hb is not None and "qonce" in getattr(hb, "caps", [])
+    say("The GC Hub macro in ChemStation %s." % (
+        "checks a file of reads once, line by line as it runs (v9.5.1)" if once else
+        "checks every read twice, the whole file first (before v9.5.1)"))
     row = 1 if (link.ask([cb.row_count()])[0].strip() or "0") not in ("0", "") else 0
     shapes = [("a number", cb.number_probe().text),
               ("a TabVal", cb.cell(row, "Vial", number=True).text),
@@ -685,9 +690,10 @@ def _bench(say, link, log_path, instrument, sent):
     del sent[:]                                   # the bench's own files: not listed one by one
     say("")
     for label, text, line, chk in per:
-        say("%s (%s): %.1f ms per read line; its check (pass 1) %.1f ms, so the second check, "
-            "Evaluate and Print %.1f ms" % (label, text, line * 1000, chk * 1000,
-                                             (line - chk) * 1000))
+        say("%s (%s): %.1f ms per read line; its check (pass 1) %.1f ms, so %s %.1f ms"
+            % (label, text, line * 1000, chk * 1000,
+               "Evaluate and Print (the check itself counted once)" if once else
+               "the second check, Evaluate and Print", (line - chk) * 1000))
     say("Only read: nothing in ChemStation was changed (the refused files ran nothing).")
     return 0
 

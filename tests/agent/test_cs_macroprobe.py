@@ -647,6 +647,7 @@ def test_bench_times_reads_and_their_check_alone_read_only(env):
         assert (" %3d " % n) in out
     assert "per read line" in out and "its check (pass 1)" in out
     assert "An empty command file there and back" in out
+    assert "checks a file of reads once" in out             # v9.5.1's macro
     assert "Only read: nothing in ChemStation was changed" in out
     assert env.mac.ran == []                                  # no command ever ran
     assert all(t.startswith("Print #") for t in env.cs.typed)

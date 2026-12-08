@@ -239,6 +239,15 @@ Name GCHubQWhy$
   Parameter bd$
   Local pf$, os$
   os$ = "0123456789 ,-.)"
+  ! v9.5.1: the table's cells first (nearly every line of a readback)
+  pf$ = "TabVal(_SEQUENCE[1], ""SeqTable1"", "
+  If GCHubAfter(bd$, pf$, os$) = 1 Then
+    Return ""
+  EndIf
+  pf$ = "TabText$(_SEQUENCE[1], ""SeqTable1"", "
+  If GCHubAfter(bd$, pf$, os$) = 1 Then
+    Return ""
+  EndIf
   If bd$ = "ACQSTATUS$" Then
     Return ""
   EndIf
@@ -282,14 +291,6 @@ Name GCHubQWhy$
     Return ""
   EndIf
   pf$ = "TabHdrVal(_SEQUENCE[1], "
-  If GCHubAfter(bd$, pf$, os$) = 1 Then
-    Return ""
-  EndIf
-  pf$ = "TabVal(_SEQUENCE[1], ""SeqTable1"", "
-  If GCHubAfter(bd$, pf$, os$) = 1 Then
-    Return ""
-  EndIf
-  pf$ = "TabText$(_SEQUENCE[1], ""SeqTable1"", "
   If GCHubAfter(bd$, pf$, os$) = 1 Then
     Return ""
   EndIf
@@ -385,11 +386,14 @@ Name GCHubCheck
   ! Pass 1 - reads the claimed file rf$ through and checks every line, so a
   ! file with one bad line runs nothing. Sets GCHubOk (1 - every line may
   ! run), GCHubBad$ (the refusal - tag and why), GCHubNonce$, GCHubMode$,
-  ! GCHubCount and GCHubFatal$ (why the loop must stop)
-  Parameter rf$, sq$
+  ! GCHubCount and GCHubFatal$ (why the loop must stop). With quick = 1
+  ! (v9.5.1) only the header, each line's kind and the END line: GCHubQOnce
+  ! is 1 when every line is a read (Q), each then checked in full as it runs
+  Parameter rf$, sq$, quick
   Local ln$, wy$, tg$, ix, opened, ok
   On Error GCHubE = _Error
   GCHubOk = 0
+  GCHubQOnce = 0
   GCHubBad$ = ""
   GCHubNonce$ = "0000000000000000"
   GCHubMode$ = "DIRECT"
@@ -428,7 +432,7 @@ Name GCHubCheck
     GCHubCount = Val(ln$[44:47])
   EndIf
   ix = 1
-  While (wy$ = "") And (ix <= GCHubCount)
+  While (wy$ = "") And (ix <= GCHubCount) And (quick <> 2)
     ln$ = ""
     GCHubE = 0
     Input Using #92, "L", ln$
@@ -436,6 +440,16 @@ Name GCHubCheck
       wy$ = "the file ends before its last line"
     Else
       ln$ = GCHubTrim$(ln$)
+      If quick = 1 Then
+        ! the quick look: a line that is no read (Q) means the whole check
+        If Len(ln$) < 8 Then
+          quick = 2
+        Else
+          If ln$[6:6] <> "Q" Then
+            quick = 2
+          EndIf
+        EndIf
+      Else
       wy$ = "the line check did not finish"
       GCHubE = 0
       wy$ = GCHubLineWhy$(ln$)
@@ -453,10 +467,11 @@ Name GCHubCheck
         EndIf
         GCHubBad$ = tg$ + Chr$(9) + wy$
       EndIf
+      EndIf
     EndIf
     ix = ix + 1
   EndWhile
-  If wy$ = "" Then
+  If (wy$ = "") And (quick <> 2) Then
     ln$ = ""
     GCHubE = 0
     Input Using #92, "L", ln$
@@ -468,8 +483,15 @@ Name GCHubCheck
   If opened = 1 Then
     Close #92
   EndIf
+  If quick = 2 Then
+    ! not reads only: the whole check follows (GCHubOk stays 0 until it passes)
+    Return
+  EndIf
   If wy$ = "" Then
     GCHubOk = 1
+    If quick = 1 Then
+      GCHubQOnce = 1
+    EndIf
   Else
     If GCHubBad$ = "" Then
       GCHubBad$ = "0000" + Chr$(9) + wy$
@@ -638,10 +660,34 @@ Name GCHubRunFile
           Print #93, "S0000" + Chr$(9) + "REFUSED" + Chr$(9) + wy$
           bad = 1
           skip = 1
+          If GCHubQOnce = 1 Then
+            ! v9.5.1: a file of reads only stops at its first refused line, refused
+            ! with its tag as pass 1 would have (the reads before it changed nothing)
+            tg$ = "0000"
+            If Len(ln$) >= 4 Then
+              If GCHubOnly(ln$[1:4], "0123456789") = 1 Then
+                tg$ = ln$[1:4]
+              EndIf
+            EndIf
+            Print #93, "R" + Chr$(9) + tg$ + Chr$(9) + wy$
+            ix = GCHubCount
+          EndIf
         Else
           tg$ = ln$[1:4]
           kd$ = ln$[6:6]
           bd$ = ln$[8:Len(ln$)]
+          If (GCHubQOnce = 1) And (kd$ <> "Q") Then
+            ! a file passed as reads only whose line is no read now (it changed
+            ! after the quick look): nothing more of it runs
+            Print #93, "R" + Chr$(9) + tg$ + Chr$(9) + "the file changed after it was checked"
+            bad = 1
+            skip = 1
+            ix = GCHubCount
+            kd$ = "-"
+          EndIf
+          If kd$ = "-" Then
+            ! refused above
+          Else
           If (skip = 1) And (kd$ = "C") Then
             ! a command before it in this file failed - no command after it runs
             Print #93, "S" + tg$ + Chr$(9) + "SKIPPED"
@@ -710,6 +756,7 @@ Name GCHubRunFile
               skip = 1
             EndIf
           EndIf
+          EndIf
         EndIf
         ix = ix + 1
       EndWhile
@@ -770,7 +817,12 @@ Name GCHubDoFile
   If FileStat(MODE, rf$) <> 1 Then
     Return
   EndIf
-  GCHubCheck rf$, sq$
+  ! v9.5.1: a quick look first - a file of reads only (Q) is checked line by
+  ! line as it runs (a read changes nothing); any other file is checked whole
+  GCHubCheck rf$, sq$, 1
+  If (GCHubQOnce <> 1) And (GCHubFatal$ = "") Then
+    GCHubCheck rf$, sq$, 0
+  EndIf
   GCHubRunFile rf$, sq$
   GCHubE = 0
   If GCHubSetAside$ <> "" Then
@@ -922,8 +974,9 @@ Name GCHubBeat
   s$ = s$ + Chr$(9) + GCHubVer$ + Chr$(9) + Val$(GCHubOff) + Chr$(9) + GCHubSkew$
   ! what this macro does that an older one loaded in ChemStation may not - skip,
   ! every command after a failed one in a file answers SKIPPED (the agent puts
-  ! several commands in one file only for a macro that says so)
-  s$ = s$ + Chr$(9) + "skip"
+  ! several commands in one file only for a macro that says so); qonce (v9.5.1),
+  ! a file of reads only is checked once, line by line as it runs
+  s$ = s$ + Chr$(9) + "skip,qonce"
   GCHubE = 0
   If FileStat(MODE, hb$) = 2 Then
     GCHubFatal$ = "a folder has the heartbeat file's name"
