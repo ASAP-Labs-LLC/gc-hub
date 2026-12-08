@@ -231,7 +231,7 @@ class SeqRunner:
         if not self._recovered:
             self._recover(st, now)
         if self.t is not None:
-            self._abort_queue(now)               # v9.5.2: a queued abort, once its time comes
+            self._abort_queue(st, now)           # v9.5.2: a queued abort, once its time comes
             q = (self.t or {}).get("abort_queued")
             self._watch(st, events, now)
             if q and self.t is None:
@@ -279,7 +279,14 @@ class SeqRunner:
                 # a stop already given up on: still nothing typed (B6), a person decides
                 self.t.update(stop_stuck=True, stopping=True, pause_sent=True,
                               stop_tries=t.get("stop_tries") or STOP_TRIES)
+            if t.get("abort_queued"):
+                # the review of 32cb3c6: an abort waiting for the autosampler still goes, at
+                # its time (or at once once the run is over)
+                self.t["abort_queued"] = t["abort_queued"]
             self._save()
+        elif t.get("abort_queued"):
+            self._final(t["abort_queued"]["rid"], "done", detail=(
+                "ChemStation's sequence had ended when the agent restarted: nothing more runs"))
 
     def _recover_abort(self):
         """An abort watched when the agent stopped: reported unknown (once, before
@@ -852,7 +859,8 @@ class SeqRunner:
         # autosampler's after-injection steps; queued until abort_wait_s after the injection
         due = self._abort_due()
         if due is not None and self.clock() < due:
-            self.t["abort_queued"] = {"rid": rid, "by": by, "due": due, "vial": self._vial_now()}
+            self.t["abort_queued"] = {"rid": rid, "by": by, "due": due, "vial": self._vial_now(),
+                                      "inj": self.t.get("last_inj")}
             self._save()
             self._abort_say(self.clock())
             return "queued"
@@ -889,11 +897,24 @@ class SeqRunner:
         except Exception as exc:                    # words only: never relied on
             log.debug("the queued abort's words weren't posted: %s", exc)
 
-    def _abort_queue(self, now):
-        """A queued abort: StopMethod once its time comes, else its words (every 10 s)."""
-        q = (self.t or {}).get("abort_queued")
+    def _abort_queue(self, st, now):
+        """A queued abort: StopMethod once its time comes, or at once when the run is over
+        (between runs: no autosampler at work); a new injection times the wait again from
+        it (the review of 32cb3c6); else its words (every 10 s)."""
+        t = self.t or {}
+        q = t.get("abort_queued")
         if not q:
             return
+        if t.get("last_inj") and t.get("last_inj") != q.get("inj"):
+            from .phase0 import injected_at
+            at = injected_at(t["last_inj"])
+            q["inj"] = t["last_inj"]
+            if at is not None:
+                q["due"] = at + self.abort_wait_s
+                q["vial"] = self._vial_now() if not t.get("drain") else q.get("vial")
+            self._save()
+        if st.acq_status not in ("RUN", "INJECTING"):
+            q["due"] = min(q["due"], now)              # the run is over: stop at once
         if now >= q["due"]:
             self.t.pop("abort_queued", None)
             self._save()

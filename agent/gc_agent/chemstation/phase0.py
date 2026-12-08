@@ -91,6 +91,8 @@ NOT_IDLE = ("The GC is not idle per ChemStation's log (a run or a sequence is on
             "shows no state yet); nothing was sent")
 NOT_TEST = "ChemStation's table isn't the test table: write the test table first; nothing was sent"
 KV_PENDING = "cs_phase0_pending"         # the step in hand, so a restart can say so
+KV_TABLE_OP = "cs_table_op"              # v9.5.2: an empty-table/put-table-back in hand
+TABLE_RESTARTED = ("the agent restarted while %s; check ChemStation's table at the PC%s")
 ALREADY_BACK = ("the lab's table kept on %s was already put back (%s); nothing was written, so "
                 "nothing done in ChemStation since is lost")
 NOT_TEST_NOW = ("the lab's table wasn't put back: ChemStation's table has changed since the test "
@@ -367,9 +369,15 @@ def keep_lab_table(cl, qc_name, inst_name=None, test_rows=None):
         raise seqtable.TableError("the lab's table has a column the agent can't copy: %s; "
                                   "nothing was written" % ", ".join(bad))
     n = seqtable.row_count(cl)
+    if n > cb.MAX_ROWS:               # the review of 32cb3c6: never a copy cut at MAX_ROWS
+        raise Refusal("the lab's table has %d rows, more than the %d the agent can copy and "
+                      "put back: empty it at the PC first; nothing was written" % (n, cb.MAX_ROWS))
     names = tuple(cols)
     rows = seqtable.read(cl, n, columns=names, kinds=cols,
                          words="Keeping a copy of the lab's table") if n > 0 else []
+    if len(rows) != n:
+        raise seqtable.TableError("the copy holds %d of the lab's %d rows; nothing was written"
+                                  % (len(rows), n))
     k = {"saved_at": datetime.now().isoformat(timespec="seconds"), "columns": dict(cols),
          "rows": rows, "qc_name": qc_name, "inst_name": inst_name, "test_written": False,
          "test_rows": test_rows}
@@ -558,6 +566,21 @@ class Phase0:
         k = _kept(self.cmd)
         if k is not None and not k.get("restored_at"):
             self._owe("the agent restarted with the lab's table kept and not put back")
+        raw = self.ledger.get_kv(KV_TABLE_OP) if self.ledger is not None else None
+        if raw:
+            try:
+                op = json.loads(raw)
+            except ValueError:
+                op = None
+            self._table_op(None)
+            if isinstance(op, dict) and isinstance(op.get("rid"), str):
+                kept = op.get("kept")
+                if kept and not os.path.exists(os.path.join(backup_dir(self.cmd), kept)):
+                    kept = None                    # the restart came before it was written
+                doing = ("emptying ChemStation's table" if op.get("op") == "empty-table"
+                         else "putting the emptied table back")
+                self._final(op["rid"], "failed", result={"kept": kept}, error=TABLE_RESTARTED % (
+                    doing, "; a copy is kept (%s)" % kept if kept else ""))
         raw = self.ledger.get_kv(KV_PENDING) if self.ledger is not None else None
         if not raw:
             return
@@ -707,12 +730,28 @@ class Phase0:
             "%s Wrote the 2-line test table and read it back: row 1 vial 1 Blank, row 2 vial 2 "
             "%s. Nothing was run, and no sequence file was saved." % (kept, args["qc_name"])))
 
+    def _table_op(self, rec):
+        """The empty/put-back in hand (the review of 32cb3c6: a restart says so)."""
+        if self.ledger is not None:
+            self.ledger.set_kv(KV_TABLE_OP, json.dumps(rec) if rec is not None else "")
+
     def _empty_table(self, rid, args):
         """v9.5.2: a person asked from the hub (admin password, a confirmation naming the
         rows): a copy kept, then ChemStation's table emptied (labtable.empty)."""
         from . import labtable
-        out = labtable.empty(self.cmd, args["inst_name"], args["count"], args["first"],
-                             self._by or "the hub")
+        rec = {"rid": rid, "op": "empty-table", "kept": None}
+        self._table_op(rec)
+
+        def kept(name):
+            rec["kept"] = name
+            self._table_op(rec)
+        try:
+            out = labtable.empty(self.cmd, args["inst_name"], args["count"], args["first"],
+                                 self._by or "the hub", on_kept=kept)
+        except Exception:                         # an answer follows (refused/failed)
+            self._table_op(None)
+            raise
+        self._table_op(None)
         if not out["emptied"]:
             return self._final(rid, "done", result=out,
                                detail="ChemStation's table was already empty; nothing was changed.")
@@ -722,7 +761,11 @@ class Phase0:
 
     def _put_table_back(self, rid, args):
         from . import labtable
-        n = labtable.put_back(self.cmd, args["inst_name"])
+        self._table_op({"rid": rid, "op": "put-table-back", "kept": None})
+        try:
+            n = labtable.put_back(self.cmd, args["inst_name"])
+        finally:
+            self._table_op(None)
         return self._final(rid, "done", result={"restored": True, "rows": n}, detail=(
             "Put the emptied table back: %d rows, read back and compared." % n))
 

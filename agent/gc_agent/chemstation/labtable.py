@@ -28,9 +28,14 @@ CHANGED = ("ChemStation's table changed since it was shown (now %d rows: %s; it 
            "%s): nothing was emptied")
 NOT_EMPTY = ("ChemStation's table isn't empty (%d rows): the copy is never put back over a "
              "table; nothing was written")
-NO_COPY = "there is no emptied table to put back"
-ALREADY = "the table emptied on %s was already put back on %s"
+NO_COPY = "there is no emptied table to put back (each one kept was put back already)"
 STILL = "ChemStation's table still has %d rows after DelTabRow; the copy is kept"
+# the review of 32cb3c6: the agent reads and writes at most cb.MAX_ROWS rows of a table
+TOO_MANY = ("ChemStation's table has %d rows, more than the %d the agent can copy and put "
+            "back: empty it at the PC; nothing was emptied")
+SHORT_COPY = "the copy holds %d of the table's %d rows; nothing was emptied"
+CHANGED_AFTER = ("ChemStation's table changed while it was being copied (now %d rows: %s): "
+                 "nothing was emptied; the copy (%s) is kept")
 
 
 def _p0():
@@ -76,9 +81,11 @@ def _new_path(cl):
     return path
 
 
-def empty(cl, inst, count, first, by):
+def empty(cl, inst, count, first, by, on_kept=None):
     """Keep a copy, then empty the table: {emptied, rows, first, kept}. Refusal when the
-    table isn't the one shown; NotReady/TableError from the checks (nothing emptied)."""
+    table isn't the one shown, is over ``cb.MAX_ROWS`` rows or changed while it was copied;
+    NotReady/TableError from the checks (nothing emptied). ``on_kept(name)``: the copy's
+    file, as soon as it is written (a restart can then say where it is)."""
     p0 = _p0()
     with cl.same_window():
         seqtable.check_ready(cl, inst)
@@ -88,6 +95,8 @@ def empty(cl, inst, count, first, by):
             raise p0.Refusal(CHANGED % (n, _names(names), count, _names(first)))
         if n == 0:
             return {"emptied": False, "rows": 0, "first": [], "kept": None}
+        if n > cb.MAX_ROWS:
+            raise p0.Refusal(TOO_MANY % (n, cb.MAX_ROWS))
         cols = seqtable.discover(cl)
         bad = p0._uncopyable(cols)
         if bad:
@@ -95,6 +104,8 @@ def empty(cl, inst, count, first, by):
                                       "%s; nothing was emptied" % ", ".join(bad))
         rows = seqtable.read(cl, n, columns=tuple(cols), kinds=cols,
                              words="Keeping a copy of ChemStation's table")
+        if len(rows) != n:
+            raise seqtable.TableError(SHORT_COPY % (len(rows), n))
         k = {"saved_at": datetime.now().isoformat(timespec="seconds"), "columns": dict(cols),
              "rows": rows, "kind": "emptied", "inst_name": inst, "emptied_by": by,
              "emptied_at": None}
@@ -105,8 +116,14 @@ def empty(cl, inst, count, first, by):
                                       "back exactly (%s); nothing was emptied" % exc)
         p0._exact(cl, k, "ChemStation's table")
         path = _new_path(cl)
+        if on_kept is not None:
+            on_kept(os.path.basename(path))       # first: a restart in the write still says
         p0._write_json(path, k)
         seqtable.check_ready(cl, inst)            # again, right before DelTabRow
+        n2 = seqtable.row_count(cl)               # ... and the table read again (the review)
+        names2 = first_names(cl, n2)
+        if n2 != n or names2 != names:
+            raise p0.Refusal(CHANGED_AFTER % (n2, _names(names2), os.path.basename(path)))
         cl.send(cb.clear_rows())
         left = seqtable.row_count(cl)
         if left != 0:
@@ -118,17 +135,32 @@ def empty(cl, inst, count, first, by):
     return {"emptied": True, "rows": n, "first": names, "kept": os.path.basename(path)}
 
 
+def _load(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            k = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return k if isinstance(k, dict) and isinstance(k.get("rows"), list) else None
+
+
+def newest_to_put_back(cl):
+    """(path, copy) of the newest copy whose table was emptied and not yet put back, or
+    (None, None): a copy written for a table that was then left (it changed) is not."""
+    for path in reversed(copies(cl)):
+        k = _load(path)
+        if k is not None and k.get("emptied_at") and not k.get("restored_at"):
+            return path, k
+    return None, None
+
+
 def put_back(cl, inst):
-    """The newest copy, into an empty table, read back and compared: the row count."""
+    """The newest copy emptied and not yet back, into an empty table, read back and
+    compared (cells a write left set again: seqtable.fix_left): the row count."""
     p0 = _p0()
-    paths = copies(cl)
-    if not paths:
+    path, k = newest_to_put_back(cl)
+    if path is None:
         raise p0.Refusal(NO_COPY)
-    path = paths[-1]
-    with open(path, encoding="utf-8") as fh:
-        k = json.load(fh)
-    if k.get("restored_at"):
-        raise p0.Refusal(ALREADY % (k.get("emptied_at") or k.get("saved_at"), k["restored_at"]))
     with cl.same_window():
         seqtable.check_ready(cl, inst)
         n = seqtable.row_count(cl)
@@ -140,8 +172,18 @@ def put_back(cl, inst):
         except cb.BadArgument as exc:
             raise seqtable.TableError("the copy has a value the agent couldn't put back exactly "
                                       "(%s); nothing was written" % exc)
-        seqtable.put_rows(cl, k["rows"], cells, k["columns"], words="Putting the table back")
-        p0._check_put_back(cl, k)
+        left = seqtable.put_rows(cl, k["rows"], cells, k["columns"], words="Putting the table back")
+        try:
+            p0._check_put_back(cl, k)
+        except seqtable.TableError:
+            if not left:
+                raise
+            order = {i: list(row) for i, row in enumerate(k["rows"], 1)}
+            seqtable.fix_left(
+                cl, k["rows"], k["columns"], left, inst,
+                lambda diffs: seqtable._sender(cl)([cells[i - 1][order[i].index(c)]
+                                                    for i, c in diffs]),
+                lambda: p0._check_put_back(cl, k))
     k["restored_at"] = datetime.now().isoformat(timespec="seconds")
     p0._write_json(path, k)
     return len(k["rows"])
