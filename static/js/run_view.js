@@ -774,13 +774,47 @@
         own answer (cs.bridgeLocked) says it too, so no fallback blames agent.json. */
     /** v9.1 (spec §24): the state read from ChemStation's own log; PRERUN with no
         sequence on is Ready (idle), never a stuck GC. */
-    function logStateText(cs, nowMs) {
+    // ── v9.5.2: what ChemStation is doing now (Ryan: "data capture: time elapsed:" with a
+    //    timer), from the agent's stage and ChemStation's own RT ─────────────────────
+    function localMs(text) {
+        const m = typeof text === 'string' && text.match(/^(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d):(\d\d)$/);
+        return m ? Date.UTC(+m[1], m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : null;   // compared only with each other
+    }
+    /** "Data capture · 6:18 of about 11:36 · vial 1 (Blank)": the run time counts on
+        from when the page read it (the GC's reading plus the seconds between it and the
+        GC's poll; never the browser's clock against the GC's); `nameOf(vial)` names it;
+        past AGE_SHOWN_S without word, how old it is. Null without a stage. */
+    const AGE_SHOWN_S = 10;
+    function runStatusText(cs, nowMs, nameOf) {
+        const b = cs && cs.block;
+        if (!b || typeof b.stage !== 'string' || !b.stage) return null;
+        const parts = [b.stage];
+        if (typeof b.run_time_min === 'number') {
+            const at = localMs(b.run_time_at), polled = localMs(b.polled_at);
+            const lag = at !== null && polled !== null ? Math.max(0, (polled - at) / 1000) : 0;
+            const since = typeof cs.readAt === 'number' ? Math.max(0, (nowMs - cs.readAt) / 1000) : 0;
+            let p = clockWords(b.run_time_min * 60 + lag + since);
+            if (typeof b.expected_run_min === 'number') p += ' of about ' + clockWords(b.expected_run_min * 60);
+            parts.push(p);
+        }
+        if (Number.isInteger(b.vial)) {
+            const name = typeof nameOf === 'function' ? nameOf(b.vial) : null;
+            parts.push('vial ' + b.vial + (name ? ' (' + name + ')' : ''));
+        }
+        const age = (cs.ageS || 0) + (typeof cs.readAt === 'number' ? Math.max(0, (nowMs - cs.readAt) / 1000) : 0);
+        if (age > AGE_SHOWN_S) parts.push('as of ' + durationWords(age) + ' ago');
+        return parts.join(' · ');
+    }
+
+    function logStateText(cs, nowMs, nameOf) {
         const b = cs.block;
         if (cs.live === false) return { text: 'No word from the GC PC for ' + durationWords(cs.ageS || 0) + '.', tone: 'error' };
         if (b.bridge !== 'ok') {
             const why = (typeof b.detail === 'string' && b.detail) || BRIDGE_WORDS[b.bridge] || 'ChemStation was not found';
             return { text: why.replace(/\.$/, '') + '.', tone: 'error' };
         }
+        const rs = runStatusText(cs, nowMs, nameOf);
+        if (rs) return { text: rs, tone: b.acq_status === 'ERROR' ? 'error' : 'final' };
         const seq = b.sequence_on === 1;
         const st = b.acq_status || 'status unknown';
         const parts = ['ChemStation ' + (st === 'PRERUN' && !seq ? 'Ready' : st)];
@@ -793,9 +827,9 @@
         return { text: parts.join(' · '), tone: st === 'ERROR' ? 'error' : 'final' };
     }
 
-    function gcStateText(cs, nowMs, settings, locked) {
+    function gcStateText(cs, nowMs, settings, locked, nameOf) {
         const lock = (typeof locked === 'string' && locked) ? locked : (cs && cs.bridgeLocked) || null;
-        if (cs && cs.block && cs.block.service === 'log') return logStateText(cs, nowMs);
+        if (cs && cs.block && cs.block.service === 'log') return logStateText(cs, nowMs, nameOf);
         if (lock) {
             // v9.0.1's lock: the DDE bridge can't be turned on, so the line is about the log
             if (settings && settings.log_bridge === true) return { text: "Waiting for the GC PC to read ChemStation's log.", tone: 'held' };
@@ -865,9 +899,12 @@
         const parts = [];
         if (s.qc_only) parts.push('QC only');
         const sv = stageView(s.start_stage, nowMs, nowMs);
-        if (sv && s.sequence_id !== null && s.sequence_id !== undefined) {
+        if (sv && sv.step !== 5 && s.sequence_id !== null && s.sequence_id !== undefined) {
             return (s.qc_only ? 'QC only · ' : '') + sv.text + (sv.slow ? ' · ' + sv.slow : '');
         }
+        // v9.5.2: what ChemStation is doing now, as of its last reading
+        const rs = s.run_status && s.run_status.stage ? runStatusText({ block: s.run_status, readAt: nowMs, ageS: 0 }, nowMs) : null;
+        if (rs) return (s.qc_only ? 'QC only · ' : '') + rs;
         if (s.sequence_id !== null && s.sequence_id !== undefined) {
             const r = s.gate_reason;
             if (!r || r === 'go' || r === 'run-in-progress') parts.push('sequence running');
@@ -895,7 +932,7 @@
         pauseReasonText, gateSentence, runMarks, runStatus, runActions, canMove, refusalText, shortCut, cutRows,
         fromQcView, focusTest, bannerView, endView, stagesView, calRowsView, batchRowsView, beforeView,
         fromChemstation, durationWords, gcStateText, logStateText, cardText,
-        stageView, emptyTableConfirm, EMPTY_TABLE_LABEL, PUT_BACK_LABEL,
+        stageView, emptyTableConfirm, EMPTY_TABLE_LABEL, PUT_BACK_LABEL, runStatusText, AGE_SHOWN_S,
     };
     root.GCRunView = api;
     if (typeof module !== 'undefined' && module.exports) module.exports = api;

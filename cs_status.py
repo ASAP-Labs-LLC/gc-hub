@@ -55,7 +55,7 @@ _INT_KEYS = ("method_on", "sequence_on")
 _BOOL_KEYS = ("control_enabled", "abort_supported", "vial_supported")
 _RUN_STATES = ("starting", "running")
 LIVE_KEYS = ("state", "since", "sequence_id", "gate_reason", "eta", "qc_only",
-             "service", "sequence_on", "start_stage")      # v9.1: the log's own sequence, for the cards
+             "service", "sequence_on", "start_stage", "run_status")      # v9.1: the log's own sequence, for the cards
 
 
 # ── refusals ────────────────────────────────────────────────────────────────
@@ -139,6 +139,32 @@ def _db(db):
 
 # ── the block ───────────────────────────────────────────────────────────────
 
+# v9.5.2 (Ryan: "it could read what step in the process it is in, like 'data capture: time
+# elapsed:' with a timer"): the agent's stage in plain words, ChemStation's RT (minutes in
+# the run) and when it was logged, the run's likely length, the vial and the sequence line
+RUN_STATUS_KEYS = ("stage", "run_time_min", "run_time_at", "expected_run_min", "vial",
+                   "seq_line")
+
+
+def _minutes(v: Any, top: float = 600.0) -> Optional[float]:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and \
+        0 <= v <= top else None
+
+
+def _whole_or_none(v: Any, top: int) -> Optional[int]:
+    return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= top else None
+
+
+def _run_status(raw: dict) -> dict:
+    stage = raw.get("stage")
+    return {"stage": stage[:80] if isinstance(stage, str) else None,
+            "run_time_min": _minutes(raw.get("run_time_min")),
+            "run_time_at": local_text(raw.get("run_time_at")),
+            "expected_run_min": _minutes(raw.get("expected_run_min")),
+            "vial": _whole_or_none(raw.get("vial"), 9999),
+            "seq_line": _whole_or_none(raw.get("seq_line"), 9999)}
+
+
 def clean_block(raw: Any) -> Optional[dict]:
     """The heartbeat's ``chemstation`` block, cleaned (contract §5)."""
     if raw is None:
@@ -165,6 +191,8 @@ def clean_block(raw: Any) -> Optional[dict]:
         out["macro_detail"] = v[:TEXT_MAX] if isinstance(v, str) else None
         v = raw.get("macro_version")
         out["macro_version"] = v if isinstance(v, str) and MACRO_VERSION_RE.fullmatch(v) else None
+    if "stage" in raw or "run_time_min" in raw:       # v9.5.2: what ChemStation is doing now
+        out.update(_run_status(raw))
     if "table_note" in raw:              # v9.4 round 3: why the lab's table wasn't put back
         v = raw.get("table_note")
         out["table_note"] = v[:TEXT_MAX] if isinstance(v, str) else None
@@ -712,7 +740,11 @@ def refresh_live(*, db=None, now=None) -> None:
             fields = {"qc_only": bool(inst and inst.get("qc_only")),
                       "sequence_id": seq["id"] if seq else None, "gate_reason": None, "eta": None}
             if block:
-                fields.update(state=_state_of(block), since=local_text(block.get("acq_status_since")))
+                fields.update(state=_state_of(block), since=local_text(block.get("acq_status_since")),
+                              # v9.5.2: what ChemStation is doing now (v9.6's tray and cards)
+                              run_status=dict(_run_status(block),
+                                              polled_at=local_text(block.get("polled_at")))
+                              if block.get("stage") else None)
             if seq is not None:
                 v = sequences.view(seq["id"], db=db, now=now)
                 fields.update(gate_reason=(v["gate"] or {}).get("reason"), eta=v["eta"],

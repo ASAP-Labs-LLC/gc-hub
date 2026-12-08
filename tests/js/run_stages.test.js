@@ -45,6 +45,23 @@ module.exports = (t) => {
          ["Writing the hub's block: row 2 of 3", 2, 60, 60, NOW]);
     t.eq(fv.abort_words.text.startsWith('Stopping once the autosampler'), true);
 
+    // what ChemStation is doing now: the stage, its run time ticking from the page's read
+    const cs = { readAt: NOW, ageS: 1, live: true, block: { service: 'log', bridge: 'ok', acq_status: 'RUN', sequence_on: 1,
+        stage: 'Data capture', run_time_min: 6.3, run_time_at: '2026-12-07 17:44:47', polled_at: '2026-12-07T17:44:47',
+        expected_run_min: 11.6, vial: 1, seq_line: 1 } };
+    t.eq(RV.runStatusText(cs, NOW, v => (v === 1 ? 'Blank' : null)), 'Data capture · 6:18 of about 11:36 · vial 1 (Blank)');
+    t.eq(RV.runStatusText(cs, NOW + 12000, null), 'Data capture · 6:30 of about 11:36 · vial 1 · as of 13 s ago');
+    t.eq(RV.gcStateText(cs, NOW, null, null, () => 'Blank').text, 'Data capture · 6:18 of about 11:36 · vial 1 (Blank)');
+    t.eq(RV.runStatusText({ readAt: NOW, ageS: 0, block: { stage: 'Waiting for the GC to be ready' } }, NOW),
+         'Waiting for the GC to be ready');
+    t.eq(RV.runStatusText({ readAt: NOW, block: { acq_status: 'RUN' } }, NOW), null);      // an older agent
+
+    // the card, once the start is over: what ChemStation is doing now
+    t.eq(RV.cardText({ sequence_id: 7, gate_reason: 'go', qc_only: false, start_stage: st(5, 'Injected vial 1 at 17:38', 5),
+                       run_status: { stage: 'Data capture', run_time_min: 6.0, run_time_at: '2026-12-07 17:44:00',
+                                     polled_at: '2026-12-07 17:44:00', expected_run_min: 11.6, vial: 1, seq_line: 1 } }, NOW),
+         'Data capture · 6:00 of about 11:36 · vial 1');
+
     // the GC's card: the stage instead of "sequence running"
     t.eq(RV.cardText({ sequence_id: 7, gate_reason: 'go', qc_only: false,
                        start_stage: st(4, 'Started: ChemStation is getting the GC ready', 70, { usual_s: 240 }) }, NOW),

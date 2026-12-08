@@ -87,6 +87,14 @@ def parse_physical(raw):
 # ── facts (spec §24 "What it reads") ────────────────────────────────────────
 
 ACQ_RE = re.compile(r"AcqSetNewAcqCpStatus: ([A-Z_]+)\s*\Z")
+# v9.5.2: "TOP: RT=6.3" about once a second during a run: the minutes in the state (RUN,
+# then POSTRUN again from 0); the first line at RUN still holds the last run's value
+RT_RE = re.compile(r"RT=(\d{1,4}(?:\.\d{1,3})?)\s*\Z")
+RT_FRESH_S = 2.0             # a reading this soon after the state changed is the last run's
+STAGE_WORDS = {"NOTREADY": "Getting ready (GC not ready yet)", "RUN": "Data capture",
+               "POSTRUN": "Post-run (processing the run)", "INJECTING": "Injecting",
+               "INITIALIZING": "Starting up", "POWEROFF": "Powered off"}
+RUN_LENGTHS_KEPT = 5
 SEQON_RE = re.compile(r"Get _SEQUENCEON==(\d+(?:\.\d+)?)\s*\Z")
 VIAL_RE = re.compile(r"szVial for LBK entry = (?:Vial )?(\d{1,4})\b")
 DATA_RE = re.compile(r"StartStateMachine, load Data .* file (?:.*\\)?([^\\]+\.D)\\[^\\]+\.M\\?\s*\Z",
@@ -133,6 +141,9 @@ def facts(line):
     t, mod = line.text, line.module
     if SEVERE in t and (mod == "ACQ" or mod is None):
         return [("severe_error", None)]
+    if mod == "TOP" and t.startswith("RT="):
+        m = RT_RE.match(t)
+        return [("rt", float(m.group(1)))] if m else []
     if mod == "ACQ":
         m = ACQ_RE.search(t)
         if m:
@@ -233,6 +244,10 @@ class LogState:
                                          # injection on GC-2, so pair by time, never by "now"
         self.method = None
         self.last_injection = None
+        self.run_time_min = None         # v9.5.2: "TOP: RT=" (minutes in the state) ...
+        self.run_time_at = None          # ... and when it was logged
+        self.run_lengths = []            # the last runs' lengths (RUN to its end), minutes
+        self.seq_injections = 0          # injections since the sequence on started
         self.started_at = None
         self.closing = False
         self.closed = False
@@ -262,11 +277,41 @@ class LogState:
         self.sequence_on = 1 if on else 0
         if on and not was:
             self.seq_since = at
+            self.seq_injections = 0
             out.append({"kind": "seq", "on": True, "at": at})
         elif not on:
             self.seq_since = None
             if was:
                 out.append({"kind": "seq", "on": False, "at": at})
+
+    # ── v9.5.2: what ChemStation is doing now, in plain words ────────────────
+    def stage_words(self):
+        """The stage: "Data capture", "Waiting for the GC to be ready", "Ready", …"""
+        a = self.acq_status
+        if a == "PRERUN":
+            waiting = self.sequence_on == 1 and (
+                self.last_injection is None or self.seq_since is None
+                or self.last_injection < self.seq_since)
+            return "Waiting for the GC to be ready" if waiting else "Ready"
+        return STAGE_WORDS.get(a, a)
+
+    def run_time(self):
+        """Minutes into the run (or post-run) by ChemStation's own RT; 0 just after the
+        state changed (that reading is the last run's); None outside RUN/POSTRUN."""
+        if self.acq_status not in ("RUN", "POSTRUN") or self.acq_since is None:
+            return None
+        if self.run_time_at is None or (
+                self.run_time_at - self.acq_since).total_seconds() < RT_FRESH_S:
+            return 0.0
+        return self.run_time_min
+
+    def expected_run_min(self):
+        """The median of this GC's last runs (RUN to its end), or None."""
+        xs = sorted(self.run_lengths)
+        if not xs:
+            return None
+        mid = len(xs) // 2
+        return xs[mid] if len(xs) % 2 else (xs[mid - 1] + xs[mid]) / 2.0
 
     def feed(self, line):
         if line.at is None:
@@ -275,12 +320,20 @@ class LogState:
         prev_last, self.last_line_at = self.last_line_at, at
         out = []
         for kind, value in facts(line):
-            if kind == "acq":
+            if kind == "rt":
+                self.run_time_min, self.run_time_at = value, at
+            elif kind == "acq":
                 if value != self.acq_status:
                     out.append({"kind": "state", "from": self.acq_status, "to": value, "at": at})
+                    if self.acq_status == "RUN" and self.acq_since is not None:
+                        length = (at - self.acq_since).total_seconds() / 60.0
+                        if length >= 0.5:
+                            self.run_lengths = (self.run_lengths + [length])[-RUN_LENGTHS_KEPT:]
                     self.acq_status, self.acq_since = value, at
                     if value == "RUN":
                         self.last_injection = at         # the run started: injected
+                        if self.sequence_on == 1:
+                            self.seq_injections += 1
             elif kind == "seq_on":
                 if value == 0:
                     self._seq(False, at, out)

@@ -234,7 +234,7 @@
         const idle = !st.view;
         $('run-idle').hidden = !idle;
         if (!idle) return;
-        const gs = RV.gcStateText(st.cs, now(), st.setup ? st.setup.settings : null, st.setup ? st.setup.bridgeLocked : null);
+        const gs = RV.gcStateText(st.cs, Date.now(), st.setup ? st.setup.settings : null, st.setup ? st.setup.bridgeLocked : null, vialName);
         $('idle-glyph').className = 'glyph ' + ({ error: 'error', held: 'held', final: 'final' }[gs.tone] || 'never');
         $('idle-text').textContent = gs.text;
         const draft = st.draftId !== null;
@@ -453,6 +453,15 @@
         return null;
     }
 
+    // v9.5.2: a vial named for the status line: the hub's run in it ("the QC sample", never
+    // its name), else nothing
+    function vialName(v) {
+        const runs = st.view ? st.view.runs : [];
+        const r = runs.find(x => x.vial === v && (x.state === 'running' || x.state === 'starting'))
+            || runs.find(x => x.vial === v);
+        return r ? (r.kind === 'qc' ? 'the QC sample' : r.name) : null;
+    }
+
     // ── v9.5.2: the start in stages, never a bare spinner; someone's table ────────
     const stageMsg = say('stage-msg');
     function renderStage() {
@@ -462,10 +471,16 @@
         const kids = [];
         const aw = v && v.abort_words && v.abort_words.text;
         const sv = v ? RV.stageView(v.start_stage, Date.now(), v.readAt) : null;   // the page's own clock, from readAt
+        const rs = v && st.cs ? RV.runStatusText(st.cs, Date.now(), vialName) : null;
         if (aw) kids.push(h('p', { className: 'stage-text', 'data-testid': 'stage-text', text: aw }));
-        else if (sv) {
+        else if (sv && sv.step !== 5) {
             kids.push(h('p', { className: 'stage-text', 'data-testid': 'stage-text', text: sv.text }));
             if (sv.slow) kids.push(h('p', { className: 'rs-msg warn', 'data-testid': 'stage-slow', text: sv.slow }));
+        } else if (rs) {
+            // injected, or between runs: what ChemStation is doing now, its time ticking
+            kids.push(h('p', { className: 'stage-text', 'data-testid': 'run-status', text: rs }));
+        } else if (sv) {
+            kids.push(h('p', { className: 'stage-text', 'data-testid': 'stage-text', text: sv.text }));
         }
         const acts = [];
         if (v && v.lab_table) {
@@ -592,7 +607,7 @@
             // every run's vial, removed ones included: Remove leaves the tube in the tray
             used: st.view ? st.view.runs.filter(r => Number.isInteger(r.vial)).map(r => r.vial) : [],
             settings: s, qcName: st.qc ? st.qc.qcName : null, calName: s.cal_name || null,
-            gcState: RV.gcStateText(st.cs, now(), st.setup ? st.setup.settings : null, st.setup ? st.setup.bridgeLocked : null),
+            gcState: RV.gcStateText(st.cs, Date.now(), st.setup ? st.setup.settings : null, st.setup ? st.setup.bridgeLocked : null, vialName),
             cycleMin: cycle(), onDone: () => reloadSoon(0),
         });
     }
@@ -734,7 +749,12 @@
     function safetyNet() { if (!document.hidden) load(true); }
     setInterval(tick, 15000);
     // v9.5.2: a stage's time moves on while it is shown
-    setInterval(() => { if (!document.hidden && st.view && (st.view.start_stage || st.view.abort_words)) renderStage(); }, 5000);
+    setInterval(() => {
+        if (document.hidden) return;
+        const ticking = st.cs && st.cs.block && typeof st.cs.block.run_time_min === 'number';
+        if (st.view && (st.view.start_stage || st.view.abort_words || ticking)) renderStage();
+        if (!st.view && ticking) renderIdle();
+    }, 5000);
     setInterval(safetyNet, 60000);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) reloadSoon(0); });
     load(false);

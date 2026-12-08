@@ -44,7 +44,10 @@ ERROR_SECONDS = 60
 RUNNING_STATES = ("RUN", "POSTRUN", "INJECTING")
 WAITING_STATES = ("PRERUN", "NOTREADY")
 # v9.5: the GC Hub macro's state (v9.4's command-line keys are gone)
-LOG_BLOCK_KEYS = BLOCK_KEYS + ("detail", "macro", "macro_detail", "macro_version")
+LOG_BLOCK_KEYS = BLOCK_KEYS + ("detail", "macro", "macro_detail", "macro_version",
+                                # v9.5.2: what ChemStation is doing now (corelog)
+                                "stage", "run_time_min", "run_time_at", "expected_run_min",
+                                "vial", "seq_line")
 MAX_TEXT = 200
 CLOSED_NORMAL = "ChemStation was closed"
 CLOSED_UNEXPECTED = "ChemStation closed unexpectedly"
@@ -270,6 +273,15 @@ class Rules:
                                                                  and st.sequence_on == 1)) else 0
             b["method"] = st.method
             b["data_file"] = st.data_file
+            # v9.5.2: the stage in plain words, ChemStation's run time and when it was read,
+            # the run it is likely to be (the median of the last ones), the vial, the line
+            b["stage"] = st.stage_words()
+            b["run_time_min"] = st.run_time()
+            b["run_time_at"] = _iso(st.run_time_at) if b["run_time_min"] else None
+            exp = st.expected_run_min()
+            b["expected_run_min"] = round(exp, 2) if exp is not None else None
+            b["vial"] = st.vial
+            b["seq_line"] = st.seq_injections if st.sequence_on == 1 and st.seq_injections else None
         for k, v in b.items():
             if isinstance(v, str):
                 b[k] = v[:MAX_TEXT]
