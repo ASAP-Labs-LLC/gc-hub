@@ -370,3 +370,59 @@ def test_a_60_by_22_table_read_back_never_widens_the_page(hub, size):
         assert _page_errors(drv) == []
     finally:
         store.settings_kv.set(key, saved, db=demo.db)
+
+
+# ── v9.5.1 hotfix / v9.5.2: on the macro route the switch follows the server ──────
+# GC-2 live: every line done and the server allowing the switch (item 10's action
+# "control"), but the page kept it disabled on the DDE-era phase-0 flags (the vial
+# variable, the abort command), never set on the macro route. Served here exactly that
+# payload (the server's own gate is tests/chemstation/test_v95_control_lock.py's).
+SERVER_SAYS_READY = """
+window.__f0 = window.__f0 || window.fetch;
+window.__on = false; window.__posted = null;
+window.fetch = async (url, opts) => {
+    const u = String(url), method = (opts && opts.method) || 'GET';
+    if (u.includes('/chemstation/settings') && method === 'POST') {
+        window.__posted = JSON.parse(opts.body);
+        window.__on = window.__posted.control_enabled === true;
+        return new Response(JSON.stringify({ ok: true, control_enabled: window.__on }),
+                            { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    const r = await window.__f0(url, opts);
+    if (u.includes('/run-setup') && method === 'GET' && r.ok) {
+        const b = await r.clone().json();
+        b.items.forEach(i => { if (i.item <= 9) i.done = true;
+                               if (i.item === 10) { i.action = 'control'; i.done = window.__on; } });
+        b.control_enabled = window.__on;
+        b.control_locked = null;
+        b.bridge_locked = b.bridge_locked || 'DDE stays locked';
+        return new Response(JSON.stringify(b), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    return r;
+};
+"""
+
+
+def test_on_the_macro_route_the_switch_follows_the_server_and_turns_on(hub):
+    drv, port, demo, pw, _block = hub
+    drv.set_window_size(1366, 768)
+    _open(drv, port, "/setup?instrument=gc3#control-on")
+    assert _ready(drv)
+    _js(drv, SERVER_SAYS_READY + "window.GCSetupPage.live.reload();")
+    sw = "document.querySelector('[data-testid=control-switch]')"
+    assert _wait(lambda: _js(drv, "const b = " + sw + "; return !!b && !b.disabled;"), timeout=30)
+    # the DDE-era flags are not set on the macro route, and never block it
+    assert not _js(drv, "const b = window.GCSetupPage.live.state.cs.block || {};"
+                        "return b.vial_supported === true && b.abort_supported === true;")
+    assert _js(drv, "return window.GCSetupPage.live.state.cl.fourSteps;") is True
+    assert _text(drv, "control-text") == "Off · ready to turn on"
+    _js(drv, sw + ".click();")
+    assert _wait(lambda: _js(drv, "return !!document.querySelector('[data-testid=confirm-ok]');"))
+    _js(drv, "document.querySelector('[data-testid=confirm-ok]').click();")
+    _unlock(drv, pw)
+    assert _wait(lambda: _js(drv, "return window.__posted && window.__posted.control_enabled;"), timeout=30)
+    # turned on (here, or through the admin API): the page shows it on
+    assert _wait(lambda: _js(drv, "const b = " + sw + "; return !!b && b.checked && !b.disabled;"), timeout=30)
+    assert _text(drv, "control-text").startswith("On")
+    assert _page_errors(drv) == []
+    _js(drv, "window.fetch = window.__f0; window.GCSetupPage.live.reload();")

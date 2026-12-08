@@ -90,7 +90,11 @@
         function settings() { return Object.assign({}, SL.SETTINGS_DEFAULTS, (st.cl && st.cl.settings) || {}); }
         // phase 0: the GC PC's status block says the vial variable and abort work (the hub
         // refuses item 9's tick, the trial and the switch until then)
-        function phase0() { return { phase0: RS.phase0Ok(st.cs ? st.cs.block : null) }; }
+        // v9.5.2: on the macro route (the four steps) the DDE-era phase 0 flags (the vial
+        // variable, the abort command) are never set and never apply: the server's rules do
+        function phase0() {
+            return { phase0: st.cl && st.cl.fourSteps === true ? true : RS.phase0Ok(st.cs ? st.cs.block : null) };
+        }
         function view() { return (st.cl && st.cl.view) || {}; }
 
         // a line is being edited while a person types in it (a field or a select has focus);
@@ -309,9 +313,33 @@
                         if (!a) return;
                     }
                     post(ADMIN + '/chemstation/settings', { control_enabled: want }, it.key, want ? 'Remote control is on.' : 'Remote control is off.');
-                })];
+                }), ...controlOpenEls(cv)];
             },
         };
+
+        // v9.5.2: while the switch is locked, exactly what is still open, each line by its
+        // title and part, linked (and its own action, where it has one); Alerts only as a
+        // reminder, never a lock
+        function controlOpenEls(cv) {
+            const out = [];
+            if (cv.open && cv.open.length) {
+                out.push(h('p', { className: 'rs-d', text: 'Still to do:' }),
+                    h('ul', { className: 'rs-open', 'data-testid': 'control-open' }, ...cv.open.map(o => {
+                        const key = window.GCUi ? window.GCUi.setupKey(o.item) : null;
+                        const plain = key ? RS.plainItem(key, { gc: NAME, view: view(), done: false, locked: !!st.cl.bridgeLocked,
+                                                                fourSteps: st.cl.fourSteps }) : {};
+                        const act = plain && plain.link ? h('a', { className: 'link', 'data-testid': 'control-open-action',
+                            href: plain.link.edit ? '/instruments/' + enc(IID) + '?edit=1' : plain.link.href, text: plain.link.text }) : null;
+                        return h('li', {}, h('a', { className: 'link', href: o.href, text: o.title }), ' (' + o.part + ')',
+                                 act ? ' · ' : null, act);
+                    })));
+            }
+            if (cv.reminder) {
+                out.push(h('p', { className: 'rs-msg warn', 'data-testid': 'alerts-reminder' }, cv.reminder.text + ' ',
+                    h('a', { className: 'link', href: cv.reminder.link.href, text: cv.reminder.link.text })));
+            }
+            return out;
+        }
 
         // ── v9.4 (spec §27): the four phase-0 steps, sent to the GC's PC from here ──
         // v9.5.1 (Ryan: "step 5.1 stretches past the screen when it gets the sequence back"):

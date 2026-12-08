@@ -674,7 +674,7 @@ def test_a_refused_setup_change_shows_the_hub_s_reason_in_its_line(hub):
     assert _wait(lambda: _js(drv, "return !!document.querySelector('[data-testid=control-switch]');"))
     # the page believes 1-9 are done and phase 0 passed; the hub knows better
     # set, drawn and clicked in one script: a live reload can't come between them
-    assert _js(drv, "const st = window.GCSetupPage.live.state; st.cl.items.forEach(i => { if (i.item <= 9) i.done = true; });"
+    assert _js(drv, "const st = window.GCSetupPage.live.state; st.cl.items.forEach(i => { if (i.item <= 9) i.done = true; if (i.item === 10) i.action = 'control'; });"
                     "st.cs.block = Object.assign({}, st.cs.block, {vial_supported: true, abort_supported: true});"
                     "window.GCSetupPage.live.render();"
                     "const b = document.querySelector('[data-testid=control-switch]'); const off = b.disabled;"

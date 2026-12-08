@@ -407,25 +407,47 @@
         return { open: false, canStart: missing.length === 0, text: 'No trial running.', why: missing.length ? 'Needs: ' + linesText(missing, cl.view) : '' };
     }
 
-    /** Item 10's switch: locked until 1–9 are done (and phase 0, opts.phase0); turning it
-        off is always allowed. */
+    /** The lines remote control still needs, as the page shows them: [{item, title, part,
+        href}] (v9.5.2: never "item <n>"; href is the line's anchor). */
+    function openLines(cl) {
+        return _missing(cl.items, SWITCH_NEEDS).map(n => {
+            const href = U.setupAnchor(n, cl.view);
+            return { item: n, title: lineTitle(n), href,
+                     part: href.indexOf('#live-') === 0 ? 'part 2, Live status and alerts' : 'part 3, Run from the hub' };
+        });
+    }
+
+    /** Item 10's switch: {on, canChange, text, open (the lines still needed, while it is
+        locked), reminder ({text, link} while no device has tested alerts and it is on or
+        can be turned on: never a lock)}. Turning it off is always allowed. On the macro
+        route (cl.fourSteps) the server decides, with no rule here: item 10's action
+        "control" (v9.5.1's hotfix: GC-2's switch stayed disabled on the DDE-era phase-0
+        check while the server allowed it). The DDE route keeps its own rule (phase 0,
+        opts.phase0, and the lines it needs). */
     function controlView(cl, controlEnabled, opts) {
+        const alertsOpen = !(_find(cl.items, 6) || {}).done;
+        const remind = () => (alertsOpen ? { text: ALERTS_REMINDER, link: ALERTS_LINK } : null);
         if (controlEnabled) {
             // on, but a control item has gone back to not done: the server holds every go
             const held = _missing(cl.items, CONTROL_ITEMS);
             if (held.length) {
-                return { on: true, canChange: true, text: 'On, but held: ' + linesText([held[0]], cl.view) + " isn't done" };
+                return { on: true, canChange: true, text: 'On, but held: ' + linesText([held[0]], cl.view) + " isn't done",
+                         open: [], reminder: remind() };
             }
-            return { on: true, canChange: true, text: 'On · turning it off stops control at once' };
+            return { on: true, canChange: true, text: 'On · turning it off stops control at once', open: [], reminder: remind() };
         }
-        // v9.5.1: on the macro route (the four steps) the DDE-era phase 0 flags (the vial variable,
-        // the abort command) are never set: item 9 (the four steps, done) is the server's rule there
-        if (cl.fourSteps !== true && phase0Blocks(opts)) return { on: false, canChange: false, text: 'Off · ' + PHASE0_WHY[0].toLowerCase() + PHASE0_WHY.slice(1) };
-        const missing = _missing(cl.items, SWITCH_NEEDS);
-        if (missing.length) {
-            return { on: false, canChange: false, text: 'Off · unlocks when these are done: ' + linesText(missing, cl.view) };
+        const open = openLines(cl);
+        const ready = { on: false, canChange: true, text: 'Off · ready to turn on', open: [], reminder: remind() };
+        if (cl.fourSteps === true) {
+            const ten = _find(cl.items, 10);
+            if (ten && ten.action === 'control') return ready;
+            return { on: false, canChange: false, reminder: null, open,
+                     text: open.length || !(ten && ten.detail) ? 'Off · unlocks when the rest is done' : 'Off · ' + lowerFirst(ten.detail) };
         }
-        return { on: false, canChange: true, text: 'Off · ready to turn on' };
+        if (phase0Blocks(opts)) return { on: false, canChange: false, text: 'Off · ' + PHASE0_WHY[0].toLowerCase() + PHASE0_WHY.slice(1),
+                                         open, reminder: null };
+        if (open.length) return { on: false, canChange: false, text: 'Off · unlocks when the rest is done', open, reminder: null };
+        return ready;
     }
 
     const TRY_WORDS = { done: 'worked', refused: 'refused', failed: 'failed', expired: 'expired', cancelled: 'cancelled' };
@@ -639,7 +661,7 @@
         acqWord, plainItem, meanwhileText, CONTROL_LOCKED, RUN_MINUTES, lineTitle, linesText,
         TITLES, CONTROL_ITEMS, TRIAL_NEEDS, SWITCH_NEEDS, TRY_OPS, CS_NAME_LABEL, PHASE0_WHY, phase0Ok, tickView,
         itemTitle, listText, lowerFirst, typedMatches, fromChecklist, bridgeSwitchView, logSwitchView, LOG_EXPLAIN,
-        itemStates, STEP_BUTTONS, BEFORE_STEP_2, stepsView, restoreView, ALERTS_REMINDER,
+        itemStates, STEP_BUTTONS, BEFORE_STEP_2, stepsView, restoreView, openLines, ALERTS_REMINDER,
         durationWords, usualWords, progressWords, SLOW_TEXT, TABLE_DISCLOSURE,
         macroView, macroSettingsView, MACRO_MODES, MACRO_ENCODINGS, MACRO_WORDS, lockOf, helpHref,
         INSTALL_SWITCH_TEXT,
