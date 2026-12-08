@@ -49,7 +49,7 @@ CMDLINE_STATES = ("ok", "not-found")      # v9.4: the command line (kept only wh
 # v9.5 (spec §28): the GC Hub macro's state on the GC PC (the agent's macrostate.STATES;
 # kept only when sent), and its version as gchub.mac names it
 MACRO_STATES = ("ok", "not-installed", "installed-not-running", "stopped", "offline", "stale",
-                "closed")
+                "closed", "starting")            # v9.5.1: starting, the minute after it opens
 MACRO_VERSION_RE = re.compile(r"[0-9A-Za-z.+\-]{1,40}")
 _INT_KEYS = ("method_on", "sequence_on")
 _BOOL_KEYS = ("control_enabled", "abort_supported", "vial_supported")

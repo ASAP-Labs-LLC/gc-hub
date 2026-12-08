@@ -92,6 +92,7 @@ LOCK_HELP = {
     "offline": "lock-offline",
     "stopped": "lock-stopped",
     "remote-control": "lock-remote-control",
+    "starting": "lock-starting",                  # v9.5.1
 }
 # the agent's macro state -> (reason, plain words); a detail the agent sent is added
 MACRO_LOCKS = {
@@ -102,6 +103,10 @@ MACRO_LOCKS = {
                                                "started: restart ChemStation once on the GC PC, "
                                                "when no run is going"),
     "closed": ("closed", "ChemStation is closed on the GC PC"),
+    # v9.5.1 (GC-2, 2026-12-07): ChemStation just opened; the macro's first heartbeat comes
+    # about 20-25 s later
+    "starting": ("starting", "the GC Hub macro is starting on the GC PC: it usually starts "
+                             "about 20 s after ChemStation opens"),
     "offline": ("offline", "ChemStation on the GC PC is an offline (data analysis) session; the "
                            "GC Hub macro runs only in the online one"),
     "stopped": ("stopped", "the GC Hub macro stopped on the GC PC"),

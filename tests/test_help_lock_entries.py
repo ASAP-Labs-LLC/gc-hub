@@ -33,5 +33,6 @@ def test_the_section_and_dde_are_there():
     # one entry per reason the brief named, in plain words
     for words in ("isn't installed", "hasn't been restarted", "ChemStation is closed",
                   "offline (data analysis)", "stopped, or isn't answering", "hasn't reported",
-                  "Allow remote control is off", "older than v9.5", "Why not DDE?"):
+                  "Allow remote control is off", "older than v9.5", "Why not DDE?",
+                  "The GC Hub macro is starting"):
         assert words in HELP, words

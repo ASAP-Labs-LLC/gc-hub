@@ -117,7 +117,9 @@
     // ── v9.5 (spec §28): the GC Hub macro, part 3's first block ─────────────
     const MACRO_WORDS = { 'ok': 'running', 'not-installed': 'not installed in ChemStation',
         'installed-not-running': 'installed, restart ChemStation once', 'stopped': 'stopped',
-        'offline': 'in an offline ChemStation session', 'stale': 'not answering', 'closed': 'ChemStation is closed' };
+        'offline': 'in an offline ChemStation session', 'stale': 'not answering', 'closed': 'ChemStation is closed',
+        // v9.5.1: the minute after ChemStation opens, before the macro's first heartbeat
+        'starting': 'starting\u2026 (it usually starts about 20 s after ChemStation opens)' };
     // locks installing can't help with: nothing can be asked of the GC's PC then
     const MACRO_NEEDS = ['not-reporting', 'agent-old', 'log-off'];
     const MACRO_ACTIONS = { check: 'Checking', install: 'Installing' };
