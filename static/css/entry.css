@@ -171,18 +171,38 @@ a.entry-brand:hover .entry-name { text-decoration: underline; text-underline-off
 .art-ticks { stroke: var(--chart-axis); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .art-axis text { fill: currentColor; color: var(--chart-axis); font: 500 11px/1 var(--font); text-anchor: middle; }
 
-/* Motion, only when the OS allows it: one moment on load (the front run draws,
-   then its curve rises), the card area's waves pulse while it is ready, and
-   the chevron turns. */
+/* Motion, only when the OS allows it. One unhurried moment on load (about 8 s;
+   the form works from the first frame): the picture fades up out of the black,
+   the runs arrive back to front, the front run draws at a recorder's steady
+   pace and fades in as it goes, then its distillation curve rises the same way
+   and its points land left to right. The draws ease in and out (--ease-draw),
+   never front-loaded, so they read as drawing, not snapping. The card area's
+   waves pulse while it is ready, and the chevron turns. The art's paths are in
+   a fixed order (tools/render_entry_art.py): the floor, three far runs, two
+   middle runs, the front run, the curve; so :nth-of-type picks the runs. */
 @media (prefers-reduced-motion: no-preference) {
-    .art-run.art-front { animation: entry-draw 1.6s var(--ease-out) both; }
-    .art-curve { animation: entry-draw 1.2s var(--ease-out) 0.8s both; }
-    .art-dots { animation: entry-fade var(--t-slow) var(--ease-std) 1.7s both; }
+    .entry-art { --ease-draw: cubic-bezier(.37, 0, .63, 1); animation: entry-fade 1.8s var(--ease-std) both; }
+    .art-run:nth-of-type(2) { animation: entry-fade 1.6s var(--ease-std) 0.5s both; }
+    .art-run:nth-of-type(3) { animation: entry-fade 1.6s var(--ease-std) 0.8s both; }
+    .art-run:nth-of-type(4) { animation: entry-fade 1.6s var(--ease-std) 1.1s both; }
+    .art-run:nth-of-type(5) { animation: entry-fade 1.6s var(--ease-std) 1.4s both; }
+    .art-run:nth-of-type(6) { animation: entry-fade 1.6s var(--ease-std) 1.7s both; }
+    .art-run.art-front { animation: entry-draw 2.8s var(--ease-draw) 2s both, entry-fade 1.2s var(--ease-std) 2s both; }
+    .art-curve { animation: entry-draw 2.8s var(--ease-draw) 4.4s both, entry-fade 1.2s var(--ease-std) 4.4s both; }
+    .art-dot { transform-box: fill-box; transform-origin: center; animation: entry-land 0.7s var(--ease-out) both; }
+    .art-dot:nth-child(1) { animation-delay: 6.9s; }
+    .art-dot:nth-child(2) { animation-delay: 7.05s; }
+    .art-dot:nth-child(3) { animation-delay: 7.2s; }
+    .art-dot:nth-child(4) { animation-delay: 7.35s; }
+    .art-dot:nth-child(5) { animation-delay: 7.5s; }
+    .art-dot:nth-child(6) { animation-delay: 7.65s; }
+    .art-dot:nth-child(7) { animation-delay: 7.8s; }
     .entry-cardtap:focus .cardtap-waves { animation: cardtap-pulse 1.6s var(--ease-std) infinite; }
     .entry-break > summary::before { transition: transform var(--t-fast) var(--ease-std); }
 }
 @keyframes entry-draw { from { clip-path: inset(-5% 100% -5% 0); } to { clip-path: inset(-5% 0 -5% 0); } }
 @keyframes entry-fade { from { opacity: 0; } }
+@keyframes entry-land { from { opacity: 0; transform: scale(0.4); } }
 @keyframes cardtap-pulse { 50% { opacity: 0.3; } }
 
 /* a short window: the panel first, so the line goes */

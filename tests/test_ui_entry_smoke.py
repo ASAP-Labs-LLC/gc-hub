@@ -34,6 +34,21 @@ from pathlib import Path
 import pytest
 
 TESTS = Path(__file__).resolve().parent
+
+
+# The sign-in art's load moment runs about 8 s (entry.css): a shot jumps it to
+# its end instead of sleeping through it. The card area's pulse repeats for
+# ever, so it is left running.
+FINISH_LOAD_MOMENT_JS = """
+document.getAnimations().forEach(function (a) {
+  if (a.effect && a.effect.getTiming().iterations !== Infinity) a.finish();
+});
+"""
+
+
+def _finish_load_moment(drv):
+    _js(drv, FINISH_LOAD_MOMENT_JS)
+    time.sleep(0.1)
 for _p in (TESTS.parent, TESTS):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
@@ -122,7 +137,9 @@ def _anonymous(drv, base):
 
 
 def _frame_checks(drv, where):
-    """No sideways scroll, the badge bottom-right and clear, AA."""
+    """No sideways scroll, the badge bottom-right and clear, AA (on the settled
+    page: the art fades up on load, so its labels start invisible)."""
+    _finish_load_moment(drv)
     w, h = _js(drv, "return [document.documentElement.clientWidth, document.documentElement.clientHeight];")
     assert _js(drv, "return document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1;"), where
     badge = _rect(drv, "#app-version")
@@ -253,7 +270,7 @@ def test_the_login_page_and_its_splash(hub, w, h):
         _phone_targets(drv, where, ("#username", "#password"), ("#card", "#password-go"))
         assert _rect(drv, "#admin-details > summary")["h"] >= 44, where
     _frame_checks(drv, where)
-    time.sleep(2.2)                                   # the load moment has drawn
+    _finish_load_moment(drv)                          # the load moment has drawn
     _shot(drv, f"login-{w}x{h}.png")
 
 
@@ -266,7 +283,7 @@ def test_the_splash_keeps_still_for_reduced_motion(hub):
         drv.execute_cdp_cmd("Emulation.setEmulatedMedia",
                             {"features": [{"name": "prefers-reduced-motion", "value": "reduce"}]})
         drv.get(base + "/login")
-        for css in (".art-front", ".art-curve", ".art-dots"):
+        for css in (".entry-art", ".art-far", ".art-front", ".art-curve", ".art-dot"):
             assert _js(drv, anim, css) == "none", css
         # still, the whole curve is drawn; the ready card area does not pulse
         assert _js(drv, "return getComputedStyle(document.querySelector('.art-curve')).clipPath;") == "none"
@@ -275,7 +292,15 @@ def test_the_splash_keeps_still_for_reduced_motion(hub):
         drv.execute_cdp_cmd("Emulation.setEmulatedMedia",
                             {"features": [{"name": "prefers-reduced-motion", "value": "no-preference"}]})
         drv.get(base + "/login")
-        assert _js(drv, anim, ".art-front") == "entry-draw"
+        # the picture fades up; the front run and the curve draw and fade in;
+        # the points land (v10.1.1: slower, steadier; Ryan found 1.2 s "way too fast")
+        assert _js(drv, anim, ".entry-art") == "entry-fade"
+        assert _js(drv, anim, ".art-far") == "entry-fade"
+        assert _js(drv, anim, ".art-front") == "entry-draw, entry-fade"
+        assert _js(drv, anim, ".art-curve") == "entry-draw, entry-fade"
+        assert _js(drv, anim, ".art-dot") == "entry-land"
+        dur = "return getComputedStyle(document.querySelector(arguments[0])).animationDuration;"
+        assert _js(drv, dur, ".art-curve").startswith("2.8s"), _js(drv, dur, ".art-curve")
         assert _js(drv, anim, ".cardtap-waves") == "cardtap-pulse"
     finally:
         drv.execute_cdp_cmd("Emulation.setEmulatedMedia", {"features": []})
@@ -367,7 +392,7 @@ def test_the_card_area_is_a_tap_area_not_a_text_box(hub):
     assert _js(drv, "return document.querySelectorAll('#card input, #card textarea, [placeholder]').length;") == 0
     assert _shown_text(drv, ".cardtap-ready") == "Ready for your card"
     assert _shown_text(drv, ".cardtap-idle") is None
-    time.sleep(2.2)
+    _finish_load_moment(drv)
     _shot(drv, "card-focused-1440x900.png")
     # focus elsewhere: it asks for a click, and a click makes it ready again
     ActionChains(drv).move_to_element_with_offset(drv.find_element("css selector", ".entry-line"), 0, 0).click().perform()

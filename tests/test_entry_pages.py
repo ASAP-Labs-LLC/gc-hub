@@ -142,6 +142,13 @@ def test_motion_only_without_reduced_motion():
     rest = _without_blocks(_without_blocks(css, "@media (prefers-reduced-motion: no-preference)"),
                            "@keyframes")
     assert "animation" not in rest and "transition" not in rest
+    # v10.1.1: the picture fades in, and the draws are unhurried and eased in and
+    # out (Ryan: the chart's 1.2 s front-loaded draw was "way too fast")
+    motion = css[css.index("@media (prefers-reduced-motion: no-preference)"):]
+    assert re.search(r"\.entry-art \{[^}]*animation: entry-fade", motion)
+    for cls in (r"\.art-run\.art-front", r"\.art-curve"):
+        rule = re.search(cls + r" \{ animation: entry-draw ([\d.]+)s var\(--ease-draw\)[^}]*entry-fade", motion)
+        assert rule and float(rule.group(1)) >= 2.5, cls
     # the card area's pulse is there, and only while it is ready
     assert re.search(r"\.entry-cardtap:focus \.cardtap-waves \{ animation: cardtap-pulse", css)
 
