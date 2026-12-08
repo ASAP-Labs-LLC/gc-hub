@@ -634,8 +634,8 @@ class CiWorkflowTests(unittest.TestCase):
         self.assertIn("concurrency:", _top(self.wf))
         self.assertIn("github.ref", _top(self.wf))
         self.assertEqual(set(self.jobs), {"test", "windows-install"})
-        # the suite with v6's browser tests takes 16-20 minutes on CI
-        self.assertRegex(self.jobs["test"], r"timeout-minutes: 40\b")
+        # v9.5: the suite takes 33 min on 3.14 and 47 on 3.12 on CI
+        self.assertRegex(self.jobs["test"], r"timeout-minutes: 60\b")
         self.assertRegex(self.jobs["windows-install"], r"timeout-minutes: 20\b")
 
     def test_test_job(self):
