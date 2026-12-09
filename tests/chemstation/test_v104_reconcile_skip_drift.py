@@ -54,11 +54,12 @@ def _utc(local_naive: datetime) -> str:
 
 def _expected_rev(db, seq_id: int) -> str:
     rows = cs_store.runs.list_for(seq_id, db=db)
-    waiting = sorted(
-        (r for r in rows if r["state"] == "waiting"),
+    planned = sorted(
+        (r for r in rows if r["state"] not in ("removed", "skipped")),
         key=lambda r: (r["position"], r["id"]),
     )
-    return hashlib.sha1(",".join(str(r["id"]) for r in waiting).encode()).hexdigest()[:12]
+    sig = ",".join(f"{r['id']}:{r['position']}:{r['vial']}" for r in planned)
+    return hashlib.sha1(sig.encode()).hexdigest()[:12]
 
 
 # ── 1. drift.py ─────────────────────────────────────────────────────────────
@@ -352,13 +353,19 @@ def test_live_run_status_forwards_seq_table_and_als_info_only_when_present(cshub
     assert rs3["als_info"] == als_info
 
 
-def test_heartbeat_answer_cs_sequence_rev_tracks_waiting_runs(cshub):
-    seq_id, (r1, r2, r3) = make_sequence(
+def test_heartbeat_answer_cs_sequence_rev_tracks_operator_edits_only(cshub):
+    """v10.4.3 regression: normal run lifecycle (waiting -> starting -> running -> ended)
+    must NEVER change rev (which previously caused seqrunner to immediately StopMethod its
+    own brand-new block 1.5 s after RunSequence). Operator edits (remove, skip, reorder,
+    add, vial edit) DO change rev, and /next(table=True) returns the exact same rev."""
+    cshub.ready()
+    seq_id, (r1, r2, r3, r4) = make_sequence(
         cshub.db,
         [
             {"name": "Blank", "kind": "blank", "vial": 1},
             {"name": "AF26", "kind": "qc", "vial": 2},
             {"name": "26-1183", "kind": "sample", "vial": 3},
+            {"name": "26-1184", "kind": "sample", "vial": 4},
         ],
     )
     ans1 = cs_status.heartbeat_answer("gc2", db=cshub.db)["cs_sequence"]
@@ -370,23 +377,74 @@ def test_heartbeat_answer_cs_sequence_rev_tracks_waiting_runs(cshub):
     ans2 = cs_status.heartbeat_answer("gc2", db=cshub.db)["cs_sequence"]
     assert ans2["rev"] == ans1["rev"]
 
-    # Marking r3 removed changes rev
-    cs_store.runs.update(r3, state="removed", db=cshub.db)
+    # Calling /next (transitions r1 waiting -> starting and fills method/data_file) keeps rev identical
+    code, nxt = sequences.next_for_agent("gc2", seq_id, restarted=False, status=OK_BLOCK,
+                                         table=True, db=cshub.db)
+    assert code == 200 and nxt["decision"] == "go"
+    assert nxt["rev"] == ans1["rev"]
+    assert cs_status.heartbeat_answer("gc2", db=cshub.db)["cs_sequence"]["rev"] == ans1["rev"]
+
+    # Normal run progression (starting -> running -> ended) NEVER changes rev
+    cs_store.runs.update(r1, state="running", db=cshub.db)
+    assert cs_status.heartbeat_answer("gc2", db=cshub.db)["cs_sequence"]["rev"] == ans1["rev"]
+    cs_store.runs.update(r1, state="ended", db=cshub.db)
+    assert cs_status.heartbeat_answer("gc2", db=cshub.db)["cs_sequence"]["rev"] == ans1["rev"]
+
+    # Operator removing r4 changes rev
+    cs_store.runs.update(r4, state="removed", db=cshub.db)
     ans3 = cs_status.heartbeat_answer("gc2", db=cshub.db)["cs_sequence"]
     assert ans3["rev"] != ans1["rev"]
     assert ans3["rev"] == _expected_rev(cshub.db, seq_id)
 
-    # Reordering remaining waiting runs changes rev
-    cs_store.runs.move(seq_id, [r2, r1], db=cshub.db)
+    # Operator reordering remaining waiting runs (r2, r3) changes rev
+    cs_store.runs.move(seq_id, [r3, r2], db=cshub.db)
     ans4 = cs_status.heartbeat_answer("gc2", db=cshub.db)["cs_sequence"]
     assert ans4["rev"] != ans3["rev"]
     assert ans4["rev"] == _expected_rev(cshub.db, seq_id)
 
-    # Zero waiting runs -> deterministic sha1("")[:12]
-    cs_store.runs.update(r1, state="ended", db=cshub.db)
-    cs_store.runs.update(r2, state="running", db=cshub.db)
+    # Operator skipping r2 changes rev; removing/skipping all runs -> sha1("")[:12]
+    cs_store.runs.update(r2, state="skipped", db=cshub.db)
     ans5 = cs_status.heartbeat_answer("gc2", db=cshub.db)["cs_sequence"]
-    assert ans5["rev"] == hashlib.sha1(b"").hexdigest()[:12]
+    assert ans5["rev"] != ans4["rev"]
+    cs_store.runs.update(r3, state="removed", db=cshub.db)
+    cs_store.runs.update(r1, state="removed", db=cshub.db)
+    ans6 = cs_status.heartbeat_answer("gc2", db=cshub.db)["cs_sequence"]
+    assert ans6["rev"] == hashlib.sha1(b"").hexdigest()[:12]
+
+
+def test_abort_person_event_does_not_falsely_pause_sequence_as_chemstation_error(cshub):
+    """v10.4.3 regression: ABORT_PERSON ('A run was stopped at the PC') fires on both user
+    stops and the agent's own StopMethod during mid-block reloads; it must be recorded in
+    cs_timeline without pausing the active sequence as 'ChemStation reported an error',
+    while genuine instrument errors still pause."""
+    cshub.ready()
+    seq_id, (r1, _r2) = make_sequence(
+        cshub.db,
+        [{"name": "Blank", "kind": "blank", "vial": 1}, {"name": "AF26", "kind": "qc", "vial": 2}],
+    )
+    cs_store.runs.update(r1, state="running", attempt=1, data_file="GC2_R000001",
+                         started_at=store.now_iso(), db=cshub.db)
+
+    # 1. ABORT_PERSON stored in timeline, sequence stays running (no false 'error' pause)
+    ev_person = {
+        "seq": 50, "at": "2026-12-09T11:28:41", "kind": "error", "from": "RUN", "to": "PRERUN",
+        "method": "SIMDISTB.M", "data_file": "GC2_R000001.D",
+        "detail": "A run was stopped at the PC (vial 1); the sequence stopped",
+    }
+    assert cs_status.add_events("gc2", [ev_person], db=cshub.db) == 50
+    seq = cs_store.sequences.get(seq_id, db=cshub.db)
+    assert seq["state"] == "running" and seq["pause_reason"] is None
+    assert any(e["detail"] == ev_person["detail"] for e in cs_store.timeline.list_for("gc2", db=cshub.db))
+
+    # 2. Genuine instrument error STILL pauses the sequence with reason='error'
+    ev_inst = {
+        "seq": 51, "at": "2026-12-09T11:35:00", "kind": "error", "from": "RUN", "to": "NOTREADY",
+        "method": "SIMDISTB.M", "data_file": "GC2_R000001.D",
+        "detail": "A run was stopped by an instrument error (vial 1); the sequence stopped",
+    }
+    assert cs_status.add_events("gc2", [ev_inst], db=cshub.db) == 51
+    seq2 = cs_store.sequences.get(seq_id, db=cshub.db)
+    assert seq2["state"] == "paused" and seq2["pause_reason"] == "error"
 
 
 def test_link_sample_auto_reconciles_waiting_unknown_and_timeout_failed(cshub):

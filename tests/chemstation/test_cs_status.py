@@ -76,8 +76,8 @@ def test_record_block_none_changes_nothing(cshub):
 def test_heartbeat_answer(cshub):
     assert cs_status.heartbeat_answer("gc2", db=cshub.db) == {"cs_config": None, "cs_sequence": None}
     cshub.save_settings("gc2", cs_instrument=2, dde_service="GC 2 Online", stuck_minutes=15)
-    seq_id, ids = make_sequence(cshub.db, [{"name": "Blank", "kind": "blank"}])
-    rev = hashlib.sha1(str(ids[0]).encode()).hexdigest()[:12]
+    seq_id, _ids = make_sequence(cshub.db, [{"name": "Blank", "kind": "blank"}])
+    rev = cs_status.sequence_rev(seq_id, db=cshub.db)
     assert cs_status.heartbeat_answer("gc2", db=cshub.db) == {
         "cs_config": {"enabled": True, "instrument": 2, "dde_service": "GC 2 Online",
                       "stuck_minutes": 15, "log_enabled": False,
@@ -146,8 +146,8 @@ def test_heartbeat_without_a_block(client, cshub):
 
 def test_heartbeat_stores_the_block_and_answers(client, cshub):
     cshub.save_settings("gc2")
-    seq_id, ids = make_sequence(cshub.db, [{"name": "Blank", "kind": "blank"}])
-    rev = hashlib.sha1(str(ids[0]).encode()).hexdigest()[:12]
+    seq_id, _ids = make_sequence(cshub.db, [{"name": "Blank", "kind": "blank"}])
+    rev = cs_status.sequence_rev(seq_id, db=cshub.db)
     r = _hb(client, cshub.tokens["gc2"], chemstation=OK_BLOCK)
     assert r.status_code == 200
     assert r.get_json()["cs_config"] == {"enabled": True, "instrument": 1, "dde_service": None,

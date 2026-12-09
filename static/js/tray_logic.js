@@ -401,7 +401,8 @@
         }
         const text = RV.runStatusText(cs, o.nowMs, vialNamer(o.view));
         const cur = o.current;
-        const mine = cur !== null && cur !== undefined && (pr.vial === null || pr.vial === cur);
+        const mine = (cur !== null && cur !== undefined && (pr.vial === null || pr.vial === cur))
+            || ((cur === null || cur === undefined) && pr && pr.fraction !== null && stagePhase(pr.words) !== null);
         return { text, fraction: pr.fraction, onVial: mine ? Object.assign(pr, { text }) : null };
     }
 

@@ -393,6 +393,10 @@ class SeqRunner:
             log.warning("sequence %s: starting nothing (%s)", seq, why)
             self._back_off(now, why)
             return None
+        next_rev = resp.json.get("rev") if isinstance(resp.json, dict) else None
+        self._ask_rev = next_rev if isinstance(next_rev, str) and next_rev else None
+        if self._ask_rev is not None:
+            self.seq_rev = self._ask_rev
         self.backoff = 0
         self.next_ask = now + HOLD_ASK_S
         return decision, run, table
@@ -439,6 +443,8 @@ class SeqRunner:
         return None if state == "ok" else why
 
     def _start(self, st, seq, run, table, now):
+        block_rev = getattr(self, "_ask_rev", None)
+        self._ask_rev = None
         why = self._refusal(st, run)
         if why:
             return self._report(run, "refused", why)
@@ -497,6 +503,8 @@ class SeqRunner:
         # before write_block() (writing + reading back a large table could exceed 120 s and
         # falsely fail row 0 while ChemStation is starting/running the block)
         started_at = self.clock()
+        if block_rev is None:
+            block_rev = self.seq_rev
         self.t = {"seq": seq, "rows": [run] + table, "injected": 0, "in_run": False,
                   "seq_seen": False, "since": started_at, "pause_sent": False, "stopping": False,
                   "last_inj": _iso(st.last_injection), "expect": run["id"], "aborted_by": None,
@@ -504,7 +512,7 @@ class SeqRunner:
                   "pause_unsure_at": None, "stop_at": None, "edited": False,
                   "collisions_before": getattr(st, "edit_collisions", 0),
                   "collisions": None,           # the baseline: when the sequence shows on
-                  "rev": self.seq_rev}
+                  "rev": block_rev}
         self._save()
         if not unsure:
             self._report(run, "started")
@@ -564,17 +572,22 @@ class SeqRunner:
                     and r["data_file"].strip().casefold() == target), None)
         if idx is None:
             return False
+        in_run = st.acq_status in RUNNING
+        already_injected = in_run or (
+            st.last_injection is not None and st.seq_since is not None
+            and st.last_injection >= st.seq_since
+        )
         self.t = {
             "seq": meta["seq"],
             "rows": rows,
-            "injected": idx + 1,
-            "in_run": st.acq_status in RUNNING,
+            "injected": idx + 1 if already_injected else idx,
+            "in_run": in_run,
             "seq_seen": True,
             "since": now,
             "pause_sent": False,
             "stopping": False,
             "last_inj": _iso(st.last_injection),
-            "expect": None,
+            "expect": None if already_injected else rows[idx]["id"],
             "aborted_by": None,
             "broken": False,
             "drain": False,
@@ -902,6 +915,16 @@ class SeqRunner:
                 # stopping this stale block after the current run so /next sends a fresh block
                 t["paused_for_hub"] = True
                 self._save()
+            only_reload = (t.get("reload_block") and not (
+                t.get("drain") or t.get("edited") or t.get("paused_for_hub")
+                or self.seq_id != t["seq"] or self.seq_state == "paused"))
+            if only_reload and (not t["seq_seen"] or t["injected"] == 0):
+                # v10.4.3: never fire StopMethod mid-RunSequence startup; let row 0 inject
+                # cleanly first, then PauseSequence + StopMethod after it ends
+                return
+            if only_reload and t["injected"] >= len(t["rows"]):
+                # Already on the final row of this block: let it finish naturally
+                return
             # stop after the run in progress: Pause while a run is on, then StopMethod
             if (st.acq_status in RUNNING or t["in_run"]) and not getattr(st, "paused", False):
                 self._pause("the agent restarted" if t.get("drain")

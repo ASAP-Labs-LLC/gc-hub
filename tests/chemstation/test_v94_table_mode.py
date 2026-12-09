@@ -166,8 +166,8 @@ def test_the_route_takes_table(cshub):
 # ── the heartbeat names the state ───────────────────────────────────────────
 def test_the_heartbeat_names_the_sequence_and_its_state(cshub):
     cshub.ready()
-    seq_id, ids = make_sequence(cshub.db, ROWS, state="paused")
-    rev = hashlib.sha1(",".join(str(i) for i in ids).encode()).hexdigest()[:12]
+    seq_id, _ids = make_sequence(cshub.db, ROWS, state="paused")
+    rev = cs_status.sequence_rev(seq_id, db=cshub.db)
     assert cs_status.heartbeat_answer("gc2", db=cshub.db)["cs_sequence"] == {
         "id": seq_id, "state": "paused", "rev": rev}
 

@@ -626,3 +626,71 @@ def test_self_healing_never_adopts_wrong_seq_unrelated_pc_seq_or_stale_data_file
     r_stale.set_sequence(7, state="running")
     r_stale.step(st, [], seq_table=None)
     assert r_stale.t is None
+
+
+# ── v10.4.3 regressions: /next rev sync, startup StopMethod guard, pre-injection reattach ──
+
+def test_next_rev_syncs_block_rev_even_when_heartbeat_was_stale(kit):
+    """v10.4.3: if /next carries 'rev', t['rev'] captures it directly so a stale pre-edit
+    heartbeat never causes a spurious reload right after RunSequence."""
+    kit.runner.set_sequence(7, state="running", rev="old_hb_rev")
+    body = dict(go(S1, [S2]), rev="fresh_next_rev")
+    _seq(kit, body)
+    kit.step(2)
+    assert kit.runner.t is not None and kit.runner.t["rev"] == "fresh_next_rev"
+    # Subsequent heartbeat delivering fresh_next_rev triggers zero Pause/Stop
+    kit.runner.set_sequence(7, state="running", rev="fresh_next_rev")
+    assert kit.run_until(lambda: (4, "ended") in kit.reports(), limit=3000)
+    assert kit.typed("PauseSequence") == [] and kit.typed("StopMethod") == []
+
+
+def test_reload_block_never_fires_stopmethod_before_row0_injects(kit):
+    """v10.4.3: if rev changes right after RunSequence before row 0 has injected,
+    seqrunner waits for row 0 to inject and finish cleanly instead of slamming
+    StopMethod into ChemStation startup."""
+    kit.runner.set_sequence(7, state="running", rev="rev1")
+    _seq(kit, go(S1, [S2, QC]))
+    kit.step(2)
+    assert kit.runner.t is not None and kit.runner.t["injected"] == 0
+    # Sequence just started (PRERUN / NOTREADY, row 0 not yet injected): rev flips!
+    kit.runner.set_sequence(7, state="running", rev="rev2")
+    kit.step(3)
+    assert kit.typed("StopMethod") == []
+    # Row 0 injects, PauseSequence goes while running, then StopMethod after row 0 ends
+    assert kit.run_until(lambda: (3, "running") in kit.reports(), limit=2000)
+    kit.step()
+    assert kit.typed("PauseSequence") == ["PauseSequence"]
+    assert kit.typed("StopMethod") == []
+    kit.hub.cs_next_script = [(200, dict(go(QC, []), rev="rev2"), 0)]
+    assert kit.run_until(lambda: (3, "ended") in kit.reports(), limit=2000)
+    assert kit.run_until(lambda: (2, "ended") in kit.reports(), limit=2000)
+
+
+def test_reload_block_on_final_row_lets_block_finish_naturally(kit):
+    """v10.4.3: when already on the final row of a block, rev change does not send
+    PauseSequence or StopMethod; the final row completes naturally."""
+    kit.runner.set_sequence(7, state="running", rev="rev1")
+    _seq(kit, go(S1, []))
+    assert kit.run_until(lambda: (3, "running") in kit.reports())
+    kit.runner.set_sequence(7, state="running", rev="rev2")
+    assert kit.run_until(lambda: (3, "ended") in kit.reports(), limit=2000)
+    assert kit.typed("PauseSequence") == [] and kit.typed("StopMethod") == []
+
+
+def test_reattach_before_first_injection_sets_injected_zero(kit):
+    """v10.4.3: re-attaching while sequence_on=1 in PRERUN before row 0 injects must
+    keep injected=0 so row 0's imminent injection isn't mis-attributed to row 1."""
+    from datetime import timedelta
+    kit.runner.set_sequence(7, state="running", rev="r1")
+    _seq(kit, go(S1, [S2]))
+    assert kit.run_until(lambda: kit.rules.state.sequence_on == 1)
+    # Simulate PRERUN before first injection of this sequence
+    st = kit.rules.state
+    st.acq_status = "PRERUN"
+    st.last_injection = st.seq_since - timedelta(minutes=5)
+    kit.ledger.set_kv(seqrunner.KV, "")
+    r = kit.make_runner()
+    r.set_sequence(7, state="running", rev="r1")
+    r.step(st, [], seq_table={"curr_data_file": "GC2_R000003"})
+    assert r.t is not None
+    assert r.t["injected"] == 0 and r.t["in_run"] is False and r.t["expect"] == S1["id"]

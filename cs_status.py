@@ -565,6 +565,21 @@ def enforce_bridge_lock(*, db=None, iid: Optional[str] = None) -> list:
     return changed
 
 
+def sequence_rev(seq_id: int, *, db=None) -> str:
+    """v10.4.3: compact hash of the sequence's planned queue (id, position, vial)
+    for all non-removed, non-skipped runs. Invariant under normal run lifecycle
+    transitions (waiting -> starting -> running -> ended/failed/unknown/refused),
+    so starting a run never triggers a spurious mid-block reload; changes whenever
+    an operator adds, removes/skips, reorders, or changes a vial."""
+    planned = sorted(
+        (r for r in cs_store.runs.list_for(seq_id, db=_db(db))
+         if r["state"] not in ("removed", "skipped")),
+        key=lambda r: (r["position"], r["id"]),
+    )
+    sig = ",".join(f"{r['id']}:{r['position']}:{r['vial']}" for r in planned)
+    return hashlib.sha1(sig.encode()).hexdigest()[:12]
+
+
 def heartbeat_answer(iid: str, *, db=None) -> dict:
     """``{"cs_config", "cs_sequence"}`` for the heartbeat's answer (contract §5):
     ``cs_config`` is None until the run setup settings were saved once (the raw
@@ -606,15 +621,10 @@ def heartbeat_answer(iid: str, *, db=None) -> dict:
                "abort_wait_s": d["abort_wait_s"]}
     seq = cs_store.sequences.active_for(iid, db=db) if row.get("enabled", 1) else None
     # v9.4: the state too (paused pauses ChemStation's own sequence; older agents read the id)
-    # v10.4: rev is a compact hash of waiting run IDs in (position, id) order for live table reload
+    # v10.4.3: rev hashes planned non-removed/non-skipped runs so normal run starts never flip rev
     cs_seq = None
     if seq:
-        waiting = sorted(
-            (r for r in cs_store.runs.list_for(seq["id"], db=db) if r["state"] == "waiting"),
-            key=lambda r: (r["position"], r["id"]),
-        )
-        rev = hashlib.sha1(",".join(str(r["id"]) for r in waiting).encode()).hexdigest()[:12]
-        cs_seq = {"id": seq["id"], "state": seq["state"], "rev": rev}
+        cs_seq = {"id": seq["id"], "state": seq["state"], "rev": sequence_rev(seq["id"], db=db)}
     return {"cs_config": cfg, "cs_sequence": cs_seq}
 
 
@@ -812,8 +822,17 @@ def add_events(iid: str, events: Any, *, db=None, now=None) -> int:
             if fresh:
                 cs_store.timeline.add_many(iid, fresh, received_at=iso(now), db=conn)
             # deduplicated by the stored rows (seq and epoch) only, never by
-            # time: a future-dated event must not hide a later hard stop
-            problems = [r for r in fresh if r["kind"] in PROBLEM_KINDS]
+            # time: a future-dated event must not hide a later hard stop.
+            # v10.4.3: ABORT_PERSON ("A run was stopped at the PC") fires on both
+            # user stops and the agent's own StopMethod (e.g. mid-block reload);
+            # seqrunner itself reports STOPPED_AT_PC when a person stops a hub
+            # block, so never turn ABORT_PERSON into a false "ChemStation reported
+            # an error" pause.
+            problems = [
+                r for r in fresh
+                if r["kind"] in PROBLEM_KINDS
+                and not (r["kind"] == "error" and (r.get("detail") or "").startswith(ABORT_PERSON))
+            ]
             seq = cs_store.sequences.active_for(iid, db=conn) if problems else None
             if seq is not None:
                 inst = cs_store.cs_instrument.get(iid, db=conn)

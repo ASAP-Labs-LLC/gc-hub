@@ -298,4 +298,20 @@ module.exports = (t) => {
     const pIdle = T.runProgress(idleCs, NOW);
     t.eq(pIdle.fraction, null);
     t.eq(pIdle.timer, null);
+
+    // v10.4.3: cardStage passes onVial during Getting ready even when current vial is null (between runs)
+    const nrCard = T.cardStage({
+        summary: {
+            sequence_id: 3, state: 'NOTREADY', since: wall(GC - 105000), sequence_on: 1,
+            run_status: {
+                stage: 'Getting ready (GC not ready yet)',
+                polled_at: wall(GC), age_s: 0, read_at: NOW,
+                method_timings: MT,
+            },
+        },
+        agentLive: true, name: 'GC-2', summarySeenAt: NOW, nowMs: NOW, view: null, current: null,
+    });
+    t.eq(!!nrCard && !!nrCard.onVial, true);
+    t.eq(nrCard.onVial.fraction.toFixed(2), '0.50');
+    t.eq(nrCard.onVial.timer, '1:45');
 };

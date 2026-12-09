@@ -636,6 +636,7 @@ def _with_table(conn, inst: dict, seq: dict, go_run_id: int, facts, now: datetim
     expires = iso(now + timedelta(hours=LEASE_HOURS)) if rows else None
     cs_store.sequences.update(seq["id"], lease_expires_at=expires, db=conn)
     answer["table"], answer["lease"], answer["lease_expires_at"] = rows, [], expires
+    answer["rev"] = cs_status.sequence_rev(seq["id"], db=conn)
     return answer
 
 
