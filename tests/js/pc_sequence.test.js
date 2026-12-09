@@ -68,9 +68,9 @@ module.exports = (t) => {
     t.eq(RV.pcSequenceText(fresh, NOW + 85000), null);
     const older = RV.fromChemstation({ block: { bridge: 'ok', service: 'log', acq_status: 'RUN', sequence_on: 1 }, age_s: 5, live: true }, NOW);
     t.eq(RV.hasPcSequence(older, NOW), false);
-    // live but status read 60 s ago: shows "as of"
+    // live but status read 60 s ago: shows "as of" and freezes the timer at the reading's value
     t.eq(RV.pcSequenceText(mkCs(null, { run_status_age_s: 60 }), NOW),
-         'ChemStation is running a sequence started at the GC · Data capture · 7:18 of about 11:36 · vial 39 · as of 1 min ago');
+         'ChemStation is running a sequence started at the GC · Data capture · 6:18 of about 11:36 · vial 39 · as of 1 min ago');
 
     // ── Run page statePill ────────────────────────────────────────────────
     const pausedView = {
