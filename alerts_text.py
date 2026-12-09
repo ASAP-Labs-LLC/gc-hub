@@ -17,7 +17,9 @@ import cs_rules
 EVENTS = {  # event: priority (urgent: stays on screen until clicked; high, default)
     "qc-failed": "urgent", "sequence-paused": "urgent", "qc-late": "urgent", "qc-no-limits": "urgent",
     "agent-offline": "urgent", "pc-used": "high", "agent-restarted": "high",
-    "sequence-started": "default", "run-starting": "default", "sequence-finished": "default",
+    "sequence-started": "default", "run-starting": "default",
+    "sequence-progress": "default", "sequence-heartbeat": "default",
+    "sequence-finished": "default",
     "qc-only-ended": "default",
     "offline-runs": "default",
     # lane W (spec D19, §23): LEM-down vetting per GC
@@ -27,7 +29,7 @@ EVENTS = {  # event: priority (urgent: stays on screen until clicked; high, defa
     "cs-crashed": "urgent", "cs-closed": "default", "run-aborted": "urgent",
     "test": "default"}
 ALLOWED_FACTS = ("instrument", "cut", "value", "low", "high", "vial", "minutes", "state",
-                 "runs", "finish", "person", "reason_code")
+                 "runs", "done", "total", "percent", "finish", "person", "reason_code")
 CUT_LABELS = ("IBP", "5%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%",
               "95%", "FBP")
 REASON_CODES = ("stuck", "error", "no-injection", "refused", "failed", "unknown",
@@ -102,8 +104,12 @@ def _vial(value) -> str | None:
     return str(value) if ok else None
 
 
+def _count_str(n: int) -> str:
+    return ">999999" if n >= BIG else str(n)
+
+
 def _runs(n: int) -> str:
-    return f"{n} run" if n == 1 else f"{'>999999' if n >= BIG else n} runs"
+    return f"{n} run" if n == 1 else f"{_count_str(n)} runs"
 
 
 def compose(event: str, facts: Mapping) -> tuple[str, str, str]:
@@ -119,9 +125,15 @@ def compose(event: str, facts: Mapping) -> tuple[str, str, str]:
     value, low, high = _reading(f["value"]), _reading(f["low"]), _reading(f["high"])
     vial, minutes = _vial(f["vial"]), _minutes(f["minutes"])
     runs = _count(f["runs"])
+    done, total = _count(f["done"]), _count(f["total"])
+    percent = (f["percent"] if isinstance(f["percent"], int)
+               and not isinstance(f["percent"], bool)
+               and f["percent"] in (25, 50, 75) else None)
     state = f["state"] if f["state"] in CS_STATES else None
     finish = f["finish"] if isinstance(f["finish"], str) and _TIME_RE.fullmatch(f["finish"]) else None
     code = f["reason_code"] if f["reason_code"] in REASON_CODES else None
+    ratio = f"({_count_str(done)}/{_count_str(total)})" if done is not None and total else None
+    eta_tail = f", done ~{finish}" if finish else ""
 
     if event == "qc-failed":
         title = f"{who}: QC failed, sequence held"
@@ -207,10 +219,33 @@ def compose(event: str, facts: Mapping) -> tuple[str, str, str]:
         if finish:
             tail.append(f"done ~{finish}")
         body = f"{lead} ({', '.join(tail)})." if tail else f"{lead}."
+    elif event == "sequence-progress":
+        if percent == 25:
+            lead = f"{who}: 25% done"
+            body = f"{who} is off to a great start — cruising right along{eta_tail}."
+        elif percent == 50:
+            lead = f"{who}: halfway there"
+            body = f"{who} hit the halfway mark and everything looks good{eta_tail}."
+        elif percent == 75:
+            lead = f"{who}: 75% done"
+            body = f"{who} is on the home stretch{eta_tail}!"
+        else:
+            lead = f"{who}: progress update"
+            body = f"{who} is moving right along{eta_tail}."
+        title = f"{lead} {ratio}" if ratio else lead
+    elif event == "sequence-heartbeat":
+        title = f"{who}: running smoothly {ratio}" if ratio else f"{who}: still running"
+        body = (f"{who} is happily chugging away {ratio}{eta_tail}." if ratio
+                else f"{who} is happily chugging away{eta_tail}.")
     elif event == "sequence-finished":
         title = (f"{who}: sequence finished, {_runs(runs)}" if runs is not None
                  else f"{who}: sequence finished")
-        body = "Every run is settled; nothing is left to run."
+        if runs == 1:
+            body = "Way to go! 1 run is in the books — nothing left to run."
+        elif runs:
+            body = f"Way to go! All {_runs(runs)} are in the books — nothing left to run."
+        else:
+            body = "Way to go! Every run is settled and nothing is left to run."
     elif event == "offline-runs":
         title = f"{who}: ran on its own while the hub was unreachable"
         body = (f"{who} ran {_runs(runs)} while the hub was unreachable." if runs is not None

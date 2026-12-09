@@ -1010,13 +1010,18 @@ class outbox:  # noqa: N801
             return int(cur.lastrowid) if cur.rowcount else None
 
     @staticmethod
-    def newest_at(*, key_prefix: str, db: store.Db = None) -> Optional[str]:
+    def newest_at(*, key_prefix: str, exclude_error: Optional[str] = None,
+                  db: store.Db = None) -> Optional[str]:
         """Lane H: the newest ``at`` of an alert whose ``dedupe_key`` starts with
-        ``key_prefix`` (any state), or None."""
+        ``key_prefix`` (any state; optionally skipping rows whose ``error`` matches
+        ``exclude_error``), or None."""
+        sql = "SELECT MAX(at) FROM alert_outbox WHERE dedupe_key IS NOT NULL AND substr(dedupe_key, 1, ?) = ?"
+        args: list[Any] = [len(key_prefix), key_prefix]
+        if exclude_error is not None:
+            sql += " AND COALESCE(error, '') != ?"
+            args.append(exclude_error)
         with store.connection(db) as conn:
-            r = conn.execute("SELECT MAX(at) FROM alert_outbox WHERE dedupe_key IS NOT NULL "
-                             "AND substr(dedupe_key, 1, ?) = ?",
-                             (len(key_prefix), key_prefix)).fetchone()
+            r = conn.execute(sql, args).fetchone()
         return r[0] if r else None
 
     @staticmethod

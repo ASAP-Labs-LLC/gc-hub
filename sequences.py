@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 import admin_auth
+import alerts
 import cs_control
 import cs_rules
 import cs_status
@@ -38,6 +39,10 @@ IN_FLIGHT = ("starting", "running")
 NAME_MAX = 100
 METHOD_MAX = 64
 LEASE_HOURS = 12
+PROGRESS_MIN_SAMPLES = 10
+PROGRESS_MILESTONES = (25, 50, 75)
+HEARTBEAT_INTERVAL = timedelta(hours=1)
+HEARTBEAT_SKIP_TAIL_MINUTES = 5
 
 
 def _db(db):
@@ -519,6 +524,18 @@ def _ran_count(rows: list) -> int:
     return sum(1 for r in rows if r["state"] == "ended")
 
 
+def _progress_counts(rows: list) -> tuple[int, int, int]:
+    """``(done, total, sample_total)`` across non-removed runs."""
+    active = [r for r in rows if r["state"] != "removed"]
+    done = sum(1 for r in active if r["state"] in ("ended", "skipped"))
+    samples = sum(1 for r in active if r.get("kind") == "sample")
+    return done, len(active), samples
+
+
+def _seq_update_prefix(iid: str, seq_id: int) -> str:
+    return f"seq-update:{iid}:{seq_id}:"
+
+
 def _maybe_finish(conn, seq: dict, now: datetime) -> bool:
     """Finish an active sequence with nothing waiting or in flight and every
     run settled (spec §7)."""
@@ -760,7 +777,8 @@ def _next_in(conn, inst: dict, seq: dict, restarted: bool, block: Optional[dict]
             return _go_again(conn, inst, seq, lost, facts, now, table=table)
     if d.reason == "nothing-to-run" and _maybe_finish(conn, seq, now):
         after.append(("sequence-finished", {"instrument": _name(inst),
-                                            "runs": _ran_count(run_rows)}, None))
+                                            "runs": _ran_count(run_rows)},
+                      f"sequence-finished:{seq['id']}"))
         return _answer("stop", "stopped")
     return _answer(d.decision, d.reason, item=d.item)
 
@@ -1098,11 +1116,18 @@ def _report_run(iid: str, run_id: int, report: Any, *, db, now, late: list) -> t
                                       {"instrument": _name(inst), "reason_code": reason_code,
                                        "vial": run["vial"]},
                                       f"cs-pause:{iid}:{seq['id']}:{paused_at}"))
-                elif new == "ended" and _maybe_finish(conn, seq, now):
-                    after.append(("sequence-finished", {
-                        "instrument": _name(inst),
-                        "runs": _ran_count(cs_store.runs.list_for(seq["id"], db=conn))}, None))
-                    _offline_note(conn, inst, seq, after)    # the agent may never ask /next again
+                elif new == "ended":
+                    updated_rows = cs_store.runs.list_for(seq["id"], db=conn)
+                    if _maybe_finish(conn, seq, now):
+                        after.append(("sequence-finished", {
+                            "instrument": _name(inst),
+                            "runs": _ran_count(updated_rows)},
+                            f"sequence-finished:{seq['id']}"))
+                        _offline_note(conn, inst, seq, after)    # the agent may never ask /next again
+                    else:
+                        _queue_progress_milestone(
+                            conn, inst, cs_store.sequences.get(seq["id"], db=conn) or seq,
+                            updated_rows, now, after)
                 if _RANK[new] == 3:
                     _forget_sent_when_done(conn, iid, seq["id"])
                 out_state = new
@@ -1126,6 +1151,33 @@ def _queue_run_starting(conn, inst: dict, seq: dict, run: dict, now: datetime, a
              "finish": _finish_text({"eta": est})}
     key = f"run-starting:{inst['id']}:{seq['id']}:{run['id']}:{run.get('attempt') or 0}"
     after.append(("run-starting", facts, key))
+
+
+def _queue_progress_milestone(conn, inst: dict, seq: dict, run_rows: list,
+                              now: datetime, after: list) -> None:
+    """v10.5.2: emit a 25% / 50% / 75% progress alert for active sequences with
+    more than 10 samples. At most one alert per milestone, never backwards or
+    backfilling skipped lower milestones."""
+    if seq["state"] != "running" or inst.get("qc_only") is not None:
+        return
+    if any(r["state"] in PROBLEM_STATES and r.get("resolution") is None for r in run_rows):
+        return
+    done, total, samples = _progress_counts(run_rows)
+    if samples <= PROGRESS_MIN_SAMPLES or total <= 0 or done <= 0 or done >= total:
+        return
+    pct = (done * 100) // total
+    crossed = [m for m in PROGRESS_MILESTONES if pct >= m]
+    if not crossed:
+        return
+    milestone = crossed[-1]
+    prefix = _seq_update_prefix(inst["id"], seq["id"])
+    if any(cs_store.outbox.newest_at(key_prefix=f"{prefix}m:{m}", db=conn) is not None
+           for m in PROGRESS_MILESTONES if m >= milestone):
+        return
+    est = _eta(conn, inst, seq, run_rows, None, now)
+    facts = {"instrument": _name(inst), "done": done, "total": total,
+             "percent": milestone, "finish": _finish_text({"eta": est})}
+    after.append(("sequence-progress", facts, f"{prefix}m:{milestone}"))
 
 
 HELD_TEXT = "ran while the hub had held it"
@@ -1726,6 +1778,7 @@ def reconcile(seq_id: int, *, by: str, db=None, now=None) -> dict:
     count = 0
     finished = False
     ran_count = 0
+    after: list = []
     with store.connection(db) as conn:
         with store.write_txn(conn):
             seq = _seq(seq_id, conn)
@@ -1765,12 +1818,20 @@ def reconcile(seq_id: int, *, by: str, db=None, now=None) -> dict:
                 detail={"sequence_id": seq_id, "action": "reconcile", "reconciled": count},
             )
             finished = _maybe_finish(conn, seq, now)
+            updated_rows = cs_store.runs.list_for(seq_id, db=conn)
             if finished:
-                ran_count = _ran_count(cs_store.runs.list_for(seq_id, db=conn))
+                ran_count = _ran_count(updated_rows)
+            elif count > 0:
+                _queue_progress_milestone(
+                    conn, inst, cs_store.sequences.get(seq_id, db=conn) or seq,
+                    updated_rows, now, after)
             _forget_sent_if_changed(conn, inst["id"], seq_id)
     if finished:
         cs_status.alert(inst["id"], "sequence-finished",
-                        {"instrument": _name(inst), "runs": ran_count}, db=db, now=now)
+                        {"instrument": _name(inst), "runs": ran_count},
+                        dedupe_key=f"sequence-finished:{seq_id}", db=db, now=now)
+    for event, facts, key in after:
+        cs_status.alert(inst["id"], event, facts, dedupe_key=key, db=db, now=now)
     _published(seq["instrument_id"])
     return dict(view(seq_id, db=db, now=now), reconciled=count)
 
@@ -1844,7 +1905,9 @@ def resolve_run(seq_id: int, run_id: int, *, action: Any, by: str, db=None) -> d
     db = _db(db)
     now = utc_now()
     finished = qc_only = False
+    ran_count = 0
     noted: list = []
+    after: list = []
     with store.connection(db) as conn:
         with store.write_txn(conn):
             seq = _seq(seq_id, conn)
@@ -1896,6 +1959,13 @@ def resolve_run(seq_id: int, run_id: int, *, action: Any, by: str, db=None) -> d
                 "sequence_id": seq_id, "run_id": run_id, "action": action})
             if action in ("skip", "ran"):
                 finished = _maybe_finish(conn, seq, now)
+                updated_rows = cs_store.runs.list_for(seq_id, db=conn)
+                if finished:
+                    ran_count = _ran_count(updated_rows)
+                else:
+                    _queue_progress_milestone(
+                        conn, inst, cs_store.sequences.get(seq_id, db=conn) or seq,
+                        updated_rows, now, after)
             _forget_sent_if_changed(conn, inst["id"], seq_id)
     if qc_only:
         live.publish("qc", {"instrument_id": inst["id"]})
@@ -1903,7 +1973,11 @@ def resolve_run(seq_id: int, run_id: int, *, action: Any, by: str, db=None) -> d
     if noted:
         live.publish_samples(noted)
     if finished:
-        cs_status.alert(inst["id"], "sequence-finished", {"instrument": _name(inst)}, db=db, now=now)
+        cs_status.alert(inst["id"], "sequence-finished",
+                        {"instrument": _name(inst), "runs": ran_count},
+                        dedupe_key=f"sequence-finished:{seq_id}", db=db, now=now)
+    for event, facts, key in after:
+        cs_status.alert(inst["id"], event, facts, dedupe_key=key, db=db, now=now)
     _published(inst["id"])
     return view(seq_id, db=db)
 
@@ -2070,17 +2144,83 @@ def _tick_finish(db, inst: dict, seq: dict, now: datetime, out: dict) -> None:
     if done:
         out["finished"] += 1
         cs_status.alert(inst["id"], "sequence-finished", {"instrument": _name(inst), "runs": runs},
-                        db=db, now=now)
+                        dedupe_key=f"sequence-finished:{seq['id']}", db=db, now=now)
         _published(inst["id"])
+
+
+def _last_resumed_at(conn, iid: str, seq_id: int) -> Optional[datetime]:
+    for ev in store.instrument_events.list(iid, limit=50, db=conn):
+        if (ev["kind"] == "sequence_resumed"
+                and (ev.get("detail") or {}).get("sequence_id") == seq_id):
+            return parse_iso(ev.get("at"))
+    return None
+
+
+def _tick_heartbeat(db, inst: dict, seq: dict, now: datetime, out: dict) -> None:
+    """v10.5.2: hourly 'happily chugging away' status update while a sequence is
+    actively running without holds or problems. Resets its 60-minute timer on
+    start, resume, any enabled milestone alert, or previous heartbeat."""
+    iid = inst["id"]
+    with store.connection(db) as conn:
+        cur = cs_store.sequences.get(seq["id"], db=conn)
+        if cur is None or cur["state"] != "running" or inst.get("qc_only") is not None:
+            return
+        rows = cs_store.runs.list_for(cur["id"], db=conn)
+        if any(r["state"] in PROBLEM_STATES and r.get("resolution") is None for r in rows):
+            return
+        done, total, _ = _progress_counts(rows)
+        if total <= 0 or done >= total:
+            return
+        if not any(r["state"] in IN_FLIGHT or r["state"] == "ended" for r in rows):
+            return
+        last_seen = _agent_last_seen(conn, iid)
+        is_live, _ = live.agent_liveness(last_seen, now.timestamp())
+        if not is_live:
+            return
+        block, _seen = cs_store.agent_cs.get(iid, db=conn)
+        if block is not None and block.get("bridge") != "ok":
+            return
+        d = gate.decide(gate_facts(iid, cur, rows, db=conn, now=now))
+        if d.decision != "go" and d.reason != "run-in-progress":
+            return
+        prefix = _seq_update_prefix(iid, cur["id"])
+        started_at = parse_iso(cur.get("started_at"))
+        first_ask_at = parse_iso(cur.get("first_ask_at"))
+        resumed_at = _last_resumed_at(conn, iid, cur["id"])
+        last_hb = parse_iso(cs_store.outbox.newest_at(key_prefix=f"{prefix}h:", db=conn))
+        last_ms = parse_iso(cs_store.outbox.newest_at(
+            key_prefix=f"{prefix}m:", exclude_error=alerts.TURNED_OFF, db=conn))
+        anchors = [t for t in (started_at, first_ask_at, resumed_at, last_hb, last_ms)
+                   if t is not None]
+        if not anchors:
+            return
+        anchor = max(anchors)
+        if now - anchor < HEARTBEAT_INTERVAL:
+            return
+        est = _eta(conn, inst, cur, rows, None, now)
+        if (total - done) == 1 and est is not None:
+            mins = est.get("minutes_left")
+            if mins is not None and mins <= HEARTBEAT_SKIP_TAIL_MINUTES:
+                return
+        origin = started_at or first_ask_at
+        step_s = int(HEARTBEAT_INTERVAL.total_seconds())
+        slot = (max(1, int((now - origin).total_seconds() // step_s)) if origin is not None
+                else int(now.timestamp() // step_s))
+        facts = {"instrument": _name(inst), "done": done, "total": total,
+                 "finish": _finish_text({"eta": est})}
+        key = f"{prefix}h:{slot}"
+    if cs_status.alert(iid, "sequence-heartbeat", facts, dedupe_key=key, db=db, now=now) is not None:
+        out["heartbeats"] += 1
 
 
 def tick(*, db=None, now=None) -> dict:
     """The ticker's pass: request expiry, the 2-minute start timeout, QC
-    result late, agent/ChemStation offline, trial expiry, finishing."""
+    result late, agent/ChemStation offline, trial expiry, finishing, and
+    hourly running check-ins."""
     db = _db(db)
     now = utc_now(now)
     out = {"expired": cs_control.expire_due(db=db, now=now), "reverted": 0, "late": 0,
-           "offline": 0, "trials_ended": 0, "finished": 0, "wedged": 0}
+           "offline": 0, "trials_ended": 0, "finished": 0, "wedged": 0, "heartbeats": 0}
     for row in store.instruments.list(db=db):
         try:
             inst = cs_store.cs_instrument.get(row["id"], db=db)
@@ -2093,6 +2233,7 @@ def tick(*, db=None, now=None) -> dict:
             _tick_wedged(db, inst, seq, now, out)
             _tick_alerts(db, inst, seq, now, out)
             _tick_finish(db, inst, seq, now, out)
+            _tick_heartbeat(db, inst, seq, now, out)
         except Exception:  # noqa: BLE001 - one GC never stops the others
             log.exception("sequences: tick for %s failed", row["id"])
     return out

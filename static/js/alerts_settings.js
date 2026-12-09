@@ -36,6 +36,8 @@
         ['offline-runs', 'A GC ran on its own while the hub was unreachable', 'default'],
         ['sequence-started', 'A sequence started', 'default'],
         ['run-starting', 'A run is starting on a GC', 'default'],
+        ['sequence-progress', 'A sequence hits 25%, 50%, or 75% (over 10 samples)', 'default'],
+        ['sequence-heartbeat', 'Hourly status update while a sequence is running', 'default'],
         ['sequence-finished', 'A sequence finished', 'default'],
         ['qc-only-ended', 'QC only ended', 'default'],
         ['vetting-on', "LEM isn't reading a GC: results wait for approval", 'high'],
