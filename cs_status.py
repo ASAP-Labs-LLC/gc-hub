@@ -270,13 +270,98 @@ def _live_run_status(block: Optional[dict], seen: Any) -> Optional[dict]:
                 _seen=seen)
 
 
-def record_block(iid: str, block: Optional[dict], *, db=None, now=None) -> None:
-    """Store a cleaned block (``None``: nothing to store) and publish it live."""
+def _polled_age_from_hb(pa: Optional[str], hb_agent_time: Any, hb_last_seen: Any,
+                        now: datetime) -> Optional[float]:
+    """Age of ``pa`` (GC clock) at ``now`` (hub clock), using the agent's last
+    heartbeat (``hb_agent_time`` on the GC clock, ``hb_last_seen`` on the hub clock):
+    ``(hb_agent_time − pa) + (now − hb_last_seen)``. One clock per subtraction so
+    any GC clock skew cancels; None if either reference is absent or out of range."""
+    at = local_text(hb_agent_time)
+    seen_dt = parse_iso(hb_last_seen)
+    if pa is None or at is None or seen_dt is None:
+        return None
+    hub_diff = (now - seen_dt).total_seconds()
+    if hub_diff < -5.0 or hub_diff > POLLED_AGE_MAX_S:
+        return None
+    gc_diff = (datetime.fromisoformat(at) - datetime.fromisoformat(pa)).total_seconds()
+    return max(0.0, min(gc_diff + hub_diff, POLLED_AGE_MAX_S))
+
+
+def _same_block(a: dict, b: dict) -> bool:
+    """Two cleaned blocks are equal aside from the hub's internal ``polled_age_s``."""
+    return ({k: v for k, v in a.items() if k != "polled_age_s"}
+            == {k: v for k, v in b.items() if k != "polled_age_s"})
+
+
+def store_block_in(conn, iid: str, block: dict, now: datetime, *,
+                   agent_time: Any = None, queued_at: Any = None,
+                   allow_same: bool = False) -> Optional[tuple[dict, str]]:
+    """Store ``block`` inside an existing write transaction ``conn`` if it is not
+    stale against the stored block, carrying/computing ``polled_age_s`` on one
+    clock at a time. Returns ``(stored_block, seen_iso)`` or ``None`` if ignored.
+
+    Ordering rule (v10.2, GC clock only):
+    - When both the stored and incoming blocks carry ``polled_at``:
+      * strictly older (``new < stored``) is always ignored (late outbox reports
+        never overwrite a newer heartbeat).
+      * equal (``new == stored``) is ignored unless ``agent_time`` is supplied
+        (a live heartbeat on a stuck bridge refreshes ``cs_seen`` and advances
+        ``polled_age_s``) or ``allow_same`` is set (synchronous ``/next`` whose
+        control/bridge state changed) and the block actually differs — in which
+        case any existing age is carried forward so it never resets to 0.
+    - When either ``polled_at`` is missing (older agents, or a bridge-down block
+      before its first poll), timestamps cannot be compared, so the incoming block
+      is stored safely."""
+    row = conn.execute(
+        "SELECT chemstation, cs_seen, agent_time, last_seen FROM agents WHERE instrument_id=?",
+        (iid,),
+    ).fetchone()
+    cur = cs_store._load(row[0]) if row else None
+    cur_seen = row[1] if row else None
+    hb_at = row[2] if row else None
+    hb_seen = row[3] if row else None
+    new_pa = local_text(block.get("polled_at"))
+    cur_pa = local_text(cur.get("polled_at")) if isinstance(cur, dict) else None
+    same_poll = cur_pa is not None and new_pa is not None and new_pa == cur_pa
+    if cur_pa is not None and new_pa is not None:
+        if new_pa < cur_pa:
+            return None
+        if same_poll and agent_time is None:
+            if not allow_same or _same_block(block, cur):
+                return None
+    saved = dict(block)
+    if saved.get("stage"):
+        age0: Optional[float] = None
+        if agent_time is not None:
+            age0 = polled_age_s(saved, agent_time)
+        elif same_poll and isinstance(cur, dict) and cur.get("stage"):
+            age0 = run_status_age_s(cur, cur_seen, now)
+        else:
+            age0 = _polled_age_from_hb(new_pa, hb_at, hb_seen, now)
+            if age0 is None and queued_at is not None:
+                age0 = polled_age_s(saved, queued_at)
+        saved["polled_age_s"] = age0
+    seen_iso = iso(now)
+    cs_store.agent_cs.record(iid, saved, seen_iso, db=conn)
+    return saved, seen_iso
+
+
+def record_block(iid: str, block: Optional[dict], *, db=None, now=None,
+                 agent_time: Any = None, queued_at: Any = None) -> bool:
+    """Store a cleaned block (``None``: nothing to store) if it is not stale
+    against the stored block, and publish it live. Returns True when stored."""
     if block is None:
-        return
+        return False
+    db = _db(db)
     now = utc_now(now)
-    cs_store.agent_cs.record(iid, block, iso(now), db=_db(db))
-    block_recorded(iid, block, seen=iso(now))
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            saved = store_block_in(conn, iid, block, now,
+                                   agent_time=agent_time, queued_at=queued_at)
+    if saved is None:
+        return False
+    block_recorded(iid, saved[0], seen=saved[1])
+    return True
 
 
 def block_recorded(iid: str, block: dict, *, seen: Any = None) -> None:
@@ -305,7 +390,10 @@ def status(iid: str, *, db=None, now=None) -> dict:
     if since is not None:
         local_now = now.astimezone().replace(tzinfo=None)
         in_state = max(0, int((local_now - datetime.fromisoformat(since)).total_seconds()))
-    return {"instrument_id": iid, "block": block, "seen": seen, "age_s": age,
+    # v10.2: polled_age_s is internal to the hub; served as run_status_age_s, not inside block
+    out_block = ({k: v for k, v in block.items() if k != "polled_age_s"}
+                 if isinstance(block, dict) else block)
+    return {"instrument_id": iid, "block": out_block, "seen": seen, "age_s": age,
             "live": age is not None and age <= live.LIVE_SECONDS, "state": _state_of(block),
             "since": since, "time_in_state_s": in_state,
             # v10.1.1: the run status's age on the GC's own clock plus the hub's since (never mixed)

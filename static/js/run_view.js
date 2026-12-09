@@ -930,10 +930,13 @@
     function runElapsedS(cs, nowMs) {
         const b = cs && cs.block;
         if (!b || typeof b.run_time_min !== 'number') return null;
-        // RT, then the GC's own seconds from its RT line to its poll (one clock), then the age
+        // RT, then the GC's own seconds from its RT line to its poll (one clock);
+        // add the age only while fresh (past AGE_SHOWN_S, freeze at the reading's value
+        // so "as of N min ago" never keeps counting up as if live)
         const at = localMs(b.run_time_at), polled = localMs(b.polled_at);
         const lag = at !== null && polled !== null ? Math.max(0, (polled - at) / 1000) : 0;
-        return b.run_time_min * 60 + lag + runStatusAgeS(cs, nowMs);
+        const age = runStatusAgeS(cs, nowMs);
+        return b.run_time_min * 60 + lag + (age > AGE_SHOWN_S ? 0 : age);
     }
     function runStatusText(cs, nowMs, nameOf) {
         const b = cs && cs.block;

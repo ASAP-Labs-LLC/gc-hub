@@ -270,15 +270,31 @@
     // the GC page): it turns the vial injecting to the injector mark
     let trayView = null;
     let trayCurrent = null;
+    // v10.1.1 / v10.2: is this GC's computer reporting now? Both /chemstation's live flag
+    // and the shell's /api/live agent feed (90 s rule, refreshed every 3 s) must agree,
+    // so an open Run page learns within ~90 s without waiting for its 60 s reload.
+    let lastLive = null;
+    function csLive(nowMs) {
+        if (!st.cs || st.cs.live === false) return false;
+        const G = window.GCLive;
+        if (G && typeof G.agents === 'function') {
+            const a = G.agents().find(x => x.instrument_id === IID);
+            if (a) return G.agentLive(a, nowMs);
+        }
+        if (typeof st.cs.ageS === 'number' && typeof st.cs.readAt === 'number'
+            && st.cs.ageS + Math.max(0, (nowMs - st.cs.readAt) / 1000) > 90) return false;
+        return true;
+    }
     // the run status (v10.0.0's agent: its stage, RT, the run's likely length) on the vial
     // injecting: the words are GCRunView's (the status line in this card, renderStage); the
     // ring, the bar and the middle's timer come from GCTrayLogic.runProgress
     function stageNow() {
-        // v10.1.1: no ring or ticking timer from a GC PC that has stopped reporting (or a PC sequence)
-        if (!st.cs || st.cs.live === false || trayCurrent === null || pcSeq()) return null;
-        const p = window.GCTrayLogic.runProgress(st.cs, Date.now());
+        // v10.1.1 / v10.2: no ring or ticking timer from a GC PC that has stopped reporting (or a PC sequence)
+        const nowMs = Date.now();
+        if (!csLive(nowMs) || trayCurrent === null || pcSeq()) return null;
+        const p = window.GCTrayLogic.runProgress(st.cs, nowMs);
         if (!p || (p.vial !== null && p.vial !== trayCurrent)) return null;
-        return Object.assign(p, { text: RV.runStatusText(st.cs, Date.now(), vialName) });
+        return Object.assign(p, { text: RV.runStatusText(st.cs, nowMs, vialName) });
     }
     function renderTray() {
         const s = settings();
@@ -371,6 +387,11 @@
     }
     let tlBlocks = [];
     function tickStage() {
+        const curLive = csLive(Date.now());
+        if (lastLive !== curLive) {
+            lastLive = curLive;
+            if (st.view) renderStage();
+        }
         if (!trayView || trayCurrent === null) return;
         const sv = stageNow();
         trayView.setStage(sv);
@@ -568,13 +589,22 @@
         const box = $('start-stage');
         if (!box) return;
         const v = st.view;
+        const nowMs = Date.now();
         const kids = [];
         const aw = v && v.abort_words && v.abort_words.text;
-        const sv = v ? RV.stageView(v.start_stage, Date.now(), v.readAt) : null;   // the page's own clock, from readAt
-        const pc = v ? RV.pcSequenceText(st.cs, Date.now()) : null;
-        const rs = v && st.cs && st.cs.live !== false && !pc ? RV.runStatusText(st.cs, Date.now(), vialName) : null;
+        const sv = v ? RV.stageView(v.start_stage, nowMs, v.readAt) : null;   // the page's own clock, from readAt
+        const starting = !!(sv && sv.step !== 5);
+        const hasRun = !!(v && st.cs && st.cs.block && typeof st.cs.block.stage === 'string' && st.cs.block.stage);
+        const hasPc = !!(v && st.cs && st.cs.block && st.cs.block.pc_run === 'sequence');
+        const live = csLive(nowMs);
+        lastLive = live;
+        const notReporting = !aw && (starting || hasRun || hasPc) && !live ? NAME + "'s computer isn't reporting." : null;
+        const pc = !notReporting && live && v ? RV.pcSequenceText(st.cs, nowMs) : null;
+        const rs = !notReporting && !pc && hasRun ? RV.runStatusText(st.cs, nowMs, vialName) : null;
         if (aw) kids.push(h('p', { className: 'stage-text', 'data-testid': 'stage-text', text: aw }));
-        else if (sv && sv.step !== 5) {
+        else if (notReporting) {
+            kids.push(h('p', { className: 'stage-text', 'data-testid': 'run-status', text: notReporting }));
+        } else if (starting) {
             kids.push(h('p', { className: 'stage-text', 'data-testid': 'stage-text', text: sv.text }));
             if (sv.slow) kids.push(h('p', { className: 'rs-msg warn', 'data-testid': 'stage-slow', text: sv.slow }));
         } else if (pc) {
@@ -600,10 +630,10 @@
         box.hidden = kids.length <= 1;
         // v10.1: the line above ticks (it is not live); a screen reader hears only its words,
         // rewritten when they change (the stage, the vial, a slow start, an abort)
-        const said = aw || (sv && sv.step !== 5 ? RV.stageWords(v.start_stage)
+        const said = aw || notReporting || (starting ? RV.stageWords(v.start_stage)
             : (pc ? RV.pcSequenceWords(st.cs) : (rs ? RV.runStatusWords(st.cs, vialName) : (sv ? RV.stageWords(v.start_stage) : null)))) || '';
-        const live = $('stage-live');
-        if (live && live.textContent !== said) live.textContent = said;
+        const liveEl = $('stage-live');
+        if (liveEl && liveEl.textContent !== said) liveEl.textContent = said;
     }
     async function emptyTable() {
         const lab = st.view && st.view.lab_table;
@@ -905,6 +935,7 @@
     // another GC's change never reloads this page
     function onLive(u) {
         if (u.reset || (u.instruments || []).includes(IID)) reloadSoon();
+        if (st.loaded) tickStage();
     }
     if (window.GCLiveAdapter) window.GCLiveAdapter.subscribe(onLive);
     // times ("N min left", countdowns) every 15 s and a reload every 60 s as a safety

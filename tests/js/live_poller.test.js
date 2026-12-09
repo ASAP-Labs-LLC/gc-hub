@@ -271,6 +271,34 @@ module.exports = async (t) => {
         p.stop();
     }
 
+    // ── v10.1.1 / v10.2: every poll stamps run_status.read_at (even quiet age-only polls) ──
+    {
+        const w = world();
+        w.now = 10_000;
+        const p = L.createPoller(w.deps);
+        const updates = [];
+        p.subscribe(u => updates.push(u));
+        p.start();
+        await flush();
+        await w.reply(answer({
+            reset: true,
+            chemstation: { gc2: { sequence_id: 3, run_status: { stage: 'Data capture', run_time_min: 6.0, age_s: 10 } } },
+        }));
+        t.eq(p.chemstation().gc2.run_status.read_at, 10_000);
+        t.eq(updates.length, 1);
+        // 3 s later, only age_s advanced: no subscriber update, but read_at is refreshed to 13_000
+        await w.fire();
+        t.eq(w.now, 13_000);
+        await w.reply(answer({
+            cursor: 'b:2',
+            chemstation: { gc2: { sequence_id: 3, run_status: { stage: 'Data capture', run_time_min: 6.0, age_s: 13 } } },
+        }));
+        t.eq(updates.length, 1);
+        t.eq(p.chemstation().gc2.run_status.age_s, 13);
+        t.eq(p.chemstation().gc2.run_status.read_at, 13_000);
+        p.stop();
+    }
+
     // ── bgFetch marks a request as background ──
     {
         const seen = [];
