@@ -381,23 +381,30 @@
     }
 
     /** The sequence's state in one pill: {text, tone}: tone '' | run | held | final.
-        opts.qcOnly: QC only holds the samples ("Held before vial N · M waiting"). */
+        opts.qcOnly: QC only holds the samples ("Held before vial N · M waiting").
+        opts.pcSequence: ChemStation is running a sequence started at the GC (v10.2). */
+    const PC_TAG = 'sequence running at GC';
     function statePill(view, opts) {
+        const pc = !!(opts && opts.pcSequence);
+        const withPc = (text, tone) => ({ text: pc ? text + ' · ' + PC_TAG : text, tone });
         const seq = view && view.sequence;
-        if (!seq || seq.state === 'draft') return { text: 'No sequence running', tone: '' };
+        if (!seq || seq.state === 'draft') {
+            return pc ? { text: 'No hub sequence · ' + PC_TAG, tone: 'run' }
+                      : { text: 'No sequence running', tone: '' };
+        }
         // v9.5.1: the GC's PC writing a block and reading it back, said as it goes
         const prog = view.progress && typeof view.progress.text === 'string' && view.progress.text ? view.progress.text : null;
-        if (seq.state === 'starting') return { text: 'Starting · ' + (prog || 'waiting for the GC PC'), tone: 'held' };
+        if (seq.state === 'starting') return withPc('Starting · ' + (prog || 'waiting for the GC PC'), 'held');
         if (prog && seq.state === 'running' && !inFlight(view.runs)) return { text: 'Next block · ' + prog, tone: 'run' };
-        if (seq.state === 'paused') return { text: 'Paused', tone: 'held' };
-        if (seq.state === 'finished') return { text: 'Finished', tone: 'final' };
-        if (seq.state === 'cancelled') return { text: 'Cancelled', tone: '' };
+        if (seq.state === 'paused') return withPc('Paused', 'held');
+        if (seq.state === 'finished') return withPc('Finished', 'final');
+        if (seq.state === 'cancelled') return withPc('Cancelled', '');
         const held = opts && opts.qcOnly ? heldText(view.runs) : null;
-        if (held) return { text: held, tone: 'held' };
+        if (held) return withPc(held, 'held');
         const cur = inFlight(view.runs);
         if (cur) return { text: 'Running', tone: 'run' };
         const reason = view.gate && view.gate.reason;
-        if (reason && reason !== 'go' && HOLD_WORDS[reason]) return { text: 'Held · ' + HOLD_WORDS[reason], tone: 'held' };
+        if (reason && reason !== 'go' && HOLD_WORDS[reason]) return withPc('Held · ' + HOLD_WORDS[reason], 'held');
         return { text: 'Running', tone: 'run' };
     }
 
@@ -453,17 +460,21 @@
         return base + (run && run.state_detail ? ' (' + run.state_detail + ')' : '');
     }
 
+    const PC_HEAD = 'ChemStation is running a sequence started at the GC';
+
     /** {text, tone: info|warn|bad, action: null|setup|resume|resolve|qc-only}.
-        ctx = {gcName, runs, sequence, nowMs}. */
+        ctx = {gcName, runs, sequence, nowMs, pcSequence}. */
     function gateSentence(gate, ctx) {
         if (!gate || typeof gate !== 'object') return { text: '', tone: '', action: null };
         const c = ctx || {};
         const gc = c.gcName || 'this GC';
+        const pc = !!c.pcSequence;
+        const pcTail = pc ? ' ' + PC_HEAD + '.' : '';
         const run = gate.run_id !== null && gate.run_id !== undefined ? (c.runs || []).find(r => r.id === gate.run_id) : null;
         const which = run ? 'vial ' + run.vial + ' (' + run.name + ')' : 'a run';
         switch (gate.reason) {
         case 'go': return { text: 'Starting the next vial.', tone: 'info', action: null };
-        case 'stopped': return { text: 'This sequence has ended: nothing more will start.', tone: 'info', action: null };
+        case 'stopped': return { text: 'This sequence has ended: nothing more will start.' + pcTail, tone: 'info', action: null };
         case 'control-off': {
             const item = Number.isInteger(gate.item) ? gate.item : null;
             // v9.2 (spec §25): the setup page's own line, by its title; item 2 also holds
@@ -479,7 +490,7 @@
                 text = item ? 'Remote control is off for ' + gc + ": a setup line isn't done."
                             : 'Remote control is off for ' + gc + '. Turn it on in Setup.';
             }
-            return { text,
+            return { text: text + pcTail,
                      tone: 'warn', action: 'setup' };
         }
         case 'paused': {
@@ -487,8 +498,9 @@
             const who = U.actorName(s.paused_by);
             const at = ms(s.paused_at);
             const why = pauseReasonText(s.pause_reason);
+            const tail = pc ? '. ' + PC_HEAD + '; resume once it ends.' : '. Resume when the cause is cleared.';
             return { text: 'Paused' + (who ? ' by ' + who : '') + (at !== null ? ' at ' + clock12(at) : '') + (why ? ': ' + why : '') +
-                           '. Resume when the cause is cleared.', tone: 'warn', action: 'resume' };
+                           tail, tone: 'warn', action: 'resume' };
         }
         case 'run-in-progress':
             return { text: (run ? cap(which) + ' is running.' : 'A run is in progress.') + ' The next vial starts when it ends.',
@@ -496,18 +508,18 @@
         case 'needs-a-person':
             return { text: cap(which) + ' needs a person: ' + problemWords(run) + '. ' +
                            (run && run.kind === 'qc' ? (run.state === 'unknown' ? 'Retry it, or say it ran.' : 'Retry it.')
-                            : run && run.state === 'unknown' ? 'Retry it, skip it, or say it ran.' : 'Retry it or skip it.'),
+                            : run && run.state === 'unknown' ? 'Retry it, skip it, or say it ran.' : 'Retry it or skip it.') + pcTail,
                      tone: 'bad', action: 'resolve' };
         case 'waiting-qc':
             return gate.late
-                ? { text: 'The QC result of ' + which + ' is late. Re-run QC or treat it as failed.', tone: 'bad', action: 'resolve' }
-                : { text: 'Waiting for the QC result of ' + which + ' before the next vial.', tone: 'info', action: null };
+                ? { text: 'The QC result of ' + which + ' is late. Re-run QC or treat it as failed.' + pcTail, tone: 'bad', action: 'resolve' }
+                : { text: 'Waiting for the QC result of ' + which + ' before the next vial.' + pcTail, tone: 'info', action: null };
         case 'no-limits':
             return { text: "Can't judge the QC of " + which + ": LEM's limits are missing, incomplete or over 24 hours old. " +
-                           'Re-run QC or treat it as failed.', tone: 'bad', action: 'resolve' };
-        case 'qc-only': return { text: 'Customer samples wait: ' + gc + ' is QC only.', tone: 'bad', action: 'qc-only' };
-        case 'nothing-to-run': return { text: 'Nothing left to run.', tone: 'info', action: null };
-        default: return { text: 'The hub is holding the next vial (' + String(gate.reason) + ').', tone: 'warn', action: null };
+                           'Re-run QC or treat it as failed.' + pcTail, tone: 'bad', action: 'resolve' };
+        case 'qc-only': return { text: 'Customer samples wait: ' + gc + ' is QC only.' + pcTail, tone: 'bad', action: 'qc-only' };
+        case 'nothing-to-run': return { text: 'Nothing left to run.' + pcTail, tone: 'info', action: null };
+        default: return { text: 'The hub is holding the next vial (' + String(gate.reason) + ').' + pcTail, tone: 'warn', action: null };
         }
     }
 
@@ -862,6 +874,46 @@
     // the agent's status arrives with its 30 s heartbeat: older than this only when one is
     // missed (v9.6's STALE_S is the same 50 s)
     const AGE_SHOWN_S = 50;
+    const LIVE_SECONDS = 90;       // matches live.LIVE_SECONDS on the hub
+    /** v10.2: true when a live GC PC reports ChemStation is running a sequence started at the GC.
+        Stale status (hub said live=false, or browser aged past LIVE_SECONDS) is never current. */
+    function hasPcSequence(cs, nowMs) {
+        if (!cs || cs.live !== true || !cs.block || cs.block.pc_run !== 'sequence') return false;
+        if (typeof cs.ageS === 'number' && typeof cs.readAt === 'number' && typeof nowMs === 'number') {
+            if (cs.ageS + Math.max(0, (nowMs - cs.readAt) / 1000) > LIVE_SECONDS) return false;
+        }
+        return true;
+    }
+    function _pcFile(b) {
+        return b && typeof b.pc_data_file === 'string' && b.pc_data_file ? b.pc_data_file : null;
+    }
+    /** v10.2: "ChemStation is running a sequence started at the GC · Data capture · 6:18 of about
+        11:36 · vial 39 (GC2_R000099)" when fresh, else null. Never names the vial from a hub sequence. */
+    function pcSequenceText(cs, nowMs) {
+        if (!hasPcSequence(cs, nowMs)) return null;
+        const b = cs.block;
+        const file = _pcFile(b);
+        const rs = runStatusText(cs, nowMs, file ? () => file : null);
+        if (rs) return PC_HEAD + ' · ' + rs + (!Number.isInteger(b.vial) && file ? ' · ' + file : '');
+        const parts = [PC_HEAD];
+        if (Number.isInteger(b.vial)) parts.push('vial ' + b.vial + (file ? ' (' + file + ')' : ''));
+        else if (file) parts.push(file);
+        const age = runStatusAgeS(cs, nowMs);
+        if (age > AGE_SHOWN_S) parts.push('as of ' + durationWords(age) + ' ago');
+        return parts.join(' · ');
+    }
+    /** v10.2: live-region version of pcSequenceText (stage/vial/file only, never the ticking timer). */
+    function pcSequenceWords(cs) {
+        if (!cs || cs.live !== true || !cs.block || cs.block.pc_run !== 'sequence') return null;
+        const b = cs.block;
+        const file = _pcFile(b);
+        const rs = runStatusWords(cs, file ? () => file : null);
+        if (rs) return PC_HEAD + ' · ' + rs + (!Number.isInteger(b.vial) && file ? ' · ' + file : '');
+        const parts = [PC_HEAD];
+        if (Number.isInteger(b.vial)) parts.push('vial ' + b.vial + (file ? ' (' + file + ')' : ''));
+        else if (file) parts.push(file);
+        return parts.join(' · ');
+    }
     /** v10.1: seconds into the run now (ChemStation's RT, plus the seconds between it and the
         GC's poll, plus the time since the page read it), or null: the one rule behind the
         line's timer and the round tray's ring, bar and timeline fill. */
@@ -922,6 +974,8 @@
             const why = (typeof b.detail === 'string' && b.detail) || BRIDGE_WORDS[b.bridge] || 'ChemStation was not found';
             return { text: why.replace(/\.$/, '') + '.', tone: 'error' };
         }
+        const pc = pcSequenceText(cs, nowMs);
+        if (pc) return { text: pc, tone: b.acq_status === 'ERROR' ? 'error' : 'final' };
         const rs = runStatusText(cs, nowMs, nameOf);
         if (rs) return { text: rs, tone: b.acq_status === 'ERROR' ? 'error' : 'final' };
         const seq = b.sequence_on === 1;
@@ -1009,7 +1063,7 @@
 
     /** An instrument card's run line from its /api/instruments row's `chemstation`
         (cs_status.live_summary: {state, since, sequence_id, gate_reason, eta, qc_only,
-        service, sequence_on}). */
+        service, sequence_on, pc_run, pc_data_file}). */
     function cardText(s, nowMs, opts) {
         if (!s || typeof s !== 'object') return '';
         const parts = [];
@@ -1017,9 +1071,31 @@
         // v10.1: on the Instruments cards the round tray's line says the start's stage and
         // what ChemStation is doing now (opts.trayShows): this line never repeats them
         const tray = !!(opts && opts.trayShows);
+        const pcLive = s.pc_run === 'sequence' && (!opts || opts.agentLive !== false);
         const sv = tray ? null : stageView(s.start_stage, nowMs, nowMs);
         if (sv && sv.step !== 5 && s.sequence_id !== null && s.sequence_id !== undefined) {
             return (s.qc_only ? 'QC only · ' : '') + sv.text + (sv.slow ? ' · ' + sv.slow : '');
+        }
+        if (pcLive) {
+            if (s.sequence_id !== null && s.sequence_id !== undefined) {
+                const r = s.gate_reason;
+                if (!r || r === 'go' || r === 'run-in-progress') parts.push('sequence running');
+                else if (r === 'qc-only') parts.push('samples wait');
+                else parts.push('held · ' + (HOLD_WORDS[r] || String(r)));
+            } else {
+                parts.push('no hub sequence');
+            }
+            if (tray) {
+                parts.push(PC_TAG);
+            } else {
+                const rs = s.run_status || {};
+                const cs = { live: true,
+                             block: Object.assign({}, rs, { pc_run: s.pc_run, pc_data_file: s.pc_data_file || null }),
+                             readAt: typeof rs.read_at === 'number' ? rs.read_at : nowMs,
+                             statusAgeS: typeof rs.age_s === 'number' ? rs.age_s : 0 };
+                parts.push(pcSequenceText(cs, nowMs) || PC_HEAD);
+            }
+            return parts.join(' · ');
         }
         // v9.5.2: what ChemStation is doing now, as of its last reading
         const rs = !tray && s.run_status && s.run_status.stage
@@ -1054,7 +1130,7 @@
         fromQcView, focusTest, bannerView, endView, stagesView, calRowsView, batchRowsView, beforeView,
         fromChemstation, durationWords, gcStateText, logStateText, cardText,
         stageView, stageWords, emptyTableConfirm, EMPTY_TABLE_LABEL, PUT_BACK_LABEL, runStatusText, runStatusWords,
-        runElapsedS, runStatusAgeS, AGE_SHOWN_S,
+        runElapsedS, runStatusAgeS, AGE_SHOWN_S, hasPcSequence, pcSequenceText, pcSequenceWords,
     };
     root.GCRunView = api;
     if (typeof module !== 'undefined' && module.exports) module.exports = api;

@@ -166,17 +166,24 @@
     function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
 
     /** The tracker line under the tray. t = {kind: 'active'|'draft'|null, view: GCRunView.fromSequenceView(...),
-        qcOnly}. */
-    function tracker(t, nowMs) {
+        qcOnly}. opts.pcSequence: ChemStation is running a sequence started at the GC (v10.2). */
+    function tracker(t, nowMs, opts) {
+        const pc = !!(opts && opts.pcSequence);
+        const pcParts = pc ? ['sequence running at GC'] : [];
         const v = t && t.view;
         const seq = v && v.sequence;
-        if (!seq || !t.kind) return { text: 'No sequence', tone: 'idle' };
+        if (!seq || !t.kind) {
+            return pc ? { text: 'No hub sequence · sequence running at GC', tone: 'run' }
+                      : { text: 'No sequence', tone: 'idle' };
+        }
         const runs = live(v.runs);
         const loaded = new Set(runs.filter(r => Number.isInteger(r.vial)).map(r => r.vial)).size;
         if (t.kind === 'draft' || seq.state === 'draft') {
-            return { text: 'Idle · ' + plural(loaded, 'vial') + ' loaded', tone: 'idle' };
+            return { text: ['Idle', plural(loaded, 'vial') + ' loaded'].concat(pcParts).join(' · '), tone: pc ? 'run' : 'idle' };
         }
-        if (seq.state === 'starting') return { text: 'Starting · ' + plural(loaded, 'vial') + ' loaded', tone: 'held' };
+        if (seq.state === 'starting') {
+            return { text: ['Starting', plural(loaded, 'vial') + ' loaded'].concat(pcParts).join(' · '), tone: 'held' };
+        }
         const p = RV.progress(runs);
         const counts = [p.done + ' done', p.left + ' left'];
         const eta = v.eta || {};
@@ -187,13 +194,13 @@
             const head = Number.isInteger(cur.vial) ? 'Vial ' + cur.vial + ' running' : 'Running';
             return { text: [head].concat(counts, ends ? [ends] : []).join(' · '), tone: 'run' };
         }
-        if (seq.state === 'paused') return { text: ['Paused'].concat(counts).join(' · '), tone: 'held' };
-        if (t.qcOnly) return { text: ['QC only · samples wait'].concat(counts).join(' · '), tone: 'held' };
+        if (seq.state === 'paused') return { text: ['Paused'].concat(counts, pcParts).join(' · '), tone: 'held' };
+        if (t.qcOnly) return { text: ['QC only · samples wait'].concat(counts, pcParts).join(' · '), tone: 'held' };
         const reason = v.gate && v.gate.reason;
         if (reason && reason !== 'go' && reason !== 'run-in-progress' && RV.HOLD_WORDS[reason]) {
-            return { text: [capital(RV.HOLD_WORDS[reason])].concat(counts, ends ? [ends] : []).join(' · '), tone: 'held' };
+            return { text: [capital(RV.HOLD_WORDS[reason])].concat(counts, ends ? [ends] : [], pcParts).join(' · '), tone: 'held' };
         }
-        return { text: ['Between runs'].concat(counts, ends ? [ends] : []).join(' · '), tone: 'run' };
+        return { text: ['Between runs'].concat(counts, ends ? [ends] : [], pcParts).join(' · '), tone: 'run' };
     }
 
     /** The cells (GCRunView.vialStates) of a tray answer (GET /api/instruments/<id>/tray), and
@@ -279,14 +286,20 @@
         const onSeq = s.sequence_id !== null && s.sequence_id !== undefined;
         const start = onSeq ? RV.stageView(s.start_stage, o.nowMs, o.summarySeenAt) : null;
         const starting = !!(start && start.step !== 5);
+        const pc = s.pc_run === 'sequence';
         const hasRun = !!(s.run_status && s.run_status.stage);
-        if (!starting && !hasRun) return null;
+        if (!starting && !hasRun && !pc) return null;
         if (!o.agentLive) return { text: (o.name || 'The GC') + "'s computer isn't reporting.", fraction: null, onVial: null };
         if (starting) return { text: start.text + (start.slow ? ' · ' + start.slow : ''), fraction: null, onVial: null };
-        const rs = s.run_status;
-        const cs = { block: rs, readAt: typeof rs.read_at === 'number' ? rs.read_at : o.summarySeenAt,
+        const rs = s.run_status || {};
+        const cs = { live: true,
+                     block: pc ? Object.assign({}, rs, { pc_run: s.pc_run, pc_data_file: s.pc_data_file || null }) : rs,
+                     readAt: typeof rs.read_at === 'number' ? rs.read_at : o.summarySeenAt,
                      statusAgeS: typeof rs.age_s === 'number' ? rs.age_s : 0 };
-        const pr = runProgress(cs, o.nowMs);
+        const pr = hasRun ? runProgress(cs, o.nowMs) : null;
+        if (pc) {
+            return { text: RV.pcSequenceText(cs, o.nowMs), fraction: pr ? pr.fraction : null, onVial: null };
+        }
         const text = RV.runStatusText(cs, o.nowMs, vialNamer(o.view));
         const cur = o.current;
         const mine = cur !== null && cur !== undefined && (pr.vial === null || pr.vial === cur);

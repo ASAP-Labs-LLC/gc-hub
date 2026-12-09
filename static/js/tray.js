@@ -431,7 +431,7 @@
             const all = window.GCLive && typeof window.GCLive.chemstation === 'function' ? window.GCLive.chemstation() : null;
             const s = all && all[iid] ? all[iid] : null;
             const rs = s && s.run_status ? Object.assign({}, s.run_status, { age_s: undefined, read_at: undefined }) : null;
-            const key = JSON.stringify(s && { st: s.start_stage, rs, seq: s.sequence_id });
+            const key = JSON.stringify(s && { st: s.start_stage, rs, seq: s.sequence_id, pc: s.pc_run, pf: s.pc_data_file });
             if (key !== summaryKey) { summaryKey = key; summaryAt = Date.now(); }
             summary = s;                    // the newest age_s and read_at, always
         }
@@ -446,11 +446,21 @@
             return TL.cardStage({ summary, agentLive: agentLive(), name, summarySeenAt: summaryAt,
                                   nowMs: Date.now(), view, current });
         }
+        function showTracker(t, nowMs) {
+            const tr = TL.tracker(t, nowMs, { pcSequence: !!(summary && summary.pc_run === 'sequence' && agentLive()) });
+            if (line.textContent !== tr.text) line.textContent = tr.text;      // aria-live: only real news
+            line.dataset.tone = tr.tone;
+            host.dataset.state = tr.tone;
+        }
         function tickStage() {
             readSummary();
             const sv = stageNow();
             stageL.show(sv);
             tray.setStage(sv ? sv.onVial : null);
+            if (last) {
+                const t = TL.fromTray(last, readAt);
+                showTracker(t, Date.now() + (t.view ? t.view.skewMs : 0));
+            }
         }
         function render() {
             if (!last) return;
@@ -463,10 +473,7 @@
             readSummary();
             const sv = stageNow();
             tray.draw({ size: t.rack.tray_size, cells: cv.cells, current, stage: sv ? sv.onVial : null });
-            const tr = TL.tracker(t, nowMs);
-            if (line.textContent !== tr.text) line.textContent = tr.text;      // aria-live: only real news
-            line.dataset.tone = tr.tone;
-            host.dataset.state = tr.tone;
+            showTracker(t, nowMs);
             stageL.show(sv);
         }
         async function load(background) {
