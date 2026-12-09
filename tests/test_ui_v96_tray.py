@@ -415,6 +415,8 @@ def test_a_stale_run_status_never_reads_fresh(hub):
     import run_ui_demo
     drv, port, demo, _pw = hub
     token = ingest_api.mint_token("gc3", db=demo.db, by="tests")
+    # clear run_ui_demo's hub-clock-seeded block before simulating a GC whose clock is 90 s behind
+    cs_store.agent_cs.record("gc3", None, datetime.now().astimezone(), db=demo.db)
     gc_now = datetime.now() - timedelta(seconds=90)                   # the GC's own clock, 90 s behind
     read = (gc_now - timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%S")
     block = run_ui_demo._block("GC-3", "RUN", datetime.now().astimezone(), stage="Data capture", run_time_min=2.0,
@@ -426,17 +428,17 @@ def test_a_stale_run_status_never_reads_fresh(hub):
                                  headers={"Content-Type": "application/json", "Authorization": f"Bearer {token}"})
     with urllib.request.urlopen(req, timeout=10) as r:
         assert r.status == 200
-    sent = time.monotonic()
     stage = lambda: _js(drv, "const e = document.querySelector('[data-tray=gc3] [data-testid=tray-stage]');"  # noqa: E731
                              "return e && !e.closest('[hidden]') ? e.textContent : null;")
     try:
         _open(drv, port, "/instruments")
         assert _card_ready(drv, "gc3")
-        assert _wait(lambda: (stage() or "").startswith("Data capture · 5:"), timeout=20), stage()
-        # RT 2:00 + the 3 min it was old when sent + the seconds since: on one clock each
-        assert re.fullmatch(r"Data capture · 5:\d\d of about 11:36 · vial 2 \(the QC sample\) · as of 3 min ago", stage()), stage()
-        secs = int(stage().split(" · ")[1].split(" ")[0].split(":")[1])
-        assert secs <= int(time.monotonic() - sent) + 3, stage()
+        expected = "Data capture · 2:00 of about 11:36 · vial 2 (the QC sample) · as of 3 min ago"
+        assert _wait(lambda: stage() == expected, timeout=20), stage()
+        # v10.2: stale reading ("as of 3 min ago") freezes its timer at the reading's value (2:00)
+        time.sleep(2.5)
+        assert stage() == expected, stage()
+        assert _js(drv, "return document.querySelector('[data-tray=gc3] [data-testid=tray-timer]').textContent;") == "2:00"
         # no word from GC-3's computer for 90 s: the line says so, and nothing ticks or fills
         assert _wait(lambda: stage() == "GC-3's computer isn't reporting.", timeout=110), stage()
         assert _js(drv, "return document.querySelector('[data-tray=gc3] .tray-progress').classList.contains('on');") is False
@@ -447,3 +449,69 @@ def test_a_stale_run_status_never_reads_fresh(hub):
         assert _page_errors(drv) == []
     finally:
         cs_store.agent_cs.record("gc3", None, datetime.now().astimezone(), db=demo.db)
+
+
+def test_run_page_stale_and_not_reporting(hub):
+    """v10.2: the Run page's stage line and tray obey both /chemstation's live:false and
+    GCLive's ~90 s agent liveness (without waiting for the 60 s reload), and freeze the timer
+    on stale readings ("as of N min ago")."""
+    from datetime import datetime, timedelta
+    import cs_store
+    import run_ui_demo
+    drv, port, demo, _pw = hub
+    now = datetime.now().astimezone()
+    at = (now - timedelta(seconds=2)).strftime("%Y-%m-%d %H:%M:%S")
+    # Part A: /chemstation says live:false (cs_seen 120 s old) while agents.last_seen is fresh
+    # (GCLive says live). Exercises the st.cs.live === false guard directly.
+    block_gc2 = run_ui_demo._block("GC-2", "RUN", now, stage="Data capture", run_time_min=6.3,
+                                   run_time_at=at, expected_run_min=11.6, vial=9, seq_line=9, polled_at=at)
+    cs_store.agent_cs.record("gc2", block_gc2, now - timedelta(seconds=120), db=demo.db)
+    _agent_seen(demo.db, "gc2", 0)
+    line = lambda: _js(drv, "const e = document.querySelector('.run-rack #start-stage [data-testid=run-status]');"  # noqa: E731
+                            "return e ? e.textContent : '';")
+    try:
+        _open(drv, port, "/instruments/gc2/run")
+        assert _run_ready(drv)
+        # Wait until GCLive actually sees gc2 as live (after hub_control's 5 s refresh) so
+        # only st.cs.live === false keeps the stage/ring/timer off.
+        assert _wait(lambda: _js(
+            drv, "const a = (window.GCLive && window.GCLive.agents() || []).find(x => x.instrument_id === 'gc2');"
+                 "return !!(a && window.GCLive.agentLive(a, Date.now()));"), timeout=15)
+        time.sleep(1.5)
+        assert line() == "GC-2's computer isn't reporting.", line()
+        assert _js(drv, "return document.querySelector('#tray .tray-progress').classList.contains('on');") is False
+        assert _js(drv, "return document.querySelector('#tray [data-testid=tray-timer]').textContent;") == ""
+        assert _js(drv, "return document.querySelector('[data-testid=stage-live]').textContent;") == "GC-2's computer isn't reporting."
+        assert _page_errors(drv) == []
+    finally:
+        cs_store.agent_cs.record("gc2", None, now, db=demo.db)
+        _agent_seen(demo.db, "gc2", None)
+
+    # Part B: a stale reading (3 min old) freezes at 2:00 on the Run page, then when GCLive
+    # crosses the 90 s agent-liveness threshold (long before the 60 s reload, and while cs_seen
+    # is still fresh), the Run page flips to not reporting on its own.
+    now2 = datetime.now().astimezone()
+    gc_now = datetime.now() - timedelta(seconds=90)
+    read = (gc_now - timedelta(minutes=3)).strftime("%Y-%m-%dT%H:%M:%S")
+    block_gc3 = run_ui_demo._block("GC-3", "RUN", now2, stage="Data capture",
+                                   run_time_min=2.0, run_time_at=read, expected_run_min=11.6,
+                                   vial=2, seq_line=17, polled_at=read, polled_age_s=180.0)
+    cs_store.agent_cs.record("gc3", block_gc3, now2, db=demo.db)
+    _agent_seen(demo.db, "gc3", 75)          # live now; crosses 90 s in ~15 s (no 60 s reload)
+    try:
+        _open(drv, port, "/instruments/gc3/run")
+        assert _run_ready(drv)
+        expected = "Data capture · 2:00 of about 11:36 · vial 2 (the QC sample) · as of 3 min ago"
+        assert _wait(lambda: line() == expected, timeout=15), line()
+        time.sleep(2.5)
+        assert line() == expected, line()
+        assert _js(drv, "return document.querySelector('#tray [data-testid=tray-timer]').textContent;") == "2:00"
+        assert _js(drv, "return document.querySelector('#tray .tray-progress').classList.contains('on');") is True
+        # crosses 90 s in ~15 s: GCLive reports GC-3 not live (without waiting for the 60 s reload)
+        assert _wait(lambda: line() == "GC-3's computer isn't reporting.", timeout=25), line()
+        assert _js(drv, "return document.querySelector('#tray .tray-progress').classList.contains('on');") is False
+        assert _js(drv, "return document.querySelector('#tray [data-testid=tray-timer]').textContent;") == ""
+        assert _page_errors(drv) == []
+    finally:
+        cs_store.agent_cs.record("gc3", None, datetime.now().astimezone(), db=demo.db)
+        _agent_seen(demo.db, "gc3", None)

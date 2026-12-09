@@ -25,20 +25,28 @@ module.exports = (t) => {
     const card = (rs, over) => T.cardStage(Object.assign({ summary: { sequence_id: 3, run_status: rs }, agentLive: true, name: 'GC-2',
                                                            summarySeenAt: NOW, nowMs: NOW, view, current: 9 }, over || {}));
 
-    // the reviewer's skew probe: a live GC in step, 90 s behind, 5 min ahead, a day ahead, each
-    // read 10 s ago: the same line (the hub measured the 10 s on the GC's own clock)
+    // the reviewer's skew probe: a live GC in step, 120 s / 90 s behind, 90 s / 120 s / 5 min /
+    // a day ahead, each read 10 s ago: the same line (the hub measured the 10 s on the GC's own clock)
     const inStep = card(status(0, 10));
     t.eq(inStep.text, 'Data capture · 6:28 of about 11:36 · vial 9 (26-1189)');
-    for (const skew of [-90, 90, 300, 86400]) t.eq(card(status(skew, 10)), inStep);
+    for (const skew of [-120, -90, 90, 120, 300, 86400]) t.eq(card(status(skew, 10)), inStep);
     t.eq(inStep.onVial.timer, '6:28');
 
-    // a live agent that sent a status read 3 min before it sent it: 3 min old, never fresh
+    // a live agent that sent a status read 3 min before it sent it: 3 min old, never fresh,
+    // and its timer freezes at the reading's own value (RT + GC-clock lag) instead of counting
+    // up as if live — on both cards and the Run page
     const old = card(status(-90, 180));
-    t.eq(old.text, 'Data capture · 9:18 of about 11:36 · vial 9 (26-1189) · as of 3 min ago');
-    t.eq(old.onVial.timer, '9:18');
-    t.eq(old.fraction.toFixed(3), (558 / 696).toFixed(3));
-    // the age ticks in the browser from when it was read, never from the browser's clock against a stamp
-    t.eq(card(status(0, 10), { nowMs: NOW + 45000 }).text, 'Data capture · 7:13 of about 11:36 · vial 9 (26-1189) · as of 55 s ago');
+    t.eq(old.text, 'Data capture · 6:18 of about 11:36 · vial 9 (26-1189) · as of 3 min ago');
+    t.eq(old.onVial.timer, '6:18');
+    t.eq(old.fraction.toFixed(3), (378 / 696).toFixed(3));
+    // 20 min later (with a 2 s GC-clock RT-to-poll lag): "as of" advances, timer stays frozen at 6:20
+    const lagged = Object.assign(status(0, 1200), { run_time_at: wall(GC - 2000), polled_at: wall(GC) });
+    t.eq(card(lagged).text, 'Data capture · 6:20 of about 11:36 · vial 9 (26-1189) · as of 20 min ago');
+    t.eq(card(lagged, { nowMs: NOW + 300000 }).text, 'Data capture · 6:20 of about 11:36 · vial 9 (26-1189) · as of 25 min ago');
+    t.eq(card(lagged, { nowMs: NOW + 300000 }).onVial.timer, '6:20');
+    // the age ticks in the browser from when it was read (past 50 s, "as of" appears and timer freezes)
+    t.eq(card(status(0, 10), { nowMs: NOW + 35000 }).text, 'Data capture · 7:03 of about 11:36 · vial 9 (26-1189)');
+    t.eq(card(status(0, 10), { nowMs: NOW + 45000 }).text, 'Data capture · 6:18 of about 11:36 · vial 9 (26-1189) · as of 55 s ago');
     // a summary with no age (an older hub): from when the page saw it, as before
     const noAge = Object.assign(status(0, 0), { age_s: undefined, read_at: undefined });
     t.eq(card(noAge).text, 'Data capture · 6:18 of about 11:36 · vial 9 (26-1189)');
@@ -52,11 +60,13 @@ module.exports = (t) => {
     t.eq(T.cardStage({ summary: { sequence_id: 3, start_stage: { n: 2, text: 'Writing the table', since_s: 5 } }, agentLive: true,
                        name: 'GC-2', summarySeenAt: NOW, nowMs: NOW, view, current: 9 }).text, 'Writing the table');
 
-    // the Run page's source carries the same age (GET /api/instruments/<id>/chemstation)
+    // the Run page's source carries the same age (GET /api/instruments/<id>/chemstation) and freezes past AGE_SHOWN_S
     const cs = RV.fromChemstation({ block: status(-90, 0), age_s: 25, live: true, run_status_age_s: 180 }, NOW);
     t.eq(cs.statusAgeS, 180);
-    t.eq(RV.runStatusText(cs, NOW, () => '26-1189'), 'Data capture · 9:18 of about 11:36 · vial 9 (26-1189) · as of 3 min ago');
+    t.eq(RV.runStatusText(cs, NOW, () => '26-1189'), 'Data capture · 6:18 of about 11:36 · vial 9 (26-1189) · as of 3 min ago');
+    t.eq(RV.runStatusText(cs, NOW + 60000, () => '26-1189'), 'Data capture · 6:18 of about 11:36 · vial 9 (26-1189) · as of 4 min ago');
     t.eq(RV.runStatusAgeS(cs, NOW + 2000), 182);
+    t.eq(T.runProgress(cs, NOW + 60000).timer, '6:18');
 
     // GCLive: an age that moved on is not news (it moves every answer); a new stage is
     const a = { cursor: 'b:1', reset: true, chemstation: { gc2: { sequence_id: 3, run_status: { stage: 'Data capture', age_s: 10 } } } };
