@@ -25,9 +25,9 @@ module.exports = (t) => {
     const v = (n) => g.vials[n - 1];
     t.eq([v(1).spoke, v(1).ring, v(5).ring, v(6).spoke, v(6).ring], [0, 0, 4, 1, 0]);
     t.eq(v(1).angle, 234);
-    t.eq([v(40).x, v(40).y], [91, 0]);                       // 36-40 point at 3 o'clock, 40 outermost
-    t.eq(near(v(63).x, 0) && near(v(63).y, -69), true);      // 61-65 straight up
-    t.eq(near(v(13).x, 0) && v(13).y === 69, true);          // 11-15 straight down
+    t.eq([v(40).x, v(40).y], [g.rings[4], 0]);               // 36-40 point at 3 o'clock, 40 outermost
+    t.eq(near(v(63).x, 0) && near(v(63).y, -g.rings[2]), true);   // 61-65 straight up
+    t.eq(near(v(13).x, 0) && v(13).y === g.rings[2], true);       // 11-15 straight down
     t.eq(g.labels.map(l => l.text), Array.from({ length: 20 }, (_, i) => String(5 * (i + 1))));
     const lab = (n) => g.labels.find(l => l.text === String(n));
     // "100 and 5 at about 7-8 o'clock, then 10/15 at the bottom, 25-45 up the right,
@@ -37,7 +37,7 @@ module.exports = (t) => {
     for (const n of [25, 30, 35, 40, 45]) t.eq(clock(lab(n)) > 1 && clock(lab(n)) < 5, true);
     for (const n of [50, 55, 60, 65]) t.eq(clock(lab(n)) > 10.5 || clock(lab(n)) < 2, true);
     for (const n of [70, 75, 80, 85, 90, 95]) t.eq(clock(lab(n)) > 7 && clock(lab(n)) < 11.5, true);
-    t.eq(lab(40).x > 100 && near(lab(40).y, 0), true);       // outside the rim
+    t.eq(lab(40).x > g.rOut && near(lab(40).y, 0), true);    // outside the rim
     // a light line every 25 vials (after 25, 50, 75 and 100), from the hole to the rim
     t.eq(g.lines.length, 4);
     t.eq(g.lines.map(l => Math.round(clock({ x: l.x2, y: l.y2 }) * 2) / 2), [4.5, 1.5, 10.5, 7.5]);

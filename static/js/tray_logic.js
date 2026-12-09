@@ -23,17 +23,23 @@
     const SL = root.GCSequenceLogic || (typeof require !== 'undefined' ? require('./sequence_logic.js') : null);
     const RV = root.GCRunView || (typeof require !== 'undefined' ? require('./run_view.js') : null);
 
-    // the drawing, in SVG user units (viewBox -120 -120 240 240, the tray's middle at 0,0)
-    const VIEW = 240;
-    const R_OUT = 100;                    // the tray's rim
-    const R_IN = 38;                      // the hole in the middle
-    const RINGS = [47, 58, 69, 80, 91];   // a spoke's 5 positions, vial 1 of the spoke innermost
-    const R_LABEL = 110;                  // the every-5 numbers, outside the rim
-    const R_INJECTOR = 31;                // the fixed injector mark, at the hole's edge
+    // the drawing, in SVG user units (viewBox -150 -150 300 300, the tray's middle at 0,0).
+    // v10.2 (Ryan: "the icons are way too small"; "doesn't look so bunched up"): bigger vials
+    // on one spacing rhythm: the gap between two vials of a spoke is the gap across the inner
+    // ring, and the inner vials sit as far from the hole as the outer ones from the rim. Only
+    // radii changed: every angle, spoke and the turn are v10.1.0's (tray_alignment.test.js).
+    const VIEW = 300;
+    const VIAL_R = 7;                     // a vial (v10.1.0: 4.3 in a 240 drawing)
+    const RUN_R = 8;                      // the vial injecting, a little larger
+    const RINGS = [54, 71, 88, 105, 122]; // a spoke's 5 positions, vial 1 of the spoke innermost
+    const R_IN = 43;                      // the hole in the middle: 4 clear of the inner vials
+    const R_OUT = 133;                    // the tray's rim: 4 clear of the outer vials
+    const LABEL_SIZE = 11.5;              // the every-5 numbers' size
+    const LABEL_GAP = 4.5;                // from the rim to a number's nearest edge
+    const R_INJECTOR = 35;                // the fixed injector mark, in the hole by its edge
     const PER_SPOKE = 5;
     const HOME = 234;                     // vial 1's spoke, degrees anticlockwise from 3 o'clock (ChemStation)
     const LINE_EVERY = 5;                 // spokes between the light lines (every 25 vials)
-    const VIAL_R = 4.3;
 
     const round2 = (v) => Math.round(v * 100) / 100;
     function at(r, deg) {
@@ -41,13 +47,39 @@
         return { x: round2(r * Math.cos(a)), y: round2(-r * Math.sin(a)) };   // SVG's y runs down
     }
 
+    // The system fonts' shapes, near enough to lay text out without a browser: the cap height
+    // (digits are as tall) and each character's advance in em (digits tabular).
+    const CAP_HEIGHT = 0.7;
+    function charEm(c) {
+        if (/[0-9]/.test(c)) return 0.6;
+        if (c === ' ') return 0.28;
+        if (c === ':' || c === '.' || c === ',' || c === '-' || c === '·') return 0.32;
+        if (/[A-Z]/.test(c)) return c === 'I' ? 0.3 : (c === 'M' || c === 'W' ? 0.86 : 0.68);
+        if (c === 'i' || c === 'l' || c === 'j') return 0.26;
+        if (c === 'm' || c === 'w') return 0.84;
+        return 0.55;
+    }
+    /** About how wide `text` is at `size` (user units). */
+    function textWidth(text, size) {
+        let em = 0;
+        for (const c of String(text || '')) em += charEm(c);
+        return round2(em * size);
+    }
+
+    /** A number's distance from the middle: its nearest edge LABEL_GAP outside the rim, as
+        wide as two digits at least (so 5 ... 95 sit on one circle; 100 a little further). */
+    function labelRadius(text) {
+        const w = Math.max(textWidth(text, LABEL_SIZE), textWidth('00', LABEL_SIZE));
+        return round2(R_OUT + LABEL_GAP + Math.max(w / 2, CAP_HEIGHT * LABEL_SIZE / 2));
+    }
+
     /** Where everything sits for a tray of `size` vials (1..150). */
     function geometry(size) {
         const n = Number.isInteger(size) && size > 0 ? size : 100;
         const spokes = Math.ceil(n / PER_SPOKE);
         const step = 360 / spokes;
-        const gap = RINGS[0] * step * Math.PI / 180;             // the closest two vials, centre to centre
-        const r = round2(Math.min(VIAL_R, gap * 0.43));
+        const gap = 2 * RINGS[0] * Math.sin(step / 2 * Math.PI / 180);   // the closest two vials, centre to centre
+        const r = round2(Math.min(VIAL_R, gap / 2.4));
         const vials = [];
         for (let v = 1; v <= n; v++) {
             const spoke = Math.floor((v - 1) / PER_SPOKE);
@@ -59,7 +91,8 @@
         for (let s = 0; s < spokes; s++) {
             const last = Math.min(n, (s + 1) * PER_SPOKE);
             if (last % 5 && last !== n) continue;
-            labels.push(Object.assign({ text: String(last), vial: last, spoke: s }, at(R_LABEL, HOME + s * step)));
+            const text = String(last);
+            labels.push(Object.assign({ text, vial: last, spoke: s }, at(labelRadius(text), HOME + s * step)));
         }
         const lines = [];
         if (spokes >= 2 * LINE_EVERY) {
@@ -70,8 +103,51 @@
                 lines.push({ x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y });
             }
         }
-        return { size: n, spokes, step, vialR: r, view: VIEW, rOut: R_OUT, rIn: R_IN, rings: RINGS.slice(),
+        return { size: n, spokes, step, vialR: r, runR: round2(r * RUN_R / VIAL_R), view: VIEW, rOut: R_OUT, rIn: R_IN,
+                 rings: RINGS.slice(), labelSize: LABEL_SIZE,
                  vials, labels, lines, injector: Object.assign({ angle: HOME }, at(R_INJECTOR, HOME)) };
+    }
+
+    // ── the middle (v10.2: "injecting 40 doesn't look centered and a little too tight") ──
+    // Its lines (a word, the number, the run's timer) as one group, optically centred in the
+    // hole: each line's cap height above its baseline, one gap between lines, and every line
+    // within its chord of the hole with padding (a long word is made smaller, never cut).
+    const MIDDLE = { cap: 12, num: 30, time: 12, gap: 6, pad: 6 };
+    /** {cap, num, time}: each {y (its baseline), size, max (its width at most)} or null.
+        words = {cap, num, time} (strings; empty = no line); hole = the hole's radius;
+        measure(text, size) = a line's width (the browser's own, else textWidth). */
+    function middleLayout(words, hole, measure) {
+        const w = words || {};
+        const width = typeof measure === 'function' ? measure : textWidth;
+        const R = typeof hole === 'number' && hole > 0 ? hole : R_IN;
+        const keys = ['cap', 'num', 'time'].filter(k => w[k] !== undefined && w[k] !== null && String(w[k]) !== '');
+        const out = { cap: null, num: null, time: null };
+        if (!keys.length) return out;
+        const chord = (y0, y1) => {
+            const y = Math.max(Math.abs(y0), Math.abs(y1));
+            return y >= R ? 0 : 2 * Math.sqrt(R * R - y * y) - 2 * MIDDLE.pad;
+        };
+        // two passes: lay out at the full sizes, shrink a line that would not fit, lay out again
+        const size = {};
+        for (const k of keys) size[k] = MIDDLE[k];
+        let lay = null;
+        for (let pass = 0; pass < 3; pass++) {
+            const h = keys.reduce((a, k) => a + CAP_HEIGHT * size[k], 0) + MIDDLE.gap * (keys.length - 1);
+            let y = -h / 2;
+            lay = {};
+            let again = false;
+            for (const k of keys) {
+                const top = y;
+                y += CAP_HEIGHT * size[k];
+                const max = round2(chord(top, y));
+                lay[k] = { y: round2(y), size: round2(size[k]), max };
+                y += MIDDLE.gap;
+                const tw = width(String(w[k]), size[k]);
+                if (tw > max + 0.01) { size[k] = Math.max(6, size[k] * max / tw * 0.98); again = true; }
+            }
+            if (!again) break;
+        }
+        return Object.assign(out, lay);
     }
 
     /** How far the tray turns (degrees clockwise on screen) to bring `vial` to the injector. */
@@ -303,37 +379,55 @@
         };
     }
 
-    // Each vial state's look beyond its colour (review: never colour alone): the dot's
-    // fill (none, a tint, solid), its ring, a mark inside it and its size. tray.css draws
-    // these; tray.js puts the mark in. The builder's loaded/blank/qc/cal are "waiting"
-    // (blank/qc/cal add the kind's ring); its clash is "problem".
-    const WAITING = { fill: 'solid', ring: 'none', mark: 'none', size: 'normal' };
-    const PROBLEM = { fill: 'tint', ring: 'thick', mark: 'bang', size: 'normal' };
+    // Each vial state's look beyond its colour (review: never colour alone): the dot's fill
+    // (none, a tint, solid), its ring, a mark inside it, its size and its tone (the colour:
+    // tray.css). v10.2 (Ryan: "just make the sampler vials green and red"): done is a solid
+    // green vial with a check; a failed QC, a run that needs a person and a run before a
+    // failed QC are solid red, each with its own mark (a cross, "!", "?"); loaded is a solid
+    // neutral; empty a faint outline; injecting the accent, larger, with its ring timer.
+    // The builder's loaded/blank/qc/cal are "waiting" (Blank, QC and CAL add their letter);
+    // its clash is "problem".
+    const WAITING = { fill: 'solid', ring: 'none', mark: 'none', size: 'normal', tone: 'neutral' };
+    const PROBLEM = { fill: 'solid', ring: 'none', mark: 'bang', size: 'normal', tone: 'bad' };
     const STATE_CUES = {
-        empty: { fill: 'none', ring: 'thin', mark: 'none', size: 'normal' },
+        empty: { fill: 'none', ring: 'thin', mark: 'none', size: 'normal', tone: 'none' },
         waiting: WAITING, loaded: WAITING, blank: WAITING, qc: WAITING, cal: WAITING,
-        running: { fill: 'solid', ring: 'halo', mark: 'none', size: 'large' },
-        done: { fill: 'tint', ring: 'thick', mark: 'check', size: 'normal' },
-        'before-fail': { fill: 'tint', ring: 'thick', mark: 'dot', size: 'normal' },
-        'qc-fail': { fill: 'solid', ring: 'none', mark: 'cross', size: 'normal' },
-        'qc-only-wait': { fill: 'tint', ring: 'dashed', mark: 'none', size: 'normal' },
+        running: { fill: 'solid', ring: 'halo', mark: 'none', size: 'large', tone: 'accent' },
+        done: { fill: 'solid', ring: 'none', mark: 'check', size: 'normal', tone: 'good' },
+        'before-fail': { fill: 'solid', ring: 'none', mark: 'query', size: 'normal', tone: 'bad' },
+        'qc-fail': { fill: 'solid', ring: 'none', mark: 'cross', size: 'normal', tone: 'bad' },
+        'qc-only-wait': { fill: 'tint', ring: 'dashed', mark: 'pause', size: 'normal', tone: 'warn' },
         problem: PROBLEM, clash: PROBLEM,
     };
-    /** The mark inside a vial at (x, y) as an SVG path, or '' (r = the dot's radius). */
+    // Blank, the QC sample and CAL: a letter in the vial while no state mark is there (a done
+    // or failed one shows its check or cross; its tip says what it is)
+    const KIND_LETTERS = { blank: 'B', qc: 'Q', cal: 'C' };
+    /** The letter in a vial of `state` holding `kind`, or ''. */
+    function vialLetter(state, kind) {
+        const cue = STATE_CUES[state];
+        if (!cue || state === 'empty' || cue.mark !== 'none') return '';
+        return KIND_LETTERS[kind] || KIND_LETTERS[state] || '';
+    }
+    /** The mark inside a vial at (x, y) as an SVG path, or '' (r = the vial's radius). The
+        marks are drawn in a 7-unit vial and scaled. */
     function markPath(mark, x, y, r) {
-        const k = (r || 4.3) / 4.3;
+        const k = (r || VIAL_R) / VIAL_R;
         const p = (dx, dy) => round2(x + dx * k) + ' ' + round2(y + dy * k);
         switch (mark) {
-        case 'check': return 'M' + p(-2.1, 0.1) + 'L' + p(-0.6, 1.7) + 'L' + p(2.2, -1.5);
-        case 'cross': return 'M' + p(-1.7, -1.7) + 'L' + p(1.7, 1.7) + 'M' + p(1.7, -1.7) + 'L' + p(-1.7, 1.7);
-        case 'bang': return 'M' + p(0, -2.3) + 'L' + p(0, 0.5) + 'M' + p(0, 1.9) + 'L' + p(0, 2.0);
-        case 'dot': return 'M' + p(-1, 0) + 'a' + round2(k) + ' ' + round2(k) + ' 0 1 0 ' + round2(2 * k) + ' 0' +
-                           'a' + round2(k) + ' ' + round2(k) + ' 0 1 0 ' + round2(-2 * k) + ' 0';
+        case 'check': return 'M' + p(-3, 0.2) + 'L' + p(-0.9, 2.4) + 'L' + p(3.1, -2.2);
+        case 'cross': return 'M' + p(-2.5, -2.5) + 'L' + p(2.5, 2.5) + 'M' + p(2.5, -2.5) + 'L' + p(-2.5, 2.5);
+        case 'bang': return 'M' + p(0, -3.4) + 'L' + p(0, 0.9) + 'M' + p(0, 3.1) + 'L' + p(0, 3.2);
+        case 'query': return 'M' + p(-2.1, -1.6) + 'Q' + p(-2, -3.6) + ' ' + p(0, -3.6) + 'Q' + p(2.2, -3.6) + ' ' + p(2.2, -1.6) +
+                             'Q' + p(2.2, -0.2) + ' ' + p(0.2, 0.4) + 'L' + p(0, 1.2) + 'M' + p(0, 3.1) + 'L' + p(0, 3.2);
+        case 'pause': return 'M' + p(-1.4, -2.4) + 'L' + p(-1.4, 2.4) + 'M' + p(1.4, -2.4) + 'L' + p(1.4, 2.4);
+        case 'dot': return 'M' + p(-1.4, 0) + 'a' + round2(1.4 * k) + ' ' + round2(1.4 * k) + ' 0 1 0 ' + round2(2.8 * k) + ' 0' +
+                           'a' + round2(1.4 * k) + ' ' + round2(1.4 * k) + ' 0 1 0 ' + round2(-2.8 * k) + ' 0';
         default: return '';
         }
     }
 
-    const api = { VIEW, R_OUT, R_IN, RINGS, R_LABEL, R_INJECTOR, HOME, PER_SPOKE, STATE_CUES, markPath,
+    const api = { VIEW, R_OUT, R_IN, RINGS, R_INJECTOR, HOME, PER_SPOKE, STATE_CUES, markPath, vialLetter, KIND_LETTERS,
+                  CAP_HEIGHT, MIDDLE, textWidth, labelRadius, middleLayout,
                   geometry, turnFor, nearestTurn,
                   currentVial, runLabel, vialRuns, vialText, tracker, fromTray, stepVial, nearestVial,
                   STAGE_FIELDS, runProgress, vialNamer, cardStage };
