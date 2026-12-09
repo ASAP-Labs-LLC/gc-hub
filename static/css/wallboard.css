@@ -1,12 +1,14 @@
-/* wallboard.css: high-visibility TV layout for /wallboard, built strictly on
-   tokens.css + shell.css + tray.css (zero literal colours; checked foreground
-   tokens only). Works in both light and dark themes. */
+/* wallboard.css (v10.4.2): high-visibility TV & desktop layout for /wallboard,
+   built strictly on tokens.css + shell.css + tray.css (zero literal colours;
+   checked foreground tokens only). Works in both light and dark themes.
+   NOTE: body uses .wb-mode (never .wb-body, which previously collided with
+   the card body grid and collapsed the entire page into a 280px column). */
 
 /* Full-bleed wallboard mode: hide the navigation sidebar for TV readability */
-body.wb-body .sb,
-body.wb-body #nav-open,
-body.wb-body #sb-scrim,
-body.wb-body #tb-status,
+body.wb-mode .sb,
+body.wb-mode #nav-open,
+body.wb-mode #sb-scrim,
+body.wb-mode #tb-status,
 .app:has(.wb-page) .sb,
 .app:has(.wb-page) #nav-open,
 .app:has(.wb-page) #sb-scrim,
@@ -19,10 +21,12 @@ body.wb-body #tb-status,
     font-weight: 700;
     letter-spacing: -0.02em;
     color: var(--text);
+    white-space: nowrap;
 }
 
 .wb-live-pill {
     gap: var(--s2);
+    flex: none;
 }
 
 .wb-clock {
@@ -34,24 +38,31 @@ body.wb-body #tb-status,
 }
 
 .wb-page {
+    flex: 1;
     padding: var(--s5) var(--s6) calc(var(--badge-room) + var(--s5));
     width: 100%;
-    max-width: none;
-    display: grid;
+    max-width: 1920px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
     gap: var(--s4);
-    align-content: start;
 }
 
 .wb-status[hidden] {
     display: none;
 }
 
-/* Responsive 2-column wallboard grid */
+/* Responsive 2-column wallboard grid (centered single card when only 1 GC) */
 .wb-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--s5);
     align-items: stretch;
+}
+
+.wb-grid[data-count="1"] {
+    grid-template-columns: minmax(0, 960px);
+    justify-content: center;
 }
 
 /* High-visibility instrument card */
@@ -60,7 +71,8 @@ body.wb-body #tb-status,
     flex-direction: column;
     gap: var(--s4);
     padding: var(--s5);
-    border: 1.5px solid var(--border-light);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--border-light);
     border-top: 4px solid var(--border-strong);
     box-shadow: var(--e1);
     min-width: 0;
@@ -130,6 +142,11 @@ body.wb-body #tb-status,
     color: var(--ink-fg);
 }
 
+.wb-state-pill.run .glyph.working {
+    border-color: var(--border-strong);
+    border-top-color: var(--ink-fg);
+}
+
 .wb-qc-pill {
     height: 30px;
     padding: 0 var(--s3);
@@ -174,60 +191,99 @@ body.wb-body #tb-status,
     overflow-wrap: anywhere;
 }
 
-/* Main card body: round live tray beside live stage + upcoming details */
-.wb-body {
+/* Main card body: round live tray beside live stage + sequence metrics */
+.wb-card-body {
     display: grid;
-    grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
+    grid-template-columns: minmax(240px, 320px) minmax(0, 1fr);
     gap: var(--s5);
     align-items: center;
     flex: 1;
 }
 
 .wb-tray-wrap {
+    width: 100%;
     display: grid;
-    justify-items: center;
+    place-items: center;
     min-width: 0;
 }
 
-.wb-tray-wrap .tray-round.compact {
-    width: min(100%, 270px);
+.wb-tray-wrap .wb-tray-host {
+    width: 100%;
 }
 
-/* Wallboard displays its own large stage bar in .wb-info; keep the tray's tracker line */
-.wb-tray-wrap .tray-stage {
+.wb-tray-wrap .tray-round.compact {
+    width: min(100%, 316px);
+    padding: 0 4px;
+}
+
+/* Hide tray.js's built-in sub-caption once the tray has loaded; wallboard
+   displays its own large, non-duplicated stage and sequence panels beside it */
+.wb-tray-wrap .tray-stage,
+.wb-tray-wrap .wb-tray-host[data-state] .sampler-side {
     display: none;
 }
 
 .wb-info {
     display: grid;
-    gap: var(--s3);
-    align-content: start;
+    gap: var(--s4);
+    align-content: center;
     min-width: 0;
 }
 
+/* Live run phase panel (only shown while an active run phase is in flight) */
 .wb-stage {
     display: grid;
     gap: var(--s2);
-    padding: var(--s3) var(--s4);
+    padding: var(--s4);
     border-radius: var(--radius-md);
     background: var(--bg-sunken);
+    border: 1px solid var(--border-light);
 }
 
 .wb-stage[hidden] {
     display: none;
 }
 
-.wb-stage-text {
+.wb-stage-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--s1) var(--s3);
+}
+
+.wb-stage-phase {
     margin: 0;
     font-size: var(--fs-lg);
-    font-weight: 650;
+    font-weight: 700;
     color: var(--text);
+}
+
+.wb-stage-timer {
+    margin: 0;
+    font-family: var(--mono);
+    font-size: var(--fs-md);
+    font-weight: 650;
     font-variant-numeric: tabular-nums;
+    color: var(--text);
+    white-space: nowrap;
+}
+
+.wb-stage-sub {
+    margin: 0;
+    font-size: var(--fs-md);
+    font-weight: 550;
+    color: var(--text-muted-sunken);
     overflow-wrap: anywhere;
 }
 
+.wb-stage-sub[hidden] {
+    display: none;
+}
+
 .wb-bar {
-    height: 8px;
+    height: 10px;
+    margin-top: var(--s1);
     border-radius: var(--radius-pill);
     background: var(--bg-card);
     border: 1px solid var(--border);
@@ -243,15 +299,64 @@ body.wb-body #tb-status,
     height: 100%;
     width: 0;
     background: var(--accent);
+    border-radius: inherit;
     transition: width 0.9s linear;
 }
 
+.wb-bar > span[data-phase="postrun"] {
+    background: var(--st-final);
+}
+
+.wb-bar > span[data-phase="notready"] {
+    background: var(--warn);
+}
+
+/* Structured sequence & queue facts */
+.wb-facts {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: var(--s2) var(--s4);
+    align-items: baseline;
+    margin: 0;
+}
+
+.wb-facts[hidden] {
+    display: none;
+}
+
+.wb-facts dt {
+    margin: 0;
+    font-size: var(--fs-sm);
+    font-weight: 550;
+    color: var(--text-muted);
+    white-space: nowrap;
+}
+
+.wb-facts dd {
+    margin: 0;
+    font-size: var(--fs-md);
+    font-weight: 600;
+    color: var(--text);
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+
+.wb-fact-muted {
+    color: var(--text-muted);
+    font-weight: 500;
+}
+
+/* Idle / error / fallback single-line detail (hidden when stage + facts cover it) */
 .wb-detail {
     margin: 0;
     font-size: var(--fs-lg);
     color: var(--text);
-    line-height: 1.4;
+    line-height: 1.45;
     overflow-wrap: anywhere;
+}
+
+.wb-detail[hidden] {
+    display: none;
 }
 
 .wb-card[data-tone="idle"] .wb-detail {
@@ -283,22 +388,61 @@ body.wb-body #tb-status,
     font-weight: 650;
 }
 
-@media (max-width: 1120px) {
-    .wb-body {
-        grid-template-columns: minmax(0, 1fr);
-        justify-items: stretch;
+.wb-stat.is-warn b {
+    color: var(--warn-text);
+}
+
+@media (min-width: 1600px) {
+    .wb-card {
+        padding: var(--s6);
+        gap: var(--s5);
+    }
+    .wb-card-body {
+        grid-template-columns: minmax(290px, 370px) minmax(0, 1fr);
+        gap: var(--s6);
+    }
+    .wb-tray-wrap .tray-round.compact {
+        width: min(100%, 364px);
     }
 }
 
-@media (max-width: 900px) {
-    .wb-grid {
+@media (max-width: 1320px) {
+    .wb-card-body {
+        grid-template-columns: minmax(210px, 260px) minmax(0, 1fr);
+        gap: var(--s4);
+    }
+    .wb-tray-wrap .tray-round.compact {
+        width: min(100%, 260px);
+    }
+}
+
+@media (max-width: 1060px) {
+    .wb-grid,
+    .wb-grid[data-count="1"] {
         grid-template-columns: minmax(0, 1fr);
     }
+    .wb-card-body {
+        grid-template-columns: minmax(220px, 290px) minmax(0, 1fr);
+    }
+    .wb-tray-wrap .tray-round.compact {
+        width: min(100%, 290px);
+    }
+}
+
+@media (max-width: 680px) {
     .wb-page {
         padding: var(--s4);
     }
     .wb-card {
         padding: var(--s4);
+    }
+    .wb-card-body {
+        grid-template-columns: minmax(0, 1fr);
+        justify-items: stretch;
+        gap: var(--s4);
+    }
+    .wb-tray-wrap .tray-round.compact {
+        width: min(100%, 260px);
     }
 }
 

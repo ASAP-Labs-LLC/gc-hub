@@ -301,3 +301,17 @@ def test_dialogs_dim_the_page_in_both_themes():
     assert max(dr[:3]) <= 20 and dr[3] >= 0.5, dr
     shell = (ROOT / "static" / "css" / "shell.css").read_text(encoding="utf-8")
     assert "dialog.sheet::backdrop { background: var(--backdrop); }" in shell
+
+
+def test_wallboard_body_class_never_collides_with_card_layout():
+    """v10.4.2: body's wallboard mode class must not be reused as a card container
+    selector (which turned <body> into a 280px 2-column grid in v10.4.1)."""
+    js = (ROOT / "static" / "js" / "wallboard.js").read_text(encoding="utf-8")
+    css = re.sub(r"/\*.*?\*/", "", (ROOT / "static" / "css" / "wallboard.css").read_text(encoding="utf-8"), flags=re.S)
+    m = re.search(r"document\.body\.classList\.add\(\s*['\"]([\w-]+)['\"]\s*\)", js)
+    assert m, "wallboard.js must add its body mode class"
+    body_cls = m.group(1)
+    # The body mode class must not appear as a standalone selector (e.g. `.wb-mode { display: grid; }`)
+    assert not re.search(rf"(?<!body)\.{re.escape(body_cls)}\s*\{{", css), body_cls
+    # Nor as a class on any element constructed inside wallboard.js
+    assert not re.search(rf"className:\s*['\"][^'\"]*\b{re.escape(body_cls)}\b", js), body_cls

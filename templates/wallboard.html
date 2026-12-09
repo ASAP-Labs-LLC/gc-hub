@@ -5,7 +5,7 @@
     Text-only DOM; no inline script. -#}
 {% block title %}Lab Wallboard{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/tray.css') }}?v=3">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/wallboard.css') }}?v=1">{% endblock %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/wallboard.css') }}?v=2">{% endblock %}
 {% block topbar %}
   <h1 class="wb-title">Lab Wallboard</h1>
   <span class="pill wb-live-pill" id="wb-live-pill" data-testid="wallboard-live">
@@ -14,6 +14,7 @@
   </span>
   <span class="spacer"></span>
   <time class="wb-clock" id="wb-clock" data-testid="wallboard-clock"></time>
+  <button type="button" class="btn btn-ghost btn-sm" id="wb-theme" data-testid="wallboard-theme" aria-label="Switch theme">Dark</button>
   <button type="button" class="btn btn-sm" id="wb-fullscreen" data-testid="wallboard-fullscreen">Fullscreen</button>
   <a class="btn btn-ghost btn-sm" href="/instruments" data-testid="wallboard-back">Instruments</a>
 {% endblock %}
@@ -29,6 +30,6 @@
 <script src="{{ url_for('static', filename='js/run_view.js') }}?v=19"></script>
 <script src="{{ url_for('static', filename='js/tray_logic.js') }}?v=6"></script>
 <script src="{{ url_for('static', filename='js/tray.js') }}?v=5"></script>
-<script src="{{ url_for('static', filename='js/wallboard_logic.js') }}?v=1"></script>
-<script src="{{ url_for('static', filename='js/wallboard.js') }}?v=1"></script>
+<script src="{{ url_for('static', filename='js/wallboard_logic.js') }}?v=2"></script>
+<script src="{{ url_for('static', filename='js/wallboard.js') }}?v=2"></script>
 {% endblock %}

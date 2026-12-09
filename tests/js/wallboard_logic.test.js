@@ -320,4 +320,81 @@ module.exports = (t) => {
 
     t.eq(WL.formatClock(new Date(2026, 11, 9, 13, 5, 9).getTime()), '1:05:09 pm');
     t.eq(WL.formatClock(new Date(2026, 11, 9, 0, 0, 0).getTime()), '12:00:00 am');
+
+    // ── v10.4.2: idle stages suppressed, method_timings phases, PC ETA & QC name hygiene ──
+    t.eq(WL.stageProgress({ run_status: { stage: 'Ready', polled_at: '2026-12-09 13:30:00' } }, true, NOW), null);
+    t.eq(WL.stageProgress({ run_status: { stage: 'Idle', polled_at: '2026-12-09 13:30:00' } }, true, NOW), null);
+
+    // Post-run phase uses method_timings.postrun_min and phase='postrun'
+    const postSp = WL.stageProgress({
+        since: '2026-12-09 13:29:00',
+        run_status: {
+            stage: 'Post-run',
+            polled_at: '2026-12-09 13:30:00',
+            vial: 12,
+            age_s: 0,
+            read_at: NOW,
+            method_timings: { run_min: 11.6, postrun_min: 2.0, notready_min: 3.5, inject_min: 0.88 },
+        },
+    }, true, NOW);
+    assert.ok(postSp);
+    t.eq(postSp.stage, 'Post-run');
+    t.eq(postSp.phase, 'postrun');
+    t.eq(postSp.fraction, 0.5);
+    t.eq(postSp.timing, '1:00 / ~2:00');
+    t.eq(postSp.subtext, 'Vial 12');
+
+    // Getting ready uses method_timings.notready_min and phase='notready'
+    const nrSp = WL.stageProgress({
+        since: '2026-12-09 13:28:15',
+        run_status: {
+            stage: 'Getting ready (GC not ready yet)',
+            polled_at: '2026-12-09 13:30:00',
+            age_s: 0,
+            read_at: NOW,
+            method_timings: { run_min: 9.6, postrun_min: 2.0, notready_min: 3.5, inject_min: 1.0 },
+        },
+    }, true, NOW);
+    assert.ok(nrSp);
+    t.eq(nrSp.phase, 'notready');
+    t.eq(nrSp.fraction, 0.5);
+
+    // seq_table without explicit kind normalizes AF26/BLANK to plain English and estimates PC ETA
+    const pcWithMt = WL.cardModel(
+        liveInst({ id: 'gc2', name: 'GC-2' }),
+        {
+            state: 'RUN',
+            pc_run: 'sequence',
+            pc_data_file: '120826-44447.D',
+            sequence_on: 1,
+            run_status: {
+                stage: 'Data capture',
+                run_time_min: 5.8,
+                expected_run_min: 11.6,
+                vial: 47,
+                seq_line: 47,
+                age_s: 0,
+                read_at: NOW,
+                method_timings: { run_min: 11.6, postrun_min: 2.0, notready_min: 3.5, inject_min: 0.88 },
+                seq_table: {
+                    name: 'DEF_GC1.S',
+                    total: 89,
+                    current_line: 47,
+                    rows: [
+                        { line: 47, vial: 47, name: '120826-44447', state: 'running' },
+                        { line: 48, vial: 48, name: 'AF26', state: 'waiting' },
+                        { line: 49, vial: 49, name: 'BLANK', state: 'waiting' },
+                    ],
+                },
+            },
+        },
+        NOW,
+    );
+    assert.ok(pcWithMt.stage);
+    t.eq(pcWithMt.stage.subtext, 'Vial 47 · 120826-44447');
+    t.eq(pcWithMt.stage.fraction, 0.5);
+    assert.ok(pcWithMt.seq);
+    t.eq(pcWithMt.seq.nextText, 'Vial 48 · the QC sample');
+    assert.ok(!pcWithMt.seq.nextText.includes('AF26'));
+    assert.ok(pcWithMt.etaText && pcWithMt.etaText.startsWith('~'));
 };
