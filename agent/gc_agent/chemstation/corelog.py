@@ -103,6 +103,9 @@ DATA_RE = re.compile(r"StartStateMachine, load Data .* file (?:.*\\)?([^\\]+\.D)
 DATA_DIR_RE = re.compile(
     r"StartStateMachine, load Data .* file (.+?)[\\/][^\\/]+\.D[\\/][^\\/]+\.M[\\/]?\s*\Z",
     re.I)
+SEQ_METHOD_DIR_RE = re.compile(
+    r"StartStateMachine, load Data .* file (.+?)[\\/][^\\/]+\.M[\\/]?\s*\Z",
+    re.I)
 RECENT_LINES_KEPT = 20
 _FAULT_MISSING_VIAL_RE = re.compile(
     r"\b(?:missing\s+vial|vial\s+not\s+found|no\s+vial|vial\s+missing)\b", re.I)
@@ -206,6 +209,14 @@ def facts(line):
         m = METHOD_RE.search(t)
         if m and m.group(1).upper() not in INNER_METHODS:
             return [("method", m.group(1))]
+        m = SEQ_METHOD_DIR_RE.search(t)
+        if m:
+            cand = m.group(1)
+            low = cand.lower()
+            if (("\\data\\" in low or "/data/" in low)
+                    and not (low.endswith("\\methods") or low.endswith("/methods")
+                             or "\\temp" in low or "/temp" in low)):
+                return [("data_dir", cand)]
         return []
     if mod == "SEQ":
         if t.startswith("HandleGMStart: sequence valid"):
@@ -479,6 +490,8 @@ class LogState:
                 if self.seq_runs and self.last_injection is not None and at >= self.last_injection:
                     base = value[:-2] if value.upper().endswith(".D") else value
                     self.seq_runs[-1]["data_file"] = base
+            elif kind == "data_dir":
+                self.last_data_dir = value
             elif kind == "method":
                 if value != self.method:
                     out.append({"kind": "method", "method": value, "at": at})

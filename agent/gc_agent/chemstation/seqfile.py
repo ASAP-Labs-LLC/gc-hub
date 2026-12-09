@@ -37,6 +37,7 @@ MAX_STRIDE = 16384
 MIN_STRIDE = 210
 MAX_SEQ_TABLE_ROWS = 200
 MAX_NAME_LEN = 80
+MAX_SCAN_DIRS = 100
 
 _CURR_DF_RE = re.compile(r"^\s*CURRDATAFILE\s*:\s*(.*?)\s*$", re.I | re.M)
 _POST_A_RE = re.compile(r"SetSolventPostWashes\s+FRONT\s+A\s+(\d+)", re.I)
@@ -247,6 +248,15 @@ def read_acquiring(seq_dir):
 
 def _acquiring_in_dir(directory):
     """Return ``(dir_path, mtime)`` when ``directory`` contains ``ACQUIRING.TXT``."""
+    direct = os.path.join(directory, "ACQUIRING.TXT")
+    try:
+        st = os.stat(direct)
+        if os.path.isfile(direct):
+            return directory, st.st_mtime
+    except OSError:
+        pass
+    if os.name == "nt":
+        return None
     acq = _find_child_ci(directory, "acquiring.txt")
     if acq is None:
         return None
@@ -256,9 +266,32 @@ def _acquiring_in_dir(directory):
         return directory, 0.0
 
 
+def _recent_subdirs(parent, limit=MAX_SCAN_DIRS):
+    """Return up to ``limit`` newest non-.D subdirectory paths under ``parent``."""
+    dirs = []
+    try:
+        with os.scandir(parent) as it:
+            for e in it:
+                if e.name.upper().endswith(".D"):
+                    continue
+                try:
+                    if not e.is_dir():
+                        continue
+                    mtime = e.stat().st_mtime
+                except OSError:
+                    continue
+                dirs.append((mtime, e.path))
+    except OSError:
+        return []
+    if len(dirs) > limit:
+        dirs.sort(key=lambda item: item[0], reverse=True)
+        dirs = dirs[:limit]
+    return [path for _m, path in dirs]
+
+
 def _find_acquiring_dir(data_roots, recent_data_dir=None):
     """Check ``recent_data_dir`` first, then scan ``data_roots`` up to depth 2
-    for the newest folder containing ``ACQUIRING.TXT``."""
+    (newest ``MAX_SCAN_DIRS`` folders per level) for the newest ``ACQUIRING.TXT``."""
     if recent_data_dir:
         hit = _acquiring_in_dir(str(recent_data_dir))
         if hit is not None:
@@ -280,34 +313,10 @@ def _find_acquiring_dir(data_roots, recent_data_dir=None):
 
     for root in roots:
         _consider(root)
-        try:
-            with os.scandir(root) as it1:
-                depth1 = list(it1)
-        except OSError:
-            continue
-        for e1 in depth1:
-            if e1.name.upper().endswith(".D"):
-                continue
-            try:
-                if not e1.is_dir():
-                    continue
-            except OSError:
-                continue
-            _consider(e1.path)
-            try:
-                with os.scandir(e1.path) as it2:
-                    depth2 = list(it2)
-            except OSError:
-                continue
-            for e2 in depth2:
-                if e2.name.upper().endswith(".D"):
-                    continue
-                try:
-                    if not e2.is_dir():
-                        continue
-                except OSError:
-                    continue
-                _consider(e2.path)
+        for p1 in _recent_subdirs(root):
+            _consider(p1)
+            for p2 in _recent_subdirs(p1):
+                _consider(p2)
     return best_dir
 
 

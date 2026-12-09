@@ -288,6 +288,48 @@ def test_find_active_sequence_caps_rows_at_200_and_truncates_name(tmp_path):
     assert all(len(r["name"]) <= 80 for r in got["rows"])
 
 
+def test_find_active_sequence_prefers_newest_dirs_among_many_historical_folders(tmp_path):
+    root = tmp_path / "DATA"
+    root.mkdir()
+    for i in range(40):
+        old = root / ("OLD_%03d" % i)
+        old.mkdir()
+        os.utime(old, (1_600_000_000 + i, 1_600_000_000 + i))
+    parent = root / "08082022"
+    seq_dir = parent / "10272025 2026-12-08 22-11-12"
+    seq_dir.mkdir(parents=True)
+    (seq_dir / "10272025.S").write_bytes(_make_s_bytes([
+        {"vial": 1, "name": "Blank", "data_file": "GCHUB_1"},
+        {"vial": 2, "name": "Sample2", "data_file": "GCHUB_2"},
+    ]))
+    (seq_dir / "ACQUIRING.TXT").write_text("CURRDATAFILE:GCHUB_2.D\n", encoding="ascii")
+    os.utime(parent, (1_800_000_000, 1_800_000_000))
+
+    got = seqfile.find_active_sequence([str(root)])
+    assert got is not None
+    assert got["name"] == "10272025.S"
+    assert got["current_line"] == 2
+
+
+def test_corelog_sets_last_data_dir_at_sequence_start_from_data_method_load():
+    from datetime import datetime
+    from gc_agent.chemstation import corelog
+
+    st = corelog.LogState()
+    t0 = datetime(2026, 12, 8, 22, 11, 13)
+    st.feed(corelog.Line(
+        1, t0, "MTH",
+        r"StartStateMachine, load Data 93b8bc type 1 file C:\CHEM32\1\DATA\08082022\10272025 2026-12-08 22-11-12\SIMDISTB.M" + "\\",
+    ))
+    assert st.last_data_dir == r"C:\CHEM32\1\DATA\08082022\10272025 2026-12-08 22-11-12"
+    # Loading a method back from METHODS\ when the sequence finishes must not overwrite last_data_dir
+    st.feed(corelog.Line(
+        2, datetime(2026, 12, 8, 22, 17, 9), "MTH",
+        r"StartStateMachine, load Data 93b8bc type 1 file C:\CHEM32\1\METHODS\SIMDISTB.M" + "\\",
+    ))
+    assert st.last_data_dir == r"C:\CHEM32\1\DATA\08082022\10272025 2026-12-08 22-11-12"
+
+
 # ── parse_injector_method ────────────────────────────────────────────────────
 
 def test_parse_injector_method_reads_i7673_and_xml(tmp_path):

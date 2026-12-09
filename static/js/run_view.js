@@ -1304,12 +1304,16 @@
     }
 
     function _inferCsKind(name, sampleType) {
-        if (sampleType === 1) return 'cal';
         const s = String(name || '').trim().toUpperCase();
-        if (!s) return 'sample';
-        if (s === 'BLANK' || s.startsWith('BLANK ') || s.startsWith('BLANK_') || s.startsWith('BLANK-') || s === 'BLK') return 'blank';
-        if (s === 'CAL' || s.startsWith('CAL ') || s.startsWith('CAL_') || s.startsWith('CAL-') || s.startsWith('CALIB')) return 'cal';
-        if (s === 'QC' || s.startsWith('QC ') || s.startsWith('QC_') || s.startsWith('QC-')) return 'qc';
+        if (s) {
+            if (s === 'BLANK' || s.startsWith('BLANK ') || s.startsWith('BLANK_') || s.startsWith('BLANK-')
+                || s === 'BLK' || s.startsWith('[B]')) return 'blank';
+            if (s === 'CAL' || s.startsWith('CAL ') || s.startsWith('CAL_') || s.startsWith('CAL-')
+                || s.startsWith('CALIB')) return 'cal';
+            if (s === 'QC' || s.startsWith('QC ') || s.startsWith('QC_') || s.startsWith('QC-')) return 'qc';
+        }
+        // In Agilent ChemStation SeqTable1w, sample_type 1 is Sample and 2 is Calibration
+        if (sampleType === 2) return 'cal';
         return 'sample';
     }
     function _normDf(df) {

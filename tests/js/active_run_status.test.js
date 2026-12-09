@@ -175,18 +175,19 @@ module.exports = (t) => {
         seq_table: {
             name: 'DEF_GC1', current_line: 46, total: 4, curr_data_file: 'GC2_R000169',
             rows: [
-                { line: 1, vial: 1, name: 'BLANK', data_file: 'GC2_R000125', inj: 1, kind: 'blank', state: 'ended' },
-                { line: 45, vial: 45, name: '26-1197', data_file: 'GC2_R000168', inj: 1, kind: 'sample', state: 'ended' },
-                { line: 46, vial: 46, name: '26-1198', data_file: 'GC2_R000169', inj: 1, kind: 'sample', state: 'running' },
-                { line: 47, vial: 47, name: '26-1199', data_file: 'GC2_R000170', inj: 1, kind: 'sample', state: 'waiting' },
+                { line: 1, vial: 1, name: '[B] Blank', data_file: 'GC2_R000125', inj: 1, sample_type: 1, state: 'ended' },
+                { line: 45, vial: 45, name: '26-1197', data_file: 'GC2_R000168', inj: 1, sample_type: 1, state: 'ended' },
+                { line: 46, vial: 46, name: '26-1198', data_file: 'GC2_R000169', inj: 1, sample_type: 1, state: 'running' },
+                { line: 47, vial: 47, name: '26-1199', data_file: 'GC2_R000170', inj: 1, sample_type: 1, state: 'waiting' },
             ],
         },
     });
     const obsTable = RV.csObservedRuns(tableCs, NOW);
     t.eq(obsTable.length, 4);
     t.eq(obsTable[0].state, 'ended');
-    t.eq(obsTable[0].name, 'BLANK');
+    t.eq(obsTable[0].name, '[B] Blank');
     t.eq(obsTable[0].kind, 'blank');
+    t.eq(obsTable[1].kind, 'sample');
     t.eq(obsTable[0].startMs < obsTable[1].startMs, true);
     t.eq(obsTable[2].state, 'running');
     t.eq(obsTable[2].name, '26-1198');
