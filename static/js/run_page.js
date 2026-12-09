@@ -43,6 +43,7 @@
     const now = () => Date.now() + (st.view ? st.view.skewMs : 0);
     const seqState = () => (st.view && st.view.sequence ? st.view.sequence.state : null);
     const qcOnly = () => !!(st.qc && st.qc.qcOnly);
+    const pcSeq = () => RV.hasPcSequence(st.cs, Date.now());
     function settings() {
         return Object.assign({}, SL.SETTINGS_DEFAULTS, (st.setup && st.setup.settings) || {}, (st.view && st.view.rack) || {});
     }
@@ -135,7 +136,7 @@
     // the top bar: the sequence's state, QC only, the run injecting, the latest QC (mockups)
     function renderBar() {
         renderStage();
-        const pill = RV.statePill(st.view, { qcOnly: qcOnly() });
+        const pill = RV.statePill(st.view, { qcOnly: qcOnly(), pcSequence: pcSeq() });
         const sp = $('state-pill');
         sp.textContent = pill.text;
         sp.className = 'pill' + (pill.tone ? ' ' + pill.tone : '');
@@ -199,7 +200,7 @@
         if (!st.view || !st.view.gate) { note.hidden = true; return; }
         // a paused sequence shows who paused it and why, with Resume, whatever else holds
         const gate = seqState() === 'paused' ? { decision: 'hold', reason: 'paused' } : st.view.gate;
-        const s = RV.gateSentence(gate, { gcName: NAME, runs: st.view.runs, sequence: st.view.sequence, nowMs: now() });
+        const s = RV.gateSentence(gate, { gcName: NAME, runs: st.view.runs, sequence: st.view.sequence, nowMs: now(), pcSequence: pcSeq() });
         note.hidden = !s.text;
         note.dataset.tone = s.tone === 'info' ? '' : s.tone;
         $('gate-glyph').className = 'glyph ' + (s.tone === 'bad' ? 'error' : (s.tone === 'warn' ? 'held' : 'working'));
@@ -273,8 +274,8 @@
     // injecting: the words are GCRunView's (the status line in this card, renderStage); the
     // ring, the bar and the middle's timer come from GCTrayLogic.runProgress
     function stageNow() {
-        // v10.1.1: no ring or ticking timer from a GC PC that has stopped reporting
-        if (!st.cs || st.cs.live === false || trayCurrent === null) return null;
+        // v10.1.1: no ring or ticking timer from a GC PC that has stopped reporting (or a PC sequence)
+        if (!st.cs || st.cs.live === false || trayCurrent === null || pcSeq()) return null;
         const p = window.GCTrayLogic.runProgress(st.cs, Date.now());
         if (!p || (p.vial !== null && p.vial !== trayCurrent)) return null;
         return Object.assign(p, { text: RV.runStatusText(st.cs, Date.now(), vialName) });
@@ -570,11 +571,14 @@
         const kids = [];
         const aw = v && v.abort_words && v.abort_words.text;
         const sv = v ? RV.stageView(v.start_stage, Date.now(), v.readAt) : null;   // the page's own clock, from readAt
-        const rs = v && st.cs ? RV.runStatusText(st.cs, Date.now(), vialName) : null;
+        const pc = v ? RV.pcSequenceText(st.cs, Date.now()) : null;
+        const rs = v && st.cs && st.cs.live !== false && !pc ? RV.runStatusText(st.cs, Date.now(), vialName) : null;
         if (aw) kids.push(h('p', { className: 'stage-text', 'data-testid': 'stage-text', text: aw }));
         else if (sv && sv.step !== 5) {
             kids.push(h('p', { className: 'stage-text', 'data-testid': 'stage-text', text: sv.text }));
             if (sv.slow) kids.push(h('p', { className: 'rs-msg warn', 'data-testid': 'stage-slow', text: sv.slow }));
+        } else if (pc) {
+            kids.push(h('p', { className: 'stage-text', 'data-testid': 'run-status', text: pc }));
         } else if (rs) {
             // injected, or between runs: what ChemStation is doing now, its time ticking
             kids.push(h('p', { className: 'stage-text', 'data-testid': 'run-status', text: rs }));
@@ -597,7 +601,7 @@
         // v10.1: the line above ticks (it is not live); a screen reader hears only its words,
         // rewritten when they change (the stage, the vial, a slow start, an abort)
         const said = aw || (sv && sv.step !== 5 ? RV.stageWords(v.start_stage)
-            : (rs ? RV.runStatusWords(st.cs, vialName) : (sv ? RV.stageWords(v.start_stage) : null))) || '';
+            : (pc ? RV.pcSequenceWords(st.cs) : (rs ? RV.runStatusWords(st.cs, vialName) : (sv ? RV.stageWords(v.start_stage) : null)))) || '';
         const live = $('stage-live');
         if (live && live.textContent !== said) live.textContent = said;
     }
@@ -918,7 +922,7 @@
     // v9.5.2: a stage's time moves on while it is shown
     setInterval(() => {
         if (document.hidden) return;
-        const ticking = st.cs && st.cs.block && typeof st.cs.block.run_time_min === 'number';
+        const ticking = st.cs && st.cs.block && (typeof st.cs.block.run_time_min === 'number' || pcSeq());
         if (st.view && (st.view.start_stage || st.view.abort_words || ticking)) renderStage();
         if (!st.view && ticking) renderIdle();
     }, 5000);

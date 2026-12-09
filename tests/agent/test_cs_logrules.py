@@ -232,7 +232,8 @@ def test_block_keys_are_the_bridge_block_and_a_detail():
     assert tuple(b) == bridge.BLOCK_KEYS + ("detail", "macro", "macro_detail",
                                             "macro_version",    # v9.5 (v9.4: cmdline)
                                             "stage", "run_time_min", "run_time_at",
-                                            "expected_run_min", "vial", "seq_line")   # v9.5.2
+                                            "expected_run_min", "vial", "seq_line",   # v9.5.2
+                                            "pc_run", "pc_data_file")                 # v10.2
 
 
 def test_block_reading_the_log():
@@ -248,7 +249,8 @@ def test_block_reading_the_log():
                  "macro_version": None,                 # v9.5: the log bridge fills them
                  # v9.5.2: what ChemStation is doing now (the one run took 11.61 min)
                  "stage": "Ready", "run_time_min": None, "run_time_at": None,
-                 "expected_run_min": 11.61, "vial": None, "seq_line": None}
+                 "expected_run_min": 11.61, "vial": None, "seq_line": None,
+                 "pc_run": None, "pc_data_file": None}  # v10.2
 
 
 @pytest.mark.parametrize("state,on,method_on", [

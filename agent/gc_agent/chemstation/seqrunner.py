@@ -54,6 +54,7 @@ KV = "cs_table"
 KV_LAST = "cs_table_last"      # the last block the agent wrote: its rows and column kinds
 KV_ABORT = "cs_abort_watch"    # an abort being watched, so a restart can say so
 KV_CLEAR = "cs_table_clear"    # the hub's rows left in ChemStation's table, to empty later
+KV_TYPED = "cs_run_typed_at"   # v10.2: when the agent last typed RunSequence (its clock)
 CLEAR_RETRY_S = 60.0           # ...tried at most this often (the quick-check of b890030)
 ABORT_RESTARTED = ("unknown: the agent restarted while it watched this abort (StopMethod was "
                    "typed): check ChemStation at the PC")
@@ -88,9 +89,25 @@ NOT_HUBS = ("ChemStation isn't running the hub's sequence: a run started at the 
 SOMEONES = ("ChemStation's sequence table still holds a sequence the hub didn't write: the hub "
             "never writes over it. Empty it from the hub (a copy is kept) or at the PC, then "
             "resume; nothing was written")
+# v10.2 (Ryan: "it says paused but a local sequence is running"): the refusal of a go while
+# a sequence started at the GC runs, said as that (the agent's own state says whose it is)
+PC_SEQUENCE = ("ChemStation is running a sequence started at the GC (%s): the hub writes "
+               "nothing while it runs; retry it once that sequence has ended; nothing was "
+               "written")
 HUBS_LEFT = ("the hub's own unfinished rows are still in ChemStation's table (left when %s%s): "
              "the agent empties them once nothing is open at the PC and no sequence is on; "
              "nothing was written")
+
+
+def _pc_now(st):
+    """"vial 39, Data capture": what the log says of the sequence started at the GC."""
+    parts = []
+    if st.vial is not None:
+        parts.append("vial %d" % st.vial)
+    stage = st.stage_words()
+    if stage:
+        parts.append(stage)
+    return ", ".join(parts) or "its log shows it on"
 
 
 def _was(why):
@@ -135,7 +152,7 @@ class SeqRunner:
 
     def __init__(self, outbox, ledger, client_fn, cmd, consent_fn, block_fn, inst_name_fn,
                  clock=time.time, next_timeout=NEXT_TIMEOUT, request_heartbeat=None,
-                 consent_why_fn=None, dialog_fn=None):
+                 consent_why_fn=None, dialog_fn=None, pc_fn=None):
         self.outbox, self.ledger = outbox, ledger
         self.abort_wait_s = ALS_WAIT_S          # the hub's abort_wait_s (logbridge)
         self.client_fn, self.cmd = client_fn, cmd
@@ -144,6 +161,7 @@ class SeqRunner:
         self.request_heartbeat = request_heartbeat
         self.consent_why_fn = consent_why_fn     # v9.5: the real cause (the macro, then the tray)
         self.dialog_fn = dialog_fn or _open_dialog
+        self.pc_fn = pc_fn                       # v10.2: "sequence" while one started at the GC runs
         self.seq_id = None
         self.seq_state = None
         self.stopped_seq = None
@@ -157,6 +175,22 @@ class SeqRunner:
         self._abort_watch = None          # an abort waiting for the log to show it stopped
         raw = ledger.get_kv(KV)
         self.t = json.loads(raw) if raw else None
+        typed = ledger.get_kv(KV_TYPED)
+        try:
+            self._typed_at = float(typed) if typed else None
+        except ValueError:
+            self._typed_at = None
+
+    @property
+    def run_typed_at(self):
+        """v10.2: when the agent last typed RunSequence (its clock; kept across a restart), so
+        a late start of its own block is never called a sequence started at the GC."""
+        return self._typed_at
+
+    @run_typed_at.setter
+    def run_typed_at(self, at):
+        self._typed_at = at
+        self.ledger.set_kv(KV_TYPED, repr(float(at)) if at is not None else "")
 
     @property
     def abort_watch(self):
@@ -381,6 +415,8 @@ class SeqRunner:
             return ("ChemStation's instrument is %r, the hub sent %r"
                     % (inst, run["instrument_name"]))
         if not seqtable.idle(st):
+            if self.pc_fn is not None and self.pc_fn() == "sequence":
+                return PC_SEQUENCE % _pc_now(st)
             return ("ChemStation isn't idle by its log (%s%s): a run or a sequence may be "
                     "going; nothing was written" % (st.acq_status or "no state yet",
                                                     ", sequence on" if st.sequence_on == 1
@@ -435,6 +471,7 @@ class SeqRunner:
         if not self.consent_fn():
             return self._report(run, "refused", self._consent_words())
         unsure = False
+        self.run_typed_at = self.clock()         # v10.2: before the send (a late start is ours)
         try:
             self.cmd.send(cb.run_sequence())
         except NotTaken as exc:

@@ -47,7 +47,9 @@ WAITING_STATES = ("PRERUN", "NOTREADY")
 LOG_BLOCK_KEYS = BLOCK_KEYS + ("detail", "macro", "macro_detail", "macro_version",
                                 # v9.5.2: what ChemStation is doing now (corelog)
                                 "stage", "run_time_min", "run_time_at", "expected_run_min",
-                                "vial", "seq_line")
+                                "vial", "seq_line",
+                                # v10.2: a sequence started at the GC, not by the hub (pc_run)
+                                "pc_run", "pc_data_file")
 MAX_TEXT = 200
 CLOSED_NORMAL = "ChemStation was closed"
 CLOSED_UNEXPECTED = "ChemStation closed unexpectedly"
@@ -56,6 +58,10 @@ NO_LOG = "ChemStation's log isn't there"
 NOT_RUNNING = "ChemStation is not running"
 ABORT_INSTRUMENT = "A run was stopped by an instrument error"
 ABORT_PERSON = "A run was stopped at the PC"
+# v10.2: a sequence that came on this soon after a RunSequence the agent typed may be the
+# agent's own late start (the runner gives up after 120 s): whose it is isn't known
+LATE_START_S = 600.0
+TYPED_SLACK_S = 5.0          # the log's line can't come before the agent typed RunSequence
 
 
 def local_epoch(dt):
@@ -67,6 +73,32 @@ def local_epoch(dt):
 
 def _iso(dt):
     return dt.strftime("%Y-%m-%dT%H:%M:%S") if dt is not None else None
+
+
+def pc_run(st, ours, typed_at=None, seq_t=None):
+    """v10.2 (Ryan: "it says paused but a local sequence is running"): what ChemStation
+    runs that was started at the GC, not by the hub: "sequence", or None (no sequence on;
+    the hub's own: ``ours``, a block the table runner or a phase-0 test follows; or not
+    known: ``ours`` None, or the sequence came on within LATE_START_S of a RunSequence the
+    agent typed, ``typed_at``, ``seq_t``: the agent's clock). The agent's own state decides,
+    never a data-file name: a person's sequence can re-run the hub's rows and names."""
+    if ours is not False or st.sequence_on != 1 or st.seq_since is None:
+        return None
+    if typed_at is not None and seq_t is not None and \
+            -TYPED_SLACK_S <= seq_t - typed_at <= LATE_START_S:
+        return None
+    return "sequence"
+
+
+def pc_data_file(st):
+    """The run in progress's own data file (no ".D"), once ChemStation's log names it: at or
+    after the run's injection, which came after the sequence started; else None (GC-2 names
+    a run's file near its end, so until then the name in the log is the run before's)."""
+    at, inj, since = st.data_file_at, st.last_injection, st.seq_since
+    name = st.data_file
+    if not name or at is None or inj is None or since is None or inj < since or at < inj:
+        return None
+    return name[:-2] if name.upper().endswith(".D") else name
 
 
 def event(at, kind, frm=None, to=None, method=None, data_file=None, detail=None):
@@ -102,6 +134,11 @@ class Rules:
     def _seq_start(self):
         st = self.state
         return self._seq_t if self._seq_t is not None else local_epoch(st.seq_since)
+
+    def seq_started_t(self):
+        """When the sequence on came on, in the agent's seconds (live: when the line was
+        received; a replay: the line's own time), or None with no sequence on."""
+        return self._seq_start() if self.state.seq_since is not None else None
 
     def _occurrence(self):
         """``(key, deadline in seconds, event)`` for the stuck or error clock
@@ -249,7 +286,11 @@ class Rules:
         return self._closed(now, normal=self.state.closing, crashed=bool(crashed))
 
     # ── the heartbeat block (master §5 + detail) ─────────────────────────
-    def block(self, log_found, inst_name, control_enabled, polled_at):
+    def block(self, log_found, inst_name, control_enabled, polled_at, ours=None,
+              typed_at=None):
+        """The heartbeat block. v10.2: ``ours`` (the agent follows the sequence on: True; not:
+        False; None: not said, so nothing is claimed) and ``typed_at`` (the agent's last
+        RunSequence, its clock) give ``pc_run`` / ``pc_data_file``."""
         st = self.state
         b = dict.fromkeys(LOG_BLOCK_KEYS)
         b["service"] = "log"
@@ -282,6 +323,9 @@ class Rules:
             b["expected_run_min"] = round(exp, 2) if exp is not None else None
             b["vial"] = st.vial
             b["seq_line"] = st.seq_injections if st.sequence_on == 1 and st.seq_injections else None
+            # v10.2: a sequence started at the GC (the agent isn't following it)
+            b["pc_run"] = pc_run(st, ours, typed_at=typed_at, seq_t=self.seq_started_t())
+            b["pc_data_file"] = pc_data_file(st) if b["pc_run"] else None
         for k, v in b.items():
             if isinstance(v, str):
                 b[k] = v[:MAX_TEXT]

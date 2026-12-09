@@ -383,6 +383,9 @@ def _start_refusal(conn, inst: dict, seq: dict, run_rows: list, now: datetime) -
         raise Refused("bridge", f"ChemStation isn't answering on {name} "
                                 f"({(block or {}).get('bridge') or 'no status yet'}).")
     if block.get("method_on") == 1 or block.get("sequence_on") == 1:
+        if block.get("pc_run") == "sequence":
+            raise Refused("gc-busy",
+                          f"{name} is busy: ChemStation is running a sequence started at the GC.")
         raise Refused("gc-busy", f"{name} is busy: a run or a ChemStation sequence is in progress.")
     d = gate.decide(gate_facts(iid, dict(seq, state="running"), run_rows, db=conn, now=now))
     if d.decision != "go" and d.reason != "waiting-qc":
