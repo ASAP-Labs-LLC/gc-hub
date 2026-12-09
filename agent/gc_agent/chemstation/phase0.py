@@ -45,7 +45,7 @@ import time
 from datetime import datetime
 
 from . import cmdbuild as cb
-from . import rules, seqtable
+from . import cswindows, rules, seqtable
 from .cmderrors import CONSENT_OFF as CONSENT_LOST, AnswerMissing, CmdError, NotTaken, Unavailable
 
 log = logging.getLogger("gc_agent.chemstation.phase0")
@@ -85,7 +85,12 @@ def injected_at(iso):
         return None
 BLOCK_WAIT_S = 3 * 3600      # the 2-row test block, start to its end
 BLANK_WAIT_S = 3600          # the blank's injection (ChemStation may wait to be ready)
-STOP_WAIT_S = 120
+# GC-1 (2026-12-08, 6890 classic driver, SIMDISTB.M) runs a 2.00-min hardware POSTRUN
+# (~137 s with teardown) after StopMethod and can show a modal "return the vial?" prompt
+# until answered at the PC. 5 min covers both a 2-3 min post-run and answering a prompt.
+STOP_WAIT_S = 300
+RESTORE_WAIT_S = 30          # wait briefly when CP is busy reloading the method after seq_end
+RESTORE_RETRY_S = 5
 RID_RE = re.compile(r"[A-Za-z0-9_]{1,64}")
 NOT_IDLE = ("The GC is not idle per ChemStation's log (a run or a sequence is on, or the log "
             "shows no state yet); nothing was sent")
@@ -97,7 +102,8 @@ ALREADY_BACK = ("the lab's table kept on %s was already put back (%s); nothing w
                 "nothing done in ChemStation since is lost")
 NOT_TEST_NOW = ("the lab's table wasn't put back: ChemStation's table has changed since the test "
                 "table was written")     # the kept copy stays in the agent's folder: nothing lost
-OWED_RETRY_S = 600           # an owed put-back that failed is tried again after this
+OWED_QUICK_RETRY_S = 15      # first owed retry (catches post-sequence LoadMethod CP busy)
+OWED_RETRY_S = 600           # later owed put-back retries wait 10 min
 PUT_BACK_SOON = (". The lab's table goes back by itself once ChemStation is idle (and remote "
                  "control is on), if ChemStation still holds the test table")
 OWED_TRIES = 3
@@ -529,11 +535,28 @@ def _collision_words(p):
     return "Its log showed no edit-collision line after RunSequence."
 
 
+def _open_dialog():
+    """Read-only check for a ChemStation modal dialog at the PC (None when only
+    the enabled online main window is visible or on non-Windows)."""
+    try:
+        return cswindows.blocking(cswindows.list_windows())
+    except cswindows.WindowsUnavailable:
+        return None
+
+
+def _dialog_phrase(why):
+    """Strip the trailing ': close it first' from cswindows.blocking's text."""
+    s = (why or "").strip()
+    suffix = ": close it first"
+    return s[:-len(suffix)] if s.endswith(suffix) else s
+
+
 class Phase0:
     """The four steps as control requests, on the log bridge's thread."""
 
     def __init__(self, cmd, outbox, client_fn, consent_fn, block_fn, busy_fn, inst_name_fn,
-                 clock=time.time, ledger=None, consent_why_fn=None, table_busy_fn=None):
+                 clock=time.time, ledger=None, consent_why_fn=None, table_busy_fn=None,
+                 dialog_fn=None):
         self.cmd, self.outbox, self.client_fn = cmd, outbox, client_fn
         self.consent_fn, self.block_fn, self.busy_fn = consent_fn, block_fn, busy_fn
         # v9.5: why consent is off, the real cause first (the macro, then the tray)
@@ -544,6 +567,7 @@ class Phase0:
         # v9.5.2: emptying or putting back a table waits only on a hub block in ChemStation
         # (the hub's sequence is paused on the refusal it answers)
         self.table_busy_fn = table_busy_fn or busy_fn
+        self.dialog_fn = dialog_fn or _open_dialog
         self._pending = None
         self._recovered = False
         self.owed = None          # B7: the lab's table to put back once it is safe
@@ -631,9 +655,11 @@ class Phase0:
                 log.warning("phase 0: putting the lab's table back failed %d times (%s); use "
                             "Put the lab's table back on the Setup page", o["tries"], exc.reason)
             else:
-                o["next"] = now + OWED_RETRY_S
+                delay = OWED_QUICK_RETRY_S if o["tries"] == 1 else OWED_RETRY_S
+                o["next"] = now + delay
                 log.warning("phase 0: putting the lab's table back failed (%s); trying again "
-                            "in %d min", exc.reason, OWED_RETRY_S // 60)
+                            "in %s", exc.reason,
+                            "%d s" % delay if delay < 60 else "%d min" % (delay // 60))
             return
         self.owed = self.note = None
         log.warning("phase 0: put the lab's table back (%s): %d rows, read back and compared",
@@ -859,7 +885,16 @@ class Phase0:
         if p["stage"] in ("settle", "start"):
             return "Starting the test table in ChemStation"
         if p["stage"] == "stopping":
+            if p.get("dialog_why"):
+                return ("Stopping it during the blank (vial 1) — %s: answer it so the stop "
+                        "can finish" % _dialog_phrase(p["dialog_why"]))
+            if p.get("acq_status") == "POSTRUN":
+                return ("Stopping it during the blank (vial 1) — ChemStation is finishing its "
+                        "post-run")
             return "Stopping it during the blank (vial 1), as asked"
+        if p["stage"] == "restoring":
+            return ("Stopped; waiting for ChemStation to finish reloading its method before "
+                    "putting the lab's table back")
         if n == 0:
             return "The test table is on: waiting for the blank (vial 1) to be injected"
         if n == 1:
@@ -908,18 +943,42 @@ class Phase0:
             if now >= p["abort_due"]:
                 self._abort_now(p, now)
                 return
+        if p["stage"] == "restoring":
+            if now < p.get("next_restore", 0.0):
+                return
+            words, restored = self._put_back(p["inst_name"])
+            if not restored and words.startswith("The lab's table could not") \
+                    and now - p["since"] < RESTORE_WAIT_S:
+                p["next_restore"] = now + RESTORE_RETRY_S
+                return
+            self.pending = None
+            if not restored and words.startswith("The lab's table could not"):
+                self._owe("putting it back after step 4 failed")
+            files, mismatch = _file_words(p)
+            self._final(rid, "done", result={
+                "restored": restored, "data_files": {"table": p["names"], "log": p["files"]},
+                "data_file_mismatch": mismatch}, detail=(
+                "Started the test table again (new data-file names) and typed StopMethod "
+                "during the blank (vial 1): ChemStation stopped, and vial 2 never ran. "
+                + files + " " + words))
+            return
         if st.sequence_on == 1:
+            if p["stage"] == "stopping":
+                p["acq_status"] = st.acq_status
+                p["dialog_why"] = self.dialog_fn()
             limit = (BLANK_WAIT_S if p["stage"] == "running" and p["op"] == "abort-test"
                      else STOP_WAIT_S if p["stage"] == "stopping" else BLOCK_WAIT_S)
             if now - p["since"] > limit:
                 self.pending = None
                 self._owe("the test run timed out")
-                self._final(rid, "failed", error="ChemStation's test sequence was still on after "
-                                                 "%d min" % (limit // 60) + PUT_BACK_SOON)
+                why = "ChemStation's test sequence was still on after %d min" % (limit // 60)
+                if p["stage"] == "stopping" and p.get("dialog_why"):
+                    why += " (%s; answer it at the PC)" % _dialog_phrase(p["dialog_why"])
+                self._final(rid, "failed", error=why + PUT_BACK_SOON)
             return
-        self.pending = None
         vials = [v for v in p["injected"] if v is not None]
         if p["op"] == "run-test":
+            self.pending = None
             if p["injected"] and len(p["injected"]) == 2 and vials in ([1, 2], []):
                 files, mismatch = _file_words(p)
                 self._final(rid, "done", result={
@@ -936,9 +995,14 @@ class Phase0:
                             + PUT_BACK_SOON)
             return
         words, restored = self._put_back(p["inst_name"])
-        if not restored and words.startswith("The lab's table could not"):
-            self._owe("putting it back after step 4 failed")            # tried again later
         if p["stage"] == "stopping" and len(p["injected"]) == 1:
+            if not restored and words.startswith("The lab's table could not"):
+                # GC-1 reloads SIMDISTB.M right after HandleEndPostSequence (~4 s), briefly
+                # keeping CP busy: retry a few times before falling back to the 10-min owed path
+                p["stage"], p["since"] = "restoring", now
+                p["next_restore"] = now + RESTORE_RETRY_S
+                return
+            self.pending = None
             files, mismatch = _file_words(p)
             self._final(rid, "done", result={
                 "restored": restored, "data_files": {"table": p["names"], "log": p["files"]},
@@ -947,6 +1011,9 @@ class Phase0:
                 "during the blank (vial 1): ChemStation stopped, and vial 2 never ran. "
                 + files + " " + words))
         else:
+            self.pending = None
+            if not restored and words.startswith("The lab's table could not"):
+                self._owe("putting it back after step 4 failed")            # tried again later
             self._final(rid, "failed", result={"restored": restored}, error=(
                 "the test sequence ended after %d run(s) before the abort could be checked. %s"
                 % (len(p["injected"]), words)))
