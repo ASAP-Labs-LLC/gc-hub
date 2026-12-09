@@ -546,9 +546,7 @@ def _record_chemstation(instrument_id: str, raw, agent_time=None) -> None:
     try:
         import cs_status
         block = cs_status.clean_block(raw)
-        if block is not None and block.get("stage"):
-            block["polled_age_s"] = cs_status.polled_age_s(block, agent_time)
-        cs_status.record_block(instrument_id, block)
+        cs_status.record_block(instrument_id, block, agent_time=agent_time)
     except Exception:  # noqa: BLE001
         log.exception("heartbeat: the chemstation block of %s was not recorded", instrument_id)
 

@@ -746,6 +746,7 @@ def next_for_agent(iid: str, seq_id: int, *, restarted: bool, status: Optional[d
     now = utc_now(now)
     block = cs_status.clean_block(status) if status is not None else None
     after: list = []
+    saved_block = None
     with store.connection(db) as conn:
         with store.write_txn(conn):
             seq = cs_store.sequences.get(seq_id, db=conn)
@@ -753,15 +754,15 @@ def next_for_agent(iid: str, seq_id: int, *, restarted: bool, status: Optional[d
                 return 404, {"error": "unknown sequence"}
             inst = _inst(iid, conn)
             if block is not None:      # the ask's own status counts for the gate (control_ok)
-                cs_store.agent_cs.record(iid, block, iso(now), db=conn)
+                saved_block = cs_status.store_block_in(conn, iid, block, now, allow_same=True)
             _offline_note(conn, inst, seq, after)
             answer = _next_in(conn, inst, seq, bool(restarted), block, now, after, table=table)
             if answer["decision"] != "go":
                 _void_lease(conn, seq_id)
             if table:
                 answer.setdefault("table", [])
-    if block is not None:
-        cs_status.block_recorded(iid, block)
+    if saved_block is not None:
+        cs_status.block_recorded(iid, saved_block[0], seen=saved_block[1])
     for event, facts, key in after:
         cs_status.alert(iid, event, facts, dedupe_key=key, db=db, now=now)
     cs_status.note_live(iid, sequence_id=seq_id, gate_reason=answer["reason"])
@@ -1050,7 +1051,7 @@ def _report_run(iid: str, run_id: int, report: Any, *, db, now, late: list) -> t
                     "runs": _ran_count(cs_store.runs.list_for(seq["id"], db=conn))}, None))
                 _offline_note(conn, inst, seq, after)    # the agent may never ask /next again
     if after_block is not None:
-        cs_status.record_block(iid, after_block, db=db, now=now)
+        cs_status.record_block(iid, after_block, db=db, now=now, queued_at=report.get("at"))
     for event, facts, key in after:
         cs_status.alert(iid, event, facts, dedupe_key=key, db=db, now=now)
     _published(iid)
