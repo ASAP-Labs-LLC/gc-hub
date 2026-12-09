@@ -54,8 +54,10 @@ MACRO_VERSION_RE = re.compile(r"[0-9A-Za-z.+\-]{1,40}")
 _INT_KEYS = ("method_on", "sequence_on")
 _BOOL_KEYS = ("control_enabled", "abort_supported", "vial_supported")
 _RUN_STATES = ("starting", "running")
+PC_RUN_STATES = ("sequence",)   # v10.2: a sequence started at the GC, not by the hub
 LIVE_KEYS = ("state", "since", "sequence_id", "gate_reason", "eta", "qc_only",
-             "service", "sequence_on", "start_stage", "run_status")      # v9.1: the log's own sequence, for the cards
+             "service", "sequence_on", "start_stage", "run_status",
+             "pc_run", "pc_data_file")      # v9.1: the log's own sequence; v10.2: started at the GC
 
 
 # ── refusals ────────────────────────────────────────────────────────────────
@@ -193,6 +195,11 @@ def clean_block(raw: Any) -> Optional[dict]:
         out["macro_version"] = v if isinstance(v, str) and MACRO_VERSION_RE.fullmatch(v) else None
     if "stage" in raw or "run_time_min" in raw:       # v9.5.2: what ChemStation is doing now
         out.update(_run_status(raw))
+    if "pc_run" in raw or "pc_data_file" in raw:      # v10.2: a sequence started at the GC
+        pc = raw.get("pc_run")
+        out["pc_run"] = pc if pc in PC_RUN_STATES else None
+        v = raw.get("pc_data_file")
+        out["pc_data_file"] = v[:TEXT_MAX] if out["pc_run"] and isinstance(v, str) and v else None
     if "table_note" in raw:              # v9.4 round 3: why the lab's table wasn't put back
         v = raw.get("table_note")
         out["table_note"] = v[:TEXT_MAX] if isinstance(v, str) else None
@@ -277,7 +284,8 @@ def block_recorded(iid: str, block: dict, *, seen: Any = None) -> None:
     transaction): the live summary and the live event. ``seen``: the hub's receive
     time (v10.1.1: the run status with it, so the cards hear of it at once)."""
     fields = dict(state=_state_of(block), since=local_text(block.get("acq_status_since")),
-                  service=block.get("service"), sequence_on=block.get("sequence_on"))
+                  service=block.get("service"), sequence_on=block.get("sequence_on"),
+                  pc_run=block.get("pc_run"), pc_data_file=block.get("pc_data_file"))
     if seen is not None:
         fields["run_status"] = _live_run_status(block, seen)
     note_live(iid, **fields)
@@ -799,6 +807,8 @@ def refresh_live(*, db=None, now=None) -> None:
                       "sequence_id": seq["id"] if seq else None, "gate_reason": None, "eta": None}
             if block:
                 fields.update(state=_state_of(block), since=local_text(block.get("acq_status_since")),
+                              service=block.get("service"), sequence_on=block.get("sequence_on"),
+                              pc_run=block.get("pc_run"), pc_data_file=block.get("pc_data_file"),
                               # v9.5.2: what ChemStation is doing now (v9.6's tray and cards)
                               run_status=_live_run_status(block, _seen))
             if seq is not None:
