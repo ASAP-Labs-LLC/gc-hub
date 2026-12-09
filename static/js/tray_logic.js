@@ -426,8 +426,24 @@
         }
     }
 
+    /** v10.2: the second line inside a Run-page timeline block: its length and start time,
+        e.g. "18 min · 1:05 pm" (ended) or "~18 min · 2:00 pm" (running or waiting). */
+    function timelineBlockMeta(block, cycleMin) {
+        if (!block) return '';
+        const hasSpan = typeof block.start === 'number' && typeof block.end === 'number' && block.end > block.start;
+        if (block.state === 'skipped' && !hasSpan) {
+            return typeof block.start === 'number' && SL ? SL.clock12(block.start) : '';
+        }
+        const mins = hasSpan ? Math.max(1, Math.round((block.end - block.start) / 60000))
+            : (SL ? Math.round(SL.cycleOf(cycleMin)) : 18);
+        const approx = block.state === 'waiting' || block.state === 'held' || block.state === 'qc-only-wait' || block.state === 'running';
+        const parts = [(approx ? '~' : '') + mins + ' min'];
+        if (typeof block.start === 'number' && SL) parts.push(SL.clock12(block.start));
+        return parts.join(' · ');
+    }
+
     const api = { VIEW, R_OUT, R_IN, RINGS, R_INJECTOR, HOME, PER_SPOKE, STATE_CUES, markPath, vialLetter, KIND_LETTERS,
-                  CAP_HEIGHT, MIDDLE, textWidth, labelRadius, middleLayout,
+                  CAP_HEIGHT, MIDDLE, textWidth, labelRadius, middleLayout, timelineBlockMeta,
                   geometry, turnFor, nearestTurn,
                   currentVial, runLabel, vialRuns, vialText, tracker, fromTray, stepVial, nearestVial,
                   STAGE_FIELDS, runProgress, vialNamer, cardStage };

@@ -6,8 +6,8 @@
     over it (Task U5). Text only; no inline script. -#}
 {% block title %}{{ instrument_name or instrument_id }} · Run{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/gc_pages.css') }}?v=6">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/run.css') }}?v=4">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/tray.css') }}?v=1">{% endblock %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/run.css') }}?v=5">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/tray.css') }}?v=2">{% endblock %}
 {% block topbar %}
   <nav class="crumbs" aria-label="Breadcrumb">
     <a href="/instruments">Instruments</a><span class="sep ico ico-chev" aria-hidden="true"></span>
@@ -62,7 +62,12 @@
   <div class="run-grid" id="run-grid" hidden>
     <div class="run-left" id="run-left">
       <section class="card run-rack" aria-labelledby="rack-cap">
-        <h2 class="cap" id="rack-cap">Tray</h2>
+        <div class="card-head">
+          <h2 class="cap" id="rack-cap">Tray</h2>
+          <span class="spacer"></span>
+          <button type="button" class="btn btn-ghost btn-sm key-toggle" id="tray-key-btn" data-testid="tray-key-toggle"
+                  aria-expanded="false" aria-controls="tray-key-panel">Key</button>
+        </div>
         {#- v9.5.2: a start in stages, someone's table (empty it / put it back), what ChemStation
             is doing now; v10.1: in the tray's card, the one place the page says it. It ticks, so
             it is not live: #stage-live says its words, only when they change -#}
@@ -70,25 +75,11 @@
         <p class="visually-hidden" id="stage-live" data-testid="stage-live" role="status" aria-live="polite"></p>
         <div class="rack-wrap">
           <div id="tray" data-testid="tray"></div>
-          <div><ul class="legend" id="legend" data-testid="tray-legend"></ul><p class="rack-note" id="rack-note"></p></div>
-        </div>
-      </section>
-      <section class="card run-tl" id="run-tl" aria-labelledby="tl-cap">
-        <h2 class="cap" id="tl-cap">Timeline</h2>
-        {#- v9.6: every run gets room for its minutes; the track scrolls sideways inside this card
-            (never the page) and keeps the run in flight in view; "now" and the next QC are marked -#}
-        <div class="tl-scroll" id="tl-scroll" data-testid="timeline-scroll" role="region"
-             aria-label="The timeline: scroll sideways for more runs (the arrow keys walk its runs)">
-          <div class="tl-canvas" id="tl-canvas">
-            <div class="tl-flags" id="tl-flags" aria-hidden="true"></div>
-            <ol class="tl-track" id="timeline" data-testid="timeline" aria-label="The runs in order"></ol>
-            <div class="tl-axis" id="tl-axis" aria-hidden="true"></div>
-            <div class="tl-now" id="tl-now" data-testid="timeline-now" aria-hidden="true" hidden><span>now</span></div>
+          <div class="key-panel" id="tray-key-panel" data-testid="tray-key-panel" hidden>
+            <ul class="legend" id="legend" data-testid="tray-legend"></ul>
+            <p class="rack-note" id="rack-note"></p>
           </div>
         </div>
-        <div class="tl-tip" id="tl-tip" data-testid="timeline-tip" role="status" hidden></div>
-        <ul class="tl-legend" id="tl-legend" data-testid="timeline-legend" aria-label="What the colours mean"></ul>
-        <p class="tl-caption" id="tl-caption" data-testid="timeline-caption"></p>
       </section>
     </div>
     <div class="run-right">
@@ -151,6 +142,31 @@
         </div>
       </section>
     </div>
+    <section class="card run-tl" id="run-tl" aria-labelledby="tl-cap">
+      <div class="card-head">
+        <h2 class="cap" id="tl-cap">Timeline</h2>
+        <span class="spacer"></span>
+        <button type="button" class="btn btn-ghost btn-sm key-toggle" id="tl-key-btn" data-testid="timeline-key-toggle"
+                aria-expanded="false" aria-controls="tl-key-panel">Key</button>
+      </div>
+      {#- v9.6, v10.2: full-width timeline under the tray and run order; every run gets room for
+          its lab ID, length and time; scrolls sideways inside this card (never the page), keeps the
+          run in flight in view, marks "now" and the next QC -#}
+      <div class="tl-scroll" id="tl-scroll" data-testid="timeline-scroll" role="region"
+           aria-label="The timeline: scroll sideways for more runs (the arrow keys walk its runs)">
+        <div class="tl-canvas" id="tl-canvas">
+          <div class="tl-flags" id="tl-flags" aria-hidden="true"></div>
+          <ol class="tl-track" id="timeline" data-testid="timeline" aria-label="The runs in order"></ol>
+          <div class="tl-axis" id="tl-axis" aria-hidden="true"></div>
+          <div class="tl-now" id="tl-now" data-testid="timeline-now" aria-hidden="true" hidden><span>now</span></div>
+        </div>
+      </div>
+      <div class="tl-tip" id="tl-tip" data-testid="timeline-tip" role="status" hidden></div>
+      <div class="key-panel" id="tl-key-panel" data-testid="timeline-key-panel" hidden>
+        <ul class="tl-legend" id="tl-legend" data-testid="timeline-legend" aria-label="What the colours mean"></ul>
+      </div>
+      <p class="tl-caption" id="tl-caption" data-testid="timeline-caption"></p>
+    </section>
   </div>
 </main>
 
@@ -244,10 +260,10 @@
 <script src="{{ url_for('static', filename='js/sequence_logic.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/run_setup_logic.js') }}?v=11"></script>
 <script src="{{ url_for('static', filename='js/run_view.js') }}?v=13"></script>
-<script src="{{ url_for('static', filename='js/tray_logic.js') }}?v=2"></script>
-<script src="{{ url_for('static', filename='js/tray.js') }}?v=2"></script>
+<script src="{{ url_for('static', filename='js/tray_logic.js') }}?v=3"></script>
+<script src="{{ url_for('static', filename='js/tray.js') }}?v=3"></script>
 <script src="{{ url_for('static', filename='js/confirm_dialog.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/card_scan.js') }}?v=3"></script>
 <script src="{{ url_for('static', filename='js/sequence_builder.js') }}?v=2"></script>
-<script src="{{ url_for('static', filename='js/run_page.js') }}?v=10"></script>
+<script src="{{ url_for('static', filename='js/run_page.js') }}?v=11"></script>
 {% endblock %}

@@ -7,8 +7,8 @@
    page. The tray turns with --turn (set by tray.js); its numbers, marks and
    letters turn back so they stay upright; under prefers-reduced-motion it jumps. */
 
-.tray-round { position: relative; width: min(100%, 440px); color: var(--text); }
-.tray-round.compact { width: min(100%, 260px); }
+.tray-round { position: relative; width: min(100%, 440px); padding: 0 10px; box-sizing: border-box; color: var(--text); }
+.tray-round.compact { width: min(100%, 260px); padding: 0 8px; }
 .tray-svg { display: block; width: 100%; height: auto; overflow: visible; touch-action: manipulation;
     -webkit-tap-highlight-color: transparent; font-family: var(--font); }
 

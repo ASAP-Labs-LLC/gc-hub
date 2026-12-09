@@ -114,4 +114,14 @@ module.exports = (t) => {
     // widths: tabular digits are one width
     t.eq(T.textWidth('100', 10), T.textWidth('888', 10));
     t.eq(T.textWidth('', 10), 0);
+
+    // ── Run page timeline block meta: length + start time, never truncated ──
+    const t0 = Date.parse('2026-12-07T13:05:00');
+    const t1 = t0 + 18 * 60000;
+    t.eq(T.timelineBlockMeta({ state: 'done', start: t0, end: t1 }, 18), '18 min · ' + SL.clock12(t0));
+    t.eq(T.timelineBlockMeta({ state: 'running', start: t0, end: t1 }, 18), '~18 min · ' + SL.clock12(t0));
+    t.eq(T.timelineBlockMeta({ state: 'waiting', start: t0, end: t1 }, 18), '~18 min · ' + SL.clock12(t0));
+    t.eq(T.timelineBlockMeta({ state: 'held', start: null, end: null }, 20), '~20 min');
+    t.eq(T.timelineBlockMeta({ state: 'skipped', start: null, end: null }, 18), '');
+    t.eq(T.timelineBlockMeta(null, 18), '');
 };
