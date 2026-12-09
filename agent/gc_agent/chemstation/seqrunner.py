@@ -45,6 +45,7 @@ from ..client import NetworkError, unreachable
 from . import cmdbuild as cb
 from . import logrules, seqtable
 from .cmderrors import CONSENT_OFF as CONSENT_LOST, CmdError, NotTaken
+from .phase0 import _dialog_phrase, _open_dialog
 from .runner import check_run, parse_next
 
 log = logging.getLogger("gc_agent.chemstation.seqrunner")
@@ -61,12 +62,16 @@ BACKOFF_START = 5
 BACKOFF_MAX = 60
 NEXT_TIMEOUT = 10
 START_WAIT_S = 120
-STOP_WAIT_S = 120        # StopMethod: the log must show it stopped by then
+# GC-1 (2026-12-08, 6890 classic driver, SIMDISTB.M) runs a 2.00-min hardware POSTRUN
+# (~137 s with teardown) after StopMethod: wait 5 min before retrying StopMethod.
+STOP_WAIT_S = 300        # StopMethod: the log must show it stopped by then
 STOP_TRIES = 3           # round 3, B6: then a person is asked and nothing more is typed
 ALS_WAIT_S = 60.0           # v9.5.2: an abort waits this long after the injection (phase0's)
 ABORT_WAIT_S = STOP_WAIT_S * STOP_TRIES + 30     # an abort's report waits for every try
 STOP_STUCK = ("StopMethod was typed %d times and ChemStation's log still shows its sequence on: "
               "stop it at the PC; the agent types nothing more for this block")
+STOP_DIALOG_STUCK = ("ChemStation has a prompt open at the PC (%s): answer it so the stop can "
+                     "finish; the agent types nothing more for this block")
 PAUSE_RECHECK_S = 30     # PauseSequence not seen taken: tried again after this
 UNSURE = ("the GC Hub macro took it but didn't answer in time, so ChemStation may or may not "
           "have taken %s")
@@ -130,7 +135,7 @@ class SeqRunner:
 
     def __init__(self, outbox, ledger, client_fn, cmd, consent_fn, block_fn, inst_name_fn,
                  clock=time.time, next_timeout=NEXT_TIMEOUT, request_heartbeat=None,
-                 consent_why_fn=None):
+                 consent_why_fn=None, dialog_fn=None):
         self.outbox, self.ledger = outbox, ledger
         self.abort_wait_s = ALS_WAIT_S          # the hub's abort_wait_s (logbridge)
         self.client_fn, self.cmd = client_fn, cmd
@@ -138,6 +143,7 @@ class SeqRunner:
         self.clock, self.next_timeout = clock, next_timeout
         self.request_heartbeat = request_heartbeat
         self.consent_why_fn = consent_why_fn     # v9.5: the real cause (the macro, then the tray)
+        self.dialog_fn = dialog_fn or _open_dialog
         self.seq_id = None
         self.seq_state = None
         self.stopped_seq = None
@@ -655,13 +661,13 @@ class SeqRunner:
             self._save()
             log.info("sequence %s: StopMethod (%s)", t["seq"], why)
 
-    def _stop_stuck(self, t):
-        """StopMethod typed STOP_TRIES times and the sequence is still on: say so on
-        the row in progress, else the next one (the hub pauses and alerts), and
-        type nothing more for this block."""
+    def _stop_stuck(self, t, why=None):
+        """StopMethod typed STOP_TRIES times (or a ChemStation prompt is blocking it)
+        and the sequence is still on: say so on the row in progress, else the next one
+        (the hub pauses and alerts), and type nothing more for this block."""
         t["stop_stuck"], t["pause_sent"] = True, True
         self._save()
-        why = STOP_STUCK % t.get("stop_tries", STOP_TRIES)
+        why = why or (STOP_STUCK % t.get("stop_tries", STOP_TRIES))
         log.warning("sequence %s: %s", t["seq"], why)
         if t["in_run"] and t["injected"]:
             self._end_row("unknown", why)
@@ -723,7 +729,12 @@ class SeqRunner:
             return self._ended(st)
         if t["stopping"] and t.get("stop_at") is not None and now - t["stop_at"] > STOP_WAIT_S \
                 and not t.get("stop_stuck"):
-            if t.get("stop_tries", 1) >= STOP_TRIES:
+            dlg = self.dialog_fn()
+            if dlg:
+                # A modal prompt (e.g. GC-1's "return the vial?") blocks CP anyway: don't
+                # spam extra StopMethod commands; tell the operator so they can answer it
+                self._stop_stuck(t, why=STOP_DIALOG_STUCK % _dialog_phrase(dlg))
+            elif t.get("stop_tries", 1) >= STOP_TRIES:
                 self._stop_stuck(t)                     # round 3, B6: no retry storm
             else:
                 t["stopping"] = False                   # the log never showed it stopped: again
@@ -950,10 +961,28 @@ class SeqRunner:
             self.abort_watch = None
             self._final(w["rid"], "done", detail="StopMethod: ChemStation's log shows the run and "
                                                  "the sequence stopped" + note)
-        elif now - w["since"] > ABORT_WAIT_S:
+            return
+        dlg = self.dialog_fn()
+        if dlg:
+            w["dialog_why"] = dlg
+            if now - w.get("said", 0) >= 10:
+                w["said"] = now
+                client = self.client_fn()
+                if client is not None:
+                    try:
+                        client.cs_control_report(w["rid"], {
+                            "state": "accepted", "detail": None, "error": None,
+                            "status_after": None,
+                            "progress": ("Stopping — %s: answer it so the stop can finish"
+                                         % _dialog_phrase(dlg))})
+                    except Exception as exc:
+                        log.debug("the abort dialog notice wasn't posted: %s", exc)
+        if now - w["since"] > ABORT_WAIT_S:
             self.abort_watch = None
             why = "ChemStation's log still shows %s %d s after StopMethod" % (
                 st.acq_status or "it running", ABORT_WAIT_S)
+            if dlg or w.get("dialog_why"):
+                why += " (%s; answer it at the PC)" % _dialog_phrase(dlg or w["dialog_why"])
             if w["unsure"]:
                 why += "; " + UNSURE % "StopMethod"
             self._final(w["rid"], "failed", error=why)
