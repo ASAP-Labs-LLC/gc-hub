@@ -201,6 +201,14 @@
         if (!st.view || !st.view.gate) { note.hidden = true; return; }
         // a paused sequence shows who paused it and why, with Resume, whatever else holds
         const gate = seqState() === 'paused' ? { decision: 'hold', reason: 'paused' } : st.view.gate;
+        // v10.3: when #cs-alert already owns a refused/failed/unknown load error with
+        // Retry & resume, suppress the redundant generic #gate-note above it
+        const csAlert = RV.chemstationAlert(st.view, { gcName: NAME });
+        const pr = st.view.sequence && st.view.sequence.pause_reason;
+        if (csAlert && (gate.reason === 'needs-a-person' || (gate.reason === 'paused' && ['refused', 'failed', 'unknown'].includes(pr)))) {
+            note.hidden = true;
+            return;
+        }
         const s = RV.gateSentence(gate, { gcName: NAME, runs: st.view.runs, sequence: st.view.sequence, nowMs: now(), pcSequence: pcSeq() });
         note.hidden = !s.text;
         note.dataset.tone = s.tone === 'info' ? '' : s.tone;

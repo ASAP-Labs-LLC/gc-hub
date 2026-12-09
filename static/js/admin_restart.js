@@ -10,6 +10,7 @@
     'use strict';
     const $ = (id) => document.getElementById(id);
     let decision = null;
+    let stagePoll = null;
 
     function msg(text, kind) {
         const m = $('restart-msg');
@@ -66,6 +67,7 @@
         const busy = window.restartBusyPrompt(decision);
         const before = await healthz();
         $('btn-restart-go').disabled = true;
+        stopStagePoll();
         const res = await post(busy && busy.canForce ? { force: true } : {}).catch(() => null);
         if (!res || res.status !== 200) {
             $('btn-restart-go').disabled = false;
@@ -95,10 +97,70 @@
         }, 2000);
     }
 
+    function stopStagePoll() {
+        if (stagePoll !== null) {
+            clearInterval(stagePoll);
+            stagePoll = null;
+        }
+    }
+
+    function startStagePoll(expectedTag) {
+        stopStagePoll();
+        let tries = 0;
+        stagePoll = setInterval(async () => {
+            tries++;
+            if (tries > 72) {                       // 6 minutes at 5 s interval
+                stopStagePoll();
+                return;
+            }
+            try {
+                const r = await fetch('/api/hub/status', { cache: 'no-store', headers: { Accept: 'application/json', 'X-GC-Background': '1' } });
+                const j = await window.GCSession.readJson(r);
+                const staged = j.status === 200 && j.body && j.body.staged_update;
+                if (staged) {
+                    stopStagePoll();
+                    if (window.GCAdminPage && window.GCAdminPage.reloadServer) window.GCAdminPage.reloadServer();
+                    const v = window.updateCheckView({ staged });
+                    msg(v.text, v.tone);
+                }
+            } catch (_e) { /* keep polling */ }
+        }, 5000);
+        void expectedTag;
+    }
+
+    async function checkUpdates() {
+        const btn = $('btn-check-updates');
+        if (btn) btn.disabled = true;
+        stopStagePoll();
+        msg('Checking for updates…');
+        let res = null;
+        try {
+            const r = await fetch('/api/updates/check', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                body: '{}',
+            });
+            res = await window.GCSession.readJson(r);
+        } catch (_e) {
+            res = null;
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+        if (window.GCAdminPage && window.GCAdminPage.reloadServer) window.GCAdminPage.reloadServer();
+        if (!res || res.status !== 200 || !res.body) {
+            msg((res && res.body && res.body.error) || 'Could not check for updates right now.', 'err');
+            return;
+        }
+        const v = window.updateCheckView(res.body);
+        msg(v.text, v.tone === 'warn' ? '' : v.tone);
+        if (v.pollStaging) startStagePoll(res.body.latest);
+    }
+
     document.addEventListener('DOMContentLoaded', () => {
         if (!$('btn-restart')) return;
         $('btn-restart').addEventListener('click', ask);
         $('btn-restart-go').addEventListener('click', restart);
         $('btn-restart-cancel').addEventListener('click', () => { $('restart-confirm').hidden = true; $('btn-restart').focus(); });
+        if ($('btn-check-updates')) $('btn-check-updates').addEventListener('click', checkUpdates);
     });
 })();

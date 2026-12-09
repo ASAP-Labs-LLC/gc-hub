@@ -736,6 +736,16 @@ class MacroLink:
             return "not an allowlisted command"
         return carried("C", cmd.text)
 
+    def _focus_busy_error(self, err, what):
+        """Upgrade a generic Busy error to a focus error when the preceding
+        ``ensure_focus`` saw ChemStation couldn't be brought to the front."""
+        if isinstance(err, Busy) and isinstance(self._last_focus, dict) \
+                and self._last_focus.get("status") == "not_foreground":
+            return Busy("ChemStation is not in focus on the GC PC and didn't answer: click "
+                        "ChemStation on the GC PC to bring it to the front, then retry; "
+                        "%s was not sent" % what)
+        return err
+
     def send(self, cmd):
         why = self.carries(cmd) if cb.is_command(cmd) else "not an allowlisted command"
         if why:
@@ -743,12 +753,7 @@ class MacroLink:
         ans, _lines = self._roundtrip([("C", cmd.text)], cmd.changes)
         err = _status_error(cmd.text, ans.status.get("0001"))
         if err is not None:
-            if isinstance(err, Busy) and isinstance(self._last_focus, dict) \
-                    and self._last_focus.get("status") == "not_foreground":
-                raise Busy("ChemStation is not in focus on the GC PC and didn't answer: click "
-                           "ChemStation on the GC PC to bring it to the front, then retry; "
-                           "%s was not sent" % cmd.text)
-            raise err
+            raise self._focus_busy_error(err, cmd.text)
 
     def send_many(self, cmds):
         """Commands in order, up to ``BATCH_C`` to a command file (GC-2's restore: one a
@@ -784,6 +789,7 @@ class MacroLink:
                 if err is None:
                     done += 1
                     continue
+                err = self._focus_busy_error(err, c.text)
                 self._advance(i)
                 skipped = sum(1 for t2 in tags[i + 1:]
                               if (ans.status.get(t2) or [""])[0] == "SKIPPED")

@@ -231,3 +231,12 @@ def test_old_agents_send_no_note():
     assert "table_note" not in cs_status.clean_block(dict(OK_BLOCK))
     assert cs_status.clean_block(dict(BLOCK, table_note=NOTE * 3))["table_note"] == \
         (NOTE * 3)[:cs_status.TEXT_MAX]
+
+
+def test_clear_kept_step_issues_control_request_on_restore_line(hub):
+    req = run_setup.run_step("gc2", "clear-kept", by="Ryan", db=hub.db)["request"]
+    assert req["op"] == "clear-kept-table" and req["args"] == {}
+    assert _view(hub)["restore"]["state"] == "pending"
+    _finish(hub, req, detail="Cleared the pending restore.", result={"cleared": True})
+    assert _view(hub)["restore"]["state"] == "done"
+    assert "Cleared" in _view(hub)["restore"]["detail"]

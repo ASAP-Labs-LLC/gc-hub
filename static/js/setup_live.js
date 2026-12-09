@@ -379,8 +379,7 @@
                     ...progressEls(x, 'step'),
                     x.rows ? tableEl(x.rows, x.summary, 'step-' + x.n) : null));
             }
-            const canReset = rv.status === 'refused' || rv.status === 'failed'
-                || (steps[1] && steps[1].status === 'refused' && /hasn't been put back|Put the lab's table back/i.test(steps[1].text || ''));
+            const canReset = RS.canResetKeptTable(steps, rv);
             const restoreBtns = [
                 btn('restore-table', "Put the lab's table back", false, restoreTable,
                     { disabled: locked || steps.some(x => x.status === 'sent') || rv.status === 'sent' ? true : null }),

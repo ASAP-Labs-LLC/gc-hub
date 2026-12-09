@@ -323,6 +323,16 @@
                  status: state || 'failed' };
     }
 
+    /** v10.3: true when the Setup page should show "Reset kept table" beside
+        "Put the lab's table back" — either a restore failed/was refused, or
+        Step 2's latest message says an earlier backup hasn't been put back
+        (even if Step 2 already passed earlier so its status stayed 'done'). */
+    function canResetKeptTable(steps, rv) {
+        if (rv && (rv.status === 'refused' || rv.status === 'failed')) return true;
+        const s2 = Array.isArray(steps) ? steps[1] : null;
+        return !!(s2 && typeof s2.text === 'string' && /hasn't been put back|Put the lab's table back/i.test(s2.text));
+    }
+
     /** Item 1's switch {on, disabled, label}: while the bridge is locked (v9.0.1) it is off
         and can't be changed, whatever a saved row says; else it shows the saved setting. */
     function bridgeSwitchView(cl, settings) {
@@ -661,7 +671,7 @@
         acqWord, plainItem, meanwhileText, CONTROL_LOCKED, RUN_MINUTES, lineTitle, linesText,
         TITLES, CONTROL_ITEMS, TRIAL_NEEDS, SWITCH_NEEDS, TRY_OPS, CS_NAME_LABEL, PHASE0_WHY, phase0Ok, tickView,
         itemTitle, listText, lowerFirst, typedMatches, fromChecklist, bridgeSwitchView, logSwitchView, LOG_EXPLAIN,
-        itemStates, STEP_BUTTONS, BEFORE_STEP_2, stepsView, restoreView, openLines, ALERTS_REMINDER,
+        itemStates, STEP_BUTTONS, BEFORE_STEP_2, stepsView, restoreView, canResetKeptTable, openLines, ALERTS_REMINDER,
         durationWords, usualWords, progressWords, SLOW_TEXT, TABLE_DISCLOSURE,
         macroView, macroSettingsView, MACRO_MODES, MACRO_ENCODINGS, MACRO_WORDS, lockOf, helpHref,
         INSTALL_SWITCH_TEXT,

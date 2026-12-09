@@ -106,7 +106,7 @@ RUN_STATES: tuple[str, ...] = ("waiting", "starting", "running", "ended", "faile
 REQUEST_OPS: tuple[str, ...] = ("wake", "load-method", "abort",
                                 # v9.4 (spec §27): phase 0's steps from the Setup page
                                 "read-table", "write-test-table", "run-test", "abort-test",
-                                "restore-table",
+                                "restore-table", "clear-kept-table",
                                 # v9.5 (spec §28): the GC Hub macro, from the Setup page
                                 "macro-check", "install-macro",
                                 # v9.5.2: someone's table emptied (a copy kept) and put back

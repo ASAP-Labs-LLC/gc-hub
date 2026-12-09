@@ -616,6 +616,11 @@ class SeqRunner:
         clear tried again, already said once)."""
         warn = log.debug if quiet else log.warning
         self.clear_why = None
+        # v10.2.1: bring ChemStation to the front (restoring if minimized) before
+        # window_why checks it, without stealing focus if a modal dialog is open
+        ensure_focus = getattr(self.cmd, "ensure_focus", None)
+        if ensure_focus is not None:
+            ensure_focus()
         # the review of 25a9af7: never DelTabRow under a window open at the PC (an OK in a
         # Sequence Table window would write its own table over the emptied one)
         window_why = getattr(self.cmd, "window_why", None)

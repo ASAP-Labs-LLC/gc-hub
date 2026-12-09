@@ -81,6 +81,17 @@ module.exports = (t) => {
     // ── putting the lab's table back ──
     t.eq(RS.restoreView(null), { text: '', status: 'none' });
     t.eq(RS.restoreView({ state: 'done', detail: "Put the lab's table back: 3 rows, read back and compared." }).status, 'done');
+    // v10.3: Reset kept table appears when restore was refused OR Step 2 says the
+    // kept table hasn't been put back — even if Step 2 already passed earlier (status 'done')
+    const s2RefusedAfterDone = RS.stepsView([
+        step(1, { done: true, state: 'done' }),
+        step(2, { done: true, state: 'refused', error: "The lab's table kept on 2026-12-08 hasn't been put back yet: press Put the lab's table back first" }),
+        step(3), step(4),
+    ], NOW);
+    t.eq(s2RefusedAfterDone[1].status, 'done');
+    t.eq(RS.canResetKeptTable(s2RefusedAfterDone, RS.restoreView(null)), true);
+    t.eq(RS.canResetKeptTable([step(1), step(2)], RS.restoreView({ state: 'refused', error: "ChemStation's table has changed" })), true);
+    t.eq(RS.canResetKeptTable([step(1), step(2)], RS.restoreView({ state: 'done', detail: 'ok' })), false);
 
     // ── the line's words while DDE is locked (the four steps over the macro) ──
     const p = RS.plainItem('tried', { gc: 'GC-2', view: {}, done: false, fourSteps: true });

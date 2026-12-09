@@ -60,13 +60,45 @@
         return null;
     }
 
+    /** v10.3: plain-English summary of POST /api/updates/check -> {text, tone, pollStaging}. */
+    function updateCheckView(body) {
+        const b = body && typeof body === 'object' ? body : {};
+        if (b.staged) {
+            return {
+                text: b.staged + ' is staged and ready to install. Click Restart the hub… to switch now.',
+                tone: 'ok',
+                pollStaging: false,
+            };
+        }
+        if (b.latest && b.update_available) {
+            return {
+                text: b.latest + ' is available on GitHub — waiting for ASAPSV1 to download and stage it (usually 1–5 min)…',
+                tone: 'warn',
+                pollStaging: true,
+            };
+        }
+        if (b.latest) {
+            return {
+                text: 'Up to date (' + (b.current || b.latest) + ' is the latest release).',
+                tone: 'ok',
+                pollStaging: false,
+            };
+        }
+        return {
+            text: 'Could not check GitHub (' + (b.error || 'no answer') + '); no staged update is ready on ASAPSV1 yet.',
+            tone: 'err',
+            pollStaging: false,
+        };
+    }
+
     root.restartLabel = restartLabel;
     root.restartConfirmText = restartConfirmText;
     root.serverReplaced = serverReplaced;
     root.switchOutcomeNotice = switchOutcomeNotice;
     root.restartBusyPrompt = restartBusyPrompt;
+    root.updateCheckView = updateCheckView;
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = { restartLabel, restartConfirmText, serverReplaced, switchOutcomeNotice,
-            restartBusyPrompt };
+            restartBusyPrompt, updateCheckView };
     }
 })(typeof window !== 'undefined' ? window : globalThis);

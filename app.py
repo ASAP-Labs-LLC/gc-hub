@@ -2624,6 +2624,38 @@ def api_restart():
                     "blocked": blocked})
 
 
+_update_check_lock = threading.Lock()
+_update_check_last: dict = {"at": 0.0, "result": None}
+_UPDATE_CHECK_COOLDOWN_S = 10.0
+
+
+@app.route("/api/updates/check", methods=["POST"])
+def api_updates_check():
+    """v10.3: check whether a newer release is staged on ASAPSV1 or published on
+    GitHub, and write a ``check-requested`` marker for the updater. Cooldown of
+    10 s protects GitHub's unauthenticated rate limit while still re-reading
+    local ``staged.json`` on every click."""
+    now = time.time()
+    data_dir = paths.data_dir()
+    with _update_check_lock:
+        cached = _update_check_last["result"]
+        fresh = cached is not None and (now - _update_check_last["at"]) < _UPDATE_CHECK_COOLDOWN_S
+    if fresh:
+        out = dict(cached)
+        out["staged"] = restart_update.staged_update(data_dir, version.APP_VERSION) if data_dir is not None else None
+        out["update_available"] = bool(out["staged"] or (
+            out.get("latest") and restart_update.is_upgrade(out["latest"], version.APP_VERSION)))
+        return jsonify(out)
+    out = restart_update.check_for_updates(
+        data_dir, version.APP_VERSION, by=_who(), now=now,
+        fetch_fn=lambda: restart_update.fetch_latest_release(
+            user_agent=f"gc-hub/{version.APP_VERSION}"))
+    with _update_check_lock:
+        _update_check_last["at"] = now
+        _update_check_last["result"] = dict(out)
+    return jsonify(out)
+
+
 @app.route("/api/server-status", methods=["GET"])
 def api_server_status():
     """Return server uptime and idle info for the UI."""

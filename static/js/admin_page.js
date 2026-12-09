@@ -204,6 +204,7 @@
         setInterval(loadServer, 15000);
     }
 
+    root.GCAdminPage = Object.assign({}, pure, { reloadServer: loadServer });
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
     else init();
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -471,7 +471,7 @@ def run_step(iid: str, step: Any, *, by: str, db=None, person: Any = None, confi
     changes ChemStation while a hub sequence is on this GC. The agent's
     report finishes it (``step_reported``)."""
     if isinstance(step, bool) or step not in STEP_OPS:
-        raise BadRequest('step must be 1, 2, 3, 4 or "restore"')
+        raise BadRequest('step must be 1, 2, 3, 4, "restore" or "clear-kept"')
     db = _db(db)
     now = utc_now(now)
     inst = _inst(iid, db)

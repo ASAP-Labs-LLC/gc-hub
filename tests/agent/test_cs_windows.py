@@ -226,3 +226,16 @@ def test_send_brings_chemstation_to_front_before_running_command(kit):
     assert kit.win.focus_calls == [(kit.win.main.hwnd, False)]
     assert kit.win.main.foreground is True
 
+
+def test_send_many_upgrades_busy_to_focus_error_when_unfocused(kit, monkeypatch):
+    from gc_agent.chemstation import cmdbuild as cb, cmderrors, macrolink as ml
+    kit.win.main.foreground = False
+    kit.cl.focus_fn = kit.win.make_focus(False)
+    ans = ml._Answer()
+    ans.status["0001"] = ["BUSY"]
+    monkeypatch.setattr(kit.cl, "_roundtrip", lambda lines, changes, cap=None: (
+        kit.cl.ensure_focus(), (ans, ["0001"]))[1])
+    with pytest.raises(cmderrors.Busy) as exc:
+        kit.cl.send_many([cb.clear_rows()])
+    assert "not in focus on the GC PC" in exc.value.reason
+

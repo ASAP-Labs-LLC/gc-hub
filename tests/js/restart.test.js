@@ -1,6 +1,6 @@
 // Restart button: labelling from POST /api/restart {dry_run:true}, and the
 // "server has been replaced" check made while polling /healthz.
-const { restartLabel, restartConfirmText, serverReplaced, switchOutcomeNotice, restartBusyPrompt } = require('../../static/js/restart.js');
+const { restartLabel, restartConfirmText, serverReplaced, switchOutcomeNotice, restartBusyPrompt, updateCheckView } = require('../../static/js/restart.js');
 
 module.exports = (t) => {
     // The busy guard (v3.1): the dry run's busy/blocked lists.
@@ -42,4 +42,26 @@ module.exports = (t) => {
         'Update was not installed — still on v1.0.0');
     // Same comparison as the updater's differs_from: trimmed, case-insensitive.
     t.eq(switchOutcomeNotice('v1.1.0', ' V1.1.0 '), null);
+
+    // v10.3: Check for updates button view words
+    t.eq(updateCheckView({ current: 'v10.2.0', staged: 'v10.2.1', latest: 'v10.2.1', update_available: true }), {
+        text: 'v10.2.1 is staged and ready to install. Click Restart the hub… to switch now.',
+        tone: 'ok',
+        pollStaging: false,
+    });
+    t.eq(updateCheckView({ current: 'v10.2.1', staged: null, latest: 'v10.3.0', update_available: true }), {
+        text: 'v10.3.0 is available on GitHub — waiting for ASAPSV1 to download and stage it (usually 1–5 min)…',
+        tone: 'warn',
+        pollStaging: true,
+    });
+    t.eq(updateCheckView({ current: 'v10.3.0', staged: null, latest: 'v10.3.0', update_available: false }), {
+        text: 'Up to date (v10.3.0 is the latest release).',
+        tone: 'ok',
+        pollStaging: false,
+    });
+    t.eq(updateCheckView({ current: 'v10.3.0', staged: null, latest: null, update_available: false, error: 'could not reach GitHub' }), {
+        text: 'Could not check GitHub (could not reach GitHub); no staged update is ready on ASAPSV1 yet.',
+        tone: 'err',
+        pollStaging: false,
+    });
 };

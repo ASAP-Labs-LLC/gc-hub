@@ -190,13 +190,21 @@ def focus_hwnd(hwnd, minimized=False):
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     user32.IsIconic.argtypes = [wintypes.HWND]
+    user32.IsIconic.restype = wintypes.BOOL
     user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow.restype = wintypes.BOOL
     user32.BringWindowToTop.argtypes = [wintypes.HWND]
     user32.SetForegroundWindow.argtypes = [wintypes.HWND]
     user32.SetActiveWindow.argtypes = [wintypes.HWND]
     user32.GetForegroundWindow.restype = wintypes.HWND
     user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
     user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+    user32.SetWindowPos.argtypes = [
+        wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        wintypes.UINT]
+    user32.PeekMessageW.argtypes = [
+        ctypes.c_void_p, wintypes.HWND, wintypes.UINT, wintypes.UINT, wintypes.UINT]
     kernel32.GetCurrentThreadId.restype = wintypes.DWORD
 
     h = wintypes.HWND(hwnd)
@@ -206,6 +214,10 @@ def focus_hwnd(hwnd, minimized=False):
     user32.BringWindowToTop(h)
     user32.SetForegroundWindow(h)
     if int(user32.GetForegroundWindow() or 0) != int(hwnd):
+        # AttachThreadInput fails on a worker thread with no Win32 message queue;
+        # PeekMessageW(..., PM_NOREMOVE=0) ensures this thread has one first.
+        msg_buf = ctypes.create_string_buffer(64)
+        user32.PeekMessageW(msg_buf, None, 0, 0, 0)
         fg = user32.GetForegroundWindow()
         cur_tid = kernel32.GetCurrentThreadId()
         fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
@@ -223,6 +235,11 @@ def focus_hwnd(hwnd, minimized=False):
             if attached_fg:
                 user32.AttachThreadInput(cur_tid, fg_tid, False)
     if int(user32.GetForegroundWindow() or 0) != int(hwnd):
+        # Z-order nudge (topmost -> notopmost) raises ChemStation above the browser
+        # without leaving it pinned on top, then SwitchToThisWindow requests activation.
+        swp_flags = 0x0001 | 0x0002 | 0x0040   # SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW
+        user32.SetWindowPos(h, wintypes.HWND(-1), 0, 0, 0, 0, swp_flags)
+        user32.SetWindowPos(h, wintypes.HWND(-2), 0, 0, 0, 0, swp_flags)
         try:
             switch_fn = user32.SwitchToThisWindow
             switch_fn.argtypes = [wintypes.HWND, wintypes.BOOL]
