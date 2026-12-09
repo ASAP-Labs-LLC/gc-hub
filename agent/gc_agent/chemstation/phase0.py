@@ -548,6 +548,7 @@ class Phase0:
         self._recovered = False
         self.owed = None          # B7: the lab's table to put back once it is safe
         self.note = None          # why it wasn't put back (the hub's block: table_note)
+        self.run_typed_at = None  # v10.2: when phase 0 last typed RunSequence (its clock)
 
     # round 3, B5: the step in hand is kept in the ledger; a restarted agent
     # reports it ("unknown") instead of leaving the hub's request open
@@ -806,6 +807,7 @@ class Phase0:
             self.pending = None
             self._owe("the test run did not start")
             return self._final(p["rid"], "refused", error=exc.reason + PUT_BACK_SOON)
+        self.run_typed_at = self.clock()         # v10.2: a late start is never "at the GC"
         try:
             self.cmd.send(cb.run_sequence())
         except NotTaken:

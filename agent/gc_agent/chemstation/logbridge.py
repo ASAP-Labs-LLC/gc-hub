@@ -115,7 +115,7 @@ class LogBridge:
                                 consent_fn=self.cmd_consent, block_fn=lambda: self._block,
                                 inst_name_fn=lambda: self.inst_name, clock=clock,
                                 request_heartbeat=request_heartbeat,
-                                consent_why_fn=self.consent_why)
+                                consent_why_fn=self.consent_why, pc_fn=self.pc_run)
         self.outbox.on_try = self.runner.note_try
         # the four phase-0 steps, as control requests from the hub's Setup page
         self.phase0 = phase0.Phase0(self.cmd, self.outbox, client_fn=client_fn,
@@ -233,6 +233,25 @@ class LogBridge:
         """ChemStation runs the hub's table or a phase-0 step (the self-update waits)."""
         return self.runner.busy() or self.phase0.busy()
 
+    def _ours(self):
+        """Whether the agent is following a sequence of its own (a hub block in the
+        table runner, including one stuck stopping, or a phase-0 test)."""
+        return self.runner.t is not None or self.phase0.busy()
+
+    def _typed_at(self):
+        """When the agent last typed RunSequence (runner or phase 0), its clock."""
+        times = [t for t in (self.runner.run_typed_at, self.phase0.run_typed_at)
+                 if t is not None]
+        return max(times) if times else None
+
+    def pc_run(self):
+        """v10.2: "sequence" while ChemStation runs a sequence started at the GC, else None."""
+        if not self.started or not self.tail.found or self.rules.cs_running is False:
+            return None
+        return logrules.pc_run(self.rules.state, ours=self._ours(),
+                               typed_at=self._typed_at(),
+                               seq_t=self.rules.seq_started_t())
+
     def hold_starts(self, on):
         self.runner.hold_starts(on)
 
@@ -312,7 +331,8 @@ class LogBridge:
             self.outbox.deliver(client)
         self.polled_at = local
         b = self.rules.block(log_found=bool(self.tail.found), inst_name=self.inst_name,
-                             control_enabled=self.consent_fn(), polled_at=local)
+                             control_enabled=self.consent_fn(), polled_at=local,
+                             ours=self._ours(), typed_at=self._typed_at())
         b.update(self.macro.block())                       # v9.5: the GC Hub macro's state
         b["table_note"] = self.phase0.note                 # the lab's table not put back: why
         b["abort_supported"] = self.cmd_ok()               # abort is StopMethod
