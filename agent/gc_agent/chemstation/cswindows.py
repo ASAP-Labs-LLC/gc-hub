@@ -154,6 +154,25 @@ def blocking(wins):
     return None
 
 
+def open_dialog(wins):
+    """None unless ChemStation's online main window is visible AND either another
+    visible window of the same process is open or the main window is disabled (a
+    modal dialog). Unlike ``blocking``, a missing or minimized main window is not
+    a modal dialog."""
+    visible = [w for w in wins if w.visible and not IGNORED_CLASS_RE.search(w.cls or "")]
+    mains = [w for w in visible if MAIN_RE.search(w.title or "")]
+    if len(mains) != 1:
+        return None
+    main = mains[0]
+    others = [w for w in visible if w is not main and w.pid == main.pid]
+    if others:
+        return "%s is open at the PC: close it first" % _words(others[0])
+    if not main.enabled:
+        return ("ChemStation's main window is disabled (a window or dialog is open at the PC): "
+                "close it first")
+    return None
+
+
 def describe(wins):
     """``--windows``' lines: every chemmain.exe top-level window, visible ones first."""
     out = ["ChemStation's top-level windows (%s): %d, %d visible" % (

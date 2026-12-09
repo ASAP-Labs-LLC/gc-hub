@@ -536,10 +536,10 @@ def _collision_words(p):
 
 
 def _open_dialog():
-    """Read-only check for a ChemStation modal dialog at the PC (None when only
-    the enabled online main window is visible or on non-Windows)."""
+    """Read-only check for a ChemStation modal dialog at the PC (None when no
+    dialog is open, when ChemStation is minimized/absent, or on non-Windows)."""
     try:
-        return cswindows.blocking(cswindows.list_windows())
+        return cswindows.open_dialog(cswindows.list_windows())
     except cswindows.WindowsUnavailable:
         return None
 

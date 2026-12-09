@@ -36,6 +36,19 @@ def test_stop_wait_covers_gc1_two_minute_postrun():
     assert seqrunner.STOP_WAIT_S >= 300
 
 
+def test_open_dialog_ignores_missing_or_minimized_main_window():
+    from gc_agent.chemstation import cswindows
+    # Windows runner with no chemmain.exe, or minimized ChemStation -> NOT a modal dialog
+    assert cswindows.open_dialog([]) is None
+    main_ok = cswindows.Win(1, "6890 GC (online): Method and Run Control", "WinForms", True, True, 0, 42)
+    assert cswindows.open_dialog([main_ok]) is None
+    # Modal dialog open over online main window -> reported
+    main_dis = cswindows.Win(1, "6890 GC (online): Method and Run Control", "WinForms", True, False, 0, 42)
+    dlg = cswindows.Win(2, "Return Vial", "#32770", True, True, 1, 42)
+    assert "Return Vial" in (cswindows.open_dialog([main_dis, dlg]) or "")
+    assert "disabled" in (cswindows.open_dialog([main_dis]) or "")
+
+
 def test_phase0_step4_survives_gc1_two_minute_postrun(tmp_path, hub, clock, monkeypatch):
     monkeypatch.setattr(progress, "MIN_S", 0.0)
     monkeypatch.setattr(progress, "CLOSE_WAIT_S", 2.0)
