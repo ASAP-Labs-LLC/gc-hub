@@ -191,6 +191,17 @@ PAIRS = [
     ("--bad", ["--bg-sunken"], UI, "a vial that needs a person"),
     ("--warn", ["--bg-sunken"], UI, "a vial run before a failed QC"),
     ("--text-muted", ["--bg-card"], UI, "a queued run's edge on the timeline"),
+    # v10.2: solid green/red/neutral vials and their white/inverse marks and letters
+    ("--vial-good", ["--bg-sunken"], UI, "a done vial (v10.2)"),
+    ("--vial-bad", ["--bg-sunken"], UI, "a failed or problem vial (v10.2)"),
+    ("--vial-loaded", ["--bg-sunken"], UI, "a loaded vial (v10.2)"),
+    ("--vial-good", ["--bg-card"], UI, "a done vial swatch on the card"),
+    ("--vial-bad", ["--bg-card"], UI, "a red vial swatch on the card"),
+    ("--vial-loaded", ["--bg-card"], UI, "a loaded vial swatch on the card"),
+    ("--vial-mark", ["--vial-good"], TEXT, "a done vial's white check (v10.2)"),
+    ("--vial-mark", ["--vial-bad"], TEXT, "a red vial's white mark (v10.2)"),
+    ("--text-inverse", ["--vial-loaded"], TEXT, "a loaded Blank/QC/CAL vial's letter (v10.2)"),
+    ("--text-inverse", ["--accent"], UI, "the injecting vial's ring timer and letter (v10.2)"),
     # the review: a vial's mark and ring over its tint (never colour alone)
     ("--st-final", ["--bg-sunken", "--good-soft"], UI, "a done vial's ring and check"),
     ("--warn", ["--bg-sunken", "--warn-soft"], UI, "a vial run before a failed QC: its ring and dot"),

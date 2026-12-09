@@ -257,6 +257,7 @@
         $('run-grid').hidden = !v && !qcOnly();
         $('run-grid').classList.toggle('solo', !v);
         $('run-left').hidden = !v;
+        $('run-tl').hidden = !v;
         $('run-list').hidden = !v;
         if (!v) return;
         renderTray();
@@ -319,19 +320,20 @@
             const cur = blocks.find(b => b.state === 'running');
             tlTabRun = cur ? cur.id : (blocks.length ? blocks[0].id : null);
         }
-        const L = RV.timelineLayout(blocks, { nowMs: now(), cycleMin: cycle(), minPx: 58 });
+        const cyc = cycle();
+        const L = RV.timelineLayout(blocks, { nowMs: now(), cycleMin: cyc, pxPerMin: 7.4, minPx: 136, gapPx: 6 });
         $('tl-canvas').style.width = L.width + 'px';
         $('timeline').replaceChildren(...blocks.map(b => {
             const at = L.items[b.id];
             const state = held && b.state === 'waiting' ? 'held' : b.state;
-            // a narrow block shows a lab ID's last part (26-1187 -> 1187); the whole run is in its title
-            const text = at.w < 72 && /^[^-\s]+-[^-\s]+$/.test(b.text) ? b.text.split('-').pop() : b.text;
+            const meta = window.GCTrayLogic.timelineBlockMeta(b, cyc);
             return h('li', {
                 className: 'tl-blk' + (b.kind === 'qc' ? ' k-qc' : '') + (hlRun === b.id ? ' hl' : ''), 'data-run': b.id, 'data-state': state,
                 'data-vial': b.vial, 'data-leased': b.leased ? 'true' : null, title: b.title, 'aria-label': b.title,
                 tabindex: b.id === tlTabRun ? '0' : '-1',
                 style: 'left:' + at.x + 'px;width:' + at.w + 'px' + (state === 'running' ? ';--p:' + runFill(b) : '') },
-                h('span', { text }));
+                h('span', { className: 'tl-id', text: b.text }),
+                meta ? h('span', { className: 'tl-meta', text: meta }) : null);
         }));
         $('tl-axis').replaceChildren(...L.ticks.filter(tk => L.now === null || Math.abs(tk.x - L.now) > 40)
             .map(tk => h('span', { className: 'tl-tick', style: 'left:' + tk.x + 'px', text: tk.text })));
@@ -731,6 +733,27 @@
     }
 
     // ── wiring ──────────────────────────────────────────────────────────────
+    // v10.2: Key toggles for the tray and timeline (closed by default, remembered in localStorage)
+    function wireKeyToggle(btnId, panelId, storageKey) {
+        const btn = $(btnId);
+        const panel = $(panelId);
+        if (!btn || !panel) return;
+        let open = false;
+        try { open = localStorage.getItem(storageKey) === '1'; } catch (e) {}
+        function apply() {
+            panel.hidden = !open;
+            btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+        }
+        apply();
+        btn.addEventListener('click', () => {
+            open = !open;
+            apply();
+            try { localStorage.setItem(storageKey, open ? '1' : '0'); } catch (e) {}
+        });
+    }
+    wireKeyToggle('tray-key-btn', 'tray-key-panel', 'gc.run.trayKey');
+    wireKeyToggle('tl-key-btn', 'tl-key-panel', 'gc.run.tlKey');
+
     // the timeline: a person's scroll is kept for a minute; a block lights its vial and says its run
     const tlScroll = $('tl-scroll');
     tlScroll.addEventListener('scroll', () => { if (tlAuto) tlAuto = false; else tlScrolledAt = Date.now(); }, { passive: true });

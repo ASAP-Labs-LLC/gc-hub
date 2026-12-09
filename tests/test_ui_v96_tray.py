@@ -198,14 +198,22 @@ def test_the_timeline_reads_at_a_glance(hub):
         # many runs: the track scrolls inside its card, never the page
         assert sc[0] > sc[1], where
         assert _js(drv, "return document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1;"), where
-        # each run its room, none overlapping, none truncated
+        # each run its room, none overlapping, neither lab ID nor length/time truncated; blocks ~2x taller (v10.2)
         rects = _js(drv, "return Array.from(document.querySelectorAll('#timeline .tl-blk')).map(b => {"
-                         "const r = b.getBoundingClientRect(); const s = b.firstChild;"
-                         "return [r.left, r.right, r.width, s.scrollWidth <= s.clientWidth + 1]; });")
+                         "const r = b.getBoundingClientRect(); const spans = Array.from(b.querySelectorAll('span'));"
+                         "return [r.left, r.right, r.width, r.height, spans.every(s => s.scrollWidth <= s.clientWidth + 1), spans[0].textContent]; });")
         assert len(rects) == _js(drv, "return document.querySelectorAll('#run-rows tr[data-run]').length;") >= 39, where
-        assert all(r[2] >= 47 for r in rects), where
+        assert all(r[2] >= 120 and r[3] >= 58 for r in rects), where
         assert all(rects[i][0] >= rects[i - 1][1] for i in range(1, len(rects))), where
-        assert all(r[3] for r in rects), where
+        assert all(r[4] for r in rects), where
+        assert any(r[5] == "26-1187" for r in rects), where
+        # the timeline sits full width under the tray and run order; its key is behind a toggle (closed by default)
+        if size != PHONE:
+            span = _js(drv, "const g = document.getElementById('run-grid').getBoundingClientRect();"
+                            "const t = document.getElementById('run-tl').getBoundingClientRect();"
+                            "return [t.width, g.width];")
+            assert span[0] >= span[1] - 4, (where, span)
+        assert _js(drv, "return document.getElementById('tray-key-panel').hidden && document.getElementById('tl-key-panel').hidden;") is True, where
         # the run in flight and "now" are in view
         inview = _js(drv, "const s = document.getElementById('tl-scroll').getBoundingClientRect();"
                           "const b = document.querySelector('#timeline .tl-blk[data-state=running]').getBoundingClientRect();"
@@ -221,6 +229,16 @@ def test_the_timeline_reads_at_a_glance(hub):
         _js(drv, "document.querySelector('#timeline .tl-blk[data-run]:nth-child(4)').click();")
         assert _wait(lambda: not _js(drv, "return document.getElementById('tl-tip').hidden;"))
         assert _js(drv, "return document.querySelector('#tray [data-vial=\"4\"]').classList.contains('hl');")
+    # v10.2: Key toggles open and remember their state in localStorage (clean up after)
+    _open(drv, port, "/instruments/gc2/run", size=DESKTOP[1])
+    assert _run_ready(drv)
+    assert _js(drv, "return document.getElementById('tray-key-panel').hidden;") is True
+    _js(drv, "document.getElementById('tray-key-btn').click(); document.getElementById('tl-key-btn').click();")
+    assert _js(drv, "return !document.getElementById('tray-key-panel').hidden && !document.getElementById('tl-key-panel').hidden;") is True
+    _open(drv, port, "/instruments/gc2/run", size=DESKTOP[1])
+    assert _run_ready(drv)
+    assert _js(drv, "return !document.getElementById('tray-key-panel').hidden && !document.getElementById('tl-key-panel').hidden;") is True
+    _js(drv, "localStorage.removeItem('gc.run.trayKey'); localStorage.removeItem('gc.run.tlKey');")
     assert _page_errors(drv) == []
 
 
@@ -283,11 +301,12 @@ def test_review_fixes_focus_marks_and_screen_readers(hub):
                      " return m;")
     assert marks["done"] == ["check", True] and marks["waiting"] == ["none", False]
     assert marks["running"] == ["none", False]
-    assert marks["before-fail"] == ["dot", True]
-    # the dots differ by more than hue: done is a tint in a ring, loaded is solid
-    fills = _js(drv, "const f = s => getComputedStyle(document.querySelector('[data-tray=gc2] .vial[data-state=' + s + '] .v-dot'));"
-                     "return [f('done').fillOpacity, f('done').fill, f('done').stroke, f('waiting').fill, f('waiting').stroke];")
-    assert fills[1] != fills[2] and fills[3] == fills[4]
+    assert marks["before-fail"] == ["query", True]
+    # v10.2: outcome vials are solid green/red with white marks (never colour alone); running is enlarged
+    vial_styles = _js(drv, "const f = s => getComputedStyle(document.querySelector('[data-tray=gc2] .vial[data-state=' + s + '] .v-dot'));"
+                           "const r = s => +document.querySelector('[data-tray=gc2] .vial[data-state=' + s + '] .v-dot').getAttribute('r');"
+                           "return [f('done').fill, f('waiting').fill, r('running') > r('waiting')];")
+    assert vial_styles[0] != vial_styles[1] and vial_styles[2] is True, vial_styles
     # the timeline: one tab stop, the arrows walk it, the tip says the run, a redraw keeps the focus
     _open(drv, port, "/instruments/gc2/run")
     assert _run_ready(drv)

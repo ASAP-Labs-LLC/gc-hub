@@ -60,6 +60,9 @@
     }
     const reduced = () => !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
 
+    const round2 = (v) => Math.round(v * 100) / 100;
+    const KIND_SIZE = 1.25;         // a Blank/QC/CAL letter's size, in vial radii
+
     function vialClass(kind, extra) {
         return 'vial' + (KINDS.includes(kind) ? ' k-' + kind : '') + (extra || '');
     }
@@ -67,14 +70,18 @@
     // the mark inside a vial (review: a state is never told by colour alone)
     function markOf(state) { return (TL.STATE_CUES[state] || TL.STATE_CUES.waiting).mark; }
 
-    /** A legend's vial (the same classes and marks as the tray's). */
+    /** A legend's vial (the same classes, marks and letters as the tray's). */
     function swatch(state, kind) {
         const mark = markOf(state);
-        return svg('svg', { class: 'tray-swatch', viewBox: '-7 -7 14 14', 'aria-hidden': 'true', focusable: 'false' },
+        const r = 7;
+        const letter = TL.vialLetter(state, kind || state);
+        return svg('svg', { class: 'tray-swatch', viewBox: '-10 -10 20 20', 'aria-hidden': 'true', focusable: 'false' },
             svg('g', { class: vialClass(kind), 'data-state': state, 'data-mark': mark },
-                svg('circle', { class: 'v-ring', r: 6.6 }),
-                svg('circle', { class: 'v-dot', r: 4.3 }),
-                svg('path', { class: 'v-mark', d: TL.markPath(mark, 0, 0, 4.3) })));
+                svg('circle', { class: 'v-ring', r: r + 2 }),
+                svg('circle', { class: 'v-dot', r }),
+                svg('text', { class: 'v-kind', x: 0, y: round2(KIND_SIZE * r * TL.CAP_HEIGHT / 2), 'font-size': round2(KIND_SIZE * r),
+                              text: letter }),
+                svg('path', { class: 'v-mark', d: TL.markPath(mark, 0, 0, r) })));
     }
 
     function create(host, opts) {
@@ -103,42 +110,51 @@
             root.setAttribute('viewBox', [-h, -h, geom.view, geom.view].join(' '));
             const vials = svg('g', { class: 'tray-vials' });
             const byVial = new Map();
+            const r = geom.vialR;
+            const kindSize = round2(KIND_SIZE * r);
             for (const p of geom.vials) {
                 const g = svg('g', { class: 'vial', 'data-vial': p.vial, 'data-state': 'empty', tabindex: p.vial === 1 ? 0 : -1,
                                      role: 'img', 'aria-label': 'Vial ' + p.vial + ': empty' },
-                    svg('circle', { class: 'v-hit', cx: p.x, cy: p.y, r: geom.vialR + 2.4 }),
-                    svg('circle', { class: 'v-ring', cx: p.x, cy: p.y, r: geom.vialR + 2.4 }),
-                    svg('circle', { class: 'v-dot', cx: p.x, cy: p.y, r: geom.vialR }),
+                    svg('circle', { class: 'v-hit', cx: p.x, cy: p.y, r: r + 1.5 }),
+                    svg('circle', { class: 'v-ring', cx: p.x, cy: p.y, r: round2(geom.runR + 1.6) }),
+                    svg('circle', { class: 'v-dot', cx: p.x, cy: p.y, r }),
+                    svg('text', { class: 'v-kind', x: p.x, y: round2(p.y + kindSize * TL.CAP_HEIGHT / 2), 'font-size': kindSize }),
                     svg('path', { class: 'v-mark', d: '' }));
                 byVial.set(p.vial, g);
                 vials.appendChild(g);
             }
-            const cursor = svg('circle', { class: 'tray-cursor', r: geom.vialR + 3.4, cx: 0, cy: 0, 'aria-hidden': 'true' });
-            // the run in flight's progress round its vial ("of about N min", the live stage)
-            const progress = svg('circle', { class: 'tray-progress', r: geom.vialR + 2.6, cx: 0, cy: 0, pathLength: 100,
+            const cursor = svg('circle', { class: 'tray-cursor', r: round2(r + 2.4), cx: 0, cy: 0, 'aria-hidden': 'true' });
+            // the run in flight's timer ("of about N min", the live stage): a ring inside its vial,
+            // over a faint track (inside, so it never crowds the vials beside it)
+            const ringR = round2(geom.runR * 0.68);
+            const track = svg('circle', { class: 'tray-progress-track', r: ringR, cx: 0, cy: 0, 'aria-hidden': 'true' });
+            const progress = svg('circle', { class: 'tray-progress', r: ringR, cx: 0, cy: 0, pathLength: 100,
                                              'aria-hidden': 'true' });
+            const labelY = round2(geom.labelSize * TL.CAP_HEIGHT / 2);     // a number's middle on its spot
             const turnG = svg('g', { class: 'tray-turn' },
                 svg('circle', { class: 'tray-disc', r: geom.rOut }),
                 svg('circle', { class: 'tray-hole', r: geom.rIn }),
                 ...geom.lines.map(l => svg('line', { class: 'tray-line', x1: l.x1, y1: l.y1, x2: l.x2, y2: l.y2 })),
-                vials, progress, cursor,
+                vials, track, progress, cursor,
                 svg('g', { class: 'tray-nums', 'aria-hidden': 'true' },
-                    ...geom.labels.map(l => svg('text', { class: 'tray-num', x: l.x, y: l.y, text: l.text }))));
+                    ...geom.labels.map(l => svg('text', { class: 'tray-num', x: l.x, y: round2(l.y + labelY),
+                                                         'font-size': geom.labelSize, text: l.text }))));
             const inj = geom.injector;
             const injector = svg('g', { class: 'tray-injector', 'aria-hidden': 'true' },
-                svg('rect', { x: inj.x - 4, y: inj.y - 4, width: 8, height: 8, rx: 1.5,
+                svg('rect', { x: inj.x - 4.5, y: inj.y - 4.5, width: 9, height: 9, rx: 1.8,
                               transform: 'rotate(' + (-inj.angle) + ' ' + inj.x + ' ' + inj.y + ')' }));
-            const capT = svg('text', { class: 'tray-c-cap', x: 0, y: -17 });
+            const capT = svg('text', { class: 'tray-c-cap', x: 0, y: 0 });
             const numT = svg('text', { class: 'tray-c-num', x: 0, y: 0 });
-            const timeT = svg('text', { class: 'tray-c-time', x: 0, y: 19, 'data-testid': 'tray-timer' });
+            const timeT = svg('text', { class: 'tray-c-time', x: 0, y: 0, 'data-testid': 'tray-timer' });
             const middle = o.runHref
                 ? svg('a', { class: 'tray-center', href: o.runHref, 'data-testid': 'tray-run-link',
                              'aria-label': o.runLabel || 'Open the Run page' },
-                      svg('circle', { class: 'tray-c-hit', r: geom.rIn - 9 }), capT, numT, timeT)
+                      svg('circle', { class: 'tray-c-hit', r: geom.rIn - 4 }), capT, numT, timeT)
                 : svg('g', { class: 'tray-center', 'aria-hidden': 'true' }, capT, numT, timeT);
             if (o.runHref) for (const t of [capT, numT, timeT]) t.setAttribute('aria-hidden', 'true');
             root.replaceChildren(svg('title', { text: o.label || 'The tray' }), turnG, injector, middle);
-            els = { byVial, cursor, capT, numT, timeT, progress, turnG };
+            els = { byVial, cursor, capT, numT, timeT, progress, track, turnG };
+            middleKey = '';
             tabVial = 1;
         }
 
@@ -151,28 +167,64 @@
             if (!animate) requestAnimationFrame(() => requestAnimationFrame(() => host.classList.remove('no-anim')));
         }
 
+        // v10.2: the middle's lines as one group, optically centred in the hole (GCTrayLogic.middleLayout),
+        // each measured by the browser and made smaller only if it would not fit
+        let middleKey = '';
+        const widthAt10 = new Map();
+        function measure(el, text) {
+            const key = el.getAttribute('class') + '|' + text;
+            if (widthAt10.has(key)) return widthAt10.get(key);
+            let w = 0;
+            try {
+                el.textContent = text;
+                el.setAttribute('font-size', 10);
+                w = el.getComputedTextLength();
+            } catch (e) { w = 0; }
+            if (!(w > 0)) return TL.textWidth(text, 10);       // not drawn yet: an estimate (not kept)
+            if (widthAt10.size > 200) widthAt10.clear();
+            widthAt10.set(key, w);
+            return w;
+        }
+        function setMiddle(cap, num, time) {
+            const key = [cap, num, time].join('|');
+            if (key === middleKey && els.capT.textContent === cap) return;
+            const lines = { cap: els.capT, num: els.numT, time: els.timeT };
+            const words = { cap, num, time };
+            const w10 = {};
+            for (const k of Object.keys(lines)) if (words[k]) w10[words[k]] = measure(lines[k], words[k]);
+            const lay = TL.middleLayout(words, geom ? geom.rIn : TL.R_IN, (text, size) => (w10[text] || TL.textWidth(text, 10)) * size / 10);
+            for (const k of Object.keys(lines)) {
+                const el = lines[k];
+                el.textContent = words[k] || '';
+                const at = lay[k];
+                if (at) { el.setAttribute('y', at.y); el.setAttribute('font-size', at.size); }
+            }
+            middleKey = key;
+        }
         function middleText() {
             const v = active !== null ? active : (hl !== null ? hl : current);
             const isCur = v !== null && v === current;
+            let cap;
+            let num;
             if (v !== null && geom && v <= geom.size) {
-                els.capT.textContent = isCur && active === null && hl === null
-                    ? (stage && stage.short ? stage.short : 'Injecting') : 'Vial';
-                els.numT.textContent = String(v);
+                cap = isCur && active === null && hl === null ? (stage && stage.short ? stage.short : 'Injecting') : 'Vial';
+                num = String(v);
             } else {
-                els.capT.textContent = 'Vials';
-                els.numT.textContent = geom ? String(geom.size) : '';
+                cap = 'Vials';
+                num = geom ? String(geom.size) : '';
             }
-            els.timeT.textContent = isCur && stage && stage.timer ? stage.timer : '';
+            setMiddle(cap, num, isCur && stage && stage.timer ? stage.timer : '');
         }
 
         function placeProgress() {
             const p = current !== null && geom && stage && stage.fraction !== null ? geom.vials[current - 1] : null;
             els.progress.classList.toggle('on', !!p);
+            els.track.classList.toggle('on', !!p);
             if (!p) return;
-            els.progress.setAttribute('cx', p.x);
-            els.progress.setAttribute('cy', p.y);
+            for (const c of [els.progress, els.track]) { c.setAttribute('cx', p.x); c.setAttribute('cy', p.y); }
             els.progress.setAttribute('stroke-dasharray', (stage.fraction * 100).toFixed(1) + ' 100');
-            els.progress.setAttribute('transform', 'rotate(-90 ' + p.x + ' ' + p.y + ')');
+            // it starts at 12 o'clock on the screen, however far the tray has turned
+            els.progress.setAttribute('transform', 'rotate(' + round2(-90 - turn) + ' ' + p.x + ' ' + p.y + ')');
         }
 
         function placeCursor() {
@@ -310,7 +362,8 @@
             cells = new Map((s.cells || []).map(c => [c.vial, c]));
             for (const [v, g] of els.byVial) {
                 const c = cellOf(v);
-                g.setAttribute('class', vialClass(c.kind, (hl === v ? ' hl' : '') + (s.current === v ? ' now' : '')));
+                const big = c.state === 'running';        // the vial injecting is a little larger (its timer ring inside)
+                g.setAttribute('class', vialClass(c.kind, (hl === v ? ' hl' : '') + (s.current === v ? ' now' : '') + (big ? ' big' : '')));
                 g.setAttribute('data-state', c.state);
                 const mark = markOf(c.state);
                 if (g.getAttribute('data-mark') !== mark) {
@@ -318,6 +371,13 @@
                     g.setAttribute('data-mark', mark);
                     g.lastChild.setAttribute('d', TL.markPath(mark, p.x, p.y, geom.vialR));
                 }
+                const dot = g.querySelector('.v-dot');
+                const dotR = String(big ? geom.runR : geom.vialR);
+                if (dot.getAttribute('r') !== dotR) dot.setAttribute('r', dotR);
+                // Blank, the QC sample and CAL: their letter while no state mark is there
+                const letter = TL.vialLetter(c.state, c.kind);
+                const kt = g.querySelector('.v-kind');
+                if (kt.textContent !== letter) kt.textContent = letter;
                 const label = (c.text || ('Vial ' + v)) + (v === s.current && s.stage ? '. ' + s.stage.words : '');
                 if (g.getAttribute('aria-label') !== label) g.setAttribute('aria-label', label);
                 if (c.href) g.setAttribute('data-href', c.href); else g.removeAttribute('data-href');

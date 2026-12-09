@@ -1,26 +1,29 @@
-/* tray.css (v9.6): the round sampler tray (static/js/tray.js, GCTrayLogic):
+/* tray.css (v9.6, v10.2): the round sampler tray (static/js/tray.js, GCTrayLogic):
    ChemStation's tray view in the hub's look. Checked tokens only (AA in both
    themes: the numbers are --text-muted on the card, the middle --text on the
-   card; a vial's state is told by fill, ring and size, never colour alone).
+   card; v10.2: bigger solid green/red vials with white marks inside, solid
+   neutral loaded vials with B/Q/C letters, never colour alone).
    Shared by the Run page (and its builder), the Instruments cards and the GC
-   page. The tray turns with --turn (set by tray.js); its numbers turn back so
-   they stay upright; under prefers-reduced-motion it jumps. */
+   page. The tray turns with --turn (set by tray.js); its numbers, marks and
+   letters turn back so they stay upright; under prefers-reduced-motion it jumps. */
 
-.tray-round { position: relative; width: min(100%, 340px); color: var(--text); }
-.tray-round.compact { width: min(100%, 230px); }
+.tray-round { position: relative; width: min(100%, 440px); padding: 0 10px; box-sizing: border-box; color: var(--text); }
+.tray-round.compact { width: min(100%, 260px); padding: 0 8px; }
 .tray-svg { display: block; width: 100%; height: auto; overflow: visible; touch-action: manipulation;
     -webkit-tap-highlight-color: transparent; font-family: var(--font); }
 
 .tray-turn { transform: rotate(var(--turn, 0deg)); transform-origin: 0 0; transition: transform 1.1s var(--ease-std); }
+/* the every-5 numbers: font-size and baseline y are set by tray.js (GCTrayLogic.geometry) */
 .tray-num {
     transform-box: fill-box; transform-origin: center; transform: rotate(calc(-1 * var(--turn, 0deg)));
     transition: transform 1.1s var(--ease-std);
-    font-size: 12px; font-weight: 600; color: var(--text-muted); fill: currentColor;
-    text-anchor: middle; dominant-baseline: central; font-variant-numeric: tabular-nums;
+    font-weight: 600; color: var(--text-muted); fill: currentColor;
+    text-anchor: middle; font-variant-numeric: tabular-nums;
 }
-.tray-round.no-anim .tray-turn, .tray-round.no-anim .tray-num { transition: none; }
+.tray-round.no-anim .tray-turn, .tray-round.no-anim .tray-num,
+.tray-round.no-anim .v-mark, .tray-round.no-anim .v-kind { transition: none; }
 @media (prefers-reduced-motion: reduce) {
-    .tray-turn, .tray-num { transition: none; }
+    .tray-turn, .tray-num, .v-mark, .v-kind { transition: none; }
 }
 
 .tray-disc { fill: var(--bg-sunken); stroke: var(--border-strong); stroke-width: 1; vector-effect: non-scaling-stroke; }
@@ -30,65 +33,78 @@
 /* the fixed injector mark, at vial 1's spoke by the hole (ChemStation's turret square) */
 .tray-injector rect { fill: var(--accent); }
 
-/* the middle: the vial pointed at, else the one injecting, else the tray's size; a link
-   to the Run page on the cards and the GC page */
-.tray-c-cap { font-size: 11px; color: var(--text-muted); fill: currentColor; text-anchor: middle; dominant-baseline: central; }
-.tray-c-num { font-size: 24px; font-weight: 650; color: var(--text); fill: currentColor; text-anchor: middle;
-    dominant-baseline: central; font-variant-numeric: tabular-nums; }
-.tray-c-time { font-size: 11px; font-weight: 600; color: var(--text); fill: currentColor; text-anchor: middle;
-    dominant-baseline: central; font-variant-numeric: tabular-nums; }
+/* the middle: optically centred in the hole (GCTrayLogic.middleLayout sets baseline y and
+   font-size); a link to the Run page on the cards and the GC page */
+.tray-c-cap { font-weight: 550; color: var(--text-muted); fill: currentColor; text-anchor: middle; }
+.tray-c-num { font-weight: 700; color: var(--text); fill: currentColor; text-anchor: middle;
+    font-variant-numeric: tabular-nums; }
+.tray-c-time { font-weight: 600; color: var(--text); fill: currentColor; text-anchor: middle;
+    font-variant-numeric: tabular-nums; }
 .tray-c-hit { fill: transparent; }
-/* the run in flight's progress, round its vial */
-.tray-progress { fill: none; stroke: var(--text); stroke-width: 1.8; stroke-linecap: round; opacity: 0; pointer-events: none; }
+
+/* the run in flight's timer ring, drawn inside its enlarged vial over a faint track */
+.tray-progress-track { fill: none; stroke: var(--text-inverse); stroke-width: 1.5; opacity: 0; pointer-events: none; }
+.tray-progress-track.on { opacity: 0.28; }
+.tray-progress { fill: none; stroke: var(--text-inverse); stroke-width: 1.65; stroke-linecap: round; opacity: 0; pointer-events: none; }
 .tray-progress.on { opacity: 1; }
+
 a.tray-center { cursor: pointer; outline: none; }
 a.tray-center:hover .tray-c-hit { fill: var(--bg-hover); }
 a.tray-center:focus-visible .tray-c-hit { stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; }
 
-/* ── a vial: a dot, a kind's ring (Blank dashed, QC thick, CAL dotted), a hit area ── */
+/* ── a vial: solid outcome fills, white marks, B/Q/C letters, injecting halo ── */
 .vial { outline: none; }
 .vial[data-href] { cursor: pointer; }
 .v-hit { fill: transparent; }
+/* empty: faint outline */
 .v-dot { fill: none; stroke: var(--text-muted); stroke-width: 1; vector-effect: non-scaling-stroke;
     transition: r var(--t-base) var(--ease-std); }
 .v-ring { fill: none; stroke: none; pointer-events: none; }
-/* every state is told by more than its colour (GCTrayLogic.STATE_CUES): a fill (none,
-   a tint, solid), a ring, a mark inside, a size */
-/* loaded, waiting for its turn: a solid dot */
+
+/* loaded, waiting (including Blank / QC / CAL, which add their letter inside): solid neutral */
 .vial[data-state="waiting"] .v-dot, .vial[data-state="loaded"] .v-dot, .vial[data-state="blank"] .v-dot,
-.vial[data-state="qc"] .v-dot, .vial[data-state="cal"] .v-dot { fill: var(--ink); stroke: var(--ink); }
-/* waiting while QC only holds the samples: a tint in a dashed ring */
-.vial[data-state="qc-only-wait"] .v-dot { fill: var(--warn-soft); stroke: var(--warn); stroke-width: 2; stroke-dasharray: 2 1.5; }
-/* done: a tint in a ring, with a check */
-.vial[data-state="done"] .v-dot { fill: var(--good-soft); stroke: var(--st-final); stroke-width: 2; }
-/* ran before a failed QC: a tint in a thick ring, with a dot */
-.vial[data-state="before-fail"] .v-dot { fill: var(--warn-soft); stroke: var(--warn); stroke-width: 2.5; }
-/* a QC that failed: solid, with a cross */
-.vial[data-state="qc-fail"] .v-dot { fill: var(--st-error); stroke: var(--st-error); }
-/* needs a person; two runs on one vial (the builder): a tint in a thick ring, with "!" */
-.vial[data-state="problem"] .v-dot, .vial[data-state="clash"] .v-dot { fill: var(--bad-soft); stroke: var(--bad); stroke-width: 2.5; }
-/* the marks, upright however the tray has turned */
-.v-mark { fill: none; stroke: none; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke;
-    pointer-events: none; transform-box: fill-box; transform-origin: center; transform: rotate(calc(-1 * var(--turn, 0deg)));
-    transition: transform 1.1s var(--ease-std); }
-.vial[data-mark="check"] .v-mark { stroke: var(--st-final); }
-.vial[data-mark="cross"] .v-mark { stroke: var(--text-inverse); }
-.vial[data-mark="bang"] .v-mark { stroke: var(--bad); stroke-width: 1.6; }
-.vial[data-mark="dot"] .v-mark { fill: var(--warn); }
-.tray-round.no-anim .v-mark { transition: none; }
-@media (prefers-reduced-motion: reduce) { .v-mark { transition: none; } }
-/* the kind's ring */
-.vial.k-blank .v-ring, .vial[data-state="blank"] .v-ring { stroke: var(--text); stroke-width: 1; stroke-dasharray: 2 1.6; vector-effect: non-scaling-stroke; }
-.vial.k-qc .v-ring, .vial[data-state="qc"] .v-ring { stroke: var(--text); stroke-width: 2; vector-effect: non-scaling-stroke; }
-.vial.k-cal .v-ring, .vial[data-state="cal"] .v-ring { stroke: var(--text); stroke-width: 2.2; stroke-dasharray: 0.1 2.6;
-    stroke-linecap: round; vector-effect: non-scaling-stroke; }
-/* injecting now: larger, the accent, a halo */
-.vial[data-state="running"] .v-dot { fill: var(--accent); stroke: var(--accent); r: 5.6px; }
-.vial[data-state="running"] .v-ring { stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; opacity: 0.55; }
+.vial[data-state="qc"] .v-dot, .vial[data-state="cal"] .v-dot {
+    fill: var(--vial-loaded); stroke: var(--vial-loaded); stroke-width: 0;
+}
+/* waiting while QC only holds the samples: amber tint in a dashed ring, with pause mark */
+.vial[data-state="qc-only-wait"] .v-dot {
+    fill: var(--warn-soft); stroke: var(--warn); stroke-width: 1.8; stroke-dasharray: 2.5 1.8;
+    vector-effect: non-scaling-stroke;
+}
+/* done: solid green vial, with a white check */
+.vial[data-state="done"] .v-dot { fill: var(--vial-good); stroke: var(--vial-good); stroke-width: 0; }
+/* failed QC, needs a person, ran before a failed QC, clash: solid red vials, each with its own white mark */
+.vial[data-state="qc-fail"] .v-dot, .vial[data-state="problem"] .v-dot,
+.vial[data-state="before-fail"] .v-dot, .vial[data-state="clash"] .v-dot {
+    fill: var(--vial-bad); stroke: var(--vial-bad); stroke-width: 0;
+}
+/* injecting now: enlarged by tray.js (runR), accent fill, subtle pulsing halo */
+.vial[data-state="running"] .v-dot { fill: var(--accent); stroke: var(--accent); stroke-width: 0; }
+.vial[data-state="running"] .v-ring { stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; opacity: 0.5; }
 @media (prefers-reduced-motion: no-preference) {
     .vial[data-state="running"] .v-ring { animation: tray-pulse 1.6s var(--ease-std) infinite; }
 }
-@keyframes tray-pulse { 50% { opacity: 0.15; } }
+@keyframes tray-pulse { 50% { opacity: 0.14; } }
+
+/* Blank (B), QC sample (Q) and CAL (C) letters inside waiting / running vials, kept upright */
+.v-kind {
+    fill: var(--text-inverse); font-weight: 700; text-anchor: middle; pointer-events: none;
+    transform-box: fill-box; transform-origin: center; transform: rotate(calc(-1 * var(--turn, 0deg)));
+    transition: transform 1.1s var(--ease-std);
+}
+.v-kind:empty { display: none; }
+
+/* the marks inside outcome vials (never colour alone), kept upright; scaled in SVG units */
+.v-mark {
+    fill: none; stroke: none; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round;
+    pointer-events: none; transform-box: fill-box; transform-origin: center;
+    transform: rotate(calc(-1 * var(--turn, 0deg))); transition: transform 1.1s var(--ease-std);
+}
+.vial[data-mark="check"] .v-mark { stroke: var(--vial-mark); }
+.vial[data-mark="cross"] .v-mark { stroke: var(--vial-mark); }
+.vial[data-mark="bang"] .v-mark { stroke: var(--vial-mark); stroke-width: 1.85; }
+.vial[data-mark="query"] .v-mark { stroke: var(--vial-mark); stroke-width: 1.55; }
+.vial[data-mark="pause"] .v-mark { stroke: var(--warn); stroke-width: 1.75; }
 
 /* the vial pointed at, focused, or lit by a run row: the focus ring's look */
 .tray-cursor { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; opacity: 0; pointer-events: none; }
@@ -119,7 +135,7 @@ a.tray-center:focus-visible .tray-c-hit { stroke: var(--accent); stroke-width: 2
 @media (prefers-reduced-motion: reduce) { .stage-bar > span { transition: none; } }
 
 /* a legend's vial */
-.tray-swatch { width: 16px; height: 16px; flex: none; display: block; }
+.tray-swatch { width: 18px; height: 18px; flex: none; display: block; }
 
 /* ── the compact sampler (Instruments cards, the GC page): the tray, then its line ── */
 .sampler { position: relative; z-index: 1; display: grid; justify-items: center; gap: var(--s2); }
@@ -136,7 +152,7 @@ a.tray-center:focus-visible .tray-c-hit { stroke: var(--accent); stroke-width: 2
 .sampler-card .bar { display: flex; align-items: center; gap: var(--s3); margin-bottom: var(--s3); }
 .sampler-card .bar h2 { font-size: var(--fs-lg); margin: 0; }
 .sampler-card .bar .spacer { flex: 1; }
-.sampler-card .tray-round.compact { width: min(100%, 280px); }
+.sampler-card .tray-round.compact { width: min(100%, 300px); }
 @media (min-width: 760px) {
     .sampler-card .sampler { grid-template-columns: auto minmax(0, 1fr); justify-items: start; align-items: center; gap: var(--s5); }
     .sampler-card .sampler-side { justify-items: start; }

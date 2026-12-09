@@ -60,6 +60,11 @@
     --st-held:       #b45309;
     --st-error:      #b91c1c;
     --st-working:    var(--ink);
+    /* Round tray vials (v10.2): solid green done, solid red problem/failed, solid neutral loaded, white marks */
+    --vial-good:     #15803d;
+    --vial-bad:      #dc2626;
+    --vial-loaded:   #475569;
+    --vial-mark:     #ffffff;
     /* status pill text on its soft tint (AA: 4.5:1 over the tint) */
     --pill-final-fg: #166534;
     --pill-held-fg:  #92400e;
@@ -170,6 +175,10 @@
     --st-final:      #4ade80;
     --st-held:       #facc15;
     --st-error:      #f87171;
+    --vial-good:     #16863f;
+    --vial-bad:      #dc2626;
+    --vial-loaded:   #94a3b8;
+    --vial-mark:     #ffffff;
     --pill-final-fg: #4ade80;
     --pill-held-fg:  #facc15;
     --pill-error-fg: #fca5a5;
