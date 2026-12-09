@@ -235,12 +235,24 @@ def api_labvision_samples():
     ``sign_in`` and the page offers ``POST /api/labvision/sign-in``.
     v10.2: ``?instrument=<id>`` asks for that GC's chosen tests (without it,
     as a page from before v10.2 asks: ``D2887_TESTS``); the answer names them
-    in ``tests``."""
-    raw = request.args.get("date") or ""
-    try:
-        day = date.fromisoformat(raw)
-    except ValueError:
-        raise BadRequest("date must be YYYY-MM-DD") from None
+    in ``tests``.
+    v10.5.1: accepts either ``?date=YYYY-MM-DD`` or ``?start=YYYY-MM-DD&end=YYYY-MM-DD``,
+    expands LabVision's own merged test aliases (``/api/viewer-config`` +
+    ``/api/catalog``), and merges pending add-on/rerun samples (``/api/reruns``)."""
+    raw_start = request.args.get("start") or ""
+    raw_end = request.args.get("end") or ""
+    raw_date = request.args.get("date") or ""
+    if raw_start or raw_end:
+        try:
+            start_day = date.fromisoformat(raw_start)
+            end_day = date.fromisoformat(raw_end or raw_start)
+        except ValueError:
+            raise BadRequest("start and end must be YYYY-MM-DD") from None
+    else:
+        try:
+            start_day = end_day = date.fromisoformat(raw_date)
+        except ValueError:
+            raise BadRequest("date must be YYYY-MM-DD") from None
     iid = request.args.get("instrument") or None
     db = _db()
     if iid is not None:
@@ -248,7 +260,9 @@ def api_labvision_samples():
         tests = labvision_choice.tests_for(iid, db=db)
     else:
         tests = labvision.D2887_TESTS
-    out = labvision.samples_for_date(day, db=db, tests=tests, **_labvision_sign_in())
+    out = labvision.samples_for_range(start_day, end_day, db=db, tests=tests,
+                                      expand_aliases=True, include_reruns=True,
+                                      **_labvision_sign_in())
     return _ok(dict(out, tests=list(tests), instrument_id=iid))
 
 

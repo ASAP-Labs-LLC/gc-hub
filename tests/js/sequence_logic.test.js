@@ -374,4 +374,45 @@ module.exports = (t) => {
     // the size limits, built here (Python refuses them too): a text over 1,000,000 characters
     t.eq(SL.parseCsv('A'.repeat(1000001)), { rows: [], errors: ['The file is too large (more than 1,000,000 characters).'] });
     t.eq(SL.parseCsv(null), { rows: [], errors: ['The file is not text.'] });
+
+    // ── v10.5.1: sample range expansion (4438-4442 -> 5 samples) ──────────
+    t.eq(SL.expandSampleToken('4438-4442').names, ['4438', '4439', '4440', '4441', '4442']);
+    t.eq(SL.expandSampleToken('4438-4442').expanded, true);
+    t.eq(SL.expandSampleToken('44569-44575').names, ['44569', '44570', '44571', '44572', '44573', '44574', '44575']);
+    t.eq(SL.expandSampleToken('4438 - 4440').names, ['4438', '4439', '4440']);
+    t.eq(SL.expandSampleToken('0438-0441').names, ['0438', '0439', '0440', '0441']);
+    t.eq(SL.expandSampleToken('999-1002').names, ['999', '1000', '1001', '1002']);
+    // Explicit separators: "..", " to ", en-dash
+    t.eq(SL.expandSampleToken('4438..4440').names, ['4438', '4439', '4440']);
+    t.eq(SL.expandSampleToken('4438 to 4440').names, ['4438', '4439', '4440']);
+    t.eq(SL.expandSampleToken('4438–4440').names, ['4438', '4439', '4440']);
+    // Prefixed ranges (full prefix or shorthand suffix)
+    t.eq(SL.expandSampleToken('26-1183..1185').names, ['26-1183', '26-1184', '26-1185']);
+    t.eq(SL.expandSampleToken('26-1183..26-1185').names, ['26-1183', '26-1184', '26-1185']);
+    t.eq(SL.expandSampleToken('120826-44569..44571').names, ['120826-44569', '120826-44570', '120826-44571']);
+    t.eq(SL.expandSampleToken('120826-44569-120826-44571').names, ['120826-44569', '120826-44570', '120826-44571']);
+    t.eq(SL.expandSampleToken('120826-44569-44571').names, ['120826-44569', '120826-44570', '120826-44571']);
+    // Single hyphenated Lab IDs MUST NEVER be expanded
+    for (const single of ['26-1183', '26-30', '120826-44518', '010826-44518', '010826-144518', '2026-44518', 'AF26', 'Tank 4 Diesel']) {
+        const res = SL.expandSampleToken(single);
+        t.eq(res.names, [single]);
+        t.eq(res.expanded, false);
+        t.eq(res.error, null);
+    }
+    // Reversed explicit range and oversized range report clear errors
+    t.eq(SL.expandSampleToken('4442..4438').names, []);
+    t.eq(!!SL.expandSampleToken('4442..4438').error, true);
+    t.eq(SL.expandSampleToken('4438-4700').names, []);
+    t.eq(/at most 200/.test(SL.expandSampleToken('4438-4700').error), true);
+    // Mixed input with commas and line breaks
+    const mixed = SL.expandSampleInput('4438-4440, 26-1183\n4450..4451');
+    t.eq(mixed.names, ['4438', '4439', '4440', '26-1183', '4450', '4451']);
+    t.eq(mixed.expandedCount, 2);
+    t.eq(mixed.errors, []);
+    // Live preview text: quiet on single IDs, informative on ranges and errors
+    t.eq(SL.rangePreviewText('26-1183'), { text: '', bad: false });
+    t.eq(SL.rangePreviewText('120826-44518'), { text: '', bad: false });
+    t.eq(SL.rangePreviewText('4438-4442'), { text: '4438–4442 → 5 samples (Enter to add)', bad: false });
+    t.eq(SL.rangePreviewText('4438-4442, 4450'), { text: '6 samples ready (Enter to add)', bad: false });
+    t.eq(SL.rangePreviewText('4442..4438').bad, true);
 };

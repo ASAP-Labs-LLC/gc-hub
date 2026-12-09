@@ -132,6 +132,133 @@
         return src.split(/[\r\n,;\t]/).map(trim).filter(Boolean);
     }
 
+    // ── v10.5.1: sample range expansion (e.g. 4438-4442 -> 5 samples) ──────
+    // Safely expands numeric ranges while NEVER mangling hyphenated single Lab IDs
+    // such as "26-1183" (2-digit year prefix) or "120826-44518" (date prefix > ID).
+    const EXPLICIT_RANGE_RE = /^(.+?)(?:\s*\.\.\s*|\s+to\s+|\s*[–—]\s*)(.+)$/i;
+    const SAME_PREFIX_HYPHEN_RE = /^([A-Za-z0-9_.]*-)(\d+)-\1(\d+)$/;
+    const PREFIXED_SHORT_HYPHEN_RE = /^([A-Za-z0-9_.]*-)(\d{3,})-(\d{3,})$/;
+    const BARE_HYPHEN_RANGE_RE = /^(\d{3,})\s*-\s*(\d{3,})$/;
+    const TRAILING_NUM_RE = /^(.*?)(\d+)$/;
+    const BARE_ERROR_CEIL = 2000;
+
+    function _expandBounds(prefix, ls, rs, raw, maxExpand) {
+        const a = parseInt(ls, 10);
+        const b = parseInt(rs, 10);
+        if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b)) {
+            return { names: [raw], expanded: false, label: '', error: null };
+        }
+        if (b < a) {
+            return { names: [], expanded: false, label: '',
+                     error: 'Range "' + raw + '" goes backwards (' + ls + ' to ' + rs + ').' };
+        }
+        const count = b - a + 1;
+        if (count > maxExpand) {
+            return { names: [], expanded: false, label: '',
+                     error: 'Range "' + raw + '" has ' + count + ' samples (at most ' + maxExpand + ').' };
+        }
+        const pad = ls.length > 1 && ls[0] === '0' ? Math.max(ls.length, rs.length) : 0;
+        const names = [];
+        for (let n = a; n <= b; n++) {
+            const digits = pad ? String(n).padStart(pad, '0') : String(n);
+            names.push(prefix + digits);
+        }
+        return {
+            names,
+            expanded: count > 1,
+            label: names[0] + '–' + names[names.length - 1],
+            error: null,
+        };
+    }
+
+    function _looksLikeHyphenBounds(ls, rs) {
+        const a = parseInt(ls, 10);
+        const b = parseInt(rs, 10);
+        if (!(a < b)) return false;
+        if (ls.length === rs.length) return true;
+        // Power-of-10 crossing without leading zero, e.g. 999-1002
+        return rs.length === ls.length + 1 && ls[0] !== '0';
+    }
+
+    /** Expand one Lab ID or sample range token into {names, expanded, label, error}. */
+    function expandSampleToken(token, maxExpand) {
+        const cap = Number.isInteger(maxExpand) && maxExpand > 0 ? maxExpand : MAX_RUNS;
+        const raw = typeof token === 'string' ? trim(token) : '';
+        if (!raw) return { names: [], expanded: false, label: '', error: null };
+
+        // 1. Explicit range separators: "..", " to ", en/em dash
+        const em = EXPLICIT_RANGE_RE.exec(raw);
+        if (em) {
+            const left = trim(em[1]);
+            const right = trim(em[2]);
+            const ml = TRAILING_NUM_RE.exec(left);
+            const mr = TRAILING_NUM_RE.exec(right);
+            if (ml && mr && (mr[1] === ml[1] || mr[1] === '')) {
+                return _expandBounds(ml[1], ml[2], mr[2], raw, cap);
+            }
+        }
+
+        // 2. Repeated-prefix hyphen range: 120826-44569-120826-44575 or 26-1183-26-1187
+        const sp = SAME_PREFIX_HYPHEN_RE.exec(raw);
+        if (sp) {
+            const a = parseInt(sp[2], 10);
+            const b = parseInt(sp[3], 10);
+            if (a < b) return _expandBounds(sp[1], sp[2], sp[3], raw, cap);
+        }
+
+        // 3. Shorthand prefixed hyphen range: 120826-44569-44575 or 26-1183-1187
+        const ps = PREFIXED_SHORT_HYPHEN_RE.exec(raw);
+        if (ps && _looksLikeHyphenBounds(ps[2], ps[3])) {
+            const count = parseInt(ps[3], 10) - parseInt(ps[2], 10) + 1;
+            if (count <= BARE_ERROR_CEIL) return _expandBounds(ps[1], ps[2], ps[3], raw, cap);
+        }
+
+        // 4. Bare numeric hyphen range: 4438-4442, 44569-44575, 0438-0442, 999-1002
+        const bh = BARE_HYPHEN_RANGE_RE.exec(raw);
+        if (bh && _looksLikeHyphenBounds(bh[1], bh[2])) {
+            const count = parseInt(bh[2], 10) - parseInt(bh[1], 10) + 1;
+            if (count <= BARE_ERROR_CEIL) return _expandBounds('', bh[1], bh[2], raw, cap);
+        }
+
+        return { names: [raw], expanded: false, label: '', error: null };
+    }
+
+    /** Split typed/pasted input (preserving splitPaste rules) and expand any sample ranges. */
+    function expandSampleInput(text, maxExpand) {
+        const cap = Number.isInteger(maxExpand) && maxExpand > 0 ? maxExpand : MAX_RUNS;
+        const tokens = splitPaste(text);
+        const names = [];
+        const rangeLabels = [];
+        const errors = [];
+        let expandedCount = 0;
+        for (const tok of tokens) {
+            const res = expandSampleToken(tok, cap);
+            if (res.error) {
+                errors.push(res.error);
+                continue;
+            }
+            if (res.expanded) {
+                expandedCount += 1;
+                if (res.label) rangeLabels.push(res.label);
+            }
+            for (const n of res.names) names.push(n);
+        }
+        return { names, expandedCount, rangeLabels, errors };
+    }
+
+    /** Live inline preview text for the scan box while typing a range (quiet for single IDs). */
+    function rangePreviewText(text, maxExpand) {
+        const parsed = expandSampleInput(text, maxExpand);
+        if (parsed.errors.length) return { text: parsed.errors[0], bad: true };
+        if (!parsed.expandedCount) return { text: '', bad: false };
+        const n = parsed.names.length;
+        const noun = n === 1 ? 'sample' : 'samples';
+        if (parsed.expandedCount === 1 && parsed.rangeLabels.length === 1 && splitPaste(text).length === 1) {
+            return { text: parsed.rangeLabels[0] + ' → ' + n + ' ' + noun + ' (Enter to add)', bad: false };
+        }
+        return { text: n + ' ' + noun + ' ready (Enter to add)', bad: false };
+    }
+
     /** The records Python's csv.reader gives (excel dialect): RFC 4180 quotes, a
         doubled quote inside quotes, text after a closing quote joins the cell, a
         quote inside an unquoted cell is literal, a line break inside quotes stays,
@@ -552,7 +679,7 @@
     const api = {
         RUN_KINDS, REUSABLE, MAX_RUNS, DEFAULT_CYCLE_MIN, SETTINGS_DEFAULTS,
         isVial, withDefaults, assignVials, vialForInsert, insertVials,
-        splitPaste, parseCsv,
+        splitPaste, expandSampleToken, expandSampleInput, rangePreviewText, parseCsv,
         clock12, hubClock, whenText, durationText, cycleOf, buildDuration,
         nameFor, draftRuns, rowsFromRuns, startRows, checkBody,
         addRows, removeRow, moveRow, insertBelow, markerText, parseVialInput,

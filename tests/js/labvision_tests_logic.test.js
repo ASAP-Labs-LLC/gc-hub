@@ -121,4 +121,32 @@ module.exports = function (t) {
     t.eq(L.sampleTests(['D2887', 'D86'], ['D2887']), '');
     t.eq(L.sampleTests(null, ['D2887', 'D86']), '');
     t.eq(L.sampleTests(['d2887'], ['D2887', 'D86']), 'd2887');
+
+    // v10.5.1: compact saved line (>3 tests) and compact per-row test badges
+    t.eq(L.savedLine('GC-1', ['D2887', 'D2887 Ext.', 'D86']), 'Saved for GC-1: D2887, D2887 Ext., D86.');
+    t.eq(L.savedLine('GC-1', ['A', 'B', 'C', 'D']), 'Saved for GC-1: 4 tests.');
+    t.eq(L.shortTestFamily('ASTM D2887/D86 - Distillation in Petroleum Products, 10% Recovery'), 'D2887/D86');
+    t.eq(L.shortTestFamily('Distillation in Petroleum Products, IBP'), 'Distillation');
+    t.eq(L.shortTestFamily('Distillation in Biodiesel, 90% recovery'), 'Biodiesel Dist');
+    t.eq(L.shortTestFamily('90% Recovery'), 'Distillation');
+    const astmCuts = [
+        'ASTM D2887/D86 - Distillation in Petroleum Products',
+        'ASTM D2887/D86 - Distillation in Petroleum Products, IBP',
+        'ASTM D2887/D86 - Distillation in Petroleum Products, 10% Recovery',
+        'ASTM D2887/D86 - Distillation in Petroleum Products, 50% Recovery',
+        'ASTM D2887/D86 - Distillation in Petroleum Products, 90% Recovery',
+        'ASTM D2887/D86 - Distillation in Petroleum Products, FBP',
+    ];
+    const sum = L.summarizeSampleTests(astmCuts, astmCuts.concat(['D2887']), []);
+    t.eq(sum.badge, 'D2887/D86 (6)');
+    t.eq(sum.title, astmCuts.join(', '));
+    // Alias-matched sample summarizes cleanly even when raw test name is the non-ASTM alias
+    const aliasSum = L.summarizeSampleTests(
+        ['Distillation in Petroleum Products, IBP', 'Distillation in Petroleum Products, 90% Recovery'],
+        ['ASTM D2887/D86 - Distillation in Petroleum Products, IBP'],
+        ['Distillation in Petroleum Products, IBP', 'Distillation in Petroleum Products, 90% Recovery']
+    );
+    t.eq(aliasSum.badge, 'Distillation (2)');
+    // Single chosen test without aliases keeps rows clutter-free
+    t.eq(L.summarizeSampleTests(['D2887'], ['D2887'], []), { badge: '', title: 'D2887' });
 };

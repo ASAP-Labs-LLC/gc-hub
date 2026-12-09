@@ -67,6 +67,7 @@ import threading
 import time
 import unicodedata
 import urllib.request
+import zlib
 from datetime import datetime, timezone
 from typing import Callable, Mapping, Optional
 
@@ -342,7 +343,29 @@ def _request_once(url: str, method: str, data, headers, timeout: float, max_byte
                 raise _Unreadable("answer too large")
         if getattr(resp, "length", None):
             raise _Unreadable(f"answer ended {resp.length} bytes short")
-    return b"".join(chunks)
+        raw = b"".join(chunks)
+        enc = (resp.headers.get("Content-Encoding") or "").lower()
+        if "gzip" in enc:
+            dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            out_chunks, out_total = [], 0
+            try:
+                for chunk in chunks:
+                    if time.monotonic() > deadline:
+                        raise TimeoutError("read deadline")
+                    part = dec.decompress(chunk, max_bytes - out_total + 1)
+                    out_total += len(part)
+                    if out_total > max_bytes or dec.unconsumed_tail:
+                        raise _Unreadable("answer too large")
+                    out_chunks.append(part)
+                tail = dec.flush(max_bytes - out_total + 1)
+                out_total += len(tail)
+                if out_total > max_bytes:
+                    raise _Unreadable("answer too large")
+                out_chunks.append(tail)
+            except zlib.error as exc:
+                raise _Unreadable(f"bad gzip: {exc}") from None
+            return b"".join(out_chunks)
+    return raw
 
 
 def fetch_bytes(url: str, *, method: str = "GET", data: Optional[bytes] = None,

@@ -433,3 +433,207 @@ def test_normalise_always_sorts_samples_low_to_high():
     ]
     assert next(r for r in got if r["lab_id"] == "44288")["tests"] == ["D2887", "D2887 Ext."]
 
+
+# ── v10.5.1: alias expansion, pending reruns, date ranges, gzip ─────────────
+
+def test_alias_expansion_catches_non_astm_distillation_aliases():
+    """Real ASAPSV1 LabViewer config + catalog: picking ASTM D2887/D86 tests
+    automatically expands to LabVision's merged non-ASTM aliases so samples
+    logged under 'Distillation in Petroleum Products*' or 'Distillation in
+    Biodiesel, 90% recovery' or 'IBP' are never missed."""
+    vcfg = {
+        "column_rules": {
+            "groups": [
+                {"name": "Dist - IBP", "methods": [
+                    "ASTM D2887/D86 - Distillation in Petroleum Products, IBP",
+                    "Distillation in Petroleum Products, IBP",
+                    "IBP",
+                    "Distillation in Petroleum Products",
+                ]},
+                {"name": "Dist - 90%", "methods": [
+                    "90% Recovery",
+                    "ASTM D2887/D86 - Distillation in Petroleum Products, 90% Recovery",
+                    "Distillation in Biodiesel, 90% recovery",
+                    "Distillation in Petroleum Products, 90% Recovery",
+                ]},
+            ],
+            "hidden": [
+                "ASTM D2887/D86 - Distillation in Petroleum Products, 20% Recovery",
+                "Distillation in Petroleum Products, 20% Recovery",
+            ],
+        },
+        "column_merges": {
+            "ASTM D2887/D86 - Distillation in Petroleum Products, FBP": [
+                "Distillation in Petroleum Products, FBP", "FBP",
+            ],
+        },
+    }
+    cat = {
+        "legacy_names": [
+            {"alias": "ASTM D2887/D86 - Distillation in Petroleum Products, 5% Recovery", "column_id": 10},
+            {"alias": "Distillation in Petroleum Products, 5% Recovery", "column_id": 10},
+        ],
+    }
+    alias_map, known = labvision.build_alias_map(vcfg, cat)
+    chosen = (
+        "ASTM D2887/D86 - Distillation in Petroleum Products, IBP",
+        "ASTM D2887/D86 - Distillation in Petroleum Products, 5% Recovery",
+        "ASTM D2887/D86 - Distillation in Petroleum Products, 20% Recovery",
+        "ASTM D2887/D86 - Distillation in Petroleum Products, 90% Recovery",
+        "ASTM D2887/D86 - Distillation in Petroleum Products, FBP",
+        "D2887",
+    )
+    expanded = labvision.expand_test_aliases(chosen, alias_map, available_names=known)
+    # Chosen tests stay first in original order
+    assert expanded[:len(chosen)] == chosen
+    for expected in (
+        "Distillation in Petroleum Products",
+        "Distillation in Petroleum Products, IBP",
+        "IBP",
+        "Distillation in Petroleum Products, 5% Recovery",
+        "Distillation in Petroleum Products, 20% Recovery",
+        "Distillation in Petroleum Products, 90% Recovery",
+        "Distillation in Biodiesel, 90% recovery",
+        "90% Recovery",
+        "Distillation in Petroleum Products, FBP",
+        "FBP",
+    ):
+        assert expected in expanded, f"missing alias {expected!r}"
+
+
+def test_samples_for_range_expands_aliases_and_merges_pending_reruns(cshub, monkeypatch):
+    """End-to-end against a rich stub serving /api/viewer-config, /api/catalog,
+    /api/reruns, and gzipped /api/samples."""
+    import gzip
+    from urllib.parse import parse_qs, urlsplit
+
+    calls = []
+
+    class RichHandler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _json(self, code, obj, use_gzip=False):
+            raw = json.dumps(obj).encode("utf-8")
+            hdrs = {}
+            if use_gzip and "gzip" in (self.headers.get("Accept-Encoding") or ""):
+                raw = gzip.compress(raw)
+                hdrs["Content-Encoding"] = "gzip"
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            for k, v in hdrs.items():
+                self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):  # noqa: N802
+            calls.append(self.path)
+            u = urlsplit(self.path)
+            if u.path == "/api/viewer-config":
+                return self._json(200, {
+                    "column_rules": {"groups": [{"name": "Dist - IBP", "methods": [
+                        "ASTM D2887/D86 - Distillation in Petroleum Products, IBP",
+                        "Distillation in Petroleum Products, IBP",
+                    ]}]},
+                })
+            if u.path == "/api/catalog":
+                return self._json(200, {"legacy_names": []})
+            if u.path == "/api/reruns":
+                return self._json(200, {"reruns": [
+                    {"lab_id": "120526-44100", "test_name": "Distillation in Petroleum Products, IBP",
+                     "run_kind": "addon", "created_at": "2026-12-09 09:30:00"},
+                    {"lab_id": "120526-44101", "test_name": "Flash Point",
+                     "run_kind": "addon", "created_at": "2026-12-09 09:30:00"},
+                ]})
+            if u.path == "/api/samples":
+                qs = parse_qs(u.query)
+                asked = set(qs.get("test", []))
+                all_rows = [
+                    {"sample_id": "120826-44565", "customer": "Secret Co",
+                     "test": "ASTM D2887/D86 - Distillation in Petroleum Products, IBP",
+                     "received_at": "2026-12-08 10:00:00", "status": "Pending", "result": ""},
+                    {"sample_id": "120826-44569", "customer": "Other Co",
+                     "test": "Distillation in Petroleum Products, IBP",
+                     "received_at": "2026-12-08 11:00:00", "status": "Pending", "result": ""},
+                    {"sample_id": "120826-44570", "customer": "Other Co",
+                     "test": "Distillation in Petroleum Products, IBP",
+                     "received_at": "2026-12-08 11:05:00", "status": "Resulted", "result": "155.2"},
+                ]
+                rows = [r for r in all_rows if r["test"] in asked]
+                return self._json(200, {"samples": rows}, use_gzip=True)
+            return self._json(404, {"error": "not found"})
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), RichHandler)
+    srv.daemon_threads = True
+    url = f"http://127.0.0.1:{srv.server_address[1]}"
+    threading.Thread(target=srv.serve_forever, args=(0.02,), daemon=True).start()
+    try:
+        monkeypatch.setenv("LABVISION_URL", url)
+        labvision.reset_cache()
+        out = labvision.samples_for_range(
+            date(2026, 12, 8), date(2026, 12, 9),
+            db=cshub.db, credential=cred_for(url),
+            tests=("ASTM D2887/D86 - Distillation in Petroleum Products, IBP",),
+        )
+        assert out["source"] == "live"
+        assert out["range"] == {"start": "2026-12-08", "end": "2026-12-09"}
+        assert "Distillation in Petroleum Products, IBP" in out["expanded_tests"]
+        ids = [s["lab_id"] for s in out["samples"]]
+        # Includes primary ASTM sample, non-ASTM alias samples (44569, 44570), and matching rerun (44100), NOT Flash Point rerun (44101)
+        assert ids == ["120526-44100", "120826-44565", "120826-44569", "120826-44570"]
+        assert "Secret Co" not in json.dumps(out)
+        by_id = {s["lab_id"]: s for s in out["samples"]}
+        assert by_id["120526-44100"].get("rerun") is True
+        assert by_id["120826-44569"].get("logged_at") == "2026-12-08 11:00:00"
+        assert by_id["120826-44569"].get("resulted") is None
+        assert by_id["120826-44570"].get("resulted") is True
+        # /api/samples is the final GET (preserves signin_boot ordering invariant)
+        assert calls[-1].startswith("/api/samples?")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_samples_for_range_rejects_bad_span(cshub, lv, cred):
+    from cs_status import BadRequest
+    with pytest.raises(BadRequest):
+        labvision.samples_for_range(date(2026, 12, 10), date(2026, 12, 8), db=cshub.db, credential=cred)
+    with pytest.raises(BadRequest):
+        labvision.samples_for_range(date(2026, 11, 1), date(2026, 12, 5), db=cshub.db, credential=cred)
+
+
+def test_gzip_decompression_respects_max_bytes():
+    import gzip
+    import lem_machines
+
+    big = b'{"samples": "' + b"A" * 50000 + b'"}'
+    gz = gzip.compress(big)
+
+    class GzHandler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_GET(self):  # noqa: N802
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(gz)))
+            self.end_headers()
+            self.wfile.write(gz)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), GzHandler)
+    srv.daemon_threads = True
+    url = f"http://127.0.0.1:{srv.server_address[1]}/big"
+    threading.Thread(target=srv.serve_forever, args=(0.02,), daemon=True).start()
+    try:
+        # Small max_bytes catches decompressed size even when compressed payload is tiny
+        assert len(gz) < 2000
+        with pytest.raises(lem_machines.Unreadable):
+            lem_machines.fetch_json(url, max_bytes=4096, headers={"Accept-Encoding": "gzip"})
+        got = lem_machines.fetch_json(url, max_bytes=100000, headers={"Accept-Encoding": "gzip"})
+        assert len(got["samples"]) == 50000
+    finally:
+        srv.shutdown()
+        srv.server_close()
+

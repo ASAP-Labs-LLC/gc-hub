@@ -6,7 +6,7 @@
     over it (Task U5). Text only; no inline script. -#}
 {% block title %}{{ instrument_name or instrument_id }} · Run{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/gc_pages.css') }}?v=6">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/run.css') }}?v=7">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/run.css') }}?v=8">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/tray.css') }}?v=3">{% endblock %}
 {% block topbar %}
   <nav class="crumbs" aria-label="Breadcrumb">
@@ -229,12 +229,26 @@
     <section class="b-panel" aria-label="Run order">
       <div class="b-tools">
         <label class="b-scan-wrap"><span class="visually-hidden">Scan, type or paste Lab IDs</span>
-          <input type="text" class="b-scan" id="b-scan" data-testid="builder-scan" placeholder="Scan, type or paste Lab IDs, then Enter" autocomplete="off" spellcheck="false"></label>
+          <input type="text" class="b-scan" id="b-scan" data-testid="builder-scan" placeholder="Scan or type Lab IDs, or a range like 4438-4442, then Enter" autocomplete="off" spellcheck="false"></label>
         <button type="button" class="btn btn-sm" id="b-csv-btn" data-testid="builder-csv">Upload CSV</button>
         <input type="file" id="b-csv" data-testid="builder-csv-input" accept=".csv,.txt,text/csv,text/plain" hidden>
         <button type="button" class="btn btn-sm" id="b-lv-btn" data-testid="builder-labvision">From LabVision…</button>
       </div>
-      <div class="b-where" id="b-where" data-testid="builder-where"></div>
+      <div class="b-subbar">
+        <div class="b-where" id="b-where" data-testid="builder-where"></div>
+        <span class="b-range-preview" id="b-range-preview" data-testid="builder-range-preview" role="status" aria-live="polite" hidden></span>
+        <span class="spacer"></span>
+        <div class="b-quick-adds" role="group" aria-label="Quick insert">
+          <button type="button" class="btn btn-ghost btn-sm" id="b-add-blank" data-testid="builder-add-blank" title="Insert a Blank at the marker">+ Blank</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="b-add-qc" data-testid="builder-add-qc" title="Insert the QC sample at the marker">+ QC</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="b-add-cal" data-testid="builder-add-cal" title="Insert the CAL standard at the marker">+ CAL</button>
+        </div>
+        <div class="b-sel-bar" id="b-sel-bar" data-testid="builder-sel-bar" hidden>
+          <span class="caption" id="b-sel-count"></span>
+          <button type="button" class="btn btn-sm btn-danger" id="b-sel-del" data-testid="builder-sel-del">Remove selected</button>
+          <button type="button" class="btn btn-ghost btn-sm" id="b-sel-clear" data-testid="builder-sel-clear">Clear</button>
+        </div>
+      </div>
       <div class="b-scroll">
         <table class="tbl b-tbl">
           <thead><tr><th scope="col"><span class="visually-hidden">Move</span></th><th scope="col">#</th><th scope="col">Vial</th><th scope="col">Lab ID</th>
@@ -256,15 +270,32 @@
       <p class="b-help" id="b-help"></p>
     </aside>
     <aside class="b-drawer" id="b-drawer" data-testid="labvision-drawer" aria-labelledby="lv-title" hidden>
-      <div class="lv-head"><h3 id="lv-title">From LabVision</h3>
-        <input type="date" id="lv-date" data-testid="labvision-date" aria-label="The day the samples were logged">
-        <button type="button" class="icon-btn" id="lv-close" aria-label="Close LabVision">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
-        <div class="lv-tests-row">
+      <div class="lv-head">
+        <div class="lv-top">
+          <h3 id="lv-title">From LabVision</h3>
           <button type="button" class="btn btn-sm" id="lv-tests-btn" data-testid="labvision-tests-btn">Tests</button>
+          <button type="button" class="icon-btn" id="lv-close" aria-label="Close LabVision">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+        </div>
+        <div class="lv-dates">
+          <div class="lv-presets" role="group" aria-label="Date range">
+            <button type="button" class="lv-preset" data-lv-range="today" aria-pressed="false">Today</button>
+            <button type="button" class="lv-preset" data-lv-range="yesterday" aria-pressed="false">Yesterday</button>
+            <button type="button" class="lv-preset" data-lv-range="2d" aria-pressed="true">2 days</button>
+            <button type="button" class="lv-preset" data-lv-range="7d" aria-pressed="false">7 days</button>
+          </div>
+          <input type="date" id="lv-date" data-testid="labvision-date" aria-label="Pick a specific day">
+        </div>
+        <div class="lv-filter-bar">
+          <label class="lv-find-wrap"><span class="visually-hidden">Filter Lab IDs</span>
+            <input type="text" id="lv-find" data-testid="labvision-find" placeholder="Filter Lab IDs…" autocomplete="off" spellcheck="false"></label>
+          <label class="check lv-hide-wrap"><input type="checkbox" id="lv-hide-off" data-testid="labvision-hide-off"> Ready only</label>
+        </div>
+        <div class="lv-meta-bar">
+          <span class="caption lv-summary" id="lv-summary" data-testid="labvision-summary"></span>
           <span class="caption lv-saved-line" id="lv-saved-line" data-testid="labvision-saved-line" role="status" aria-live="polite" hidden></span>
         </div>
-        <p class="caption" id="lv-cap">Samples logged that day with the chosen tests. Ones already on this rack or already run are greyed out, with why.</p></div>
+      </div>
       {#- v9.6: LabVision needs the person's own sign-in (no session held, the break-glass,
           or LabVision ended it): said in plain words, with an inline sign-in that keeps the
           hub session (POST /api/labvision/sign-in; the card as on the sign-in page) -#}
@@ -284,7 +315,7 @@
         <p class="lv-msg" id="lv-msg" data-testid="labvision-signin-msg" role="status" aria-live="polite"></p>
       </section>
       <ul class="lv-list" id="lv-list" data-testid="labvision-list"></ul>
-      <div class="lv-foot"><label class="check"><input type="checkbox" id="lv-all"> All</label><span class="spacer"></span>
+      <div class="lv-foot"><label class="check"><input type="checkbox" id="lv-all"> All ready</label><span class="spacer"></span>
         <button type="button" class="btn btn-sm" id="lv-cancel">Cancel</button>
         <button type="button" class="btn btn-primary btn-sm" id="lv-add" data-testid="labvision-add">Add</button></div>
     </aside>
@@ -294,10 +325,17 @@
   <form method="dialog" class="form" id="lvt-form">
     <h2 id="lvt-title">LabVision tests</h2>
     <p class="lvt-who" id="lvt-who" data-testid="labvision-tests-who"></p>
+    <p class="caption lvt-alias-hint">LabVision's merged test aliases are included automatically.</p>
     <p class="lvt-note" id="lvt-note" data-testid="labvision-tests-note" role="status" aria-live="polite" hidden></p>
     <div class="lvt-find-wrap" id="lvt-find-wrap" hidden>
       <label class="visually-hidden" for="lvt-find">Filter tests</label>
       <input type="text" id="lvt-find" data-testid="labvision-tests-find" placeholder="Filter tests" autocomplete="off" spellcheck="false">
+      <div class="lvt-quick-row">
+        <button type="button" class="btn btn-ghost btn-sm" id="lvt-sel-vis" data-testid="labvision-tests-select-matching">Select matching</button>
+        <button type="button" class="btn btn-ghost btn-sm" id="lvt-clr-vis" data-testid="labvision-tests-clear-matching">Deselect matching</button>
+        <span class="spacer"></span>
+        <label class="check"><input type="checkbox" id="lvt-only-picked"> Selected only</label>
+      </div>
     </div>
     <ul class="pick-list lvt-list" id="lvt-list" data-testid="labvision-tests-list"></ul>
     <div class="lvt-status">
@@ -313,15 +351,15 @@
 {% include "_confirm_dialog.html" %}
 {% endblock %}
 {% block scripts %}
-<script src="{{ url_for('static', filename='js/sequence_logic.js') }}?v=3"></script>
+<script src="{{ url_for('static', filename='js/sequence_logic.js') }}?v=4"></script>
 <script src="{{ url_for('static', filename='js/run_setup_logic.js') }}?v=12"></script>
 <script src="{{ url_for('static', filename='js/run_view.js') }}?v=20"></script>
 <script src="{{ url_for('static', filename='js/tray_logic.js') }}?v=7"></script>
 <script src="{{ url_for('static', filename='js/tray.js') }}?v=5"></script>
 <script src="{{ url_for('static', filename='js/confirm_dialog.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/card_scan.js') }}?v=3"></script>
-<script src="{{ url_for('static', filename='js/labvision_tests_logic.js') }}?v=1"></script>
-<script src="{{ url_for('static', filename='js/sequence_builder.js') }}?v=5"></script>
+<script src="{{ url_for('static', filename='js/labvision_tests_logic.js') }}?v=2"></script>
+<script src="{{ url_for('static', filename='js/sequence_builder.js') }}?v=6"></script>
 <script src="{{ url_for('static', filename='js/drift_chart.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/run_page.js') }}?v=17"></script>
 {% endblock %}

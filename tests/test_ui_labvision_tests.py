@@ -191,3 +191,52 @@ def test_labvision_tests_drawer_and_popup_layout_and_contrast(lv_hub, theme, siz
     _js(drv, "document.getElementById('lvt-cancel').click();")
     assert _wait(lambda: not _js(drv, "return document.getElementById('lv-tests-dialog').open;"))
     assert _page_errors(drv) == []
+
+
+def test_v1051_range_expansion_builder_polish_and_lv_filter(lv_hub):
+    """v10.5.1: sample range expansion (4438-4442 -> 5 samples + live preview),
+    quick + Blank insert, click-to-edit Lab ID, multi-select bulk remove, and
+    LabVision drawer Lab ID search & date presets."""
+    from selenium.webdriver.common.keys import Keys
+    drv, port, _stub = lv_hub
+    _open(drv, port, "/instruments/gc1/run", theme="light", size=(1440, 900))
+    assert _run_ready(drv)
+    click_when_ready(drv, "[data-testid=new-sequence]")
+    assert _wait(lambda: _js(drv, "return document.getElementById('builder').open;"))
+
+    # Sample range preview & expansion (4438-4442 -> 5 samples; 26-1183 stays single)
+    scan = drv.find_element("id", "b-scan")
+    scan.send_keys("4438-4442")
+    assert _wait(lambda: "4438–4442 → 5 samples" in (_text(drv, "builder-range-preview") or ""))
+    scan.send_keys(Keys.ENTER)
+    assert _wait(lambda: _js(drv, "return Array.from(document.querySelectorAll('#b-rows tr[data-i] .lab'))"
+                                  ".map(e => e.textContent);")
+                 == ["Blank", "AF26", "4438", "4439", "4440", "4441", "4442"])
+
+    # Quick + Blank insert
+    click_when_ready(drv, "[data-testid=builder-add-blank]")
+    assert _wait(lambda: _js(drv, "return document.querySelectorAll('#b-rows tr[data-i]').length;") == 8)
+
+    # Inline click-to-edit Lab ID (survives background /api/sequences/check render)
+    _js(drv, "document.querySelector('#b-rows tr[data-i=\"2\"] td.lab').click();")
+    assert _wait(lambda: _js(drv, "return !!document.querySelector('#b-rows input.lab-in');"))
+    drv.switch_to.active_element.send_keys("4438-R", Keys.ENTER)
+    assert _wait(lambda: _js(drv, "return document.querySelector('#b-rows tr[data-i=\"2\"] td.lab').textContent;") == "4438-R")
+
+    # Multi-select bulk remove
+    _js(drv, "document.querySelector('#b-rows input[data-bsel=\"6\"]').click();")
+    _js(drv, "document.querySelector('#b-rows input[data-bsel=\"7\"]').click();")
+    assert _wait(lambda: not _js(drv, "return document.getElementById('b-sel-bar').hidden;"))
+    click_when_ready(drv, "[data-testid=builder-sel-del]")
+    assert _wait(lambda: _js(drv, "return document.querySelectorAll('#b-rows tr[data-i]').length;") == 6)
+
+    # LabVision drawer live filter & date presets
+    click_when_ready(drv, "[data-testid=builder-labvision]")
+    assert _wait(lambda: not _js(drv, "return document.getElementById('b-drawer').hidden;"))
+    assert _wait(lambda: _js(drv, "return document.querySelectorAll('#lv-list input[data-lv]').length;") == 3)
+    drv.find_element("id", "lv-find").send_keys("1185")
+    assert _wait(lambda: _js(drv, "return Array.from(document.querySelectorAll('#lv-list input[data-lv]'))"
+                                  ".map(i => i.dataset.lv);") == ["26-1185"])
+    _js(drv, "const f = document.getElementById('lv-find'); f.value = ''; f.dispatchEvent(new Event('input', {bubbles: true}));")
+    assert _wait(lambda: _js(drv, "return document.querySelectorAll('#lv-list input[data-lv]').length;") == 3)
+    assert _page_errors(drv) == []

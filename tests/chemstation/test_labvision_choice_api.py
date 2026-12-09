@@ -173,3 +173,13 @@ def test_labvision_ending_the_sign_in_drops_it(client, stub):
     body = client.get("/api/labvision/tests").get_json()
     assert body["sign_in"]["reason"] == "expired"
     assert labvision_session.get(SID) is None
+
+
+def test_samples_accepts_date_range_start_and_end(client, stub):
+    r = client.get("/api/labvision/samples?start=2026-12-08&end=2026-12-09&instrument=gc1")
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body["range"] == {"start": "2026-12-08", "end": "2026-12-09"}
+    assert _samples_query(stub)[:2] == [("start", "2026-12-08"), ("end", "2026-12-09")]
+    assert client.get("/api/labvision/samples?start=2026-12-09&end=2026-12-08").status_code == 400
+    assert client.get("/api/labvision/samples?start=bad").status_code == 400

@@ -233,17 +233,84 @@
         return 'No samples with any of the ' + names.length + ' chosen tests were logged that day.';
     }
 
-    // The line under the date row naming the saved choice.
+    // The line under the date row naming the saved choice (compact when >3 tests
+    // so long ASTM test names never blow up the LabVision drawer header).
     function savedLine(iid, tests) {
-        return 'Saved for ' + (iid || 'this GC') + ': ' + (tests || []).join(', ') + '.';
+        const gc = iid || 'this GC';
+        const list = Array.isArray(tests) ? tests : [];
+        if (list.length > 3) {
+            return 'Saved for ' + gc + ': ' + list.length + ' tests.';
+        }
+        return 'Saved for ' + gc + ': ' + list.join(', ') + '.';
     }
 
-    // A sample's chosen tests, shown when more than one test is chosen.
+    // A sample's chosen tests, shown when more than one test is chosen (legacy string helper).
     function sampleTests(sampleTestsOfSample, chosen) {
         if (!Array.isArray(sampleTestsOfSample) || !Array.isArray(chosen) || chosen.length < 2) { return ''; }
         const lower = chosen.map(n => n.toLowerCase());
         const hit = sampleTestsOfSample.filter(n => typeof n === 'string' && lower.indexOf(n.toLowerCase()) !== -1);
         return hit.join(', ');
+    }
+
+    // Short readable family label for a LabVision test name (v10.5.1): collapses
+    // verbose repeated ASTM distillation cut names into compact badges so sample
+    // rows stay 1 line tall (~38 px) instead of wrapping across 15 lines.
+    function shortTestFamily(name) {
+        const s = String(name || '').trim();
+        if (!s) { return ''; }
+        // Strip trailing cut suffix like ", 10% Recovery" or ", IBP" or ", FBP"
+        const base = s.replace(/,\s*(?:\d+%\s*recovery|ibp|fbp|residue.*|loss.*)$/i, '').trim();
+        const astm = /^ASTM\s+([A-Za-z0-9/.\-]+)\s*-\s*(.+)$/i.exec(base);
+        if (astm) {
+            return astm[1];
+        }
+        if (/^distillation in petroleum products$/i.test(base)) { return 'Distillation'; }
+        if (/^distillation in biodiesel$/i.test(base)) { return 'Biodiesel Dist'; }
+        if (/^distillation by gas/i.test(base)) { return 'GC Dist'; }
+        if (/^(?:\d+%\s*recovery|ibp|fbp)$/i.test(s)) { return 'Distillation'; }
+        return base.length > 22 ? base.slice(0, 20).trim() + '…' : base;
+    }
+
+    // Compact summary of a sample's matched tests: {badge, title}.
+    // Always single-line and bounded so rows never explode vertically.
+    function summarizeSampleTests(sampleTestsOfSample, chosen, expanded) {
+        const raw = Array.isArray(sampleTestsOfSample)
+            ? sampleTestsOfSample.filter(n => typeof n === 'string' && n.trim()).map(n => n.trim())
+            : [];
+        if (!raw.length) { return { badge: '', title: '' }; }
+        const allWanted = new Set();
+        for (const n of (Array.isArray(chosen) ? chosen : [])) {
+            if (typeof n === 'string' && n.trim()) { allWanted.add(n.trim().toLowerCase()); }
+        }
+        for (const n of (Array.isArray(expanded) ? expanded : [])) {
+            if (typeof n === 'string' && n.trim()) { allWanted.add(n.trim().toLowerCase()); }
+        }
+        const matched = allWanted.size
+            ? raw.filter(n => allWanted.has(n.toLowerCase()))
+            : raw;
+        const list = matched.length ? matched : raw;
+        const title = list.join(', ');
+        // When only one test is chosen and no aliases expanded, skip redundant badge clutter
+        if (Array.isArray(chosen) && chosen.length <= 1 && (!Array.isArray(expanded) || !expanded.length)) {
+            return { badge: '', title };
+        }
+        const counts = new Map();
+        const order = [];
+        for (const t of list) {
+            const fam = shortTestFamily(t) || t;
+            const key = fam.toLowerCase();
+            if (!counts.has(key)) {
+                counts.set(key, { label: fam, n: 0 });
+                order.push(key);
+            }
+            counts.get(key).n += 1;
+        }
+        const parts = order.slice(0, 2).map(k => {
+            const c = counts.get(k);
+            return c.n > 1 ? c.label + ' (' + c.n + ')' : c.label;
+        });
+        if (order.length > 2) { parts.push('+' + (order.length - 2)); }
+        return { badge: parts.join(' · '), title };
     }
 
     const api = {
@@ -255,6 +322,7 @@
         choiceState, sameChoice, postBody,
         listRead, noteText, byName, savedText,
         emptyListText, savedLine, sampleTests,
+        shortTestFamily, summarizeSampleTests,
     };
     root.LVTests = api;
     if (typeof module !== 'undefined' && module.exports) { module.exports = api; }

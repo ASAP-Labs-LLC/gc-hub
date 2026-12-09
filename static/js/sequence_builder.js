@@ -49,6 +49,11 @@
     let checkSeq = 0;
     let dragFrom = null;
     let closing = false;
+    let bSelected = new Set();        // v10.5.1: selected builder row indices for bulk delete
+    let bLastSel = null;              // Shift-click anchor in builder table
+    let editingLab = null;            // index currently inline-editing its Lab ID (null = none)
+    let editingDraft = null;          // unsaved typed text preserved across background render()
+    let rerendering = false;          // suppresses focusout caused by tbody.replaceChildren()
 
     const dlg = $('builder');
     if (!dlg) return;
@@ -87,6 +92,9 @@
         saving = null;
         offerClose = false;
         fromCopy = false;
+        bSelected = new Set();
+        bLastSel = null;
+        editingLab = null;
         cycleMin = typeof opts.cycleMin === 'number' ? opts.cycleMin : null;
         method = (opts.settings && opts.settings.default_method) || null;
         $('b-title').textContent = opts.gcName + ' · ' + (draftMode() ? 'New sequence' : 'Add runs to the sequence');
@@ -96,6 +104,8 @@
         $('b-gc-state').textContent = opts.gcState ? opts.gcState.text : '';
         $('b-gc-state').title = opts.gcState ? opts.gcState.text : '';
         $('b-drawer').hidden = true;
+        $('b-scan').value = '';
+        updateRangePreview();
         resetLabVisionState();
         // a GET that can't reach the hub: the sheet still opens, and says what it could not read
         const unread = [];
@@ -213,35 +223,96 @@
     function rowEl(r, i, a, note) {
         const pinned = SL.isVial(r.vial);
         const bad = !!(a && a.problem);
-        return h('tr', { 'data-i': i, 'data-vial': a && SL.isVial(a.vial) ? a.vial : null, 'data-testid': 'builder-row' },
-            h('td', {}, h('button', { type: 'button', className: 'grip', 'data-grip': i, draggable: 'true',
-                                      'aria-label': 'Move row ' + (i + 1) + ' (arrow keys)', title: 'Drag, or use the arrow keys, to move it', text: '⋮⋮' })),
+        const isSel = bSelected.has(i);
+        const editable = r.kind === 'sample' || r.kind === 'test';
+        const labText = SL.nameFor(r, ctx()) || '—';
+        let labCell;
+        if (editable && editingLab === i) {
+            const val = editingDraft !== null ? editingDraft : String(r.typed || '');
+            labCell = h('td', { className: 'lab' },
+                h('input', { type: 'text', className: 'lab-in', 'data-lab-in': i, value: val,
+                             'aria-label': 'Edit Lab ID for row ' + (i + 1), autocomplete: 'off', spellcheck: 'false' }));
+        } else if (editable) {
+            labCell = h('td', { className: 'lab editable', 'data-edit-lab': i, title: 'Click to edit Lab ID', text: labText });
+        } else {
+            labCell = h('td', { className: 'lab', text: labText });
+        }
+        return h('tr', { 'data-i': i, 'data-vial': a && SL.isVial(a.vial) ? a.vial : null,
+                         'data-testid': 'builder-row', className: isSel ? 'b-selected' : null },
+            h('td', {}, h('span', { className: 'row-ctrl' },
+                h('input', { type: 'checkbox', 'data-bsel': i, checked: isSel ? true : null,
+                             'aria-label': 'Select row ' + (i + 1) }),
+                h('button', { type: 'button', className: 'grip', 'data-grip': i, draggable: 'true',
+                              'aria-label': 'Move row ' + (i + 1) + ' (arrow keys)',
+                              title: 'Drag, or use the arrow keys, to move it', text: '⋮⋮' }))),
             h('td', { className: 'num', text: String(i + 1) }),
             h('td', {}, h('input', { type: 'text', inputmode: 'numeric', 'data-v': i, 'data-testid': 'builder-vial',
                                      className: 'vial-in' + (pinned ? ' set' : '') + (bad ? ' clash' : ''),
                                      value: a && a.vial !== null && a.vial !== undefined ? String(a.vial) : '',
                                      'aria-label': 'Vial for row ' + (i + 1),
                                      title: pinned ? 'Pinned: clear it to follow the run order' : 'Follows the run order: type a number to pin it' })),
-            h('td', { className: 'lab', text: SL.nameFor(r, ctx()) || '—' }),
+            labCell,
             h('td', {}, kindSelect(r.kind, i)),
             h('td', { className: 'b-note' + (note.bad ? ' bad' : ''), text: note.text }),
             h('td', {}, h('button', { type: 'button', className: 'icon', 'data-ins': i, 'aria-label': 'Add below row ' + (i + 1), title: 'Add below this row', text: '+' })),
             h('td', {}, h('button', { type: 'button', className: 'icon', 'data-del': i, 'aria-label': 'Remove row ' + (i + 1), title: 'Remove', text: '×' })));
     }
 
+    function renderSelectionBar() {
+        const bar = $('b-sel-bar');
+        const quick = dlg.querySelector('.b-quick-adds');
+        if (!bar) return;
+        // Prune out-of-range indices
+        for (const idx of Array.from(bSelected)) {
+            if (idx < 0 || idx >= rows.length) bSelected.delete(idx);
+        }
+        const n = bSelected.size;
+        bar.hidden = n === 0;
+        if (quick) quick.hidden = n > 0;
+        if (n > 0) {
+            $('b-sel-count').textContent = n + ' selected';
+            $('b-sel-del').textContent = 'Remove selected (' + n + ')';
+        }
+    }
+
     function render() {
         const a = assigned();
         const notes = SL.rowNotes(rows, a, o.settings, check, ctx());
+        let savedSel = null;
+        if (editingLab !== null) {
+            const cur = $('b-rows').querySelector('input[data-lab-in="' + editingLab + '"]');
+            if (cur) {
+                editingDraft = cur.value;
+                savedSel = [cur.selectionStart, cur.selectionEnd];
+            }
+        }
         const body = [];
         rows.forEach((r, i) => {
             if (at !== null && i === at) body.push(markerRow(true));
             body.push(rowEl(r, i, a[i], notes[i]));
         });
         if (at === null) body.push(markerRow(false));
-        $('b-rows').replaceChildren(...body);
+        rerendering = true;
+        try {
+            $('b-rows').replaceChildren(...body);
+            if (editingLab !== null) {
+                const inp = $('b-rows').querySelector('input[data-lab-in="' + editingLab + '"]');
+                if (inp) {
+                    inp.focus();
+                    if (savedSel && savedSel[0] !== null) inp.setSelectionRange(savedSel[0], savedSel[1]);
+                    else inp.select();
+                } else {
+                    editingLab = null;
+                    editingDraft = null;
+                }
+            }
+        } finally {
+            rerendering = false;
+        }
         const where = [h('span', { text: SL.markerText(at) })];
         if (at !== null) where.push(h('button', { type: 'button', 'data-end': '1', text: 'Back to the end' }));
         $('b-where').replaceChildren(...where);
+        renderSelectionBar();
         $('b-count').textContent = SL.countText(rows, o.settings);
         renderPlace();
         renderTray(a);
@@ -343,8 +414,36 @@
         return true;
     }
 
-    function addNames(names) {
-        addRows(names.map(n => ({ typed: n, kind: 'sample', vial: null })));
+    function addNames(names, what) {
+        addRows(names.map(n => ({ typed: n, kind: 'sample', vial: null })), what);
+    }
+
+    function updateRangePreview() {
+        const el = $('b-range-preview');
+        if (!el) return;
+        const p = SL.rangePreviewText($('b-scan').value);
+        el.textContent = p.text;
+        el.className = 'b-range-preview' + (p.bad ? ' bad' : '');
+        el.hidden = !p.text;
+    }
+
+    function submitScanText(text, clearInput) {
+        const parsed = SL.expandSampleInput(text);
+        if (parsed.errors.length) {
+            problems = parsed.errors.slice();
+            render();
+            return false;
+        }
+        if (clearInput) {
+            $('b-scan').value = '';
+            updateRangePreview();
+        }
+        if (!parsed.names.length) return false;
+        let what = null;
+        if (parsed.expandedCount === 1 && parsed.rangeLabels.length === 1 && SL.splitPaste(text).length === 1) {
+            what = 'Added ' + parsed.names.length + ' samples (' + parsed.rangeLabels[0] + ').';
+        }
+        return addNames(parsed.names, what);
     }
 
     const unlocked = () => !!(window.GCAdminUnlock && window.GCAdminUnlock.page && window.GCAdminUnlock.page.get());
@@ -535,12 +634,28 @@
         if (dlg.open) dlg.close();
     }
 
-    // ── LabVision by date ───────────────────────────────────────────────────
+    // ── LabVision by date / range (v10.5.1 redesigned compact drawer) ──────
     function today() {
         const t = window.GCLive && window.GCLive.serverToday && window.GCLive.serverToday();
         if (t) return t;
         const d = new Date();
         return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    }
+
+    function isoDaysAgo(daysAgo) {
+        const base = today();
+        const parts = base.split('-').map(n => parseInt(n, 10));
+        const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] - daysAgo));
+        return dt.getUTCFullYear() + '-' + String(dt.getUTCMonth() + 1).padStart(2, '0') + '-' + String(dt.getUTCDate()).padStart(2, '0');
+    }
+
+    function shortDayLabel(isoText) {
+        if (typeof isoText !== 'string') return '';
+        const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(isoText.trim());
+        if (!m) return '';
+        const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+        const mon = months[parseInt(m[2], 10) - 1] || '';
+        return mon ? mon + ' ' + parseInt(m[3], 10) : '';
     }
 
     // v9.6: LabVision lists its samples only for the person's own sign-in. The hub
@@ -549,10 +664,19 @@
     // (POST /api/labvision/sign-in: the hub session stays as it is), then asks again.
     // v10.2: per-GC chosen tests (GET/POST /api/instruments/<iid>/labvision/tests)
     // and LabVision's test list (GET /api/labvision/tests), pure parts in LVTests.
+    // v10.5.1: date-range presets, Lab ID filter, Ready-only toggle, Shift-click
+    // range select, compact single-line test badges, and automatic alias expansion.
     let lvScan = null;
     let lvBusy = false;
     let lvChoice = null;
     let lvSeq = 0;
+    let lvRangeMode = '2d';           // 'today' | 'yesterday' | '2d' | '7d' | 'custom'
+    let lvCustomDate = '';
+    let lvFind = '';
+    let lvHideOff = false;
+    let lvLastBody = null;
+    let lvChecked = new Set();
+    let lvLastClickId = null;
     let lvtSeq = 0;
     let lvtItems = [];
     let lvtPicked = new Set();
@@ -560,6 +684,7 @@
     let lvtSaving = false;
     let lvtSaveErr = '';
     let lvtFind = '';
+    let lvtOnlyPicked = false;
 
     function currentTests() {
         return (lvChoice && Array.isArray(lvChoice.tests) && lvChoice.tests.length) ? lvChoice.tests : null;
@@ -571,17 +696,43 @@
         btn.textContent = LV.buttonText(tests);
         btn.setAttribute('aria-label', LV.buttonLabel(tests, o && (o.gcName || o.iid)));
     }
+    function lvDateBounds() {
+        const t = today();
+        if (lvRangeMode === 'today') return { start: t, end: t };
+        if (lvRangeMode === 'yesterday') { const y = isoDaysAgo(1); return { start: y, end: y }; }
+        if (lvRangeMode === '7d') return { start: isoDaysAgo(6), end: t };
+        if (lvRangeMode === 'custom' && lvCustomDate) return { start: lvCustomDate, end: lvCustomDate };
+        return { start: isoDaysAgo(1), end: t };  // default '2d': Yesterday + Today
+    }
+    function syncPresetButtons() {
+        dlg.querySelectorAll('.lv-preset').forEach(btn => {
+            btn.setAttribute('aria-pressed', btn.dataset.lvRange === lvRangeMode ? 'true' : 'false');
+        });
+        const bounds = lvDateBounds();
+        if ($('lv-date')) $('lv-date').value = bounds.end;
+    }
     function resetLabVisionState() {
         lvChoice = null;
+        lvLastBody = null;
+        lvChecked = new Set();
+        lvLastClickId = null;
+        lvFind = '';
+        lvHideOff = false;
+        lvRangeMode = '2d';
+        lvCustomDate = '';
         lvSeq += 1;
         lvtSeq += 1;
         lvtSaving = false;
+        lvtOnlyPicked = false;
         const lvDlg = $('lv-tests-dialog');
         if (lvDlg && lvDlg.open) lvDlg.close();
         if ($('lv-saved-line')) {
             $('lv-saved-line').textContent = '';
             $('lv-saved-line').hidden = true;
         }
+        if ($('lv-summary')) $('lv-summary').textContent = '';
+        if ($('lv-find')) $('lv-find').value = '';
+        if ($('lv-hide-off')) $('lv-hide-off').checked = false;
         renderTestsButton();
     }
     async function loadLabVisionChoice() {
@@ -643,14 +794,130 @@
         }
     }
 
+    function updateLvFooter() {
+        const boxes = Array.from($('lv-list').querySelectorAll('input[data-lv]:not([disabled])'));
+        const visChecked = boxes.filter(b => b.checked).length;
+        const allEl = $('lv-all');
+        if (allEl) {
+            allEl.disabled = boxes.length === 0;
+            allEl.checked = boxes.length > 0 && visChecked === boxes.length;
+            allEl.indeterminate = visChecked > 0 && visChecked < boxes.length;
+        }
+        const addBtn = $('lv-add');
+        if (addBtn) {
+            const n = lvChecked.size;
+            addBtn.textContent = n > 0 ? 'Add ' + n : 'Add';
+            addBtn.disabled = n === 0;
+        }
+    }
+
+    function renderLabVisionList() {
+        const list = $('lv-list');
+        const body = lvLastBody;
+        if (!body) {
+            if ($('lv-summary')) $('lv-summary').textContent = '';
+            updateLvFooter();
+            return;
+        }
+        const activeTests = (Array.isArray(body.tests) && body.tests.length)
+            ? body.tests : (currentTests() || (LV ? LV.DEFAULT : ['D2887']));
+        const expandedTests = Array.isArray(body.expanded_tests) ? body.expanded_tests : [];
+        const rawByLab = new Map();
+        for (const s of (Array.isArray(body.samples) ? body.samples : [])) {
+            if (s && typeof s.lab_id === 'string') {
+                rawByLab.set(s.lab_id.trim().toLowerCase(), s);
+            }
+        }
+        const allItems = SL.labvisionItems(body.samples, rows);
+        const readyIds = new Set(allItems.filter(it => !it.off).map(it => it.lab_id));
+        // Drop any checked ID that is no longer available/ready
+        for (const id of Array.from(lvChecked)) {
+            if (!readyIds.has(id)) lvChecked.delete(id);
+        }
+        const readyCount = readyIds.size;
+        const q = lvFind.trim().toLowerCase();
+        const visible = allItems.filter(it => {
+            if (lvHideOff && it.off) return false;
+            if (q && it.lab_id.toLowerCase().indexOf(q) === -1) return false;
+            return true;
+        });
+
+        const summaryEl = $('lv-summary');
+        if (summaryEl) {
+            if (!allItems.length) {
+                summaryEl.textContent = '0 samples';
+            } else if (visible.length !== allItems.length) {
+                summaryEl.textContent = 'Showing ' + visible.length + ' of ' + allItems.length + ' · ' + readyCount + ' ready';
+            } else {
+                summaryEl.textContent = allItems.length + (allItems.length === 1 ? ' sample' : ' samples') + ' · ' + readyCount + ' ready';
+            }
+            summaryEl.title = expandedTests.length
+                ? 'Includes ' + expandedTests.length + ' merged LabVision test ' + (expandedTests.length === 1 ? 'alias' : 'aliases') + '.'
+                : '';
+        }
+
+        if (!allItems.length) {
+            const bounds = lvDateBounds();
+            const baseMsg = LV ? LV.emptyListText(activeTests) : 'No matching samples were logged.';
+            list.replaceChildren(h('li', { className: 'empty',
+                text: bounds.start !== bounds.end ? baseMsg.replace('that day', 'in that range') : baseMsg }));
+            updateLvFooter();
+            return;
+        }
+        if (!visible.length) {
+            list.replaceChildren(h('li', { className: 'empty',
+                text: q ? 'No Lab ID matches "' + lvFind.trim() + '".' : 'All samples in this range are already added or run.' }));
+            updateLvFooter();
+            return;
+        }
+
+        const bounds = lvDateBounds();
+        const multiDay = bounds.start !== bounds.end;
+        list.replaceChildren(...visible.map(it => {
+            const raw = rawByLab.get(it.lab_id.toLowerCase()) || {};
+            const sum = LV ? LV.summarizeSampleTests(raw.tests, activeTests, expandedTests) : { badge: '', title: '' };
+            const isChecked = !it.off && lvChecked.has(it.lab_id);
+            const rightTags = [];
+            if (raw.rerun) rightTags.push(h('span', { className: 'lv-tag addon', text: 'Add-on', title: 'Pending add-on or re-run test in LabVision' }));
+            if (raw.resulted && !it.off) rightTags.push(h('span', { className: 'lv-tag', text: 'Resulted', title: 'Already has a result recorded in LabVision' }));
+            if (sum.badge) rightTags.push(h('span', { className: 'lv-tag', text: sum.badge, title: sum.title }));
+
+            const whenLabel = multiDay && raw.logged_at
+                ? shortDayLabel(raw.logged_at)
+                : (it.logged || '');
+            const whenTitle = raw.logged_at ? 'Logged ' + raw.logged_at : '';
+            const subText = it.off ? (whenLabel ? it.off + ' · ' + whenLabel : it.off) : '';
+
+            return h('li', {}, h('label', {
+                className: (it.off ? 'off' : '') + (isChecked ? ' checked' : ''),
+                title: [sum.title || it.lab_id, whenTitle].filter(Boolean).join(' — '),
+            },
+                h('input', { type: 'checkbox', 'data-lv': it.lab_id, disabled: it.off ? true : null, checked: isChecked ? true : null }),
+                h('span', { className: 'lv-row-main' },
+                    h('span', { className: 'lv-row-line' },
+                        h('span', { className: 'lv-id', text: it.lab_id }),
+                        !it.off && whenLabel ? h('span', { className: 'lv-when', text: whenLabel }) : null,
+                        rightTags.length ? h('span', { className: 'lv-row-right' }, ...rightTags) : null),
+                    subText ? h('span', { className: 'sub', text: subText }) : null)));
+        }));
+        updateLvFooter();
+    }
+
     async function loadLabVision(opened) {
         const mine = ++lvSeq;
         const iid = o ? o.iid : '';
         const list = $('lv-list');
+        lvLastBody = null;
+        if ($('lv-summary')) $('lv-summary').textContent = '';
         list.replaceChildren(h('li', { className: 'empty', text: 'Asking LabVision…' }));
+        updateLvFooter();
+        const bounds = lvDateBounds();
         let r;
         try {
-            const qs = 'date=' + enc($('lv-date').value || today()) + (iid ? '&instrument=' + enc(iid) : '');
+            const qs = (bounds.start === bounds.end
+                ? 'date=' + enc(bounds.start)
+                : 'start=' + enc(bounds.start) + '&end=' + enc(bounds.end))
+                + (iid ? '&instrument=' + enc(iid) : '');
             r = await S.getJSON('/api/labvision/samples?' + qs);
         } catch (e) {
             if (mine !== lvSeq) return;
@@ -681,33 +948,17 @@
                 : "LabVision didn't answer (HTTP " + r.status + '). Scan or paste the Lab IDs instead.' }));
             return;
         }
-        const activeTests = (Array.isArray(body.tests) && body.tests.length) ? body.tests : (currentTests() || (LV ? LV.DEFAULT : ['D2887']));
-        const testsByLab = new Map();
-        for (const s of (Array.isArray(body.samples) ? body.samples : [])) {
-            if (s && typeof s.lab_id === 'string' && Array.isArray(s.tests)) {
-                testsByLab.set(s.lab_id.trim().toLowerCase(), s.tests);
-            }
-        }
-        const items = SL.labvisionItems(body.samples, rows);
-        if (!items.length) {
-            list.replaceChildren(h('li', { className: 'empty', text: LV ? LV.emptyListText(activeTests) : 'No D2887 samples were logged that day.' }));
-            return;
-        }
-        list.replaceChildren(...items.map(it => {
-            const matched = LV ? LV.sampleTests(testsByLab.get(it.lab_id.toLowerCase()), activeTests) : '';
-            const subParts = [];
-            if (matched) subParts.push(matched);
-            if (it.logged) subParts.push('logged ' + it.logged);
-            if (it.off) subParts.push(it.off);
-            return h('li', {}, h('label', { className: it.off ? 'off' : null },
-                h('input', { type: 'checkbox', 'data-lv': it.lab_id, disabled: it.off ? true : null }),
-                h('span', {}, h('b', { text: it.lab_id }), it.customer ? ' · ' + it.customer : '',
-                    h('span', { className: 'sub', text: subParts.join(' · ') }))));
-        }));
+        lvLastBody = body;
+        renderLabVisionList();
     }
 
     function openLabVision() {
-        if (!$('lv-date').value) $('lv-date').value = today();
+        lvChecked = new Set();
+        lvLastClickId = null;
+        lvFind = '';
+        if ($('lv-find')) $('lv-find').value = '';
+        if ($('lv-hide-off')) $('lv-hide-off').checked = lvHideOff;
+        syncPresetButtons();
         $('lv-all').checked = false;
         if ($('lv-saved-line')) {
             $('lv-saved-line').textContent = '';
@@ -715,12 +966,12 @@
         }
         renderTestsButton();
         $('b-drawer').hidden = false;
-        $('lv-date').focus();
+        if ($('lv-find')) $('lv-find').focus(); else $('lv-date').focus();
         loadLabVisionChoice();
         loadLabVision(true);
     }
 
-    // ── LabVision tests picker popup (v10.2) ────────────────────────────────
+    // ── LabVision tests picker popup (v10.2, v10.5.1) ──────────────────────
     function renderPickerState() {
         if (!LV) return;
         const st = LV.choiceState(Array.from(lvtPicked));
@@ -731,6 +982,13 @@
         $('lvt-save').disabled = !st.ok || lvtSaving;
     }
 
+    function visiblePickerItems() {
+        if (!LV) return [];
+        let shown = LV.filterItems(lvtItems, lvtFind);
+        if (lvtOnlyPicked) shown = shown.filter(it => lvtPicked.has(it.name));
+        return shown;
+    }
+
     function renderPickerList() {
         if (!LV) return;
         const list = $('lvt-list');
@@ -738,9 +996,10 @@
         const activeName = (active && active.closest && active.closest('#lvt-list') && active.type === 'checkbox')
             ? active.value : null;
         $('lvt-find-wrap').hidden = !LV.showFind(lvtItems.length);
-        const shown = LV.filterItems(lvtItems, lvtFind);
-        if (!shown.length && lvtFind.trim()) {
-            list.replaceChildren(h('li', { className: 'empty', text: LV.noMatchText(lvtFind.trim()) }));
+        const shown = visiblePickerItems();
+        if (!shown.length && (lvtFind.trim() || lvtOnlyPicked)) {
+            list.replaceChildren(h('li', { className: 'empty',
+                text: lvtFind.trim() ? LV.noMatchText(lvtFind.trim()) : 'No tests selected.' }));
             return;
         }
         list.replaceChildren(...shown.map(it => {
@@ -773,7 +1032,9 @@
         lvtSaving = false;
         lvtSaveErr = '';
         lvtFind = '';
+        lvtOnlyPicked = false;
         $('lvt-find').value = '';
+        if ($('lvt-only-picked')) $('lvt-only-picked').checked = false;
         $('lvt-title').textContent = 'LabVision tests for ' + gcLabel;
         const initialSaved = (lvChoice && Array.isArray(lvChoice.tests) && lvChoice.tests.length)
             ? lvChoice.tests.slice() : LV.DEFAULT.slice();
@@ -852,6 +1113,7 @@
                 const line = LV.savedLine(gcLabel, res.body.tests);
                 if ($('lv-saved-line')) {
                     $('lv-saved-line').textContent = line;
+                    $('lv-saved-line').title = res.body.tests.join(', ');
                     $('lv-saved-line').hidden = false;
                 }
                 S.toast(line);
@@ -871,18 +1133,57 @@
 
     // ── wiring ──────────────────────────────────────────────────────────────
     const scan = $('b-scan');
+    scan.addEventListener('input', updateRangePreview);
     scan.addEventListener('keydown', (ev) => {
         if (ev.key !== 'Enter') return;
         ev.preventDefault();
-        const names = SL.splitPaste(scan.value);
-        scan.value = '';
-        addNames(names);
+        submitScanText(scan.value, true);
     });
     scan.addEventListener('paste', (ev) => {
         const text = (ev.clipboardData && ev.clipboardData.getData('text/plain')) || '';
         if (!/[\r\n,;\t]/.test(text)) return;
         ev.preventDefault();
-        addNames(SL.splitPaste(text));
+        submitScanText(text, false);
+    });
+
+    // Quick-insert Blank / QC / CAL buttons
+    if ($('b-add-blank')) $('b-add-blank').addEventListener('click', () => {
+        if (!o) return;
+        addRows([{ typed: 'Blank', kind: 'blank', vial: null }], 'Added a Blank.');
+    });
+    if ($('b-add-qc')) $('b-add-qc').addEventListener('click', () => {
+        if (!o) return;
+        addRows([{ typed: o.qcName || '', kind: 'qc', vial: null }], 'Added the QC sample.');
+    });
+    if ($('b-add-cal')) $('b-add-cal').addEventListener('click', () => {
+        if (!o) return;
+        addRows([{ typed: o.calName || 'CAL', kind: 'cal', vial: null }], 'Added the CAL standard.');
+    });
+
+    // Builder multi-select bulk actions
+    if ($('b-sel-clear')) $('b-sel-clear').addEventListener('click', () => {
+        bSelected.clear();
+        bLastSel = null;
+        render();
+    });
+    if ($('b-sel-del')) $('b-sel-del').addEventListener('click', () => {
+        if (!bSelected.size) return;
+        const idxs = Array.from(bSelected).sort((a, b) => b - a);
+        let nextRows = rows.slice();
+        let nextAt = at;
+        for (const idx of idxs) {
+            const res = SL.removeRow(nextRows, idx, nextAt);
+            nextRows = res.rows;
+            nextAt = res.at;
+        }
+        rows = nextRows;
+        at = nextAt;
+        const removed = idxs.length;
+        bSelected.clear();
+        bLastSel = null;
+        editingLab = null;
+        S.toast('Removed ' + removed + ' row' + (removed === 1 ? '' : 's') + '.');
+        changed();
     });
 
     $('b-csv-btn').addEventListener('click', () => $('b-csv').click());
@@ -915,6 +1216,7 @@
     if (bTools && !$('b-autoqc-btn')) {
         const autoQcSelect = h('select', {
             id: 'b-autoqc-every',
+            className: 'b-autoqc-sel',
             'data-testid': 'builder-autoqc-every',
             'aria-label': 'Auto-QC every N samples',
             title: 'Insert a QC after this many consecutive samples',
@@ -922,8 +1224,6 @@
             h('option', { value: '10', text: 'Auto-QC: every 10' }),
             h('option', { value: '15', text: 'Auto-QC: every 15' }),
             h('option', { value: '20', text: 'Auto-QC: every 20' }));
-        autoQcSelect.style.height = '30px';
-        autoQcSelect.style.fontSize = 'var(--fs-sm)';
         const autoQcBtn = h('button', {
             type: 'button',
             className: 'btn btn-sm',
@@ -949,15 +1249,43 @@
                 ? r
                 : { typed: o.qcName || '', kind: r.kind, vial: r.vial }));
             at = null;
+            bSelected.clear();
             S.toast('Inserted ' + added + ' QC run' + (added === 1 ? '' : 's') + ' (every ' + everyN + ' samples).');
             changed();
         });
         bTools.append(autoQcSelect, autoQcBtn);
     }
+
+    // LabVision drawer controls
     if ($('lv-tests-btn')) $('lv-tests-btn').addEventListener('click', openTestsPicker);
     if ($('lvt-cancel')) $('lvt-cancel').addEventListener('click', closeTestsPicker);
     if ($('lvt-form')) $('lvt-form').addEventListener('submit', saveTestsPicker);
     if ($('lvt-find')) $('lvt-find').addEventListener('input', () => { lvtFind = $('lvt-find').value; renderPickerList(); });
+    if ($('lvt-only-picked')) $('lvt-only-picked').addEventListener('change', () => {
+        lvtOnlyPicked = $('lvt-only-picked').checked;
+        renderPickerList();
+    });
+    if ($('lvt-sel-vis')) $('lvt-sel-vis').addEventListener('click', () => {
+        if (!LV) return;
+        lvtTouched = true;
+        lvtSaveErr = '';
+        let capped = false;
+        for (const it of visiblePickerItems()) {
+            if (lvtPicked.has(it.name)) continue;
+            if (lvtPicked.size >= LV.MAX_TESTS) { capped = true; break; }
+            lvtPicked.add(it.name);
+        }
+        if (capped) S.toast('Selected up to ' + LV.MAX_TESTS + ' tests (the maximum).');
+        renderPickerList();
+        renderPickerState();
+    });
+    if ($('lvt-clr-vis')) $('lvt-clr-vis').addEventListener('click', () => {
+        lvtTouched = true;
+        lvtSaveErr = '';
+        for (const it of visiblePickerItems()) lvtPicked.delete(it.name);
+        renderPickerList();
+        renderPickerState();
+    });
     if ($('lvt-list')) $('lvt-list').addEventListener('change', (ev) => {
         const cb = ev.target;
         if (!cb || cb.type !== 'checkbox') return;
@@ -970,7 +1298,63 @@
         ev.preventDefault();
         closeTestsPicker();
     });
-    $('lv-date').addEventListener('change', () => loadLabVision(false));
+
+    dlg.querySelectorAll('.lv-preset').forEach(btn => {
+        btn.addEventListener('click', () => {
+            lvRangeMode = btn.dataset.lvRange || '2d';
+            lvCustomDate = '';
+            lvChecked.clear();
+            lvLastClickId = null;
+            syncPresetButtons();
+            loadLabVision(false);
+        });
+    });
+    $('lv-date').addEventListener('change', () => {
+        const picked = $('lv-date').value;
+        if (!picked) return;
+        lvRangeMode = 'custom';
+        lvCustomDate = picked;
+        lvChecked.clear();
+        lvLastClickId = null;
+        syncPresetButtons();
+        loadLabVision(false);
+    });
+    if ($('lv-find')) $('lv-find').addEventListener('input', () => {
+        lvFind = $('lv-find').value;
+        renderLabVisionList();
+    });
+    if ($('lv-hide-off')) $('lv-hide-off').addEventListener('change', () => {
+        lvHideOff = $('lv-hide-off').checked;
+        renderLabVisionList();
+    });
+    $('lv-list').addEventListener('click', (ev) => {
+        const cb = ev.target;
+        if (!cb || cb.type !== 'checkbox' || cb.disabled || !cb.dataset.lv) return;
+        const id = cb.dataset.lv;
+        const want = cb.checked;
+        if (ev.shiftKey && lvLastClickId && lvLastClickId !== id) {
+            const boxes = Array.from($('lv-list').querySelectorAll('input[data-lv]:not([disabled])'));
+            const ids = boxes.map(b => b.dataset.lv);
+            const a = ids.indexOf(lvLastClickId);
+            const b = ids.indexOf(id);
+            if (a >= 0 && b >= 0) {
+                const lo = Math.min(a, b);
+                const hi = Math.max(a, b);
+                for (let k = lo; k <= hi; k++) {
+                    boxes[k].checked = want;
+                    if (want) lvChecked.add(ids[k]); else lvChecked.delete(ids[k]);
+                    const lbl = boxes[k].closest('label');
+                    if (lbl) lbl.classList.toggle('checked', want);
+                }
+            }
+        } else {
+            if (want) lvChecked.add(id); else lvChecked.delete(id);
+            const lbl = cb.closest('label');
+            if (lbl) lbl.classList.toggle('checked', want);
+        }
+        lvLastClickId = id;
+        updateLvFooter();
+    });
     $('lv-form').addEventListener('submit', (ev) => {
         ev.preventDefault();
         if (lvScan) lvScan.flush();
@@ -982,22 +1366,74 @@
     });
     for (const id of ['lv-close', 'lv-cancel']) $(id).addEventListener('click', () => { $('b-drawer').hidden = true; $('b-lv-btn').focus(); });
     $('lv-all').addEventListener('change', () => {
-        $('lv-list').querySelectorAll('input[data-lv]:not([disabled])').forEach(b => { b.checked = $('lv-all').checked; });
+        const want = $('lv-all').checked;
+        $('lv-list').querySelectorAll('input[data-lv]:not([disabled])').forEach(b => {
+            b.checked = want;
+            if (want) lvChecked.add(b.dataset.lv); else lvChecked.delete(b.dataset.lv);
+            const lbl = b.closest('label');
+            if (lbl) lbl.classList.toggle('checked', want);
+        });
+        updateLvFooter();
     });
     $('lv-add').addEventListener('click', () => {
-        const pick = Array.from($('lv-list').querySelectorAll('input[data-lv]:checked')).map(b => b.dataset.lv);
+        // Add in LabVision's natural ascending order even if user filtered while picking
+        const ordered = lvLastBody
+            ? SL.labvisionItems(lvLastBody.samples, rows).map(it => it.lab_id).filter(id => lvChecked.has(id))
+            : Array.from(lvChecked);
+        if (!ordered.length) return;
+        lvChecked.clear();
         $('b-drawer').hidden = true;
-        addNames(pick);
+        addNames(ordered);
     });
+
+    function commitLabEdit(idx, value) {
+        if (rerendering || editingLab !== idx) return;
+        editingLab = null;
+        editingDraft = null;
+        if (idx < 0 || idx >= rows.length) { render(); return; }
+        const trimmed = String(value || '').trim();
+        if (trimmed && trimmed !== rows[idx].typed) {
+            rows[idx] = Object.assign({}, rows[idx], { typed: trimmed });
+            changed();
+        } else {
+            render();
+        }
+    }
 
     const tbody = $('b-rows');
     tbody.addEventListener('click', (ev) => {
+        const selCb = ev.target.closest('input[data-bsel]');
+        if (selCb) {
+            const idx = +selCb.dataset.bsel;
+            const want = selCb.checked;
+            if (ev.shiftKey && bLastSel !== null && bLastSel !== idx) {
+                const lo = Math.min(bLastSel, idx);
+                const hi = Math.max(bLastSel, idx);
+                for (let k = lo; k <= hi; k++) {
+                    if (want) bSelected.add(k); else bSelected.delete(k);
+                }
+            } else {
+                if (want) bSelected.add(idx); else bSelected.delete(idx);
+            }
+            bLastSel = idx;
+            render();
+            return;
+        }
+        const editCell = ev.target.closest('td[data-edit-lab]');
+        if (editCell) {
+            editingLab = +editCell.dataset.editLab;
+            editingDraft = null;
+            render();
+            return;
+        }
         const t = ev.target.closest('button');
         if (!t) return;
         if (t.dataset.del !== undefined) {
             const next = SL.removeRow(rows, +t.dataset.del, at);
             rows = next.rows;
             at = next.at;
+            bSelected.clear();
+            editingLab = null;
             changed();
         } else if (t.dataset.ins !== undefined) {
             at = SL.insertBelow(+t.dataset.ins, rows.length);
@@ -1020,7 +1456,15 @@
         } else if (t.dataset.k !== undefined) {
             const i = +t.dataset.k;
             rows[i] = Object.assign({}, rows[i], { kind: t.value });
+            if (editingLab === i) editingLab = null;
             changed();
+        }
+    });
+    tbody.addEventListener('focusout', (ev) => {
+        if (rerendering) return;
+        const inp = ev.target;
+        if (inp && inp.dataset && inp.dataset.labIn !== undefined) {
+            commitLabEdit(+inp.dataset.labIn, inp.value);
         }
     });
     tbody.addEventListener('mouseover', (ev) => {
@@ -1034,6 +1478,21 @@
         if (ev.target.classList && ev.target.classList.contains('vial-in')) ev.target.select();
     });
     tbody.addEventListener('keydown', (ev) => {
+        const labInp = ev.target.closest && ev.target.closest('input[data-lab-in]');
+        if (labInp) {
+            if (ev.key === 'Enter') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                commitLabEdit(+labInp.dataset.labIn, labInp.value);
+            } else if (ev.key === 'Escape') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                editingLab = null;
+                editingDraft = null;
+                render();
+            }
+            return;
+        }
         const g = ev.target.closest('.grip');
         if (!g || (ev.key !== 'ArrowUp' && ev.key !== 'ArrowDown')) return;
         ev.preventDefault();
@@ -1043,6 +1502,7 @@
         const next = SL.moveRow(rows, from, to, at);
         rows = next.rows;
         at = next.at;
+        bSelected.clear();
         changed();
         const moved = tbody.querySelector('[data-grip="' + to + '"]');
         if (moved) moved.focus();
@@ -1070,13 +1530,14 @@
         dragFrom = null;
         rows = next.rows;
         at = next.at;
+        bSelected.clear();
         changed();
     });
     tbody.addEventListener('dragend', () => { dragFrom = null; render(); });
 
     $('b-method').addEventListener('change', () => { method = $('b-method').value || null; changed(); });
     $('b-place').addEventListener('change', () => scheduleCheck(0));      // the new rows' place changes what the check sees
-    $('b-clear').addEventListener('click', () => { rows = rows.filter(r => r.kind !== 'sample'); at = null; changed(); });
+    $('b-clear').addEventListener('click', () => { rows = rows.filter(r => r.kind !== 'sample'); at = null; bSelected.clear(); editingLab = null; changed(); });
     $('b-save').addEventListener('click', () => saveDraft());
     $('b-close-anyway').addEventListener('click', closeWithoutSaving);
     $('b-start').addEventListener('click', () => (draftMode() ? startSequence() : addToSequence()));
