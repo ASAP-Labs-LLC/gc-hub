@@ -4,7 +4,11 @@ routes (v9; contract §7). Every path here is ``session`` in
 body (``ingest_api._admin_body``: JSON, 64 KiB) and record
 ``web_auth.actor()`` as ``by``. Refusals: ``Refused`` → 409 ``{error,
 reason}``, ``NotFound`` → 404, ``BadRequest``/``CsSettingsError`` → 400.
-Nothing here waits on the GC; pages follow changes through ``/api/live``."""
+Nothing here waits on the GC; pages follow changes through ``/api/live``.
+
+v10.2: a GC's LabVision tests (``labvision_choice``) are the one session
+write here without the admin password: it narrows a read-only list, so any
+signed-in person may change it (JSON only; app.py's cross-site guard)."""
 from __future__ import annotations
 
 import logging
@@ -21,6 +25,7 @@ import cs_status
 import cs_store
 import ingest_api
 import labvision
+import labvision_choice
 import labvision_session
 import qc_check
 import run_setup
@@ -200,23 +205,62 @@ def api_run_setup(iid):
     return _ok(run_setup.checklist(iid, db=_db()))
 
 
+def _labvision_sign_in() -> dict:
+    """The asking person's LabVision sign-in for ``labvision``'s reads:
+    ``credential`` (None: ``missing`` says why) and ``on_rejected``."""
+    s = web_auth.current_user()
+    sid = s["id"] if s else None
+    cred = labvision_session.get(sid) if sid is not None else None
+    return {"credential": cred, "missing": "admin" if s and s.get("method") == "admin" else "none",
+            "on_rejected": lambda: labvision_session.forget(sid, end=False, only=cred)}
+
+
 @bp.route("/api/labvision/samples", methods=["GET"])
 def api_labvision_samples():
     """v9.6: fetched with the asking person's own LabVision sign-in
     (``labvision_session``); none, or one LabVision refuses, answers
-    ``sign_in`` and the page offers ``POST /api/labvision/sign-in``."""
+    ``sign_in`` and the page offers ``POST /api/labvision/sign-in``.
+    v10.2: ``?instrument=<id>`` asks for that GC's chosen tests (without it,
+    as a page from before v10.2 asks: ``D2887_TESTS``); the answer names them
+    in ``tests``."""
     raw = request.args.get("date") or ""
     try:
         day = date.fromisoformat(raw)
     except ValueError:
         raise BadRequest("date must be YYYY-MM-DD") from None
-    s = web_auth.current_user()
-    sid = s["id"] if s else None
-    cred = labvision_session.get(sid) if sid is not None else None
-    missing = "admin" if s and s.get("method") == "admin" else "none"
-    return _ok(labvision.samples_for_date(
-        day, db=_db(), credential=cred, missing=missing,
-        on_rejected=lambda: labvision_session.forget(sid, end=False, only=cred)))
+    iid = request.args.get("instrument") or None
+    db = _db()
+    if iid is not None:
+        _instrument(iid)
+        tests = labvision_choice.tests_for(iid, db=db)
+    else:
+        tests = labvision.D2887_TESTS
+    out = labvision.samples_for_date(day, db=db, tests=tests, **_labvision_sign_in())
+    return _ok(dict(out, tests=list(tests), instrument_id=iid))
+
+
+@bp.route("/api/labvision/tests", methods=["GET"])
+def api_labvision_tests():
+    """v10.2: every test LabVision has recorded (its ``/api/test-names``), for
+    the From LabVision drawer's Tests popup; with the person's own sign-in,
+    as the samples are."""
+    return _ok(labvision.list_tests(**_labvision_sign_in()))
+
+
+@bp.route("/api/instruments/<iid>/labvision/tests", methods=["GET", "POST"])
+def api_instrument_labvision_tests(iid):
+    """v10.2: the tests this GC's From LabVision list asks for. GET:
+    ``labvision_choice.chosen``. POST ``{tests: [...]}`` (any signed-in person,
+    JSON): saves them, ``by`` = ``web_auth.actor()``; ``changed`` says whether
+    anything changed."""
+    inst = _instrument(iid)
+    if request.method == "GET":
+        return _ok(labvision_choice.chosen(iid, db=_db()))
+    body, err = _json_body()
+    if err:
+        return err
+    return _ok(labvision_choice.save(iid, body.get("tests"), by=_by(),
+                                     name=inst.get("name") or iid, db=_db()))
 
 
 @bp.route("/api/sequences/check", methods=["POST"])

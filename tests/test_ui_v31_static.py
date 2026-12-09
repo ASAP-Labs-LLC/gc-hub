@@ -13,7 +13,7 @@ JS = ["ui_logic.js", "shell.js", "live_adapter.js", "instrument_actions.js", "in
       "samples_router.js", "samples_logic.js", "samples_page.js", "compare_logic.js", "compare_view.js", "report_queue.js",
       "mobile.js", "distill_curve.js",
       # v9 lanes J and U: the run pages
-      "sequence_logic.js", "run_view.js", "run_setup_logic.js", "confirm_dialog.js", "run_page.js", "sequence_builder.js", "setup_live.js", "alerts_settings.js",
+      "sequence_logic.js", "run_view.js", "run_setup_logic.js", "confirm_dialog.js", "run_page.js", "sequence_builder.js", "setup_live.js", "alerts_settings.js", "labvision_tests_logic.js",
       # the pages outside the shell
       "login.js", "admin_setup.js", "card_scan.js"]
 TEMPLATES = ["_layout.html", "_shell.html", "instruments_home.html", "instrument_detail.html",

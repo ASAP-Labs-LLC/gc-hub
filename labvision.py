@@ -22,7 +22,21 @@ its plain words in ``error``, and the page offers an inline sign-in. A
 refused credential is dropped (``on_rejected``) and holds nobody else back
 (only a network failure pauses asking for 30 s). The list is not per-person
 data, so a fresh cached day serves anyone signed in to the hub; only an
-authenticated answer ever fills the cache."""
+authenticated answer ever fills the cache.
+
+**v10.2: which tests.** ``samples_for_date(tests=)`` asks for the GC's chosen
+tests (``labvision_choice``; ``D2887_TESTS`` until someone saves a choice),
+one ``test=`` each, in the order given; each (day, tests) has its own cache
+entry, so one GC's list never answers another's. LabVision matches ``test=``
+exactly (LabCore.py ``query_database``: ``t.test_name IN (?, ...)``, after
+``parse_multi`` trims each and drops a repeat in another letter case).
+``list_tests()`` is LabVision's own list of tests for the picker: ``GET
+/api/test-names`` (LabCore.py ``_serve_test_names``: ``{"tests": [SELECT
+DISTINCT test_name FROM sample_tests ORDER BY test_name]}``, every test it has
+ever recorded; not in ``remote_access.PUBLIC_PATHS``, so from the internet it
+needs the same sign-in as ``/api/samples``), with the same credential rules,
+refusals and 30 s pause, cached for ``NAMES_CACHE_SECONDS``; only names the
+hub could keep (``valid_test_name``) are passed on, A to Z."""
 from __future__ import annotations
 
 import json
@@ -33,7 +47,7 @@ import time
 import urllib.error
 import urllib.parse
 from datetime import date
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 
 import admin_auth
 import cs_rules
@@ -47,10 +61,14 @@ log = logging.getLogger("labvision")
 DEFAULT_URL = "https://labvision.asaplabs.net"
 ENV_VAR = "LABVISION_URL"
 PATH = "/api/samples"
-D2887_TESTS = ("D2887",)          # spec §21 q6: LabVision's D2887 test names (phase 0)
+NAMES_PATH = "/api/test-names"    # v10.2: every test LabVision has recorded
+D2887_TESTS = ("D2887",)          # spec §21 q6; v10.2: the default until a GC's tests are chosen
+TEST_NAME_MAX = 80                # v10.2: a test's name the hub keeps (labvision_choice)
 TIMEOUT_SECONDS = 8
 CACHE_SECONDS = 60
-CACHE_DAYS = 14                   # at most this many dates kept (the newest asked)
+NAMES_CACHE_SECONDS = 300
+CACHE_DAYS = 14                   # at most this many (date, tests) lists kept (the newest asked)
+MAX_NAMES = 2000
 RETRY_AFTER_FAILURE_SECONDS = 30  # like lem_machines: a failed LabVision is left alone this long
 MAX_SAMPLES = 1000
 ERR_UNREACHABLE = "LabVision could not be reached."
@@ -64,11 +82,20 @@ SIGN_IN_WORDS = {
     "elsewhere": ("The LabVision address in Settings isn't where people sign in, so the hub "
                   "can't use your sign-in there. Ask an admin to check it."),
 }
+# v10.2: the same, for LabVision's list of tests (the picker)
+NAMES_SIGN_IN_WORDS = {
+    "none": "Sign in to LabVision to list all of its tests.",
+    "admin": "You signed in with the admin password. Sign in to LabVision to list all of its tests.",
+    "expired": "Your LabVision sign-in has ended. Sign in again to list all of its tests.",
+    "elsewhere": SIGN_IN_WORDS["elsewhere"],
+}
 _LAB_KEYS = ("lab_id", "labId", "sample_id", "sampleId", "id")
 
 _lock = threading.Lock()
-_cache: dict = {}          # (url, day) -> (monotonic, samples)
+_cache: dict = {}          # (url, day, tests) -> (monotonic, samples)
+_names: dict = {}          # url -> (monotonic, test names)
 _failed: dict = {}         # url -> (monotonic, error sentence) of the last failed fetch
+_EXPIRED = object()        # _ask: LabVision ended the sign-in
 _clock: Callable[[], float] = time.monotonic
 
 
@@ -76,6 +103,7 @@ def reset_cache() -> None:
     """Tests only."""
     with _lock:
         _cache.clear()
+        _names.clear()
         _failed.clear()
 
 
@@ -94,6 +122,33 @@ def resolve_url(conf: Optional[Mapping] = None, env: Optional[Mapping] = None) -
     if value or setting:
         log.warning("Ignoring an invalid LabVision address (expected http(s)://host[:port])")
     return DEFAULT_URL
+
+
+def valid_test_name(name: Any) -> bool:
+    """A test's name the hub can keep: trimmed, 1 to ``TEST_NAME_MAX``
+    printable characters (``str.isprintable``: no line breaks or other
+    invisible characters)."""
+    return (isinstance(name, str) and 0 < len(name) <= TEST_NAME_MAX and name == name.strip()
+            and name.isprintable())
+
+
+def normalise_names(payload: Any) -> list:
+    """LabVision's ``{"tests": [...]}`` (or a bare list) -> the names the
+    hub could keep, each once, A to Z (letter case ignored, then as spelt)."""
+    items = payload if isinstance(payload, list) else (
+        payload.get("tests") if isinstance(payload, dict) else None)
+    if not isinstance(items, list):
+        raise lem_machines.Unreadable("no test list")
+    out, seen = [], set()
+    for t in items:
+        name = t.strip() if isinstance(t, str) else None
+        if not valid_test_name(name) or name in seen:
+            continue
+        seen.add(name)
+        out.append(name)
+        if len(out) >= MAX_NAMES:
+            break
+    return sorted(out, key=lambda n: (n.casefold(), n))
 
 
 def normalise(payload: Any) -> list:
@@ -156,6 +211,30 @@ def _signed_in_refusal(exc: urllib.error.HTTPError) -> bool:
     return isinstance(body, dict) and body.get("signin") is True
 
 
+def _ask(url: str, credential, fetch: Optional[Callable], normaliser: Callable, what: str,
+         on_rejected: Optional[Callable[[], Any]]):
+    """One authenticated read: ``(data, None)``, ``(None, _EXPIRED)`` when
+    LabVision ended the sign-in (``on_rejected`` called), else ``(None, the
+    error sentence)``."""
+    try:
+        return normaliser((fetch or _fetch)(url, {"Authorization": "Bearer " + credential.token})), None
+    except urllib.error.HTTPError as exc:
+        if _signed_in_refusal(exc):
+            log.info("LabVision refused the sign-in of %s; asking for a new one", credential.name)
+            if on_rejected is not None:
+                try:
+                    on_rejected()
+                except Exception:  # noqa: BLE001
+                    log.exception("could not drop a refused LabVision sign-in")
+            return None, _EXPIRED
+        return None, ERR_UNREACHABLE
+    except lem_machines.Unreadable:
+        return None, ERR_UNREADABLE
+    except Exception as exc:  # noqa: BLE001 - network, deadline
+        log.warning("LabVision %s failed: %s", what, type(exc).__name__)
+        return None, ERR_UNREACHABLE
+
+
 def _sign_in(reason: str, hit, db) -> dict:
     out = {"samples": _annotate(hit[1], db) if hit is not None else [],
            "source": "cached" if hit is not None else "unavailable",
@@ -175,19 +254,23 @@ def _annotate(samples: list, db) -> list:
 
 def samples_for_date(day: date, *, db=None, now=None, fetch: Optional[Callable] = None,
                      credential=None, missing: str = "none",
-                     on_rejected: Optional[Callable[[], Any]] = None) -> dict:
+                     on_rejected: Optional[Callable[[], Any]] = None,
+                     tests: Optional[Iterable[str]] = None) -> dict:
     """``{"samples": [...], "source": live|cached|unavailable, "error"?,
     "sign_in"?: {reason, can_sign_in}}``. ``credential``: the asking person's
     ``labvision_session.Credential`` (None: ``missing`` says why: ``none`` or
-    ``admin``); ``on_rejected`` is called when LabVision refuses it."""
+    ``admin``); ``on_rejected`` is called when LabVision refuses it.
+    ``tests``: the names to ask for (the GC's choice), ``D2887_TESTS`` when
+    none are given."""
     if not isinstance(day, date):
         raise BadRequest("date must be YYYY-MM-DD")
     if missing not in ("none", "admin"):
         missing = "none"
+    tests = tuple(tests) if tests else D2887_TESTS
     import settings
     db = _db(db)
     base = resolve_url(settings.load_settings())
-    key = (base, day.isoformat())
+    key = (base, day.isoformat(), tests)
     with _lock:
         hit = _cache.get(key)
     if hit is not None and _clock() - hit[0] <= CACHE_SECONDS:
@@ -203,26 +286,11 @@ def samples_for_date(day: date, *, db=None, now=None, fetch: Optional[Callable] 
             return {"samples": _annotate(hit[1], db), "source": "cached", "error": failed[1]}
         return {"samples": [], "source": "unavailable", "error": failed[1]}
     query = urllib.parse.urlencode([("start", day.isoformat()), ("end", day.isoformat())]
-                                   + [("test", t) for t in D2887_TESTS])
-    error = None
-    try:
-        samples = normalise((fetch or _fetch)(f"{base}{PATH}?{query}",
-                                              {"Authorization": "Bearer " + credential.token}))
-    except urllib.error.HTTPError as exc:
-        if _signed_in_refusal(exc):
-            log.info("LabVision refused the sign-in of %s; asking for a new one", credential.name)
-            if on_rejected is not None:
-                try:
-                    on_rejected()
-                except Exception:  # noqa: BLE001
-                    log.exception("could not drop a refused LabVision sign-in")
-            return _sign_in("expired", hit, db)
-        error = ERR_UNREACHABLE
-    except lem_machines.Unreadable:
-        error = ERR_UNREADABLE
-    except Exception as exc:  # noqa: BLE001 - network, deadline
-        log.warning("LabVision samples for %s failed: %s", day, type(exc).__name__)
-        error = ERR_UNREACHABLE
+                                   + [("test", t) for t in tests])
+    samples, error = _ask(f"{base}{PATH}?{query}", credential, fetch, normalise,
+                          f"samples for {day}", on_rejected)
+    if error is _EXPIRED:
+        return _sign_in("expired", hit, db)
     if error is None:
         with _lock:
             _failed.pop(base, None)
@@ -235,3 +303,51 @@ def samples_for_date(day: date, *, db=None, now=None, fetch: Optional[Callable] 
     if hit is not None:
         return {"samples": _annotate(hit[1], db), "source": "cached", "error": error}
     return {"samples": [], "source": "unavailable", "error": error}
+
+
+# ── v10.2: LabVision's own list of tests (the picker) ───────────────────────
+
+def _names_sign_in(reason: str, hit) -> dict:
+    return {"tests": list(hit[1]) if hit is not None else [],
+            "source": "cached" if hit is not None else "unavailable",
+            "error": NAMES_SIGN_IN_WORDS[reason],
+            "sign_in": {"reason": reason, "can_sign_in": reason != "elsewhere"}}
+
+
+def list_tests(*, credential=None, missing: str = "none", fetch: Optional[Callable] = None,
+               on_rejected: Optional[Callable[[], Any]] = None) -> dict:
+    """``{"tests": [...], "source": live|cached|unavailable, "error"?,
+    "sign_in"?}``: every test LabVision has recorded (``GET /api/test-names``),
+    asked with the person's own sign-in by the same rules as
+    ``samples_for_date``. Names only (never a sample, never a customer)."""
+    if missing not in ("none", "admin"):
+        missing = "none"
+    import settings
+    base = resolve_url(settings.load_settings())
+    with _lock:
+        hit = _names.get(base)
+    if hit is not None and _clock() - hit[0] <= NAMES_CACHE_SECONDS:
+        return {"tests": list(hit[1]), "source": "live"}
+    if credential is None:
+        return _names_sign_in(missing, hit)
+    if labcore_auth.origin_of(base) != getattr(credential, "origin", None):
+        return _names_sign_in("elsewhere", hit)
+    with _lock:
+        failed = _failed.get(base)
+    if failed is not None and _clock() - failed[0] < RETRY_AFTER_FAILURE_SECONDS:
+        error = failed[1]
+    else:
+        names, error = _ask(f"{base}{NAMES_PATH}", credential, fetch, normalise_names,
+                             "tests", on_rejected)
+        if error is _EXPIRED:
+            return _names_sign_in("expired", hit)
+        if error is None:
+            with _lock:
+                _failed.pop(base, None)
+                _names[base] = (_clock(), names)
+            return {"tests": list(names), "source": "live"}
+        with _lock:
+            _failed[base] = (_clock(), error)
+    if hit is not None:
+        return {"tests": list(hit[1]), "source": "cached", "error": error}
+    return {"tests": [], "source": "unavailable", "error": error}

@@ -32,6 +32,7 @@ BODY = {"samples": [{"lab_id": "26-1183", "tests": ["D2887"], "customer": "Acme 
 class LabVision:
     def __init__(self):
         self.mode, self.delay, self.hits = "good", 0.0, []
+        self.names = NAMES
         lv = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -52,8 +53,9 @@ class LabVision:
                     return
                 if lv.delay:
                     time.sleep(lv.delay)
+                names = self.path.startswith("/api/test-names")      # v10.2: LabCore's list of tests
                 code, data, ctype = {
-                    "good": (200, json.dumps(BODY).encode(), "application/json"),
+                    "good": (200, json.dumps(lv.names if names else BODY).encode(), "application/json"),
                     "real": (200, json.dumps(REAL).encode(), "application/json"),
                     "401": (401, b'{"error": "Sign in to LabVision to continue.", "signin": true}',
                             "application/json"),
@@ -86,6 +88,9 @@ REAL = {"samples": [{"sample_id": "26-1190", "customer": "Acme Fuels", "test": "
                     {"sample_id": "26-1191", "customer": "Bay", "test": "D2887"}],
         "options": {}, "matrix": {}, "meta": {"count": 3}}
 TOKEN = "5e" * 32
+# LabCore's GET /api/test-names: {"tests": [SELECT DISTINCT test_name ... ORDER BY test_name]}
+NAMES = {"tests": ["D2887", "D86", "D2887 Ext.", "", "  ", "D2887", 7, "x" * 81, "two\nlines",
+                   " D445 ", "d86"]}
 
 
 @pytest.fixture()
@@ -201,7 +206,7 @@ def test_the_cache_keeps_14_days_at_most(cshub, lv, cred):
     for d in range(1, 21):
         labvision.samples_for_date(date(2026, 11, d), db=cshub.db, credential=cred)
     assert len(labvision._cache) <= labvision.CACHE_DAYS == 14
-    assert (labvision.resolve_url({}), "2026-11-20") in labvision._cache
+    assert (labvision.resolve_url({}), "2026-11-20", ("D2887",)) in labvision._cache
 
 
 # ── v9.6: the person's own sign-in ──────────────────────────────────────────
@@ -290,3 +295,115 @@ def test_a_refusal_s_body_is_read_inside_the_deadline(cshub, lv, cred, monkeypat
     out = labvision.samples_for_date(DAY, db=cshub.db, credential=cred, on_rejected=lambda: dropped.append(1))
     assert time.monotonic() - t0 < 2.0
     assert out["error"] == labvision.ERR_UNREACHABLE and dropped == []
+
+
+# ── v10.2: the tests a GC's list asks for, and LabVision's own list of tests ─
+
+def _query(path):
+    from urllib.parse import parse_qsl, urlsplit
+    return urlsplit(path).path, parse_qsl(urlsplit(path).query)
+
+
+def test_the_query_lists_exactly_the_chosen_tests(cshub, lv, cred):
+    out = labvision.samples_for_date(DAY, db=cshub.db, credential=cred,
+                                     tests=("D2887", "D2887 Ext."))
+    assert out["source"] == "live"
+    assert _query(lv.hits[0][0]) == ("/api/samples", [
+        ("start", "2026-12-01"), ("end", "2026-12-01"), ("test", "D2887"), ("test", "D2887 Ext.")])
+
+
+def test_no_choice_asks_for_d2887_as_before(cshub, lv, cred):
+    labvision.samples_for_date(DAY, db=cshub.db, credential=cred, tests=None)
+    assert _query(lv.hits[0][0])[1] == [("start", "2026-12-01"), ("end", "2026-12-01"),
+                                        ("test", "D2887")]
+    assert labvision.D2887_TESTS == ("D2887",)
+
+
+def test_each_choice_is_cached_on_its_own(cshub, lv, cred, monkeypatch):
+    """GC-1 and GC-2 may ask for different tests on the same day: one's list
+    never answers the other's."""
+    clock = [100.0]
+    monkeypatch.setattr(labvision, "_clock", lambda: clock[0])
+    labvision.samples_for_date(DAY, db=cshub.db, credential=cred, tests=("D2887",))
+    labvision.samples_for_date(DAY, db=cshub.db, credential=cred, tests=("D86",))
+    assert len(lv.hits) == 2 and _query(lv.hits[1][0])[1][-1] == ("test", "D86")
+    labvision.samples_for_date(DAY, db=cshub.db, credential=cred, tests=("D2887",))
+    labvision.samples_for_date(DAY, db=cshub.db, credential=cred, tests=("D86",))
+    assert len(lv.hits) == 2
+
+
+def test_labvision_s_tests(cshub, lv, cred):
+    out = labvision.list_tests(credential=cred)
+    assert out == {"tests": ["D2887", "D2887 Ext.", "D445", "D86", "d86"], "source": "live"}
+    path, headers = lv.hits[0]
+    assert path == "/api/test-names"
+    assert headers["Authorization"] == "Bearer " + TOKEN
+    assert headers["User-Agent"].startswith("gc-hub/")
+
+
+def test_an_empty_list_of_tests_is_an_answer(cshub, lv, cred):
+    lv.names = {"tests": []}
+    assert labvision.list_tests(credential=cred) == {"tests": [], "source": "live"}
+
+
+@pytest.mark.parametrize("missing", ["none", "admin"])
+def test_the_tests_need_a_sign_in_and_never_ask_without_one(cshub, lv, missing):
+    out = labvision.list_tests(credential=None, missing=missing)
+    assert lv.hits == [] and out["tests"] == [] and out["source"] == "unavailable"
+    assert out["sign_in"] == {"reason": missing, "can_sign_in": True}
+    assert out["error"] == labvision.NAMES_SIGN_IN_WORDS[missing]
+
+
+def test_the_tests_ask_only_where_the_sign_in_came_from(cshub, lv):
+    out = labvision.list_tests(credential=cred_for("https://labvision.asaplabs.net"))
+    assert lv.hits == [] and out["sign_in"] == {"reason": "elsewhere", "can_sign_in": False}
+
+
+@pytest.mark.parametrize("mode", ["401", "403signin"])
+def test_labvision_refusing_the_sign_in_for_its_tests(cshub, lv, cred, mode):
+    lv.mode = mode
+    dropped = []
+    out = labvision.list_tests(credential=cred, on_rejected=lambda: dropped.append(1))
+    assert dropped == [1] and out["sign_in"] == {"reason": "expired", "can_sign_in": True}
+    assert out["error"] == labvision.NAMES_SIGN_IN_WORDS["expired"]
+    assert labvision._names == {} and labvision._failed == {}
+
+
+@pytest.mark.parametrize("mode,error", [("500", "ERR_UNREACHABLE"), ("cf-1010", "ERR_UNREACHABLE"),
+                                        ("403json", "ERR_UNREACHABLE"), ("notjson", "ERR_UNREADABLE")])
+def test_the_tests_when_labvision_fails(cshub, lv, cred, mode, error):
+    lv.mode = mode
+    dropped = []
+    out = labvision.list_tests(credential=cred, on_rejected=lambda: dropped.append(1))
+    assert out == {"tests": [], "source": "unavailable", "error": getattr(labvision, error)}
+    assert dropped == []
+
+
+def test_the_tests_are_cached_and_kept_when_labvision_fails(cshub, lv, cred, monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(labvision, "_clock", lambda: clock[0])
+    labvision.list_tests(credential=cred)
+    clock[0] += labvision.NAMES_CACHE_SECONDS - 1
+    assert labvision.list_tests(credential=None)["source"] == "live"     # a fresh list serves anyone
+    assert len(lv.hits) == 1
+    lv.mode, clock[0] = "500", clock[0] + 2
+    out = labvision.list_tests(credential=cred)
+    assert out["source"] == "cached" and out["error"] == labvision.ERR_UNREACHABLE
+    assert "D2887 Ext." in out["tests"] and len(lv.hits) == 2
+    # a failed LabVision is left alone for 30 s, samples and tests alike
+    assert labvision.samples_for_date(DAY, db=cshub.db, credential=cred)["error"] == labvision.ERR_UNREACHABLE
+    assert len(lv.hits) == 2
+
+
+def test_the_tests_deadline(cshub, lv, cred, monkeypatch):
+    monkeypatch.setattr(labvision, "TIMEOUT_SECONDS", 0.5)
+    lv.delay = 3.0
+    t0 = time.monotonic()
+    out = labvision.list_tests(credential=cred)
+    assert time.monotonic() - t0 < 2.0 and out["error"] == labvision.ERR_UNREACHABLE
+
+
+def test_the_tests_sign_in_words_are_plain():
+    assert set(labvision.NAMES_SIGN_IN_WORDS) == set(labvision.SIGN_IN_WORDS)
+    for key, text in labvision.NAMES_SIGN_IN_WORDS.items():
+        assert len(text) <= 160 and "token" not in text.lower() and "401" not in text, key

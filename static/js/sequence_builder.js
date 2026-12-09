@@ -22,6 +22,7 @@
     const SL = window.GCSequenceLogic;
     const RV = window.GCRunView;
     const C = window.GCConfirm;
+    const LV = window.LVTests;
     const h = S.h;
     const $ = (id) => document.getElementById(id);
     const enc = encodeURIComponent;
@@ -95,6 +96,7 @@
         $('b-gc-state').textContent = opts.gcState ? opts.gcState.text : '';
         $('b-gc-state').title = opts.gcState ? opts.gcState.text : '';
         $('b-drawer').hidden = true;
+        resetLabVisionState();
         // a GET that can't reach the hub: the sheet still opens, and says what it could not read
         const unread = [];
         const getOr = async (path, what) => {
@@ -529,8 +531,57 @@
     // keeps it for the hub session; when there is none (the break-glass, a hub
     // restart) or LabVision ended it, the drawer says so and signs in right here
     // (POST /api/labvision/sign-in: the hub session stays as it is), then asks again.
+    // v10.2: per-GC chosen tests (GET/POST /api/instruments/<iid>/labvision/tests)
+    // and LabVision's test list (GET /api/labvision/tests), pure parts in LVTests.
     let lvScan = null;
     let lvBusy = false;
+    let lvChoice = null;
+    let lvSeq = 0;
+    let lvtSeq = 0;
+    let lvtItems = [];
+    let lvtPicked = new Set();
+    let lvtTouched = false;
+    let lvtSaving = false;
+    let lvtSaveErr = '';
+    let lvtFind = '';
+
+    function currentTests() {
+        return (lvChoice && Array.isArray(lvChoice.tests) && lvChoice.tests.length) ? lvChoice.tests : null;
+    }
+    function renderTestsButton() {
+        const btn = $('lv-tests-btn');
+        if (!btn || !LV) return;
+        const tests = currentTests();
+        btn.textContent = LV.buttonText(tests);
+        btn.setAttribute('aria-label', LV.buttonLabel(tests, o && (o.gcName || o.iid)));
+    }
+    function resetLabVisionState() {
+        lvChoice = null;
+        lvSeq += 1;
+        lvtSeq += 1;
+        lvtSaving = false;
+        const lvDlg = $('lv-tests-dialog');
+        if (lvDlg && lvDlg.open) lvDlg.close();
+        if ($('lv-saved-line')) {
+            $('lv-saved-line').textContent = '';
+            $('lv-saved-line').hidden = true;
+        }
+        renderTestsButton();
+    }
+    async function loadLabVisionChoice() {
+        if (!o) return null;
+        const iid = o.iid;
+        try {
+            const r = await S.getJSON('/api/instruments/' + enc(iid) + '/labvision/tests');
+            if (!o || o.iid !== iid) return null;
+            if (r.status === 200 && r.body && Array.isArray(r.body.tests)) {
+                lvChoice = r.body;
+                renderTestsButton();
+                return lvChoice;
+            }
+        } catch (_e) { /* keep existing button text */ }
+        return lvChoice;
+    }
     function lvSay(text, bad) {
         $('lv-msg').textContent = text || '';
         $('lv-msg').className = 'lv-msg' + (bad ? ' err' : '');
@@ -577,17 +628,28 @@
     }
 
     async function loadLabVision(opened) {
+        const mine = ++lvSeq;
+        const iid = o ? o.iid : '';
         const list = $('lv-list');
         list.replaceChildren(h('li', { className: 'empty', text: 'Asking LabVision…' }));
         let r;
         try {
-            r = await S.getJSON('/api/labvision/samples?date=' + enc($('lv-date').value || today()));
+            const qs = 'date=' + enc($('lv-date').value || today()) + (iid ? '&instrument=' + enc(iid) : '');
+            r = await S.getJSON('/api/labvision/samples?' + qs);
         } catch (e) {
+            if (mine !== lvSeq) return;
             list.replaceChildren(h('li', { className: 'empty', text: "The hub can't be reached (" + ((e && e.message) || 'no answer') +
                                                                       '). Scan or paste the Lab IDs instead.' }));
             return;
         }
+        if (mine !== lvSeq || !o || o.iid !== iid) return;
         const body = r.body || {};
+        if (r.status === 200 && Array.isArray(body.tests) && body.tests.length) {
+            if (!lvChoice) {
+                lvChoice = { instrument_id: iid, tests: body.tests.slice(), saved: false, by: null, at: null };
+                renderTestsButton();
+            }
+        }
         if (r.status === 200 && body.sign_in) {
             // the words say why; a list kept from earlier still shows under them
             showSignIn(String(body.error || 'Sign in to LabVision to see its samples.'), body.sign_in, opened === true);
@@ -603,20 +665,192 @@
                 : "LabVision didn't answer (HTTP " + r.status + '). Scan or paste the Lab IDs instead.' }));
             return;
         }
+        const activeTests = (Array.isArray(body.tests) && body.tests.length) ? body.tests : (currentTests() || (LV ? LV.DEFAULT : ['D2887']));
+        const testsByLab = new Map();
+        for (const s of (Array.isArray(body.samples) ? body.samples : [])) {
+            if (s && typeof s.lab_id === 'string' && Array.isArray(s.tests)) {
+                testsByLab.set(s.lab_id.trim().toLowerCase(), s.tests);
+            }
+        }
         const items = SL.labvisionItems(body.samples, rows);
-        if (!items.length) { list.replaceChildren(h('li', { className: 'empty', text: 'No D2887 samples were logged that day.' })); return; }
-        list.replaceChildren(...items.map(it => h('li', {}, h('label', { className: it.off ? 'off' : null },
-            h('input', { type: 'checkbox', 'data-lv': it.lab_id, disabled: it.off ? true : null }),
-            h('span', {}, h('b', { text: it.lab_id }), it.customer ? ' · ' + it.customer : '',
-                h('span', { className: 'sub', text: (it.logged ? 'logged ' + it.logged : '') + (it.off ? (it.logged ? ' · ' : '') + it.off : '') }))))));
+        if (!items.length) {
+            list.replaceChildren(h('li', { className: 'empty', text: LV ? LV.emptyListText(activeTests) : 'No D2887 samples were logged that day.' }));
+            return;
+        }
+        list.replaceChildren(...items.map(it => {
+            const matched = LV ? LV.sampleTests(testsByLab.get(it.lab_id.toLowerCase()), activeTests) : '';
+            const subParts = [];
+            if (matched) subParts.push(matched);
+            if (it.logged) subParts.push('logged ' + it.logged);
+            if (it.off) subParts.push(it.off);
+            return h('li', {}, h('label', { className: it.off ? 'off' : null },
+                h('input', { type: 'checkbox', 'data-lv': it.lab_id, disabled: it.off ? true : null }),
+                h('span', {}, h('b', { text: it.lab_id }), it.customer ? ' · ' + it.customer : '',
+                    h('span', { className: 'sub', text: subParts.join(' · ') }))));
+        }));
     }
 
     function openLabVision() {
         if (!$('lv-date').value) $('lv-date').value = today();
         $('lv-all').checked = false;
+        if ($('lv-saved-line')) {
+            $('lv-saved-line').textContent = '';
+            $('lv-saved-line').hidden = true;
+        }
+        renderTestsButton();
         $('b-drawer').hidden = false;
         $('lv-date').focus();
+        loadLabVisionChoice();
         loadLabVision(true);
+    }
+
+    // ── LabVision tests picker popup (v10.2) ────────────────────────────────
+    function renderPickerState() {
+        if (!LV) return;
+        const st = LV.choiceState(Array.from(lvtPicked));
+        $('lvt-count').textContent = st.text;
+        const err = lvtSaveErr || st.error || '';
+        $('lvt-err').textContent = err;
+        $('lvt-err').hidden = !err;
+        $('lvt-save').disabled = !st.ok || lvtSaving;
+    }
+
+    function renderPickerList() {
+        if (!LV) return;
+        const list = $('lvt-list');
+        const active = document.activeElement;
+        const activeName = (active && active.closest && active.closest('#lvt-list') && active.type === 'checkbox')
+            ? active.value : null;
+        $('lvt-find-wrap').hidden = !LV.showFind(lvtItems.length);
+        const shown = LV.filterItems(lvtItems, lvtFind);
+        if (!shown.length && lvtFind.trim()) {
+            list.replaceChildren(h('li', { className: 'empty', text: LV.noMatchText(lvtFind.trim()) }));
+            return;
+        }
+        list.replaceChildren(...shown.map(it => {
+            const miss = LV.missingText(it);
+            return h('li', {}, h('label', {},
+                h('input', { type: 'checkbox', value: it.name, checked: lvtPicked.has(it.name) ? true : null }),
+                h('span', {},
+                    h('span', { className: 'lvt-name', text: it.name }),
+                    miss ? h('span', { className: 'lvt-miss', text: miss }) : null)));
+        }));
+        if (activeName !== null) {
+            const same = Array.from(list.querySelectorAll('input[type="checkbox"]')).find(cb => cb.value === activeName);
+            if (same) same.focus();
+        }
+    }
+
+    function closeTestsPicker() {
+        const lvDlg = $('lv-tests-dialog');
+        if (lvDlg && lvDlg.open) lvDlg.close();
+        if ($('lv-tests-btn') && !$('b-drawer').hidden) $('lv-tests-btn').focus();
+    }
+
+    async function openTestsPicker() {
+        const lvDlg = $('lv-tests-dialog');
+        if (!lvDlg || !LV || !o) return;
+        const mine = ++lvtSeq;
+        const iid = o.iid;
+        const gcLabel = o.gcName || o.iid;
+        lvtTouched = false;
+        lvtSaving = false;
+        lvtSaveErr = '';
+        lvtFind = '';
+        $('lvt-find').value = '';
+        $('lvt-title').textContent = 'LabVision tests for ' + gcLabel;
+        const initialSaved = (lvChoice && Array.isArray(lvChoice.tests) && lvChoice.tests.length)
+            ? lvChoice.tests.slice() : LV.DEFAULT.slice();
+        lvtPicked = new Set(initialSaved);
+        lvtItems = LV.pickerItems(null, initialSaved, false);
+        $('lvt-who').textContent = LV.savedText(lvChoice, gcLabel);
+        const loadingNote = LV.noteText(null, null);
+        $('lvt-note').textContent = loadingNote;
+        $('lvt-note').hidden = !loadingNote;
+        renderPickerList();
+        renderPickerState();
+        if (!lvDlg.open) {
+            if (typeof lvDlg.showModal === 'function') lvDlg.showModal(); else lvDlg.setAttribute('open', '');
+        }
+        const firstBox = $('lvt-list').querySelector('input[type="checkbox"]');
+        (firstBox || $('lvt-cancel')).focus();
+
+        const choiceP = S.getJSON('/api/instruments/' + enc(iid) + '/labvision/tests')
+            .catch(() => ({ status: 0, body: null }));
+        const availP = S.getJSON('/api/labvision/tests')
+            .then(r => {
+                if (r.status === 200) return { ans: r.body || null, netErr: null };
+                if (r.body && r.body.error) return { ans: r.body, netErr: null };
+                return { ans: null, netErr: 'The hub answered HTTP ' + r.status + '.' };
+            })
+            .catch(e => ({ ans: null, netErr: "The hub can't be reached (" + ((e && e.message) || 'no answer') + ').' }));
+
+        const [cRes, aRes] = await Promise.all([choiceP, availP]);
+        if (mine !== lvtSeq || !o || o.iid !== iid || !lvDlg.open) return;
+
+        let savedNow = initialSaved;
+        if (cRes.status === 200 && cRes.body && Array.isArray(cRes.body.tests)) {
+            lvChoice = cRes.body;
+            savedNow = lvChoice.tests.slice();
+            renderTestsButton();
+            if (!lvtTouched) lvtPicked = new Set(savedNow);
+        }
+        $('lvt-who').textContent = LV.savedText(lvChoice, gcLabel);
+
+        const note = LV.noteText(aRes.ans, aRes.netErr);
+        $('lvt-note').textContent = note;
+        $('lvt-note').hidden = !note;
+        const ok = LV.listRead(aRes.ans);
+        lvtItems = LV.pickerItems(ok ? aRes.ans.tests : null, savedNow, ok);
+        renderPickerList();
+        renderPickerState();
+    }
+
+    async function saveTestsPicker(ev) {
+        ev.preventDefault();
+        if (lvtSaving || !LV || !o) return;
+        const picked = Array.from(lvtPicked);
+        const c = LV.clean(picked);
+        if (c.error) { lvtSaveErr = c.error; renderPickerState(); return; }
+        const currentSaved = (lvChoice && Array.isArray(lvChoice.tests)) ? lvChoice.tests : LV.DEFAULT;
+        if (LV.sameChoice(c.tests, currentSaved)) {
+            closeTestsPicker();
+            return;
+        }
+        lvtSaving = true;
+        lvtSaveErr = '';
+        renderPickerState();
+        const iid = o.iid;
+        const gcLabel = o.gcName || o.iid;
+        try {
+            const r = await fetch('/api/instruments/' + enc(iid) + '/labvision/tests', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+                body: JSON.stringify(LV.postBody(picked)),
+            });
+            const res = await window.GCSession.readJson(r);
+            if (!o || o.iid !== iid) return;
+            if (res.status === 200 && res.body && Array.isArray(res.body.tests)) {
+                lvChoice = res.body;
+                renderTestsButton();
+                const line = LV.savedLine(gcLabel, res.body.tests);
+                if ($('lv-saved-line')) {
+                    $('lv-saved-line').textContent = line;
+                    $('lv-saved-line').hidden = false;
+                }
+                S.toast(line);
+                lvtSaving = false;
+                closeTestsPicker();
+                loadLabVision(false);
+                return;
+            }
+            lvtSaveErr = (res.body && res.body.error) || ('The hub answered HTTP ' + res.status + '.');
+        } catch (e) {
+            lvtSaveErr = "The hub can't be reached (" + ((e && e.message) || 'no answer') + ').';
+        } finally {
+            lvtSaving = false;
+            renderPickerState();
+        }
     }
 
     // ── wiring ──────────────────────────────────────────────────────────────
@@ -661,6 +895,22 @@
     });
 
     $('b-lv-btn').addEventListener('click', openLabVision);
+    if ($('lv-tests-btn')) $('lv-tests-btn').addEventListener('click', openTestsPicker);
+    if ($('lvt-cancel')) $('lvt-cancel').addEventListener('click', closeTestsPicker);
+    if ($('lvt-form')) $('lvt-form').addEventListener('submit', saveTestsPicker);
+    if ($('lvt-find')) $('lvt-find').addEventListener('input', () => { lvtFind = $('lvt-find').value; renderPickerList(); });
+    if ($('lvt-list')) $('lvt-list').addEventListener('change', (ev) => {
+        const cb = ev.target;
+        if (!cb || cb.type !== 'checkbox') return;
+        lvtTouched = true;
+        lvtSaveErr = '';
+        if (cb.checked) lvtPicked.add(cb.value); else lvtPicked.delete(cb.value);
+        renderPickerState();
+    });
+    if ($('lv-tests-dialog')) $('lv-tests-dialog').addEventListener('cancel', (ev) => {
+        ev.preventDefault();
+        closeTestsPicker();
+    });
     $('lv-date').addEventListener('change', () => loadLabVision(false));
     $('lv-form').addEventListener('submit', (ev) => {
         ev.preventDefault();
@@ -778,6 +1028,8 @@
     dlg.addEventListener('close', () => {
         clearTimeout(saveTimer);
         clearTimeout(checkTimer);
+        const lvDlg = $('lv-tests-dialog');
+        if (lvDlg && lvDlg.open) lvDlg.close();
         const done = o && o.onDone;
         if (done) done(closing ? 'closed' : 'escape');
     });

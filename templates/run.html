@@ -6,7 +6,7 @@
     over it (Task U5). Text only; no inline script. -#}
 {% block title %}{{ instrument_name or instrument_id }} · Run{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/gc_pages.css') }}?v=6">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/run.css') }}?v=4">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/run.css') }}?v=5">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/tray.css') }}?v=1">{% endblock %}
 {% block topbar %}
   <nav class="crumbs" aria-label="Breadcrumb">
@@ -212,7 +212,11 @@
         <input type="date" id="lv-date" data-testid="labvision-date" aria-label="The day the samples were logged">
         <button type="button" class="icon-btn" id="lv-close" aria-label="Close LabVision">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
-        <p class="caption">Samples logged that day with a D2887 test. Ones already on this rack or already run are greyed out, with why.</p></div>
+        <div class="lv-tests-row">
+          <button type="button" class="btn btn-sm" id="lv-tests-btn" data-testid="labvision-tests-btn">Tests</button>
+          <span class="caption lv-saved-line" id="lv-saved-line" data-testid="labvision-saved-line" role="status" aria-live="polite" hidden></span>
+        </div>
+        <p class="caption" id="lv-cap">Samples logged that day with the chosen tests. Ones already on this rack or already run are greyed out, with why.</p></div>
       {#- v9.6: LabVision needs the person's own sign-in (no session held, the break-glass,
           or LabVision ended it): said in plain words, with an inline sign-in that keeps the
           hub session (POST /api/labvision/sign-in; the card as on the sign-in page) -#}
@@ -238,6 +242,26 @@
     </aside>
   </div>
 </dialog>
+<dialog class="sheet lv-tests-dlg" id="lv-tests-dialog" data-testid="labvision-tests-dialog" aria-labelledby="lvt-title">
+  <form method="dialog" class="form" id="lvt-form">
+    <h2 id="lvt-title">LabVision tests</h2>
+    <p class="lvt-who" id="lvt-who" data-testid="labvision-tests-who"></p>
+    <p class="lvt-note" id="lvt-note" data-testid="labvision-tests-note" role="status" aria-live="polite" hidden></p>
+    <div class="lvt-find-wrap" id="lvt-find-wrap" hidden>
+      <label class="visually-hidden" for="lvt-find">Filter tests</label>
+      <input type="text" id="lvt-find" data-testid="labvision-tests-find" placeholder="Filter tests" autocomplete="off" spellcheck="false">
+    </div>
+    <ul class="pick-list lvt-list" id="lvt-list" data-testid="labvision-tests-list"></ul>
+    <div class="lvt-status">
+      <span class="caption" id="lvt-count" data-testid="labvision-tests-count" aria-live="polite"></span>
+      <p class="card-msg err" id="lvt-err" data-testid="labvision-tests-err" role="alert" hidden></p>
+    </div>
+    <div class="actions">
+      <button type="button" class="btn" id="lvt-cancel" data-testid="labvision-tests-cancel">Cancel</button>
+      <button type="submit" class="btn btn-primary" id="lvt-save" data-testid="labvision-tests-save">Save</button>
+    </div>
+  </form>
+</dialog>
 {% include "_confirm_dialog.html" %}
 {% endblock %}
 {% block scripts %}
@@ -248,6 +272,7 @@
 <script src="{{ url_for('static', filename='js/tray.js') }}?v=2"></script>
 <script src="{{ url_for('static', filename='js/confirm_dialog.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/card_scan.js') }}?v=3"></script>
-<script src="{{ url_for('static', filename='js/sequence_builder.js') }}?v=2"></script>
+<script src="{{ url_for('static', filename='js/labvision_tests_logic.js') }}?v=1"></script>
+<script src="{{ url_for('static', filename='js/sequence_builder.js') }}?v=3"></script>
 <script src="{{ url_for('static', filename='js/run_page.js') }}?v=10"></script>
 {% endblock %}
