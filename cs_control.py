@@ -43,7 +43,10 @@ STEP_ARGS = {"read-table": (), "write-test-table": ("qc_name", "method", "inst_n
              "restore-table": ("inst_name",), "clear-kept-table": (),
              "macro-check": (), "install-macro": (),          # v9.5: an op only
              # v9.5.2: someone's table emptied (a copy kept) and put back (cs_table)
-             "empty-table": ("inst_name", "count", "first"), "put-table-back": ("inst_name",)}
+             "empty-table": ("inst_name", "count", "first"), "put-table-back": ("inst_name",),
+             # v10.5: "Send table to ChemStation": the agent fetches the block itself
+             # (/sequences/<seq_id>/table) and writes it; nothing starts (sequences.send_table)
+             "write-table": ("seq_id", "rev")}
 RESULT_MAX = 64 * 1024
 # v9.4 round 3: how long an accepted request may run before the hub gives up on
 # it (the agent's own limits plus margin: run-test 3 h, abort-test 1 h)
@@ -52,7 +55,8 @@ ACCEPTED_FOR = {"run-test": timedelta(hours=4), "abort-test": timedelta(hours=2)
                 "restore-table": timedelta(minutes=30),
                 "clear-kept-table": timedelta(minutes=10),
                 "macro-check": timedelta(minutes=10), "install-macro": timedelta(minutes=10),
-                "empty-table": timedelta(minutes=30), "put-table-back": timedelta(minutes=30)}
+                "empty-table": timedelta(minutes=30), "put-table-back": timedelta(minutes=30),
+                "write-table": timedelta(minutes=30)}
 ACCEPTED_DEFAULT = timedelta(minutes=15)
 GAVE_UP = ("unknown: no word from the GC PC %s after it took this request (its agent may have "
            "restarted); check ChemStation at the PC")
@@ -113,6 +117,12 @@ def _clean_args(op: Any, args: Any) -> dict:
             raise BadRequest("count must be a whole number of rows")
         if "first" in args and not _names_ok(args["first"]):
             raise BadRequest("first must be up to three sample names")
+        if "seq_id" in args and (not isinstance(args["seq_id"], int)
+                                 or isinstance(args["seq_id"], bool) or args["seq_id"] < 1):
+            raise BadRequest("seq_id must be a sequence id")
+        if "rev" in args and not (isinstance(args["rev"], str) and 0 < len(args["rev"]) <= 64
+                                  and args["rev"].isascii() and args["rev"].isalnum()):
+            raise BadRequest("rev must be the sequence's revision")
         return {k: args[k] for k in keys}
     if args:
         raise BadRequest(f"{op} takes no arguments")
@@ -243,6 +253,10 @@ def report(iid: str, rid: Any, body: Any, *, db=None, now=None) -> tuple:
     if req["op"] in ("empty-table", "put-table-back"):
         import cs_table                      # v9.5.2: who emptied it; the sequence resumes
         cs_table.reported(iid, req, state, result, db=db, now=now)
+    elif req["op"] == "write-table":
+        import cs_table                      # v10.5: the table sent (or refused, and why)
+        cs_table.sent_reported(iid, req, state, result, error=fields.get("error"),
+                               detail=fields.get("detail"), db=db, now=now)
     live.publish("instrument", {"instrument_id": iid})
     return 200, {"ok": True}
 

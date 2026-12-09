@@ -56,14 +56,18 @@ KV_LAST_META = "cs_table_last_meta"  # the last block's hub seq id and run metad
 KV_ABORT = "cs_abort_watch"    # an abort being watched, so a restart can say so
 KV_CLEAR = "cs_table_clear"    # the hub's rows left in ChemStation's table, to empty later
 KV_TYPED = "cs_run_typed_at"   # v10.2: when the agent last typed RunSequence (its clock)
+KV_CLEAN_UPDATE = "cs_clean_update_restart"  # v10.5: planned self-update between blocks (resume, don't pause)
 CLEAR_RETRY_S = 60.0           # ...tried at most this often (the quick-check of b890030)
+TEARDOWN_WAIT_S = 45.0         # v10.5: wait for ChemStation CP post-sequence teardown (_SequenceOn 1->0)
+TEARDOWN_RETRY_S = 5.0         # v10.5: poll pending clear this often during post-sequence teardown
 ABORT_RESTARTED = ("unknown: the agent restarted while it watched this abort (StopMethod was "
                    "typed): check ChemStation at the PC")
 HOLD_ASK_S = 5
 BACKOFF_START = 5
 BACKOFF_MAX = 60
 NEXT_TIMEOUT = 10
-START_WAIT_S = 120
+START_WAIT_S = 180             # v10.5: base wait for ChemStation to start after RunSequence
+START_WAIT_BUSY_S = 600        # v10.5: extended wait when ChemStation is actively cooling/preparing (NOTREADY/PRERUN)
 # GC-1 (2026-12-08, 6890 classic driver, SIMDISTB.M) runs a 2.00-min hardware POSTRUN
 # (~137 s with teardown) after StopMethod: wait 5 min before retrying StopMethod.
 STOP_WAIT_S = 300        # StopMethod: the log must show it stopped by then
@@ -120,7 +124,22 @@ def _was(why):
     window was open" (never as if it still were), else the reason as it is."""
     m = re.match(r"(.+?) is open at the PC: close it first\Z", why or "")
     return "%s was open" % m.group(1) if m else (why or "an earlier block")
-OPS = ("wake", "abort", "load-method")
+OPS = ("wake", "abort", "load-method", "write-table")
+WRITE_ARGS = frozenset(("seq_id", "rev"))      # v10.5: "Send table only"
+# v10.5: the words of a "Send table only" (write-table) the agent didn't do
+WRITE_BUSY = "the hub's block is running on this GC: nothing was written"
+WRITE_PHASE0 = "a phase-0 step is running on this GC: nothing was written"
+WRITE_NO_LOG = "ChemStation's log hasn't been read yet on this PC: nothing was written"
+WRITE_OTHER_SEQ = "the hub's active sequence on this GC is %s, not %s: nothing was written"
+WRITE_NOT_SENT = ("the hub has no table waiting to be sent for this sequence (it was resumed, "
+                  "re-sent or edited meanwhile): nothing was written")
+WRITE_CHANGED = ("the sequence's runs changed since the table was asked for: nothing was "
+                 "written; send it again")
+WRITE_BAD = "the hub's table wasn't well formed (%s): nothing was written"
+WRITE_NO_HUB = "the hub didn't answer (%s): nothing was written"
+PC_SENT_MISSED = ("ChemStation ran it from the sent table (Run pressed at the PC) before the agent "
+                  "was following it: check its result")
+WRITE_REFUSED = "the hub didn't send the table (%s): nothing was written"
 RID_RE = re.compile(r"[A-Za-z0-9_]{1,64}")
 
 
@@ -154,6 +173,8 @@ class SeqRunner:
     clear_why = None             # why the last _clear left the table (a window open), else None
     _clear_next = 0.0            # the next try of a pending clear (the runner's clock)
     _clear_warned = False        # its "not emptying" warning was said once already
+    others_busy_fn = None        # v10.5: a phase-0 step in hand (logbridge): no write-table
+    _st = None                   # v10.5: the log's state at the last pass (write-table's checks)
 
     def __init__(self, outbox, ledger, client_fn, cmd, consent_fn, block_fn, inst_name_fn,
                  clock=time.time, next_timeout=NEXT_TIMEOUT, request_heartbeat=None,
@@ -178,6 +199,8 @@ class SeqRunner:
         self.starts_held = False
         self.last_answer = None
         self._recovered = False
+        self._busy_io = False           # v10.5: table write or clear in flight (updater waits)
+        self._teardown_until = 0.0      # v10.5: hold next /next ask during CP post-sequence teardown
         self._abort_watch = None          # an abort waiting for the log to show it stopped
         raw = ledger.get_kv(KV)
         self.t = json.loads(raw) if raw else None
@@ -224,10 +247,16 @@ class SeqRunner:
         self.hub_unreachable = cls == "unreachable"
 
     def busy(self):
-        """ChemStation runs the hub's block and the agent is following it (round 3,
-        B6: not once it has given up on a stop: that waits for a person, never
+        """ChemStation runs the hub's block or table I/O (write/clear) is in flight
+        (round 3, B6: not once it has given up on a stop: that waits for a person, never
         for the self-update)."""
-        return self.t is not None and not self.t.get("stop_stuck")
+        return (self.t is not None and not self.t.get("stop_stuck")) or self._busy_io
+
+    def mark_clean_update_restart(self):
+        """v10.5: record that the agent is exiting for a planned self-update between
+        blocks (nothing in flight), so the updated process continues without pausing."""
+        if self.t is None:
+            self.ledger.set_kv(KV_CLEAN_UPDATE, json.dumps({"at": self.clock()}))
 
     def hold_starts(self, on):
         self.starts_held = bool(on)
@@ -276,10 +305,12 @@ class SeqRunner:
         """One pass with the log's state (``logrules.Rules().state``), the
         events this pass raised, and the optional active ``.S`` ``seq_table``."""
         now = self.clock()
+        self._st = st
         if not self._recovered:
             self._recover(st, now)
         if (self.t is None and st.sequence_on == 1 and self.seq_id is not None
-                and self.seq_state == "running"):
+                and self.seq_state in ("running", "paused")):
+            # v10.5: paused only for a "Send table only" block started at the PC (below)
             self._maybe_reattach(st, now, seq_table=seq_table)
         if self.t is not None:
             self._abort_queue(st, now)           # v9.5.2: a queued abort, once its time comes
@@ -300,9 +331,15 @@ class SeqRunner:
         ChemStation is stopped after the run in progress (a drain)."""
         self._recovered = True
         self._recover_abort()
+        raw_clean = self.ledger.get_kv(KV_CLEAN_UPDATE)
+        if raw_clean:
+            self.ledger.set_kv(KV_CLEAN_UPDATE, "")
         t, self.t = self.t, None
         self._save()
         if t is None:
+            if raw_clean and st.sequence_on != 1 and st.acq_status not in RUNNING:
+                self.restarted = False
+                log.info("clean self-update restart: continuing sequence without pausing")
             return
         if t.get("in_run") and t.get("injected"):
             self._report(t["rows"][t["injected"] - 1], "unknown",
@@ -405,6 +442,8 @@ class SeqRunner:
         seq = self.seq_id
         if seq is None or seq == self.stopped_seq or self.starts_held:
             return
+        if now < self._teardown_until and self._pending() is not None:
+            return
         got = self._ask(seq, now)
         if got is None:
             return
@@ -443,6 +482,13 @@ class SeqRunner:
         return None if state == "ok" else why
 
     def _start(self, st, seq, run, table, now):
+        self._busy_io = True
+        try:
+            self._start_inner(st, seq, run, table, now)
+        finally:
+            self._busy_io = False
+
+    def _start_inner(self, st, seq, run, table, now):
         block_rev = getattr(self, "_ask_rev", None)
         self._ask_rev = None
         why = self._refusal(st, run)
@@ -485,6 +531,7 @@ class SeqRunner:
                             % self.clear_why)
             return self._report(run, "refused", why)
         finally:
+            self._busy_io = False
             if hasattr(self.cmd, "progress"):
                 self.cmd.progress = None
             poster.close()
@@ -536,22 +583,40 @@ class SeqRunner:
             return None
         return meta if isinstance(meta, dict) and isinstance(meta.get("rows"), list) else None
 
-    def _set_last(self, rows, kinds, seq=None, hub_rows=None):
+    def _set_last(self, rows, kinds, seq=None, hub_rows=None, sent_only=False, rev=None):
+        """The last block written. ``sent_only`` (v10.5): written by a "Send table only",
+        nothing started; a person may press Run at the PC and the hub follows it (adopted
+        once by ``_maybe_reattach`` while the hub's sequence is paused); ``rev``: the
+        hub's revision it was written for."""
         self.ledger.set_kv(KV_LAST, json.dumps({"rows": rows, "kinds": kinds}))
         if seq is not None and hub_rows is not None:
             meta_rows = [
                 {k: r[k] for k in ("id", "vial", "data_file", "name", "kind") if k in r}
                 for r in hub_rows
             ]
-            self.ledger.set_kv(KV_LAST_META, json.dumps({"seq": seq, "rows": meta_rows}))
+            meta = {"seq": seq, "rows": meta_rows}
+            if sent_only:
+                meta.update(sent_only=True, rev=rev)
+            self.ledger.set_kv(KV_LAST_META, json.dumps(meta))
 
     def _maybe_reattach(self, st, now, seq_table=None):
         """Re-attach ``self.t`` when ChemStation is running our last-written block
         for ``self.seq_id`` (exact case-insensitive ``data_file`` match only, so an
-        unrelated PC sequence is never adopted)."""
+        unrelated PC sequence is never adopted). v10.5: while the hub's sequence is
+        paused, only a block the hub sent with "Send table only" (KV_LAST_META's
+        ``sent_only``, its revision still the hub's), started with Run at the PC: the
+        hub follows it as its own (``t["sent_only"]``: no pause drain until a
+        heartbeat shows the hub's sequence running)."""
         meta = self._last_meta()
         if meta is None or meta.get("seq") != self.seq_id:
             return False
+        sent_only = meta.get("sent_only") is True
+        if self.seq_state != "running":
+            if self.seq_state != "paused" or not sent_only:
+                return False
+            if (isinstance(meta.get("rev"), str) and self.seq_rev is not None
+                    and self.seq_rev != meta["rev"]):
+                return False         # the runs were edited since it was sent: not the hub's now
         curr_df = (seq_table or {}).get("curr_data_file") if isinstance(seq_table, dict) else None
         if not curr_df:
             df_at = getattr(st, "data_file_at", None)
@@ -599,9 +664,27 @@ class SeqRunner:
             "collisions": getattr(st, "edit_collisions", 0),
             "rev": self.seq_rev,
         }
+        if sent_only:
+            if isinstance(meta.get("rev"), str):
+                self.t["rev"] = meta["rev"]          # pinned to the block as it was sent
+            if self.seq_state == "paused":
+                self.t["sent_only"] = True
+            # adopted once: a later Run at the PC of the same rows is a person's
+            self.ledger.set_kv(KV_LAST_META, json.dumps(
+                {k: v for k, v in meta.items() if k not in ("sent_only", "rev")}))
         self._save()
-        log.info("sequence %s: re-attached to ChemStation block at row %d/%d (%s)",
-                 self.seq_id, idx + 1, len(rows), base)
+        log.info("sequence %s: re-attached to ChemStation block at row %d/%d (%s)%s",
+                 self.seq_id, idx + 1, len(rows), base,
+                 "; the sent table, started at the PC" if sent_only else "")
+        if sent_only:
+            # the hub never started this block: it hears of each row from here (GC-2 logs
+            # the data file after the injection, so row 0 is often in its run already)
+            for row in rows[:idx]:
+                self._report(row, "unknown", PC_SENT_MISSED)
+            if in_run and already_injected:
+                self._report(rows[idx], "running")
+            elif already_injected:
+                self._report(rows[idx], "unknown", PC_SENT_MISSED)
         return True
 
     def _is_last(self):
@@ -685,9 +768,10 @@ class SeqRunner:
         p = self._pending()
         # the quick-check of b890030: only while the log shows ChemStation idle, and at most
         # once a minute (no reading the table every pass while a person works there)
-        if p is None or not seqtable.idle(st) or self.clock() < self._clear_next:
+        now = self.clock()
+        if p is None or not seqtable.idle(st) or now < self._clear_next:
             return
-        self._clear_next = self.clock() + CLEAR_RETRY_S
+        self._clear_next = now + (TEARDOWN_RETRY_S if now < self._teardown_until else CLEAR_RETRY_S)
         window_why = getattr(self.cmd, "window_why", None)
         if window_why is not None and window_why(recheck=False):
             return                                    # still open: the next try
@@ -702,9 +786,13 @@ class SeqRunner:
             log.warning("ChemStation's table changed since the hub's rows were left (%s): "
                         "someone's now, left as it is", p["why"])
             self.ledger.set_kv(KV_CLEAR, "")
+            self._teardown_until = 0.0
             return
         if self._clear("the hub's rows left earlier (%s)" % p["why"], quiet=self._clear_warned):
             self.ledger.set_kv(KV_CLEAR, "")
+            if self._teardown_until:
+                self._teardown_until = 0.0
+                self.next_ask = 0.0
         else:
             self._clear_warned = True                 # said once; the next tries quietly
 
@@ -771,6 +859,14 @@ class SeqRunner:
             if last is not None:
                 self._set_pending(last["rows"], last["kinds"], self.clear_why or "the block "
                                   "was over", whole=True)
+                if not self.clear_why:
+                    # v10.5 (GC-1 2026-12-09 12:44:58): log said sequence_on=0 a few seconds
+                    # before ChemStation's CP finished post-sequence teardown (_SequenceOn 1);
+                    # hold /next briefly and retry clearing every 5 s so the next block doesn't
+                    # slam into CP busy and refuse the run.
+                    now = self.clock()
+                    self._teardown_until = now + TEARDOWN_WAIT_S
+                    self._clear_next = now + TEARDOWN_RETRY_S
 
     # ── watching ChemStation run the block ───────────────────────────────
     def _row(self, i):
@@ -839,11 +935,17 @@ class SeqRunner:
                 self._save()
                 if t.get("start_unsure"):
                     self._report(self._row(0), "started")
-            elif now - t["since"] > START_WAIT_S:
-                why = "ChemStation did not start the sequence within %d s" % START_WAIT_S
+            elif now - t["since"] > (
+                    START_WAIT_BUSY_S
+                    if st.acq_status in ("NOTREADY", "POSTRUN", "INJECTING", "RUN")
+                    else START_WAIT_S):
+                waited = (START_WAIT_BUSY_S
+                          if st.acq_status in ("NOTREADY", "POSTRUN", "INJECTING", "RUN")
+                          else START_WAIT_S)
+                why = "ChemStation did not start the sequence within %d s" % waited
                 if t.get("start_unsure"):
                     why = ((UNSURE % "RunSequence") + ", and its log shows no sequence after %d s:"
-                           " nothing ran" % START_WAIT_S)
+                           " nothing ran" % waited)
                 self._report(self._row(0), "failed", why)
                 self.t = None
                 return self._save()
@@ -904,12 +1006,21 @@ class SeqRunner:
             self._save()
             log.info("sequence %s: revision changed (%s -> %s); draining block after current run",
                      t["seq"], t["rev"], self.seq_rev)
+        if t.get("sent_only") and self.seq_id == t["seq"] and self.seq_state == "running":
+            # v10.5: the hub follows the sent table started at the PC now: a pause from here
+            # on is the hub's own again
+            t["sent_only"] = False
+            self._save()
+            log.info("sequence %s: the hub follows the table started at the PC", t["seq"])
+        # v10.5: the hub's sequence still shows paused while it takes up a sent table started
+        # at the PC (until its first report flips it): not a pause to act on
+        hub_paused = self.seq_state == "paused" and not t.get("sent_only")
         if t.get("aborted_by") and not t["stopping"]:
             self._stop("the hub's abort, again", now)    # B6: at most STOP_TRIES in all
         elif (t.get("drain") or t.get("edited") or t.get("paused_for_hub")
                 or t.get("reload_block")
-                or self.seq_id != t["seq"] or self.seq_state == "paused"):
-            if self.seq_state == "paused" and not t.get("paused_for_hub"):
+                or self.seq_id != t["seq"] or hub_paused):
+            if hub_paused and not t.get("paused_for_hub"):
                 # v10.3.2: once a hub pause is acted on mid-block (the operator may remove or
                 # reorder waiting runs and click Resume before the current run ends), finish
                 # stopping this stale block after the current run so /next sends a fresh block
@@ -917,7 +1028,7 @@ class SeqRunner:
                 self._save()
             only_reload = (t.get("reload_block") and not (
                 t.get("drain") or t.get("edited") or t.get("paused_for_hub")
-                or self.seq_id != t["seq"] or self.seq_state == "paused"))
+                or self.seq_id != t["seq"] or hub_paused))
             if only_reload and (not t["seq_seen"] or t["injected"] == 0):
                 # v10.4.3: never fire StopMethod mid-RunSequence startup; let row 0 inject
                 # cleanly first, then PauseSequence + StopMethod after it ends
@@ -930,7 +1041,7 @@ class SeqRunner:
                 self._pause("the agent restarted" if t.get("drain")
                             else "the table was edited at the PC" if t.get("edited")
                             else "the hub updated the sequence" if t.get("reload_block")
-                            else "the hub paused the sequence" if (self.seq_state == "paused"
+                            else "the hub paused the sequence" if (hub_paused
                                                                    or t.get("paused_for_hub"))
                             else "the hub's sequence is no longer active", now)
             else:
@@ -1007,14 +1118,19 @@ class SeqRunner:
             self._report(self._row(t["injected"]), "refused", STOPPED_AT_PC)
             self.stopped_seq = t["seq"]
         log.info("sequence %s: ChemStation's sequence is off", t["seq"])
-        self.t = None
-        self._save()
-        self.next_ask = 0.0
-        self._clear_finished(st)
+        self._busy_io = True
+        try:
+            self.t = None
+            self._save()
+            self.next_ask = 0.0
+            self._clear_finished(st)
+        finally:
+            self._busy_io = False
 
     # ── control requests (the control long-poll) ─────────────────────────
-    def handle_request(self, req):
-        """wake, abort or load-method: ignored, not-accepted, refused, done or sent."""
+    def handle_request(self, req, st=None):
+        """wake, abort, load-method or write-table (v10.5, ``st``: the log's state now):
+        ignored, not-accepted, refused, done or sent."""
         self._recover_abort()
         if not isinstance(req, dict) or not isinstance(req.get("id"), str) \
                 or not RID_RE.fullmatch(req["id"]):
@@ -1022,6 +1138,8 @@ class SeqRunner:
         rid, op, args = req["id"], req.get("op"), req.get("args")
         by = req.get("issued_by")
         by = by[:100] if isinstance(by, str) and by.strip() else "the hub"
+        if op == "write-table":
+            return self._write_table(rid, args, st if st is not None else self._st)
         if op not in OPS or (args not in (None, {}) and op != "load-method"):
             return self._final(rid, "refused", error="unknown op or bad arguments")
         if op == "load-method":
@@ -1174,7 +1292,136 @@ class SeqRunner:
             return False
         return r.status == 200
 
-    def _final(self, rid, state, detail=None, error=None):
-        self.outbox.add_control_report(rid, {"state": state, "detail": detail, "error": error,
-                                             "status_after": self.block_fn()})
+    def _final(self, rid, state, detail=None, error=None, result=None):
+        body = {"state": state, "detail": detail, "error": error,
+                "status_after": self.block_fn()}
+        if result is not None:
+            body["result"] = result
+        self.outbox.add_control_report(rid, body)
         return state
+
+    # ── v10.5: "Send table only" (write-table) ───────────────────────────
+    def _write_table(self, rid, args, st):
+        """The hub's block written into ChemStation's table exactly as a go would
+        write it, read back, and nothing started: no RunSequence, no ``self.t``. A
+        person may press Run at the PC (the hub follows it: ``_maybe_reattach``) or
+        Resume in the hub (its go finds the table ``_is_last`` and writes + starts)."""
+        if not isinstance(args, dict) or set(args) != WRITE_ARGS \
+                or not isinstance(args["seq_id"], int) or isinstance(args["seq_id"], bool) \
+                or args["seq_id"] <= 0 or not isinstance(args["rev"], str) \
+                or not 0 < len(args["rev"]) <= 64:
+            return self._final(rid, "refused", error="unknown op or bad arguments")
+        seq, want_rev = args["seq_id"], args["rev"]
+        if self.t is not None:
+            return self._final(rid, "refused", error=WRITE_BUSY)
+        if self.others_busy_fn is not None and self.others_busy_fn():
+            return self._final(rid, "refused", error=WRITE_PHASE0)
+        if st is None:
+            return self._final(rid, "refused", error=WRITE_NO_LOG)
+        if self.seq_id is not None and self.seq_id != seq:
+            return self._final(rid, "refused", error=WRITE_OTHER_SEQ % (self.seq_id, seq))
+        if not self.consent_fn():
+            return self._final(rid, "refused", error=self._consent_words(CONSENT_OFF))
+        got = self._fetch_table(seq)
+        if got[0] in ("refused", "failed"):
+            return self._final(rid, got[0], error=got[1])
+        run, table, rev = got
+        if rev is not None and rev != want_rev:
+            return self._final(rid, "refused", error=WRITE_CHANGED)
+        why = self._refusal(st, run)
+        if why:
+            return self._final(rid, "refused", error=why)
+        if not self._accept(rid):
+            return "not-accepted"
+        log.info("sequence %s: writing the hub's block of %d row(s) into ChemStation's table "
+                 "(send table only, %s)", seq, 1 + len(table), rid)
+        return self._write_only(rid, seq, run, table, rev or want_rev)
+
+    def _fetch_table(self, seq):
+        """POST /sequences/<id>/table: ``(run, table, rev)``, else ``(state, why)``."""
+        client = self.client_fn()
+        if client is None:
+            return "failed", WRITE_NO_HUB % "no hub address"
+        try:
+            resp = client.cs_table(seq, {"status": self.block_fn()}, timeout=self.next_timeout)
+        except NetworkError as exc:
+            return "failed", WRITE_NO_HUB % ("network error: %s" % exc)
+        if unreachable(resp):
+            return "failed", WRITE_NO_HUB % ("HTTP %d" % resp.status)
+        j = resp.json if isinstance(resp.json, dict) else {}
+        if resp.status == 409 and j.get("reason") == "not-sent":
+            return "refused", WRITE_NOT_SENT
+        if resp.status != 200:
+            err = j.get("error")
+            return "refused", WRITE_REFUSED % (err[:200] if isinstance(err, str) and err.strip()
+                                               else "HTTP %d" % resp.status)
+        decision, run, why = parse_next(resp)
+        if decision != "go":
+            return "refused", WRITE_BAD % (why or decision)
+        if j.get("write_only") is not True:
+            return "refused", WRITE_BAD % "not a table to send only"
+        table = parse_table(j, run)
+        if table is None:
+            return "refused", WRITE_BAD % "a bad table"
+        rev = j.get("rev")
+        return run, table, rev if isinstance(rev, str) and rev else None
+
+    def _write_only(self, rid, seq, run, table, rev):
+        """``_start``'s write, without RunSequence: the same checks, the same refusal of
+        someone's table (its summary as the result's ``table``), the same clean-up of a
+        write that stopped part-way."""
+        from . import progress
+
+        def post(text):
+            client = self.client_fn()
+            if client is not None:
+                client.cs_control_report(rid, {"state": "accepted", "detail": None,
+                                               "error": None, "status_after": None,
+                                               "progress": text})
+        poster = progress.Poster(post)
+        written = False
+        self._busy_io = True
+        if hasattr(self.cmd, "progress"):
+            self.cmd.progress = poster
+        try:
+            with self.cmd.same_window():
+                seqtable.check_ready(self.cmd, run["instrument_name"])  # nothing read before
+                why = self._not_ours()               # never over someone's table
+                if why:
+                    someones = self._someones() if why == SOMEONES else None
+                    return self._final(rid, "refused", error=why,
+                                       result={"table": someones} if someones else None)
+                rows, kinds = seqtable.write_block(self.cmd, [run] + table)
+                written = True
+                self._drop_pending()    # the table holds this block now, not rows left before
+                self._set_last(rows, kinds, seq=seq, hub_rows=[run] + table, sent_only=True,
+                               rev=rev)
+                seqtable.check_second_table(self.cmd)
+        except (seqtable.TableError, CmdError) as exc:
+            why = exc.reason
+            wrote = written or getattr(exc, "wrote", False)
+            if wrote:
+                self._drop_pending()    # whatever was left before was written over
+                # never a half-sent table a person could run: emptied, else left to empty later
+                self.ledger.set_kv(KV_LAST_META, "")
+                if not self._clear("the table was not sent whole"):
+                    block = (rows, kinds) if written else getattr(exc, "block", None)
+                    if block is not None:
+                        self._set_pending(block[0], block[1], self.clear_why or "the table "
+                                          "was not sent whole", whole=written)
+                    if self.clear_why:
+                        why += ("; the hub's rows were left in ChemStation's table (%s)"
+                                % self.clear_why)
+            return self._final(rid, "refused" if isinstance(exc, seqtable.NotReady)
+                               and not wrote else "failed", error=why)
+        finally:
+            self._busy_io = False
+            if hasattr(self.cmd, "progress"):
+                self.cmd.progress = None
+            poster.close()
+        n = len(rows)
+        log.info("sequence %s: ChemStation's table holds the hub's block of %d row(s); nothing "
+                 "was started", seq, n)
+        return self._final(rid, "done", detail=(
+            "wrote %d row%s into ChemStation's table; nothing was started: press Run at the "
+            "PC or Resume in the hub" % (n, "" if n == 1 else "s")), result={"rows": n})

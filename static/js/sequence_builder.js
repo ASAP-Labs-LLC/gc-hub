@@ -243,11 +243,27 @@
         if (at !== null) where.push(h('button', { type: 'button', 'data-end': '1', text: 'Back to the end' }));
         $('b-where').replaceChildren(...where);
         $('b-count').textContent = SL.countText(rows, o.settings);
+        renderPlace();
         renderTray(a);
         renderDuration();
         renderProblems();
         renderSaved();
     }
+
+    // v10.5.0: "Before the next waiting run" is offered only when every added row is a
+    // blank or a test run (the hub refuses others at the front)
+    const FRONT_ONLY = 'Only blanks and test runs can go before the next waiting run.';
+    function frontOk() { return !draftMode() && RV.frontInsertOk(rows); }
+    function renderPlace() {
+        if (draftMode()) return;
+        const sel = $('b-place');
+        const opt = sel.querySelector('option[value="front"]');
+        const ok = frontOk();
+        if (opt) { opt.disabled = !ok; opt.hidden = !ok; }
+        $('b-place-wrap').title = ok ? '' : FRONT_ONLY;
+        if (!ok && sel.value === 'front') { sel.value = 'end'; scheduleCheck(0); }
+    }
+    const placeFront = () => $('b-place').value === 'front' && frontOk();
 
     // v9.6: the round tray (GCTray, the Run page's own), not turned: nothing is injecting here
     let trayView = null;
@@ -400,7 +416,7 @@
         if (draftMode()) return { body: SL.checkBody(o.iid, rows, method, ctx()), offset: 0 };
         const ex = o.existing || [];
         const firstWaiting = ex.findIndex(r => r.state === 'waiting');
-        const at = $('b-place').value === 'front' && firstWaiting >= 0 ? firstWaiting : ex.length;
+        const at = placeFront() && firstWaiting >= 0 ? firstWaiting : ex.length;
         const a = assigned();
         const fresh = rows.map((r, i) => ({ name: SL.nameFor(r, ctx()), kind: r.kind, vial: a[i] && SL.isVial(a[i].vial) ? a[i].vial : null }));
         const old = ex.map(r => ({ name: r.name, kind: r.kind, vial: SL.isVial(r.vial) ? r.vial : null }));
@@ -478,7 +494,7 @@
             return;
         }
         const r = await S.adminPost('/api/admin/sequences/' + o.seqId + '/runs',
-            { insert: { rows: SL.draftRuns(rows, ctx()), front: $('b-place').value === 'front' } }, { quiet: true });
+            { insert: { rows: SL.draftRuns(rows, ctx()), front: placeFront() } }, { quiet: true });
         if (!r || r.status === 403) return;
         if (r.status === 200) {
             S.toast(rows.length + ' run' + (rows.length === 1 ? '' : 's') + ' added.');

@@ -148,7 +148,9 @@
         <div class="list-head"><h2 class="cap" id="list-cap">Run order</h2><span class="caption" id="list-count"></span>
           <span class="spacer"></span>
           <span class="list-actions">
-            <button type="button" class="btn btn-sm" id="skip-selected" data-testid="skip-selected" hidden>Skip selected</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="select-waiting" data-testid="select-waiting" hidden>Select all waiting</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="select-clear" data-testid="select-clear" hidden>Clear</button>
+            <button type="button" class="btn btn-sm" id="skip-selected" data-testid="skip-selected" hidden>Remove selected</button>
             <button type="button" class="btn btn-ghost btn-sm" id="reconcile-btn" data-testid="reconcile-runs" hidden>Sync completed runs</button>
             <button type="button" class="btn btn-sm" id="add-runs" data-testid="add-runs" hidden>Add runs…</button>
           </span></div>
@@ -313,13 +315,13 @@
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/sequence_logic.js') }}?v=3"></script>
 <script src="{{ url_for('static', filename='js/run_setup_logic.js') }}?v=12"></script>
-<script src="{{ url_for('static', filename='js/run_view.js') }}?v=19"></script>
+<script src="{{ url_for('static', filename='js/run_view.js') }}?v=20"></script>
 <script src="{{ url_for('static', filename='js/tray_logic.js') }}?v=7"></script>
 <script src="{{ url_for('static', filename='js/tray.js') }}?v=5"></script>
 <script src="{{ url_for('static', filename='js/confirm_dialog.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/card_scan.js') }}?v=3"></script>
 <script src="{{ url_for('static', filename='js/labvision_tests_logic.js') }}?v=1"></script>
-<script src="{{ url_for('static', filename='js/sequence_builder.js') }}?v=4"></script>
+<script src="{{ url_for('static', filename='js/sequence_builder.js') }}?v=5"></script>
 <script src="{{ url_for('static', filename='js/drift_chart.js') }}?v=1"></script>
-<script src="{{ url_for('static', filename='js/run_page.js') }}?v=16"></script>
+<script src="{{ url_for('static', filename='js/run_page.js') }}?v=17"></script>
 {% endblock %}

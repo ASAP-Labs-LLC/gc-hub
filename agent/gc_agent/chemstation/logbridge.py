@@ -128,6 +128,7 @@ class LogBridge:
                                     inst_name_fn=lambda: self.inst_name, clock=clock,
                                     consent_why_fn=self.consent_why,
                                     table_busy_fn=lambda: self.runner.busy())
+        self.runner.others_busy_fn = self.phase0.busy      # v10.5: no write-table during one
         self._apply_abort_wait(self.cfg)
         # v9.5: the hub's macro requests (check, install): the tray's consent only
         # (stage-2 review: an install also needs this GC's switch in the hub and a person
@@ -265,6 +266,10 @@ class LogBridge:
 
     def hold_starts(self, on):
         self.runner.hold_starts(on)
+
+    def mark_clean_update_restart(self):
+        """v10.5: planned self-update between blocks; updated process continues cleanly."""
+        self.runner.mark_clean_update_restart()
 
     # ── one pass ──────────────────────────────────────────────────────────
     def step(self):
@@ -443,7 +448,9 @@ class LogBridge:
                 elif isinstance(req, dict) and req.get("op") in macrosetup.OPS:
                     self.macro_setup.handle(req)
                 else:
-                    self.runner.handle_request(req)
+                    # v10.5: write-table checks the log's state (ChemStation idle)
+                    self.runner.handle_request(req, st=self.rules.state if self.started
+                                               else None)
             except Exception:
                 log.exception("a control request failed")
         try:

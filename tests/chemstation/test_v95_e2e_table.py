@@ -197,3 +197,57 @@ def test_a_failed_qc_starts_nothing_more(world):
     w.step(200)
     assert len(w.cs.injections) == 2 and _runseqs(w) == ["RunSequence"]
     assert w.runs(seq_id)["26-1183"] == "waiting"
+
+
+def test_e2e_send_table_then_pc_run_follows_as_hub_sequence(world):
+    """v10.5 full-stack E2E: hub send_table -> agent write-table -> /table -> gchub.mac
+    writes table without RunSequence -> operator presses Run at PC -> agent adopts while
+    paused -> hub flips paused->running and follows the entire block cleanly."""
+    import cs_status
+    w = world
+    seq_id = _start(w)
+    sequences.pause(seq_id, by="Ryan", reason="person", db=w.h.db)
+    rev = cs_status.sequence_rev(seq_id, db=w.h.db)
+    w.runner.set_sequence(seq_id, state="paused", rev=rev)
+    w.step(1)
+    sent = sequences.send_table(seq_id, by="Ryan", db=w.h.db)
+    req = sent["request"]
+    # Deliver the write-table control request directly to the real SeqRunner
+    assert w.runner.handle_request(req, st=w.rules.state) == "done"
+    w.outbox.deliver(w.client)
+    assert [r["SampleName"] for r in w.cs.table] == ["Blank", "AF26"]
+    assert _runseqs(w) == []                                   # nothing started
+    assert sequences.view(seq_id, db=w.h.db)["table_sent"]["state"] == "sent"
+    # Operator presses Run at the GC PC while hub still shows paused
+    w.cs.run_sequence()
+    assert w.until(lambda: cs_store.sequences.get(seq_id, db=w.h.db)["state"] == "running")
+    w.runner.set_sequence(seq_id, state="running", rev=rev)
+    assert w.until(lambda: w.runs(seq_id)["AF26"] == "ended" and w.cs.seq_on == 0)
+    assert len(w.cs.injections) == 2 and _runseqs(w) == []
+    assert cs_store.sequences.get(seq_id, db=w.h.db)["state"] == "running"
+
+
+def test_e2e_clean_self_update_between_blocks_resumes_automatically(world):
+    """v10.5 full-stack E2E: after Block 1 (Blank+AF26) finishes and clears the table,
+    a planned self-update restart (mark_clean_update_restart + fresh SeqRunner on the
+    same ledger) continues into Block 2 (samples) automatically without pausing."""
+    import cs_status
+    w = world
+    seq_id = _start(w)
+    rev = cs_status.sequence_rev(seq_id, db=w.h.db)
+    w.runner.set_sequence(seq_id, state="running", rev=rev)
+    assert w.until(lambda: w.runs(seq_id)["AF26"] == "ended" and w.cs.seq_on == 0)
+    w.step(2)
+    assert w.runner.busy() is False and w.cs.table == []
+    # Planned self-update between blocks
+    w.runner.mark_clean_update_restart()
+    ledger = w.runner.ledger
+    w.runner = SeqRunner(w.outbox, ledger, client_fn=lambda: w.client, cmd=w.cl,
+                         consent_fn=lambda: True, block_fn=w.block,
+                         inst_name_fn=lambda: "D7096", clock=w.clock)
+    w.outbox.on_try = w.runner.note_try
+    w.runner.set_sequence(seq_id, state="running", rev=rev)
+    _verdict(w, seq_id, "pass")
+    assert w.until(lambda: cs_store.sequences.get(seq_id, db=w.h.db)["state"] == "finished")
+    assert len(w.cs.injections) == 4
+    assert set(w.runs(seq_id).values()) == {"ended"}

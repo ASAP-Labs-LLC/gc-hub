@@ -26,6 +26,7 @@ def env(cshub):
               ("GET", PREFIX + "control?wait=1", None),
               ("POST", PREFIX + f"control/{req['id']}", {"state": "accepted"}),
               ("POST", PREFIX + f"sequences/{seq_id}/next", {"restarted": False, "status": None}),
+              ("POST", PREFIX + f"sequences/{seq_id}/table", {}),
               ("POST", PREFIX + f"runs/{run_id}", {"state": "started", "data_file": "GC2_R000001"})]
     return app.test_client(), cshub, routes
 
@@ -37,7 +38,7 @@ def _call(client, method, path, body, token):
     return client.post(path, json=body, headers=headers)
 
 
-@pytest.mark.parametrize("i", range(6))
+@pytest.mark.parametrize("i", range(7))
 def test_no_token_bad_token_and_disabled(env, i):
     client, cshub, routes = env
     method, path, body = routes[i]
@@ -46,7 +47,7 @@ def test_no_token_bad_token_and_disabled(env, i):
     assert _call(client, method, path, body, cshub.tokens["gc3"]).status_code == 403
 
 
-@pytest.mark.parametrize("i", [3, 4, 5])
+@pytest.mark.parametrize("i", [3, 4, 5, 6])
 def test_another_instruments_ids_are_404(env, i):
     client, cshub, routes = env
     method, path, body = routes[i]
@@ -56,4 +57,4 @@ def test_another_instruments_ids_are_404(env, i):
 def test_every_route_is_under_the_prefix(env):
     client, _cshub, _routes = env
     rules = [r.rule for r in client.application.url_map.iter_rules() if r.endpoint != "static"]
-    assert len(rules) == 6 and all(r.startswith(PREFIX) for r in rules)
+    assert len(rules) == 7 and all(r.startswith(PREFIX) for r in rules)

@@ -275,5 +275,11 @@ class HubClient:
     def cs_next(self, seq_id, body, timeout=NEXT_TIMEOUT):
         return self.cs_post(CS_PREFIX + "sequences/%d/next" % int(seq_id), body, timeout=timeout)
 
+    def cs_table(self, seq_id, body=None, timeout=NEXT_TIMEOUT):
+        """v10.5: the rows of a "Send table only" (read-only on the hub): the same
+        shape as a /next go plus ``write_only``; 409 ``not-sent`` when none is pending."""
+        return self.cs_post(CS_PREFIX + "sequences/%d/table" % int(seq_id), body or {},
+                            timeout=timeout)
+
     def cs_run_report(self, run_id, body):
         return self.cs_post(CS_PREFIX + "runs/%d" % int(run_id), body)

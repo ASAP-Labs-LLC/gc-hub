@@ -17,7 +17,8 @@ import cs_rules
 EVENTS = {  # event: priority (urgent: stays on screen until clicked; high, default)
     "qc-failed": "urgent", "sequence-paused": "urgent", "qc-late": "urgent", "qc-no-limits": "urgent",
     "agent-offline": "urgent", "pc-used": "high", "agent-restarted": "high",
-    "sequence-started": "default", "sequence-finished": "default", "qc-only-ended": "default",
+    "sequence-started": "default", "run-starting": "default", "sequence-finished": "default",
+    "qc-only-ended": "default",
     "offline-runs": "default",
     # lane W (spec D19, §23): LEM-down vetting per GC
     "vetting-on": "high", "vetting-off": "default",
@@ -30,6 +31,7 @@ ALLOWED_FACTS = ("instrument", "cut", "value", "low", "high", "vial", "minutes",
 CUT_LABELS = ("IBP", "5%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%",
               "95%", "FBP")
 REASON_CODES = ("stuck", "error", "no-injection", "refused", "failed", "unknown",
+                "table-occupied",
                 "external-run", "restarted", "agent-offline",
                 "lem-stopped", "lem-missing", "lem-unreachable",   # lane W: why vetting turned on
                 "instrument-error", "instrument-error-stopped")    # v9.1: a run aborted
@@ -146,6 +148,10 @@ def compose(event: str, facts: Mapping) -> tuple[str, str, str]:
         elif code == "refused":
             body = f"The GC PC refused to start vial {vial}." if vial else \
                 "The GC PC refused to start the next vial."
+        elif code == "table-occupied":
+            body = (f"ChemStation still holds an older sequence table; empty it on the run page "
+                    f"to start vial {vial}." if vial else
+                    "ChemStation still holds an older sequence table; empty it on the run page.")
         elif code == "failed":
             body = f"Vial {vial} did not start." if vial else "A vial did not start."
         elif code == "unknown":
@@ -192,6 +198,15 @@ def compose(event: str, facts: Mapping) -> tuple[str, str, str]:
         body = f"{parts}." if parts else "Started."
         if f["person"] is not None:
             body = f"{body} Started by {person}."
+    elif event == "run-starting":
+        title = f"{who}: run starting"
+        lead = f"Vial {vial} is starting" if vial else "Starting on ChemStation"
+        tail = []
+        if runs is not None:
+            tail.append(_runs(runs))
+        if finish:
+            tail.append(f"done ~{finish}")
+        body = f"{lead} ({', '.join(tail)})." if tail else f"{lead}."
     elif event == "sequence-finished":
         title = (f"{who}: sequence finished, {_runs(runs)}" if runs is not None
                  else f"{who}: sequence finished")

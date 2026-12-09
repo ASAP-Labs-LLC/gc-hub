@@ -35,6 +35,7 @@
         ['agent-restarted', "A GC PC's agent restarted mid-sequence", 'high'],
         ['offline-runs', 'A GC ran on its own while the hub was unreachable', 'default'],
         ['sequence-started', 'A sequence started', 'default'],
+        ['run-starting', 'A run is starting on a GC', 'default'],
         ['sequence-finished', 'A sequence finished', 'default'],
         ['qc-only-ended', 'QC only ended', 'default'],
         ['vetting-on', "LEM isn't reading a GC: results wait for approval", 'high'],

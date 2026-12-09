@@ -19,6 +19,7 @@ import cs_control
 import cs_rules
 import cs_status
 import cs_store
+import cs_table
 import eta
 import gate
 import live
@@ -310,12 +311,18 @@ def view(seq_id: int, *, db=None, now=None) -> dict:
         estimate = _eta(conn, inst, seq, run_rows, gate_out, now)
         agent_live = _agent_live(conn, inst["id"], now)
         lease = lease_view(seq, run_rows, agent_live=agent_live, now=now)
+        in_tbl = _in_table(conn, inst["id"], seq, run_rows)
+        in_table = [r["id"] for r in sorted(run_rows, key=lambda x: (x["position"], x["id"]))
+                    if r["id"] in in_tbl]
+        table_sent = cs_table.sent_view(inst["id"], seq_id, db=conn)
+        table_actions = _table_actions_view(conn, inst, seq, run_rows, now)
     s = inst["settings"]
     prog = _progress_view(inst["id"], seq_id, run_rows, now)
     return {"sequence": dict(seq, instrument_name=_name(inst)), "runs": runs_out, "gate": gate_out,
             "eta": estimate, "rack": {"tray_size": s["tray_size"], "blank_vial": s["blank_vial"],
                                       "qc_vial": s["qc_vial"], "cal_vial": s["cal_vial"]},
             "agent_live": agent_live, "lease": lease,
+            "in_table": in_table, "table_sent": table_sent, "table_actions": table_actions,
             "progress": prog,                                                  # v9.5.1
             "abort_words": _abort_words(inst["id"], now),                       # v9.5.2
             "start_stage": start_stage(inst["id"], _name(inst), run_rows, prog,
@@ -525,6 +532,7 @@ def _maybe_finish(conn, seq: dict, now: datetime) -> bool:
         return False
     cs_store.sequences.update(seq["id"], state="finished", ended_at=iso(now),
                               lease_expires_at=None, db=conn)
+    cs_table.clear_sent(seq["instrument_id"], conn, seq["id"])
     store.instrument_events.add(conn, seq["instrument_id"], "sequence_finished", by=HUB_BY,
                                 detail={"sequence_id": seq["id"], "runs": _ran_count(rows)})
     return True
@@ -569,12 +577,22 @@ def _unstarted_in_table(r: dict) -> bool:
             and r.get("note") != "retried")
 
 
-def _assignment(inst: dict, seq: dict, r: dict, now: datetime, keep: bool = False) -> tuple:
+def _unstarted_sent(r: dict, sent) -> bool:
+    """v10.5: a waiting run of the table the hub sent ("Send table to ChemStation"):
+    its name is the one in ChemStation's table, even a retried run's (its new name was
+    given when the table was sent)."""
+    return (r["id"] in sent and r["state"] == "waiting" and bool(r.get("data_file"))
+            and not r.get("started_at"))
+
+
+def _assignment(inst: dict, seq: dict, r: dict, now: datetime, keep: bool = False,
+                sent=frozenset()) -> tuple:
     """``(payload, fields)``: a waiting run that is leased keeps its attempt and
     data file (D17); with ``keep`` (v9.4 table mode) so does one that never
-    started; any other gets attempt + 1 and a new name."""
+    started (v10.5: or one of the table the hub sent, ``sent``); any other gets
+    attempt + 1 and a new name."""
     if (r["state"] == "waiting" and r.get("leased_at") and r.get("data_file")) or (
-            keep and _unstarted_in_table(r)):
+            keep and (_unstarted_in_table(r) or _unstarted_sent(r, sent))):
         data_file, fields = r["data_file"], {}
     else:
         attempt = int(r.get("attempt") or 0) + 1
@@ -612,7 +630,7 @@ def _with_lease(conn, inst: dict, seq: dict, go_run_id: int, facts, now: datetim
 
 
 def _with_table(conn, inst: dict, seq: dict, go_run_id: int, facts, now: datetime,
-                answer: dict) -> dict:
+                answer: dict, sent=frozenset()) -> dict:
     """v9.4: ``gate.table`` after the go, each run given its data file and
     leased (so its reports are accepted without a go of its own; kept while
     it stays in the table and unstarted); runs that dropped out lose
@@ -623,7 +641,7 @@ def _with_table(conn, inst: dict, seq: dict, go_run_id: int, facts, now: datetim
         r = cs_store.runs.get(rid, db=conn)
         if r is None or r["state"] != "waiting":
             break
-        p, fields = _assignment(inst, seq, r, now, keep=True)
+        p, fields = _assignment(inst, seq, r, now, keep=True, sent=sent)
         if _payload_problem(p, inst["settings"]):
             break
         fields["leased_at"] = iso(now)
@@ -667,9 +685,9 @@ def lease_view(seq: dict, run_rows: list, *, agent_live: bool, now: datetime) ->
 
 
 def _go(conn, inst: dict, seq: dict, run_id: int, facts, now: datetime, after: list,
-        table: bool = False) -> dict:
+        table: bool = False, sent=frozenset()) -> dict:
     run = cs_store.runs.get(run_id, db=conn)
-    payload, fields = _assignment(inst, seq, run, now, keep=table)
+    payload, fields = _assignment(inst, seq, run, now, keep=table, sent=sent)
     problem = _payload_problem(payload, inst["settings"])
     if problem:
         cs_store.runs.update(run["id"], state="refused", ended_at=iso(now),
@@ -681,8 +699,11 @@ def _go(conn, inst: dict, seq: dict, run_id: int, facts, now: datetime, after: l
     fields.update(state="starting", started_at=iso(now), ended_at=None, state_detail=None,
                   method=payload["method"])
     cs_store.runs.update(run["id"], db=conn, **fields)
-    follow = _with_table if table else _with_lease
-    return follow(conn, inst, seq, run["id"], facts, now, _answer("go", "go", run=payload))
+    cs_table.clear_sent(inst["id"], conn, seq["id"])     # v10.5: the go takes over a sent table
+    if table:
+        return _with_table(conn, inst, seq, run["id"], facts, now, _answer("go", "go", run=payload),
+                           sent=sent)
+    return _with_lease(conn, inst, seq, run["id"], facts, now, _answer("go", "go", run=payload))
 
 
 def _lost_go(run_rows: list, block: Optional[dict], now: datetime) -> Optional[dict]:
@@ -731,7 +752,8 @@ def _next_in(conn, inst: dict, seq: dict, restarted: bool, block: Optional[dict]
     facts = gate_facts(inst["id"], seq, run_rows, db=conn, now=now)
     d = gate.decide(facts)
     if d.decision == "go":
-        return _go(conn, inst, seq, d.run_id, facts, now, after, table=table)
+        sent = _sent_ids(conn, inst["id"], seq["id"]) if table else frozenset()
+        return _go(conn, inst, seq, d.run_id, facts, now, after, table=table, sent=sent)
     if d.reason == "run-in-progress" and not restarted:
         lost = _lost_go(run_rows, block, now)
         if lost is not None:
@@ -972,6 +994,8 @@ def _report_run(iid: str, run_id: int, report: Any, *, db, now, late: list) -> t
     now = utc_now(now)
     stamp = iso(at or now)
     after: list = []
+    out_state = None
+    early = False
     with store.connection(db) as conn:
         with store.write_txn(conn):
             run = cs_store.runs.get(run_id, db=conn)
@@ -990,6 +1014,13 @@ def _report_run(iid: str, run_id: int, report: Any, *, db, now, late: list) -> t
             # report, and pause the sequence for a person.
             held = cur == "waiting" and not run.get("leased_at")
             new = REPORT_MAP[state]
+            pc_started = False
+            if held and new != cur and _RANK[new] > _RANK.get(cur, 0) and _follow_pc_start(
+                    conn, iid, seq, run, now):
+                held = False                 # v10.5: the table the hub sent, run at the PC
+                pc_started = seq["state"] == "paused"
+            if state == "started":
+                cs_table.forget_refusal(conn, iid)
             if new == cur:
                 fields = {}
                 if new == "starting" and at is not None:
@@ -998,10 +1029,13 @@ def _report_run(iid: str, run_id: int, report: Any, *, db, now, late: list) -> t
                     fields["offline"] = 1
                 if fields:
                     cs_store.runs.update(run_id, db=conn, **fields)
-                return 200, {"ok": True, "run_state": cur}
-            if _RANK[new] < _RANK.get(cur, 0):
+                if state == "started":
+                    inst = _inst(iid, conn)
+                    _queue_run_starting(conn, inst, seq, run, now, after)
+                out_state, early = cur, True
+            elif _RANK[new] < _RANK.get(cur, 0):
                 return 200, {"ok": True, "run_state": cur}      # an older report: nothing changes
-            if (cur == "unknown" and run.get("state_detail") == WEDGED_TEXT
+            elif (cur == "unknown" and run.get("state_detail") == WEDGED_TEXT
                     and new in ("ended", "failed", "refused")):
                 # the ticker marked it unknown while its report waited in the
                 # agent's outbox: record what happened; a person still decides
@@ -1009,64 +1043,152 @@ def _report_run(iid: str, run_id: int, report: Any, *, db, now, late: list) -> t
                              error, offline)
                 late.append(new)
                 return 200, {"ok": True, "run_state": new}
-            if _RANK.get(cur, 0) == 3:
+            elif _RANK.get(cur, 0) == 3:
                 # a late report for a run that already ended (e.g. unknown after
                 # ended): nothing changes, and the agent stops resending it
                 log.info("sequences: run %s already %s; a late %s report changes nothing",
                          run_id, cur, new)
                 return 200, {"ok": True, "run_state": cur}
-            fields = {"state": new}
-            if offline:
-                fields["offline"] = 1
-            if cur == "waiting" or new == "starting":
-                fields["started_at"] = stamp
-            if _RANK[new] == 3:
-                fields["ended_at"] = stamp
-                STARTED.pop((iid, run_id), None)      # v9.5.2: its start is over
-                INJECTED.pop((iid, run_id), None)
-            if new in PROBLEM_STATES:
-                fields["state_detail"] = error or new
-                if new == "refused":
-                    import cs_table          # v9.5.2: someone's table, said as the rule
-                    w = cs_table.note_refusal(conn, iid, seq, run, report.get("table"), now)
-                    if w:
-                        fields["state_detail"] = w
-            elif new == "started":
-                import cs_table
-                cs_table.forget_refusal(conn, iid)
-            elif held:
-                fields["state_detail"] = HELD_TEXT
-            cs_store.runs.update(run_id, db=conn, **fields)
-            why = cs_store.stopped_run_why(dict(run, **fields))
-            if why and run.get("sample_id") is not None:     # v9.5.1: its CDF came first
-                store.samples.mark_stopped(run["sample_id"], why, db=conn)
-            inst = _inst(iid, conn)
-            if held:
-                log.warning("sequences: run %s of %s ran while the hub had held it", run_id, iid)
-                _auto_pause(conn, seq, "ran-while-held", now, by=HUB_BY)
-                after.append(("sequence-paused", {"instrument": _name(inst), "vial": run["vial"]},
-                              f"ran-while-held:{data_file}"))
-            if new in PROBLEM_STATES and _auto_pause(conn, seq, new, now):
-                # one problem, one alert: only when this report paused it (an
-                # event that already paused for the same problem has alerted)
-                paused_at = cs_store.sequences.get(seq["id"], db=conn)["paused_at"]
-                after.append(("sequence-paused", {"instrument": _name(inst), "reason_code": new,
-                                                  "vial": run["vial"]},
-                              f"cs-pause:{iid}:{seq['id']}:{paused_at}"))
-            elif new == "ended" and _maybe_finish(conn, seq, now):
-                after.append(("sequence-finished", {
-                    "instrument": _name(inst),
-                    "runs": _ran_count(cs_store.runs.list_for(seq["id"], db=conn))}, None))
-                _offline_note(conn, inst, seq, after)    # the agent may never ask /next again
-    if after_block is not None:
+            else:
+                fields = {"state": new}
+                if offline:
+                    fields["offline"] = 1
+                if cur == "waiting" or new == "starting":
+                    fields["started_at"] = stamp
+                if _RANK[new] == 3:
+                    fields["ended_at"] = stamp
+                    STARTED.pop((iid, run_id), None)      # v9.5.2: its start is over
+                    INJECTED.pop((iid, run_id), None)
+                table_refusal = False
+                if new in PROBLEM_STATES:
+                    fields["state_detail"] = error or new
+                    if new == "refused":
+                        w = cs_table.note_refusal(conn, iid, seq, run, report.get("table"), now)
+                        if w:
+                            fields["state_detail"] = w
+                            table_refusal = True
+                elif held:
+                    fields["state_detail"] = HELD_TEXT
+                cs_store.runs.update(run_id, db=conn, **fields)
+                why = cs_store.stopped_run_why(dict(run, **fields))
+                if why and run.get("sample_id") is not None:     # v9.5.1: its CDF came first
+                    store.samples.mark_stopped(run["sample_id"], why, db=conn)
+                inst = _inst(iid, conn)
+                if state == "started" or pc_started:
+                    _queue_run_starting(conn, inst, cs_store.sequences.get(seq["id"], db=conn) or seq,
+                                        run, now, after)
+                if held:
+                    log.warning("sequences: run %s of %s ran while the hub had held it", run_id, iid)
+                    _auto_pause(conn, seq, "ran-while-held", now, by=HUB_BY)
+                    after.append(("sequence-paused", {"instrument": _name(inst), "vial": run["vial"]},
+                                  f"ran-while-held:{data_file}"))
+                if new in PROBLEM_STATES and _auto_pause(conn, seq, new, now):
+                    # one problem, one alert: only when this report paused it (an
+                    # event that already paused for the same problem has alerted).
+                    # v10.5: when ChemStation just still holds someone's old table right
+                    # after Start (<= 2 min), the Run page immediately shows "Empty table"
+                    # — don't blast a false-alarm urgent "refused to start vial 1" push.
+                    started_at = parse_iso(seq.get("started_at"))
+                    just_started = (table_refusal and started_at is not None
+                                    and now - started_at <= timedelta(seconds=120))
+                    if not just_started:
+                        paused_at = cs_store.sequences.get(seq["id"], db=conn)["paused_at"]
+                        reason_code = "table-occupied" if table_refusal else new
+                        after.append(("sequence-paused",
+                                      {"instrument": _name(inst), "reason_code": reason_code,
+                                       "vial": run["vial"]},
+                                      f"cs-pause:{iid}:{seq['id']}:{paused_at}"))
+                elif new == "ended" and _maybe_finish(conn, seq, now):
+                    after.append(("sequence-finished", {
+                        "instrument": _name(inst),
+                        "runs": _ran_count(cs_store.runs.list_for(seq["id"], db=conn))}, None))
+                    _offline_note(conn, inst, seq, after)    # the agent may never ask /next again
+                if _RANK[new] == 3:
+                    _forget_sent_when_done(conn, iid, seq["id"])
+                out_state = new
+    if not early and after_block is not None:
         cs_status.record_block(iid, after_block, db=db, now=now, queued_at=report.get("at"))
     for event, facts, key in after:
         cs_status.alert(iid, event, facts, dedupe_key=key, db=db, now=now)
-    _published(iid)
-    return 200, {"ok": True, "run_state": new}
+    if not early:
+        _published(iid)
+    return 200, {"ok": True, "run_state": out_state}
+
+
+def _queue_run_starting(conn, inst: dict, seq: dict, run: dict, now: datetime, after: list) -> None:
+    """v10.5: emit one default-priority ``run-starting`` alert when ChemStation
+    actually confirms a block is starting (initial start, after empty-table, resume,
+    re-send, auto-update resume, or PC-started sent table)."""
+    run_rows = cs_store.runs.list_for(seq["id"], db=conn)
+    remaining = sum(1 for r in run_rows if r["state"] in ("waiting",) + IN_FLIGHT)
+    est = _eta(conn, inst, seq, run_rows, None, now)
+    facts = {"instrument": _name(inst), "vial": run.get("vial"), "runs": remaining,
+             "finish": _finish_text({"eta": est})}
+    key = f"run-starting:{inst['id']}:{seq['id']}:{run['id']}:{run.get('attempt') or 0}"
+    after.append(("run-starting", facts, key))
 
 
 HELD_TEXT = "ran while the hub had held it"
+PC_START_BY = "ChemStation (started at the PC)"
+
+
+def _sent_ids(conn, iid: str, seq_id: int) -> frozenset:
+    """v10.5: the run ids of the table the hub sent for ``seq_id`` (any state)."""
+    v = cs_table.load_sent(iid, conn)
+    return frozenset(v["run_ids"]) if v is not None and v["seq_id"] == seq_id else frozenset()
+
+
+def _follow_pc_start(conn, iid: str, seq: dict, run: dict, now: datetime) -> bool:
+    """v10.5 (decision 2): a run of the table the hub sent (written, "sent") reports
+    in while the sequence is paused (or running): the operator pressed Run at the PC.
+    The hub follows it as its own run: the rest of the sent block is leased, a paused
+    sequence runs again (``sequence_resumed`` by ChemStation), and the report is
+    accepted (never "ran while held"). True when it applies."""
+    v = cs_table.load_sent(iid, conn)
+    if (v is None or v["seq_id"] != seq["id"] or v.get("state") not in ("sent", "started")
+            or run["id"] not in v["run_ids"]):
+        return False
+    cur = cs_store.sequences.get(seq["id"], db=conn)
+    if cur is None or cur["state"] not in ("paused", "running"):
+        return False
+    for rid in v["run_ids"]:
+        r = cs_store.runs.get(rid, db=conn) if rid != run["id"] else None
+        if r is not None and r["state"] == "waiting" and r.get("data_file") and not r.get("leased_at"):
+            cs_store.runs.update(rid, leased_at=iso(now), db=conn)
+    cs_store.sequences.update(seq["id"], lease_expires_at=iso(now + timedelta(hours=LEASE_HOURS)),
+                              db=conn)
+    if cur["state"] == "paused":
+        cs_store.sequences.update(seq["id"], state="running", paused_at=None, paused_by=None,
+                                  pause_reason=None, db=conn)
+        store.instrument_events.add(conn, iid, "sequence_resumed", by=PC_START_BY,
+                                    detail={"sequence_id": seq["id"], "table_sent": True})
+        log.info("sequences: the table sent for sequence %s was started at %s's PC; following it",
+                 seq["id"], iid)
+    if v.get("state") != "started":
+        v.update(state="started", started_at=iso(now))
+        cs_table.save_sent(iid, v, conn)
+    return True
+
+
+def _forget_sent_when_done(conn, iid: str, seq_id: int) -> None:
+    """v10.5: the sent block finished (none of its runs waits or is in flight)."""
+    v = cs_table.load_sent(iid, conn)
+    if v is None or v["seq_id"] != seq_id:
+        return
+    for rid in v["run_ids"]:
+        r = cs_store.runs.get(rid, db=conn)
+        if r is not None and r["state"] in ("waiting",) + IN_FLIGHT:
+            return
+    cs_table.save_sent(iid, None, conn)
+
+
+def _forget_sent_if_changed(conn, iid: str, seq_id: int) -> None:
+    """v10.5: runs edited (the revision changed): the sent table is not the hub's
+    block any more."""
+    v = cs_table.load_sent(iid, conn)
+    if v is not None and v["seq_id"] == seq_id and v.get("rev") != cs_status.sequence_rev(
+            seq_id, db=conn):
+        cs_table.save_sent(iid, None, conn)
 
 
 def _offline_note(conn, inst: dict, seq: dict, after: list) -> None:
@@ -1108,7 +1230,17 @@ def pause(seq_id: int, *, by: str, reason: str, db=None, conn=None) -> dict:
     return view(seq_id, db=db)
 
 
+def _resume_fields(seq: dict, now: datetime) -> dict:
+    fields = {"state": "running" if seq.get("first_ask_at") else "starting",
+              "paused_at": None, "paused_by": None, "pause_reason": None}
+    if fields["state"] == "starting":
+        fields["started_at"] = iso(now)       # a fresh 2 minutes for the first ask
+    return fields
+
+
 def resume(seq_id: int, *, by: str, db=None) -> dict:
+    """v10.5: a table the hub sent stays known (its runs keep their names on the
+    next go, which forgets it: ``_go``)."""
     db = _db(db)
     now = utc_now()
     with store.connection(db) as conn:
@@ -1116,11 +1248,7 @@ def resume(seq_id: int, *, by: str, db=None) -> dict:
             seq = _seq(seq_id, conn)
             if seq["state"] != "paused":
                 raise Refused("not-paused", "Only a paused sequence can be resumed.")
-            fields = {"state": "running" if seq.get("first_ask_at") else "starting",
-                      "paused_at": None, "paused_by": None, "pause_reason": None}
-            if fields["state"] == "starting":
-                fields["started_at"] = iso(now)       # a fresh 2 minutes for the first ask
-            cs_store.sequences.update(seq_id, db=conn, **fields)
+            cs_store.sequences.update(seq_id, db=conn, **_resume_fields(seq, now))
             store.instrument_events.add(conn, seq["instrument_id"], "sequence_resumed", by=by,
                                         detail={"sequence_id": seq_id})
     wake_agent(seq["instrument_id"], by, db)
@@ -1142,11 +1270,221 @@ def cancel(seq_id: int, *, by: str, confirm: Any, db=None) -> dict:
                 raise Refused("confirm", f"Type the GC's name ({_name(inst)}) to cancel.")
             cs_store.sequences.update(seq_id, state="cancelled", ended_at=iso(now),
                                       lease_expires_at=None, db=conn)
+            cs_table.clear_sent(inst["id"], conn, seq_id)
             store.instrument_events.add(conn, inst["id"], "sequence_cancelled", by=by,
                                         detail={"sequence_id": seq_id})
     log.warning("sequence %s on %s cancelled by %s", seq_id, seq["instrument_id"], by)
     _published(seq["instrument_id"])
     return view(seq_id, db=db)
+
+
+# ── v10.5: send table only, agent /table read-only, re-send & continue ──────
+
+def _cs_block_busy(conn, iid: str) -> bool:
+    block, _seen = cs_store.agent_cs.get(iid, db=conn)
+    if not block:
+        return False
+    return bool(block.get("sequence_on") == 1 or block.get("run") is not None
+                or block.get("acq_status") in ("INJECTING", "RUN"))
+
+
+def _send_table_check(conn, inst: dict, seq: dict, run_rows: list, now: datetime) -> tuple:
+    """Shared precondition check for ``send_table`` and ``view().table_actions.send``."""
+    name = _name(inst)
+    if seq["state"] != "paused":
+        raise Refused("not-paused", "Pause the sequence first to send the table without starting.")
+    if any(r["state"] in IN_FLIGHT for r in run_rows):
+        raise Refused("run-in-progress", f"A run is in progress on {name}.")
+    if not _agent_live(conn, inst["id"], now):
+        raise Refused("agent-offline", f"{name}'s PC is offline.")
+    v = cs_table.load_sent(inst["id"], conn)
+    if v is not None and v["seq_id"] == seq["id"]:
+        eff = cs_table.effective_sent(v, conn)
+        if eff.get("state") == "pending":
+            raise Refused("sending", "The table is already being sent to ChemStation.")
+    if _cs_block_busy(conn, inst["id"]):
+        raise Refused("gc-busy", f"ChemStation on {name} is busy right now.")
+    block, _seen = cs_store.agent_cs.get(inst["id"], db=conn)
+    if block and block.get("pc_run"):
+        raise Refused("gc-busy", f"ChemStation on {name} is running at the PC right now.")
+    facts = gate_facts(inst["id"],
+                       dict(seq, state="running", paused_at=None, pause_reason=None),
+                       run_rows, db=conn, now=now)
+    d = gate.decide(facts)
+    if d.decision != "go":
+        raise Refused(d.reason, _hold_message(d, name))
+    return facts, d
+
+
+def _resend_table_check(conn, inst: dict, seq: dict, run_rows: list, now: datetime) -> list:
+    """Shared precondition check for ``resend_table`` and ``view().table_actions.resend``.
+    Returns unresolved refused/failed runs in position order."""
+    name = _name(inst)
+    if seq["state"] not in cs_store.ACTIVE:
+        raise Refused("not-active", "Only a starting, running or paused sequence can be re-sent.")
+    if not _agent_live(conn, inst["id"], now):
+        raise Refused("agent-offline", f"{name}'s PC is offline.")
+    if any(r["state"] in IN_FLIGHT for r in run_rows):
+        raise Refused("run-in-progress", f"A run is in progress on {name}.")
+    ordered = sorted(run_rows, key=lambda x: (x["position"], x["id"]))
+    unk = next((r for r in ordered if r["state"] == "unknown" and r.get("resolution") is None), None)
+    if unk is not None:
+        raise Refused("unknown-runs",
+                      f"Choose It ran, Retry or Skip for vial {unk['vial']} first: "
+                      "it may have injected.")
+    if _cs_block_busy(conn, inst["id"]):
+        raise Refused("gc-busy", f"ChemStation on {name} is busy right now.")
+    return [r for r in ordered if r["state"] in ("refused", "failed") and r.get("resolution") is None]
+
+
+def _table_actions_view(conn, inst: dict, seq: dict, run_rows: list, now: datetime) -> dict:
+    if seq["state"] not in cs_store.ACTIVE:
+        return {}
+    out = {}
+    for key, fn in (("send", _send_table_check), ("resend", _resend_table_check)):
+        try:
+            fn(conn, inst, seq, run_rows, now)
+            out[key] = {"ok": True, "why": None}
+        except Refused as exc:
+            out[key] = {"ok": False, "why": exc.message}
+    return out
+
+
+def send_table(seq_id: int, *, by: str, db=None, now=None) -> dict:
+    """v10.5 (Feature A): assign data files for the next block (up to and including the
+    next QC, same rules as a normal go), keep state=waiting with no leases, and issue a
+    ``write-table`` control request so the agent writes ChemStation's table without
+    pressing Run."""
+    db = _db(db)
+    now = utc_now(now)
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            seq = _seq(seq_id, conn)
+            inst = _inst(seq["instrument_id"], conn)
+            run_rows = cs_store.runs.list_for(seq_id, db=conn)
+            facts, d = _send_table_check(conn, inst, seq, run_rows, now)
+            sent = _sent_ids(conn, inst["id"], seq_id)
+            go_run = cs_store.runs.get(d.run_id, db=conn)
+            p0, f0 = _assignment(inst, seq, go_run, now, keep=True, sent=sent)
+            prob0 = _payload_problem(p0, inst["settings"])
+            if prob0:
+                raise Refused("run", f"The hub could not send vial {go_run['vial']}: {prob0}")
+            f0["method"] = p0["method"]
+            cs_store.runs.update(go_run["id"], db=conn, **f0)
+            run_ids = [go_run["id"]]
+            for rid in gate.table(facts, d.run_id):
+                r = cs_store.runs.get(rid, db=conn)
+                if r is None or r["state"] != "waiting":
+                    break
+                p, fields = _assignment(inst, seq, r, now, keep=True, sent=sent)
+                if _payload_problem(p, inst["settings"]):
+                    break
+                fields["method"] = p["method"]
+                cs_store.runs.update(rid, db=conn, **fields)
+                run_ids.append(rid)
+            rev = cs_status.sequence_rev(seq_id, db=conn)
+            rec = {"seq_id": seq_id, "run_ids": run_ids, "rev": rev, "at": iso(now), "by": by,
+                   "state": "pending", "request_id": None}
+            cs_table.save_sent(inst["id"], rec, conn)
+    req = cs_control.issue(inst["id"], "write-table", {"seq_id": seq_id, "rev": rev},
+                           by=by, db=db, now=now)
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            cur = cs_table.load_sent(inst["id"], conn)
+            if (cur is not None and cur["seq_id"] == seq_id and cur.get("state") == "pending"
+                    and cur.get("request_id") is None and cur.get("rev") == rev):
+                cur["request_id"] = req["id"]
+                cs_table.save_sent(inst["id"], cur, conn)
+    _published(inst["id"])
+    return dict(view(seq_id, db=db, now=now), request=cs_control.public(req))
+
+
+def table_for_agent(iid: str, seq_id: int, *, db=None, now=None) -> tuple:
+    """v10.5 ``POST /api/agent/chemstation/sequences/<id>/table``: read-only fetch of
+    the block queued by ``send_table`` (same JSON shape as a ``/next`` go answer plus
+    ``write_only: True``)."""
+    db = _db(db)
+    with store.connection(db) as conn:
+        seq = cs_store.sequences.get(seq_id, db=conn)
+        if seq is None or seq["instrument_id"] != iid:
+            return 404, {"error": "unknown sequence"}
+        v = cs_table.load_sent(iid, conn)
+        if v is None or v["seq_id"] != seq_id:
+            return 409, {"error": "No table is being sent for this sequence.", "reason": "not-sent"}
+        eff = cs_table.effective_sent(v, conn)
+        if eff.get("state") != "pending":
+            return 409, {"error": "No table is waiting to be written for this sequence.",
+                         "reason": "not-sent"}
+        rev = cs_status.sequence_rev(seq_id, db=conn)
+        if v.get("rev") != rev:
+            return 409, {"error": "The sequence changed after Send table was clicked.",
+                         "reason": "not-sent"}
+        inst = _inst(iid, conn)
+        payloads = []
+        for rid in v["run_ids"]:
+            r = cs_store.runs.get(rid, db=conn)
+            if r is None or r["state"] != "waiting" or not r.get("data_file"):
+                return 409, {"error": "A run in the sent table is no longer waiting.",
+                             "reason": "not-sent"}
+            method = r.get("method") or seq.get("method") or inst["settings"].get("default_method")
+            p = _payload(inst, r, method, r["data_file"])
+            if _payload_problem(p, inst["settings"]):
+                return 409, {"error": "A run in the sent table can no longer be written.",
+                             "reason": "not-sent"}
+            payloads.append(p)
+        if not payloads:
+            return 409, {"error": "Nothing to write for this sequence.", "reason": "not-sent"}
+        return 200, {"decision": "go", "reason": "go", "run": payloads[0], "table": payloads[1:],
+                     "lease": [], "lease_expires_at": None, "rev": rev, "write_only": True}
+
+
+def _retry_in(conn, seq_id: int, iid: str, run_id: int, by: str, *, move_front: bool = True) -> None:
+    STARTED.pop((iid, run_id), None)              # v9.5.2: a new start
+    INJECTED.pop((iid, run_id), None)
+    # plan §3.9 "Attempts": the old attempt's sample, file and window go with it
+    cs_store.runs.update(run_id, state="waiting", resolution=None, resolved_by=by,
+                         note="retried", state_detail=None, started_at=None,
+                         ended_at=None, leased_at=None, sample_id=None,
+                         data_file=None, db=conn)
+    if move_front:
+        waiting = [r["id"] for r in sorted(cs_store.runs.list_for(seq_id, db=conn),
+                                           key=lambda r: r["position"])
+                   if r["state"] == "waiting"]
+        cs_store.runs.move(seq_id, [run_id] + [i for i in waiting if i != run_id], db=conn)
+
+
+def resend_table(seq_id: int, *, by: str, db=None, now=None) -> dict:
+    """v10.5 (Feature C): retry unresolved refused/failed runs, void old leases,
+    forget any sent-table record, resume if paused, and wake the agent to write a fresh
+    table from the next waiting run."""
+    db = _db(db)
+    now = utc_now(now)
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            seq = _seq(seq_id, conn)
+            inst = _inst(seq["instrument_id"], conn)
+            run_rows = cs_store.runs.list_for(seq_id, db=conn)
+            to_retry = _resend_table_check(conn, inst, seq, run_rows, now)
+            retry_ids = [r["id"] for r in to_retry]
+            for rid in retry_ids:
+                _retry_in(conn, seq_id, inst["id"], rid, by, move_front=False)
+            if retry_ids:
+                waiting = [r["id"] for r in sorted(cs_store.runs.list_for(seq_id, db=conn),
+                                                   key=lambda r: (r["position"], r["id"]))
+                           if r["state"] == "waiting"]
+                retry_set = set(retry_ids)
+                cs_store.runs.move(seq_id, retry_ids + [i for i in waiting if i not in retry_set],
+                                   db=conn)
+            _void_lease(conn, seq_id)
+            cs_table.clear_sent(inst["id"], conn, seq_id)
+            cs_table.forget_refusal(conn, inst["id"])
+            if seq["state"] == "paused":
+                cs_store.sequences.update(seq_id, db=conn, **_resume_fields(seq, now))
+            store.instrument_events.add(conn, inst["id"], "sequence_resent", by=by,
+                                        detail={"sequence_id": seq_id, "retried": retry_ids})
+    wake_agent(inst["id"], by, db)
+    _published(inst["id"])
+    return view(seq_id, db=db, now=now)
 
 
 # ── edit runs (vials are frozen once started) ──────────────────────────────
@@ -1348,8 +1686,11 @@ def edit_runs(seq_id: int, op: Any, *, by: str, db=None) -> dict:
                         raise Refused("in-table", TABLE_TEXT)
                     raise
             check_qc_first(rows, cs_store.runs.list_for(seq_id, db=conn))   # rolls back
+            _forget_sent_if_changed(conn, inst["id"], seq_id)
             store.instrument_events.add(conn, inst["id"], "sequence_edited", by=by,
                                         detail=dict(detail, sequence_id=seq_id))
+    if kind in ("insert", "move"):
+        wake_agent(inst["id"], by, db)       # v10.5: the agent reloads ChemStation's table
     _published(seq["instrument_id"])
     return view(seq_id, db=db)
 
@@ -1426,6 +1767,7 @@ def reconcile(seq_id: int, *, by: str, db=None, now=None) -> dict:
             finished = _maybe_finish(conn, seq, now)
             if finished:
                 ran_count = _ran_count(cs_store.runs.list_for(seq_id, db=conn))
+            _forget_sent_if_changed(conn, inst["id"], seq_id)
     if finished:
         cs_status.alert(inst["id"], "sequence-finished",
                         {"instrument": _name(inst), "runs": ran_count}, db=db, now=now)
@@ -1466,6 +1808,7 @@ def skip_runs(seq_id: int, run_ids: Any, *, by: str, db=None) -> dict:
             for rid in ids:
                 cs_store.runs.update(rid, state="removed", leased_at=None, db=conn)
             check_qc_first(rows, cs_store.runs.list_for(seq_id, db=conn))
+            _forget_sent_if_changed(conn, inst["id"], seq_id)
             store.instrument_events.add(
                 conn, inst["id"], "sequence_edited", by=by,
                 detail={"removed": ids, "sequence_id": seq_id, "bulk_skip": True,
@@ -1524,18 +1867,7 @@ def resolve_run(seq_id: int, run_id: int, *, action: Any, by: str, db=None) -> d
                     raise Refused("action", "Only a QC run that ended without a verdict can be "
                                             "re-run or treated as failed.")
             if action == "retry":
-                STARTED.pop((seq["instrument_id"], run_id), None)     # v9.5.2: a new start
-                INJECTED.pop((seq["instrument_id"], run_id), None)
-                # plan §3.9 "Attempts": the old attempt's sample, file and window
-                # go with it (a late CDF of it can't link to the new attempt)
-                cs_store.runs.update(run_id, state="waiting", resolution=None, resolved_by=by,
-                                     note="retried", state_detail=None, started_at=None,
-                                     ended_at=None, leased_at=None, sample_id=None,
-                                     data_file=None, db=conn)
-                waiting = [r["id"] for r in sorted(cs_store.runs.list_for(seq_id, db=conn),
-                                                   key=lambda r: r["position"])
-                           if r["state"] == "waiting"]
-                cs_store.runs.move(seq_id, [run_id] + [i for i in waiting if i != run_id], db=conn)
+                _retry_in(conn, seq_id, seq["instrument_id"], run_id, by)
             elif action == "skip":
                 cs_store.runs.update(run_id, state="skipped", resolution="skip", resolved_by=by,
                                      db=conn)
@@ -1564,6 +1896,7 @@ def resolve_run(seq_id: int, run_id: int, *, action: Any, by: str, db=None) -> d
                 "sequence_id": seq_id, "run_id": run_id, "action": action})
             if action in ("skip", "ran"):
                 finished = _maybe_finish(conn, seq, now)
+            _forget_sent_if_changed(conn, inst["id"], seq_id)
     if qc_only:
         live.publish("qc", {"instrument_id": inst["id"]})
         cs_status.note_live(inst["id"], qc_only=True)

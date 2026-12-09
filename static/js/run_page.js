@@ -192,6 +192,13 @@
         if (st.view && s === 'paused') {
             out.push(h('button', { type: 'button', className: 'btn btn-primary btn-sm', 'data-testid': 'resume', text: 'Resume', onclick: resume }));
         }
+        // v10.5.0: send the table only / re-send it and continue (only when the hub offers them)
+        if (st.view && RV.isActive(s)) {
+            for (const b of RV.tableButtons(st.view)) {
+                out.push(h('button', { type: 'button', className: 'btn btn-sm', 'data-testid': b.testid, text: b.label,
+                                       disabled: b.disabled, title: b.title, onclick: () => tableAction(b) }));
+            }
+        }
         if (st.view && RV.isActive(s)) {
             out.push(h('button', { type: 'button', className: 'btn btn-sm', 'data-testid': 'cancel', text: 'Cancel…', onclick: cancelSeq }));
             const when = RV.abortable(st.view.runs);           // v9.4: between a block's runs too
@@ -573,12 +580,42 @@
         $('list-scroll').focus({ preventScroll: true });
     }
 
+    // v10.5.0: the selection bar: Remove selected (n), Select all waiting, Clear
+    const selCtx = () => ({ seqState: seqState(), lease: st.view ? st.view.lease : null, inTable: st.view ? st.view.in_table : [] });
+    let selAnchor = null;              // the last run clicked, for a shift-click range
     function updateSkipButton() {
         const btn = $('skip-selected');
         if (!btn) return;
         const n = selectedSkipIds.size;
-        btn.hidden = n === 0 || !st.view || !RV.isActive(seqState());
-        if (n > 0) btn.textContent = 'Skip selected (' + n + ')';
+        const active = !!st.view && RV.isActive(seqState());
+        btn.hidden = n === 0 || !active;
+        if (n > 0) btn.textContent = RV.removeSelectedText(n);
+        const all = $('select-waiting');
+        if (all) {
+            const ids = active ? RV.selectableIds(st.view.runs, selCtx()) : [];
+            all.hidden = !ids.length || ids.every(id => selectedSkipIds.has(id));
+        }
+        const clear = $('select-clear');
+        if (clear) clear.hidden = n === 0 || !active;
+    }
+    function syncChecks() {
+        $('run-rows').querySelectorAll('input[data-skip-run]').forEach(cb => { cb.checked = selectedSkipIds.has(+cb.dataset.skipRun); });
+        updateSkipButton();
+    }
+    function setSelection(ids) {
+        selectedSkipIds.clear();
+        for (const id of ids) selectedSkipIds.add(id);
+        syncChecks();
+    }
+    function clickCheck(ev, r) {
+        const on = ev.target.checked;
+        if (ev.shiftKey && selAnchor !== null && selAnchor !== r.id) {
+            setSelection(RV.selectRange(Array.from(selectedSkipIds), RV.selectableIds(st.view.runs, selCtx()), selAnchor, r.id, on));
+        } else {
+            if (on) selectedSkipIds.add(r.id); else selectedSkipIds.delete(r.id);
+            updateSkipButton();
+        }
+        selAnchor = r.id;
     }
 
     function renderList() {
@@ -635,10 +672,9 @@
         $('list-cap').textContent = 'Run order';
         const s = seqState();
         const active = RV.isActive(s);
-        const waitingSet = new Set(v.runs.filter(r => r.state === 'waiting' && active).map(r => r.id));
-        for (const id of Array.from(selectedSkipIds)) {
-            if (!waitingSet.has(id)) selectedSkipIds.delete(id);
-        }
+        const kept = RV.keepSelected(Array.from(selectedSkipIds), v.runs, selCtx());
+        selectedSkipIds.clear();
+        for (const id of kept) selectedSkipIds.add(id);
         updateSkipButton();
         const recBtn = $('reconcile-btn');
         if (recBtn) {
@@ -650,7 +686,7 @@
         // a QC's result is late after the GC's verdict_minutes (cs_settings; 20 by default)
         const vm = Number.isFinite(+settings().verdict_minutes) && settings().verdict_minutes !== null ? +settings().verdict_minutes : 20;
         const ctx = { nowMs: now(), starts, cycleMin: cycle(), qcOnly: qcOnly(), gate: v.gate, lease: v.lease, verdictMinutes: vm };
-        const actx = { seqState: s, gate: v.gate, lease: v.lease, nowMs: now(), verdictMinutes: vm };
+        const actx = { seqState: s, gate: v.gate, lease: v.lease, inTable: v.in_table, nowMs: now(), verdictMinutes: vm };
         $('list-count').textContent = RV.progressText(v.runs);
         $('add-runs').hidden = !active;
         $('run-rows').replaceChildren(...v.runs.filter(r => r.state !== 'removed').map(r => runRow(r, ctx, actx)));
@@ -667,16 +703,13 @@
         const stt = RV.runStatus(r, ctx);
         const mv = RV.canMove(r, actx);
         const acts = RV.runActions(r, actx);
-        const waiting = r.state === 'waiting' && RV.isActive(actx.seqState);
-        const ctrl = waiting ? h('span', { className: 'row-ctrl' },
+        const sel = RV.selectState(r, actx);
+        const ctrl = sel ? h('span', { className: 'row-ctrl' },
             h('input', {
                 type: 'checkbox', 'data-skip-run': r.id, 'data-testid': 'skip-check',
-                checked: selectedSkipIds.has(r.id),
-                'aria-label': 'Select run ' + r.position + ' (' + r.name + ') to skip',
-                onchange: (ev) => {
-                    if (ev.target.checked) selectedSkipIds.add(r.id); else selectedSkipIds.delete(r.id);
-                    updateSkipButton();
-                },
+                checked: !sel.disabled && selectedSkipIds.has(r.id), disabled: sel.disabled, title: sel.why || null,
+                'aria-label': 'Select run ' + r.position + ' (' + r.name + ') to remove (Shift selects a range)',
+                onclick: (ev) => clickCheck(ev, r),
             }),
             h('button', { type: 'button', className: 'grip', 'data-move': r.id, draggable: mv.ok ? 'true' : null,
                           disabled: !mv.ok, 'aria-label': 'Move run ' + r.position + ' (arrow keys)',
@@ -848,6 +881,12 @@
         } else if (sv) {
             kids.push(h('p', { className: 'stage-text', 'data-testid': 'stage-text', text: sv.text }));
         }
+        // v10.5.0: the table sent without starting (refused: its words, with the Empty-table offer below)
+        const ts = v && RV.isActive(v.sequence && v.sequence.state) ? RV.tableSentView(v.table_sent) : null;
+        if (ts) {
+            kids.push(h('p', { className: ts.tone === 'bad' ? 'rs-msg err' : 'stage-text', 'data-testid': 'table-sent',
+                               'data-state': ts.state, text: ts.text }));
+        }
         const acts = [];
         if (v && v.lab_table) {
             acts.push(h('button', { type: 'button', className: 'btn btn-primary', 'data-testid': 'empty-table',
@@ -864,7 +903,8 @@
         // v10.1: the line above ticks (it is not live); a screen reader hears only its words,
         // rewritten when they change (the stage, the vial, a slow start, an abort)
         const said = aw || notReporting || (starting ? RV.stageWords(v.start_stage)
-            : (pc ? RV.pcRunWords(st.cs) : (rs ? RV.runStatusWords(st.cs, vialName) : (sv ? RV.stageWords(v.start_stage) : null)))) || '';
+            : (pc ? RV.pcRunWords(st.cs) : (rs ? RV.runStatusWords(st.cs, vialName) : (sv ? RV.stageWords(v.start_stage) : null)))) ||
+            (ts ? ts.text : '') || '';
         const liveEl = $('stage-live');
         if (liveEl && liveEl.textContent !== said) liveEl.textContent = said;
     }
@@ -888,6 +928,15 @@
     }
 
     const seqPath = () => '/api/admin/sequences/' + st.view.sequence.id;
+    // v10.5.0: "Send table to ChemStation" / "Re-send table and continue": a confirm, then {}
+    async function tableAction(b) {
+        if (b.disabled || !st.view) return;
+        const c = b.action === 'send-table' ? RV.sendTableConfirm(NAME)
+            : RV.resendTableConfirm(NAME, st.view.runs, seqState());
+        const ok = await C.ask({ title: c.title, ok: c.ok, text: c.text });
+        if (!ok || !st.view) return;
+        await post(RV.tablePath(st.view.sequence.id, b.action), {}, RV.tableDoneText(b.action, NAME), barMsg);
+    }
     function pause() { return post(seqPath() + '/pause', {}, 'Pausing: the run in progress finishes, the next vial waits.', barMsg); }
     function resume() { return post(seqPath() + '/resume', {}, 'Resumed.', barMsg); }
 
@@ -1155,24 +1204,25 @@
         $('skip-selected').addEventListener('click', async () => {
             const ids = Array.from(selectedSkipIds);
             if (!ids.length || !st.view) return;
-            const n = ids.length;
-            const ok = await C.ask({
-                title: 'Skip ' + n + ' selected run' + (n === 1 ? '' : 's') + '?',
-                ok: 'Skip ' + n + ' run' + (n === 1 ? '' : 's'),
-                text: 'The selected waiting runs will be skipped. If any are already queued in ChemStation, the current injection finishes and the updated sequence reloads automatically. Vials stay in the tray.',
-            });
+            const ok = await C.ask(RV.removeSelectedConfirm(ids, st.view.in_table));
             if (!ok) return;
             const res = await post(seqPath() + '/skip-runs', { run_ids: ids }, null, listMsg);
             if (res) {
                 selectedSkipIds.clear();
-                updateSkipButton();
-                const skippedN = Array.isArray(res.removed) ? res.removed.length : (res.skipped || n);
-                const msg = (res.reloading_table || res.reload_queued)
-                    ? 'Skipped ' + skippedN + ' run(s); ChemStation will reload the updated table after the current injection.'
-                    : 'Skipped ' + skippedN + ' run(s).';
-                S.toast(msg);
+                selAnchor = null;
+                syncChecks();
+                S.toast(RV.removedText(res, ids.length));
             }
         });
+    }
+    if ($('select-waiting')) {
+        $('select-waiting').addEventListener('click', () => {
+            if (!st.view) return;
+            setSelection(RV.selectableIds(st.view.runs, selCtx()));
+        });
+    }
+    if ($('select-clear')) {
+        $('select-clear').addEventListener('click', () => { selAnchor = null; setSelection([]); });
     }
     if ($('reconcile-btn')) {
         $('reconcile-btn').addEventListener('click', async () => {

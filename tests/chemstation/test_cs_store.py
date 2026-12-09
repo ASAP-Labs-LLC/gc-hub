@@ -163,7 +163,8 @@ def test_the_contract_constants():
                                     "write-test-table", "run-test", "abort-test",
                                     "restore-table", "clear-kept-table",  # v9.4/v10.2.1: phase 0 from the hub
                                     "macro-check", "install-macro",    # v9.5: the macro
-                                    "empty-table", "put-table-back")   # v9.5.2: someone's table
+                                    "empty-table", "put-table-back",   # v9.5.2: someone's table
+                                    "write-table")                     # v10.5: send table
     assert cs_store.REQUEST_STATES == ("pending", "delivered", "accepted", "done", "refused",
                                        "failed", "expired", "cancelled")
     assert cs_store.OUTBOX_STATES == ("pending", "sent", "failed")

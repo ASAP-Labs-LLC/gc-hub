@@ -472,6 +472,24 @@ def api_admin_sequence_resume(seq_id):
     return _ok(sequences.resume(seq_id, by=_by(), db=_db()))
 
 
+@bp.route("/api/admin/sequences/<int:seq_id>/send-table", methods=["POST"])
+def api_admin_sequence_send_table(seq_id):
+    """v10.5: write the paused sequence's next block to ChemStation without starting."""
+    _body, err = _admin()
+    if err:
+        return err
+    return _ok(sequences.send_table(seq_id, by=_by(), db=_db()))
+
+
+@bp.route("/api/admin/sequences/<int:seq_id>/resend-table", methods=["POST"])
+def api_admin_sequence_resend_table(seq_id):
+    """v10.5: retry refused/failed runs, void leases, resume, and wake the agent to re-send."""
+    _body, err = _admin()
+    if err:
+        return err
+    return _ok(sequences.resend_table(seq_id, by=_by(), db=_db()))
+
+
 @bp.route("/api/admin/sequences/<int:seq_id>/cancel", methods=["POST"])
 def api_admin_sequence_cancel(seq_id):
     body, err = _admin()

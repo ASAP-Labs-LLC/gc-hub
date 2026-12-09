@@ -14,7 +14,7 @@ def test_events_and_priorities():
     assert alerts_text.EVENTS == {
         "qc-failed": "urgent", "sequence-paused": "urgent", "qc-late": "urgent",
         "qc-no-limits": "urgent", "agent-offline": "urgent", "pc-used": "high",
-        "agent-restarted": "high", "sequence-started": "default",
+        "agent-restarted": "high", "sequence-started": "default", "run-starting": "default",
         "sequence-finished": "default", "qc-only-ended": "default", "offline-runs": "default",
         "vetting-on": "high", "vetting-off": "default",
         "gc-stuck": "urgent", "gc-error": "urgent", "cs-closed-unexpectedly": "urgent",
@@ -57,6 +57,15 @@ def test_events_and_priorities():
      "GC-2: sequence paused", "Vial 7 did not inject."),
     ("sequence-paused", {"instrument": "GC-2", "reason_code": "refused", "vial": 7},
      "GC-2: sequence paused", "The GC PC refused to start vial 7."),
+    ("sequence-paused", {"instrument": "GC-2", "reason_code": "table-occupied", "vial": 1},
+     "GC-2: sequence paused",
+     "ChemStation still holds an older sequence table; empty it on the run page to start vial 1."),
+    ("run-starting", {"instrument": "GC-1", "vial": 1, "runs": 7, "finish": "14:38"},
+     "GC-1: run starting", "Vial 1 is starting (7 runs, done ~14:38)."),
+    ("run-starting", {"instrument": "GC-2", "vial": 53},
+     "GC-2: run starting", "Vial 53 is starting."),
+    ("run-starting", {},
+     "The GC: run starting", "Starting on ChemStation."),
     ("sequence-paused", {"instrument": "GC-2", "reason_code": "failed", "vial": 7},
      "GC-2: sequence paused", "Vial 7 did not start."),
     ("sequence-paused", {"instrument": "GC-2", "reason_code": "unknown", "vial": 7},
@@ -177,7 +186,7 @@ def test_compose(event, facts, title, body):
 
 def test_every_event_has_a_case_above():
     covered = {"qc-failed", "sequence-paused", "qc-late", "qc-no-limits", "agent-offline",
-               "pc-used", "agent-restarted", "sequence-started", "sequence-finished",
+               "pc-used", "agent-restarted", "sequence-started", "run-starting", "sequence-finished",
                "qc-only-ended", "offline-runs", "vetting-on", "vetting-off", "test",
                "gc-stuck", "gc-error", "cs-closed-unexpectedly", "cs-closed", "cs-crashed",
                "run-aborted"}

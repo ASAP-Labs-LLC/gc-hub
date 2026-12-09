@@ -13,7 +13,7 @@ const HUB = 'https://gc.asaplabs.net';
 module.exports = (t) => {
     // alerts_text.EVENTS (lane P) less "test"; D17's is "offline-runs"
     t.eq(A.EVENTS.map(e => e[0]), ['qc-failed', 'sequence-paused', 'qc-late', 'qc-no-limits', 'agent-offline', 'pc-used',
-        'agent-restarted', 'offline-runs', 'sequence-started', 'sequence-finished', 'qc-only-ended',
+        'agent-restarted', 'offline-runs', 'sequence-started', 'run-starting', 'sequence-finished', 'qc-only-ended',
         'vetting-on', 'vetting-off', 'gc-stuck', 'run-aborted', 'gc-error', 'cs-crashed', 'cs-closed-unexpectedly',
         'cs-closed']);
     t.eq(A.eventRows({ 'sequence-started': false, mystery: true, 'qc-failed': true }), [

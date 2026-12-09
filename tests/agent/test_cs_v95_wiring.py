@@ -447,6 +447,24 @@ def test_the_self_update_waits_for_a_table(tmp_path, hub, clock, parts):
     assert len(called) == 1
 
 
+def test_self_update_marks_clean_update_restart_on_switch(tmp_path, hub, clock, parts):
+    from gc_agent import core
+    from gc_agent.chemstation import seqrunner as sr
+    root = _root(tmp_path, hub)
+    hub.cs_config = CFG
+    a = _agent(root, clock, parts, [])
+    a.tick()
+    a.logbridge.runner.t = None
+
+    def switched(_now):
+        a.exit_code = core.EXIT_RESTART
+
+    a._update = switched
+    a._try_update(clock())
+    assert a.exit_code == core.EXIT_RESTART
+    assert a.logbridge.runner.ledger.get_kv(sr.KV_CLEAN_UPDATE)
+
+
 @pytest.mark.parametrize("state,line", [
     ("ok", "ChemStation macro: running"),
     ("installed-not-running", "ChemStation macro: installed, restart ChemStation once"),

@@ -345,6 +345,9 @@ EVENT_KINDS: tuple[str, ...] = (
     # v10.2: the LabVision tests a GC's "From LabVision" list asks for (labvision_choice;
     # no schema step: the kind is only text, and older code lists such a row as it is)
     "labvision_tests",
+    # v10.5: the hub's block written into ChemStation's table (nothing started), and
+    # "Re-send table and continue" (only text, as v10.2's)
+    "table_sent", "sequence_resent",
 )
 
 Db = Union[None, str, os.PathLike, sqlite3.Connection]

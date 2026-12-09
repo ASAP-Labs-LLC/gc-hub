@@ -86,15 +86,20 @@ def _qc_names(conn, seq_id: int) -> list:
     return [r["name"] for r in cs_store.runs.list_for(seq_id, db=conn) if r["kind"] == "qc"]
 
 
-def note_refusal(conn, iid: str, seq: dict, run: dict, table: Any, now) -> Optional[str]:
+def note_refusal(conn, iid: str, seq: dict, run: Optional[dict], table: Any, now, *,
+                 source: Optional[str] = None) -> Optional[str]:
     """In report_run's transaction: a run refused over someone's table. Keeps what the
-    table holds for the offer and returns the run's words (None: not that refusal)."""
+    table holds for the offer and returns the run's words (None: not that refusal).
+    v10.5: ``run`` None with ``source`` "write-table": a sent table refused (no run)."""
     t = clean_table(table)
     if t is None:
         return None
     qcs = _qc_names(conn, seq["id"])
-    _save(KV_TABLE.format(iid=iid), dict(t, at=iso(now), run_id=run["id"], seq_id=seq["id"],
-                                         qc_names=qcs), conn)
+    rec = dict(t, at=iso(now), run_id=run["id"] if run else None, seq_id=seq["id"],
+               qc_names=qcs)
+    if source:
+        rec["from"] = source
+    _save(KV_TABLE.format(iid=iid), rec, conn)
     return words(t, qcs)
 
 
@@ -205,6 +210,14 @@ def reported(iid: str, req: dict, state: str, result: Any, *, db=None, now=None)
     seq_id, run_id = t.get("seq_id"), t.get("run_id")
     if not isinstance(seq_id, int):
         return
+    if t.get("from") == "write-table":
+        # v10.5: it was a "Send table" that was refused: send it again; nothing starts
+        try:
+            sequences.send_table(seq_id, by=by, db=db)
+        except (Refused, NotFound) as exc:
+            log.info("after emptying ChemStation's table on %s, the table wasn't sent again: %s",
+                     iid, getattr(exc, "message", exc))
+        return
     try:
         if isinstance(run_id, int):
             sequences.resolve_run(seq_id, run_id, action="retry", by=by, db=db)
@@ -213,3 +226,101 @@ def reported(iid: str, req: dict, state: str, result: Any, *, db=None, now=None)
     except (Refused, NotFound) as exc:          # a person moved on meanwhile: theirs stands
         log.info("after emptying ChemStation's table on %s: %s", iid, getattr(exc, "message", exc))
 
+
+
+# ── v10.5: "Send table to ChemStation" (sequences.send_table) ───────────────
+# The block the hub sent into ChemStation's table without starting it, per GC:
+# {seq_id, run_ids (in order), rev, at, by, state, request_id, words?}. ``state``:
+# "pending" (asked), "sent" (the agent wrote it), "refused" (with the words) or
+# "started" (the operator pressed Run at the PC: the hub follows it; not shown).
+KV_SENT = "cs_table_sent:{iid}"
+SENT_SHOWN = ("pending", "sent", "refused")
+DIDNT_TAKE = "The GC's PC didn't take the table in time; nothing was written."
+NOT_WRITTEN = "The GC's PC didn't write the table."
+
+
+def load_sent(iid: str, db) -> Optional[dict]:
+    v = _load(KV_SENT.format(iid=iid), db)
+    if v is None or not isinstance(v.get("seq_id"), int) or not isinstance(v.get("run_ids"), list):
+        return None
+    return v
+
+
+def save_sent(iid: str, value: Optional[dict], db) -> None:
+    _save(KV_SENT.format(iid=iid), value, db)
+
+
+def clear_sent(iid: str, db, seq_id: Optional[int] = None) -> bool:
+    """Forget the sent table (only ``seq_id``'s when given); True when one was kept."""
+    v = load_sent(iid, db)
+    if v is None or (seq_id is not None and v["seq_id"] != seq_id):
+        return False
+    save_sent(iid, None, db)
+    return True
+
+
+def effective_sent(v: dict, db) -> dict:
+    """A pending table whose request died (expired, cancelled, or ended without its
+    report hook: the hub gave up on it) reads as refused, with the words why."""
+    if v.get("state") != "pending" or not v.get("request_id"):
+        return v
+    req = cs_store.requests.get(v["request_id"], db=db)
+    if req is None:
+        return v
+    if req["state"] in ("expired", "cancelled"):
+        return dict(v, state="refused", words=DIDNT_TAKE)
+    if req["state"] in ("failed", "refused"):
+        return dict(v, state="refused", words=req.get("error") or NOT_WRITTEN)
+    return v
+
+
+def sent_view(iid: str, seq_id: int, db=None) -> Optional[dict]:
+    """``{at, by, rows, state, words}`` for the run page, or None."""
+    db = _db(db)
+    v = load_sent(iid, db)
+    if v is None or v["seq_id"] != seq_id:
+        return None
+    v = effective_sent(v, db)
+    if v.get("state") not in SENT_SHOWN:
+        return None
+    return {"at": v.get("at"), "by": v.get("by"), "rows": len(v["run_ids"]),
+            "state": v["state"], "words": v.get("words") if v["state"] == "refused" else None}
+
+
+def sent_reported(iid: str, req: dict, state: str, result: Any, *, error: Optional[str] = None,
+                  detail: Optional[str] = None, db=None, now=None) -> None:
+    """The GC's PC answered a ``write-table``: done (the table is in ChemStation, an
+    instrument event ``table_sent``) or refused/failed (with its words; over someone's
+    table, ``note_refusal`` keeps it so the page offers to empty it)."""
+    if state not in ("done", "refused", "failed"):
+        return
+    args = req.get("args") or {}
+    db = _db(db)
+    now = utc_now(now)
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            v = load_sent(iid, conn)
+            if (v is None or v["seq_id"] != args.get("seq_id") or v.get("state") != "pending"
+                    or v.get("request_id") not in (None, req["id"])):
+                return                                   # an older request: nothing changes
+            v["request_id"] = req["id"]
+            if state == "done":
+                r = result if isinstance(result, dict) else {}
+                rows = r.get("rows")
+                if not isinstance(rows, int) or isinstance(rows, bool):
+                    rows = len(v["run_ids"])
+                v.update(state="sent", sent_at=iso(now), words=None)
+                save_sent(iid, v, conn)
+                store.instrument_events.add(conn, iid, "table_sent",
+                                            by=req.get("issued_by") or "the hub",
+                                            detail={"sequence_id": v["seq_id"], "rows": rows})
+                forget_refusal(conn, iid)            # ChemStation's table is the hub's now
+                return
+            seq = cs_store.sequences.get(v["seq_id"], db=conn)
+            said = None
+            if seq is not None and isinstance(result, dict):
+                said = note_refusal(conn, iid, seq, None, result.get("table"), now,
+                                    source="write-table")
+            v.update(state="refused", words=said or error or detail or NOT_WRITTEN)
+            save_sent(iid, v, conn)
+    log.info("write-table on %s: %s", iid, state)

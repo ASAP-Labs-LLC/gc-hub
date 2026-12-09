@@ -92,6 +92,10 @@ class FakeHub:
         self.cs_next_calls = []         # (seq_id, body)
         self.cs_next_script = []        # (status, body dict|bytes, delay_s) consumed first
         self.cs_next_default = (200, dict(HOLD))
+        # v10.5: "Send table only": POST sequences/<id>/table (read-only on the hub)
+        self.cs_table_calls = []        # (seq_id, body)
+        self.cs_table_script = []       # (status, body dict|bytes) consumed first
+        self.cs_table_default = (409, {"error": "no table to send", "reason": "not-sent"})
         self.cs_run_reports = []        # (run_id, body)
         self.cs_run_progress = []       # (run_id, body): v9.5.1, a block's progress (no state)
         self.cs_run_script = []         # (status, body) consumed first
@@ -320,6 +324,15 @@ class FakeHub:
             status, obj = scripted[0], scripted[1]
             if len(scripted) > 2 and scripted[2]:
                 time.sleep(scripted[2])
+            if isinstance(obj, bytes):
+                return h._send(status, obj, "text/html")
+            return h._send(status, obj)
+        m = re.fullmatch(r"sequences/(\d+)/table", p)
+        if method == "POST" and m:
+            with self.lock:
+                self.cs_table_calls.append((int(m.group(1)), body))
+                scripted = self.cs_table_script.pop(0) if self.cs_table_script else None
+            status, obj = scripted if scripted is not None else self.cs_table_default
             if isinstance(obj, bytes):
                 return h._send(status, obj, "text/html")
             return h._send(status, obj)

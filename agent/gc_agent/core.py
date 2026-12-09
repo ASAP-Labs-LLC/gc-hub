@@ -588,6 +588,9 @@ class Agent:
             if bridge is not None and bridge.busy():
                 return
             self._update(now)
+            if (self.exit_code == EXIT_RESTART and bridge is not None
+                    and hasattr(bridge, "mark_clean_update_restart")):
+                bridge.mark_clean_update_restart()
         finally:
             if bridge is not None and self.exit_code is None:
                 bridge.hold_starts(False)

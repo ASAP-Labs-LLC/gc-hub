@@ -42,6 +42,7 @@ AGENT_CS_ROUTES = {
     "/api/agent/chemstation/events", "/api/agent/chemstation/inventory",
     "/api/agent/chemstation/control", "/api/agent/chemstation/control/<request_id>",
     "/api/agent/chemstation/sequences/<int:seq_id>/next",
+    "/api/agent/chemstation/sequences/<int:seq_id>/table",
     "/api/agent/chemstation/runs/<int:run_id>"}
 
 

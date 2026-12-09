@@ -109,8 +109,92 @@
             lab_table: b.lab_table && typeof b.lab_table === 'object' ? b.lab_table : null,
             table_copy: b.table_copy && typeof b.table_copy === 'object' ? b.table_copy : null,
             abort_words: b.abort_words && typeof b.abort_words === 'object' ? b.abort_words : null,
+            // v10.5.0: the table sent without starting, the two table buttons, the runs in
+            // ChemStation's table (an older hub sends none of them)
+            table_sent: _tableSent(b.table_sent),
+            table_actions: _tableActions(b.table_actions),
+            in_table: (Array.isArray(b.in_table) ? b.in_table : []).filter(Number.isInteger),
             readAt: typeof readAtMs === 'number' ? readAtMs : null,
         };
+    }
+
+    const TABLE_STATES = ['pending', 'sent', 'refused'];
+    function _str(v) { return typeof v === 'string' && v ? v : null; }
+    function _tableSent(t) {
+        if (!t || typeof t !== 'object' || !TABLE_STATES.includes(t.state)) return null;
+        return { at: _str(t.at), by: _str(t.by), rows: Number.isInteger(t.rows) ? t.rows : null,
+                 state: t.state, words: _str(t.words) };
+    }
+    function _tableAction(a) {
+        if (!a || typeof a !== 'object' || Array.isArray(a)) return null;
+        return { ok: a.ok === true, why: _str(a.why) };
+    }
+    function _tableActions(t) {
+        if (!t || typeof t !== 'object') return null;
+        const send = _tableAction(t.send);
+        const resend = _tableAction(t.resend);
+        return send || resend ? { send, resend } : null;
+    }
+
+    /** v10.5.0: the line under the top bar from view.table_sent: {state, text, tone} or null. */
+    function tableSentView(ts) {
+        if (!ts || typeof ts !== 'object') return null;
+        if (ts.state === 'pending') return { state: 'pending', text: 'Sending the table…', tone: 'info' };
+        if (ts.state === 'sent') {
+            const at = ms(ts.at);
+            const n = Number.isInteger(ts.rows) ? ts.rows : null;
+            return { state: 'sent', tone: 'info',
+                     text: 'Table sent' + (at !== null ? ' at ' + clock12(at) : '') +
+                           (n !== null ? ' (' + n + ' run' + (n === 1 ? '' : 's') + ')' : '') +
+                           '. Press Run on the PC or Resume here.' };
+        }
+        if (ts.state === 'refused') {
+            return { state: 'refused', tone: 'bad', text: _str(ts.words) || "The table wasn't written to ChemStation." };
+        }
+        return null;
+    }
+
+    const TABLE_BUTTONS = [
+        { key: 'send', action: 'send-table', label: 'Send table to ChemStation',
+          title: "Write the next block into ChemStation's table without starting it" },
+        { key: 'resend', action: 'resend-table', label: 'Re-send table and continue',
+          title: "Retry the runs that did not start, write ChemStation's table again and continue" },
+    ];
+    /** v10.5.0: the bar's table buttons, one per view.table_actions entry the hub sent:
+        [{action, label, disabled, title, testid}]; a refused one is disabled with the hub's why. */
+    function tableButtons(view) {
+        const ta = view && view.table_actions;
+        if (!ta) return [];
+        return TABLE_BUTTONS.filter(b => ta[b.key]).map(b => {
+            const a = ta[b.key];
+            return { action: b.action, label: b.label, disabled: !a.ok, testid: b.action,
+                     title: a.ok ? b.title : (a.why || "The hub can't send the table now.") };
+        });
+    }
+    function tablePath(seqId, action) { return '/api/admin/sequences/' + seqId + '/' + action; }
+
+    function sendTableConfirm(gc) {
+        return { title: 'Send the table to ChemStation?', ok: 'Send the table',
+                 text: "The hub writes the next block of runs into ChemStation's sequence table on " + gc + '. Nothing starts: ' +
+                       "press Run on " + gc + "'s computer to start it there, or Resume here." };
+    }
+    function resendTableConfirm(gc, runs, seqState) {
+        const n = (runs || []).filter(r => (r.state === 'refused' || r.state === 'failed') && !r.resolution).length;
+        const back = n === 1 ? 'The run that did not start goes back in the queue. '
+            : n > 1 ? 'The ' + n + ' runs that did not start go back in the queue. ' : '';
+        return { title: 'Re-send the table and continue?', ok: 'Re-send and continue',
+                 text: back + gc + "'s computer writes ChemStation's table again and the sequence continues" +
+                       (seqState === 'paused' ? ' (it resumes now).' : '.') };
+    }
+    function tableDoneText(action, gc) {
+        return action === 'send-table'
+            ? 'Sent: ' + gc + "'s computer writes ChemStation's table. Nothing starts until Run or Resume."
+            : 'Re-sending: ' + gc + "'s computer writes ChemStation's table again and the sequence continues.";
+    }
+
+    /** v10.5.0: is this run loaded in ChemStation's table (view.in_table)? */
+    function isInTable(run, inTable) {
+        return !!(run && Array.isArray(inTable) && inTable.includes(run.id));
     }
 
     /** Minutes per run for the row times: the eta's cycle_minutes when given,
@@ -457,6 +541,7 @@
         'agent-offline': 'the GC PC stopped answering', 'no-chemstation': 'ChemStation was closed', person: 'paused by hand',
     };
     const LEASED_WHY = 'The GC may run this on its own until it checks in.';
+    const IN_TABLE_WHY = "Loaded in ChemStation's table: use Remove selected, the table reloads after the current injection.";
 
     function pauseReasonText(code) {
         if (code === null || code === undefined || code === '') return '';
@@ -624,8 +709,9 @@
             return [{ action: 'rerun-qc', label: 'Re-run QC' }, { action: 'treat-as-failed', label: 'Treat as failed', confirm: true }];
         }
         if (run.state === 'waiting' && isActive(c.seqState)) {
-            return isLeased(run, c.lease) ? [{ action: 'remove', label: 'Remove', disabled: true, why: LEASED_WHY }]
-                : [{ action: 'remove', label: 'Remove' }];
+            if (isLeased(run, c.lease)) return [{ action: 'remove', label: 'Remove', disabled: true, why: LEASED_WHY }];
+            if (isInTable(run, c.inTable)) return [{ action: 'remove', label: 'Remove', disabled: true, why: IN_TABLE_WHY }];
+            return [{ action: 'remove', label: 'Remove' }];
         }
         return [];
     }
@@ -635,7 +721,64 @@
         const c = ctx || {};
         if (!run || run.state !== 'waiting' || !isActive(c.seqState)) return { ok: false, why: 'Only waiting runs move.' };
         if (isLeased(run, c.lease)) return { ok: false, why: LEASED_WHY };
+        if (isInTable(run, c.inTable)) return { ok: false, why: IN_TABLE_WHY };
         return { ok: true, why: '' };
+    }
+
+    // ── v10.5.0: the selection bar (Remove selected posts /skip-runs) ──────
+    /** A run row's checkbox: null (none) | {disabled, why}. Every waiting run of an active
+        sequence has one; an offline-leased run's is disabled (the hub refuses it). */
+    function selectState(run, ctx) {
+        const c = ctx || {};
+        if (!run || run.state !== 'waiting' || !isActive(c.seqState)) return null;
+        return isLeased(run, c.lease) ? { disabled: true, why: LEASED_WHY } : { disabled: false, why: '' };
+    }
+    /** "Select all waiting": the ids that may be selected, in run order. */
+    function selectableIds(runs, ctx) {
+        return visible(runs).slice().sort((x, y) => (x.position || 0) - (y.position || 0))
+            .filter(r => { const s = selectState(r, ctx); return !!s && !s.disabled; }).map(r => r.id);
+    }
+    /** Shift-click: every selectable id from the anchor to the target takes `on`; no
+        anchor in the list: only the target. Returns the new selection (in `order`'s order
+        first, then any others kept as they were). */
+    function selectRange(selected, order, anchor, target, on) {
+        const set = new Set(selected || []);
+        const ids = order || [];
+        const j = ids.indexOf(target);
+        if (j < 0) return Array.from(set);
+        const i = ids.indexOf(anchor);
+        const span = i < 0 ? [target] : ids.slice(Math.min(i, j), Math.max(i, j) + 1);
+        for (const id of span) { if (on) set.add(id); else set.delete(id); }
+        return ids.filter(id => set.has(id)).concat(Array.from(set).filter(id => !ids.includes(id)));
+    }
+    /** After a redraw: only the ids that may still be selected. */
+    function keepSelected(selected, runs, ctx) {
+        const ok = new Set(selectableIds(runs, ctx));
+        return (selected || []).filter(id => ok.has(id));
+    }
+    function removeSelectedText(n) { return 'Remove selected (' + n + ')'; }
+    function _runs(n) { return n + ' run' + (n === 1 ? '' : 's'); }
+    function removeSelectedConfirm(ids, inTable) {
+        const n = (ids || []).length;
+        const loaded = (ids || []).some(id => Array.isArray(inTable) && inTable.includes(id));
+        return { title: 'Remove ' + n + ' selected run' + (n === 1 ? '' : 's') + '?', ok: 'Remove ' + _runs(n),
+                 text: (n === 1 ? 'The selected run will not run.' : 'The selected runs will not run.') +
+                       (loaded ? " Some are loaded in ChemStation's table: the run in progress finishes, then the updated table reloads." : '') +
+                       ' Vials stay in the tray.' };
+    }
+    function removedText(res, n) {
+        const r = res || {};
+        const k = Array.isArray(r.removed) ? r.removed.length : n;
+        return r.reloading_table || r.reload_queued
+            ? 'Removed ' + _runs(k) + '; ChemStation reloads the updated table after the current injection.'
+            : 'Removed ' + _runs(k) + '.';
+    }
+
+    /** v10.5.0 builder: "Before the next waiting run" only when every added row is a blank
+        or a test run (sequences.FRONT_KINDS; the hub refuses others). */
+    const FRONT_KINDS = ['blank', 'test'];
+    function frontInsertOk(rows) {
+        return Array.isArray(rows) && rows.length > 0 && rows.every(r => r && FRONT_KINDS.includes(r.kind));
     }
 
     /** A 409 {error, reason} from a run edit, in words. */
@@ -643,6 +786,13 @@
         if (body && body.reason === 'qc-first') return 'Keep a QC before the samples: this would leave a sample with no QC before it.';
         if (body && body.reason === 'qc-skip') return "A QC run can't be skipped: re-run it, or treat it as failed.";
         if (body && body.reason === 'leased') return 'The GC may already be running this; wait until it checks in.';
+        if (body && body.reason === 'in-table') {
+            return "That run is loaded in ChemStation's table: remove it with Remove selected (the table reloads after the current " +
+                   'injection), or pause the sequence first to move it.';
+        }
+        if (body && body.reason === 'unknown-runs') {
+            return _str(body.error) || 'Choose It ran, Retry or Skip for the run whose outcome is unknown first: it may have injected.';
+        }
         return body && body.error ? String(body.error) : 'The hub refused that.';
     }
 
@@ -1629,6 +1779,9 @@
         stageView, stageWords, emptyTableConfirm, EMPTY_TABLE_LABEL, PUT_BACK_LABEL, runStatusText, runStatusWords,
         runElapsedS, stageElapsedS, stageExpectedMin, runStatusAgeS, AGE_SHOWN_S, hasPcSequence, pcRunKind, activeChemstationRun,
         pcRunText, pcRunWords, pcSequenceText, pcSequenceWords,
+        tableSentView, tableButtons, tablePath, sendTableConfirm, resendTableConfirm, tableDoneText,
+        IN_TABLE_WHY, isInTable, selectState, selectableIds, selectRange, keepSelected,
+        removeSelectedText, removeSelectedConfirm, removedText, frontInsertOk,
         csObservedRuns, csTimelineEta, csTimelineBlocks, csLiveBlock, csTimelineCaption, alsWarning,
     };
     root.GCRunView = api;

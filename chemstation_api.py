@@ -142,6 +142,19 @@ def api_cs_next(seq_id):
     return _answer(out, code)
 
 
+@bp.route("/api/agent/chemstation/sequences/<int:seq_id>/table", methods=["POST"])
+def api_cs_table(seq_id):
+    """v10.5: read-only fetch of the block queued by ``send-table`` (no leases, nothing started)."""
+    inst, err = _auth()
+    if err:
+        return err
+    _body_val, err = _body(MAX_BODY)
+    if err:
+        return err
+    code, out = sequences.table_for_agent(inst["id"], seq_id)
+    return _answer(out, code)
+
+
 @bp.route("/api/agent/chemstation/runs/<int:run_id>", methods=["POST"])
 def api_cs_run_report(run_id):
     inst, err = _auth()
