@@ -42,7 +42,15 @@ MAX_SCAN_DIRS = 100
 _CURR_DF_RE = re.compile(r"^\s*CURRDATAFILE\s*:\s*(.*?)\s*$", re.I | re.M)
 _POST_A_RE = re.compile(r"SetSolventPostWashes\s+FRONT\s+A\s+(\d+)", re.I)
 _POST_B_RE = re.compile(r"SetSolventPostWashes\s+FRONT\s+B\s+(\d+)", re.I)
+_PRE_A_RE = re.compile(r"SetSolventPreWashes\s+FRONT\s+A\s+(\d+)", re.I)
+_PRE_B_RE = re.compile(r"SetSolventPreWashes\s+FRONT\s+B\s+(\d+)", re.I)
+_SAMPLE_WASHES_RE = re.compile(r"SetSampleWashes\s+FRONT\s+(\d+)", re.I)
+_SAMPLE_PUMPS_RE = re.compile(r"SetSamplePumps\s+FRONT\s+(\d+)", re.I)
+_VISC_DELAY_RE = re.compile(r"SetViscosityDelay\s+FRONT\s+(\d+)", re.I)
 _SLOW_PLUNGER_RE = re.compile(r"SetSlowPlungerEnable\s+FRONT\s+(\d+)", re.I)
+_OVTR_RE = re.compile(r"^\s*OVTR\s+([0-9eE.+,\-\s]+)$", re.M)
+_GCPO_RE = re.compile(r"^\s*GCPO\s+([0-9eE.+,\-\s]+)$", re.M)
+_OVSP_RE = re.compile(r"^\s*OVSP\s+([0-9eE.+,\-\s]+)$", re.M)
 _XML_OVERLAP_TAG_RE = re.compile(
     r"<(?:\w+:)?SampleOverlap\b[^>]*>\s*(true|false|1|0)\s*</", re.I
 )
@@ -508,4 +516,113 @@ def parse_injector_method(method_dir):
         "slow_plunger": bool(slow_plunger),
         "sample_overlap": overlap,
         "recommended_abort_wait_s": rec,
+    }
+
+
+def _floats(csv_line):
+    out = []
+    for tok in csv_line.split(","):
+        tok = tok.strip()
+        if not tok:
+            continue
+        try:
+            out.append(float(tok))
+        except ValueError:
+            break
+    return out
+
+
+def parse_method_timings(method_dir):
+    """Parse per-phase run durations (minutes) from a ChemStation ``.M`` folder's
+    ``IQ1.MTH`` (``OVTR`` oven ramp, ``GCPO`` post-run, ``OVSP`` equilibration) and
+    ``I7673.MTH`` (pre-washes/pumps -> injection estimate).
+
+    Returns ``{"run_min", "postrun_min", "equil_min", "notready_min", "inject_min"}``
+    (or ``None`` when neither file yields usable timing info). Never raises."""
+    if not method_dir:
+        return None
+    mdir = str(method_dir)
+    if not os.path.isdir(mdir):
+        return None
+
+    run_min = None
+    postrun_min = None
+    equil_min = None
+    notready_min = None
+    inject_min = None
+
+    iq_path = _find_child_ci(mdir, "iq1.mth")
+    if iq_path is not None:
+        try:
+            with open(iq_path, "rb") as fh:
+                text = _decode_text(fh.read(MAX_TEXT_BYTES))
+            init_temp = None
+            max_temp = None
+            mo = _OVTR_RE.search(text)
+            if mo:
+                nums = _floats(mo.group(1))
+                if len(nums) >= 2:
+                    cur_temp = nums[0]
+                    init_temp = cur_temp
+                    max_temp = cur_temp
+                    total = max(0.0, nums[1])
+                    idx = 2
+                    while idx + 2 < len(nums):
+                        rate = nums[idx]
+                        target = nums[idx + 1]
+                        hold = nums[idx + 2]
+                        if rate <= 0:
+                            break
+                        total += abs(target - cur_temp) / rate + max(0.0, hold)
+                        cur_temp = target
+                        if target > max_temp:
+                            max_temp = target
+                        idx += 3
+                    if total > 0:
+                        run_min = round(total, 2)
+            mp = _GCPO_RE.search(text)
+            if mp:
+                nums = _floats(mp.group(1))
+                if nums:
+                    postrun_min = round(max(0.0, nums[0]), 2)
+                    if len(nums) >= 2 and max_temp is not None and nums[1] > max_temp:
+                        max_temp = nums[1]
+            me = _OVSP_RE.search(text)
+            if me:
+                nums = _floats(me.group(1))
+                if nums:
+                    equil_min = round(max(0.0, nums[0]), 2)
+            if init_temp is not None and max_temp is not None:
+                eq = equil_min if equil_min is not None else 0.5
+                cool = max(0.0, max_temp - init_temp) / 100.0
+                notready_min = round(max(eq, cool + eq), 2)
+            elif equil_min is not None and equil_min > 0:
+                notready_min = equil_min
+        except OSError:
+            pass
+
+    mth_path = _find_child_ci(mdir, "i7673.mth")
+    if mth_path is not None:
+        try:
+            with open(mth_path, "rb") as fh:
+                text = _decode_text(fh.read(MAX_TEXT_BYTES))
+            pre_a = int(_PRE_A_RE.search(text).group(1)) if _PRE_A_RE.search(text) else 0
+            pre_b = int(_PRE_B_RE.search(text).group(1)) if _PRE_B_RE.search(text) else 0
+            sw = int(_SAMPLE_WASHES_RE.search(text).group(1)) if _SAMPLE_WASHES_RE.search(text) else 0
+            sp = int(_SAMPLE_PUMPS_RE.search(text).group(1)) if _SAMPLE_PUMPS_RE.search(text) else 0
+            vd = int(_VISC_DELAY_RE.search(text).group(1)) if _VISC_DELAY_RE.search(text) else 0
+            sl = int(_SLOW_PLUNGER_RE.search(text).group(1)) if _SLOW_PLUNGER_RE.search(text) else 0
+            sec = max(15, (pre_a + pre_b) * 4 + sw * 4 + sp * 2 + vd * 2 + (12 if sl else 5))
+            inject_min = round(min(300, sec) / 60.0, 2)
+        except (OSError, ValueError):
+            pass
+
+    if all(v is None for v in (run_min, postrun_min, equil_min, notready_min, inject_min)):
+        return None
+    return {
+        "run_min": run_min,
+        "postrun_min": postrun_min,
+        "equil_min": equil_min,
+        "notready_min": notready_min,
+        "inject_min": inject_min,
     }

@@ -50,8 +50,8 @@ LOG_BLOCK_KEYS = BLOCK_KEYS + ("detail", "macro", "macro_detail", "macro_version
                                 "vial", "seq_line",
                                 # v10.2 / v10.3.2: PC-started runs and observed run history
                                 "pc_run", "pc_data_file", "seq_runs",
-                                # v10.4: active .S sequence table and injector/ALS method info
-                                "seq_table", "als_info")
+                                # v10.4: active .S sequence table, injector/ALS info & method timings
+                                "seq_table", "als_info", "method_timings")
 MAX_TEXT = 200
 CLOSED_NORMAL = "ChemStation was closed"
 CLOSED_UNEXPECTED = "ChemStation closed unexpectedly"
@@ -308,7 +308,7 @@ class Rules:
 
     # ── the heartbeat block (master §5 + detail) ─────────────────────────
     def block(self, log_found, inst_name, control_enabled, polled_at, ours=None,
-              typed_at=None, seq_table=None, als_info=None):
+              typed_at=None, seq_table=None, als_info=None, method_timings=None):
         """The heartbeat block. v10.2: ``ours`` (the agent follows the sequence on: True; not:
         False; None: not said, so nothing is claimed) and ``typed_at`` (the agent's last
         RunSequence, its clock) give ``pc_run`` / ``pc_data_file``."""
@@ -340,7 +340,9 @@ class Rules:
             b["stage"] = st.stage_words()
             b["run_time_min"] = st.run_time()
             b["run_time_at"] = _iso(st.run_time_at) if b["run_time_min"] else None
-            exp = st.expected_run_min()
+            exp = (method_timings.get("run_min")
+                   if isinstance(method_timings, dict) and method_timings.get("run_min")
+                   else st.expected_run_min())
             b["expected_run_min"] = round(exp, 2) if exp is not None else None
             b["vial"] = st.vial
             b["seq_line"] = st.seq_injections if st.sequence_on == 1 and st.seq_injections else None
@@ -350,6 +352,7 @@ class Rules:
             b["seq_runs"] = st.seq_runs_block()
             b["seq_table"] = seq_table
             b["als_info"] = als_info
+            b["method_timings"] = method_timings
         for k, v in b.items():
             if isinstance(v, str):
                 b[k] = v[:MAX_TEXT]

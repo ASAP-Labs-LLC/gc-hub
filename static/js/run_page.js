@@ -389,13 +389,14 @@
     // injecting: the words are GCRunView's (the status line in this card, renderStage); the
     // ring, the bar and the middle's timer come from GCTrayLogic.runProgress
     function stageNow() {
-        // v10.1.1 / v10.3.2: no ring or ticking timer from a GC PC that has stopped reporting;
-        // when ChemStation is actively running (even if paused/failed or PC-started), show the
-        // live vial ring and timer on that vial
+        // v10.1.1 / v10.3.2 / v10.4.1: no ring or ticking timer from a GC PC that has stopped
+        // reporting; draw the middle progress circle through every portion of an active run
         const nowMs = Date.now();
-        if (!csLive(nowMs) || trayCurrent === null) return null;
+        if (!csLive(nowMs)) return null;
         const p = window.GCTrayLogic.runProgress(st.cs, nowMs);
-        if (!p || (p.vial !== null && p.vial !== trayCurrent)) return null;
+        if (!p) return null;
+        if (trayCurrent === null && p.fraction === null) return null;
+        if (trayCurrent !== null && p.vial !== null && p.vial !== trayCurrent) return null;
         const text = RV.pcRunText(st.cs, nowMs) || RV.runStatusText(st.cs, nowMs, vialName);
         return Object.assign(p, { text });
     }
@@ -523,7 +524,7 @@
                 return;
             }
         }
-        if (trayView && trayCurrent !== null) {
+        if (trayView) {
             trayView.setStage(stageNow());
         }
         const b = tlBlocks.find(x => x.state === 'running');

@@ -48,6 +48,18 @@
 .tray-progress { fill: none; stroke: var(--text-inverse); stroke-width: 1.65; stroke-linecap: round; opacity: 0; pointer-events: none; }
 .tray-progress.on { opacity: 1; }
 
+/* v10.4.1: progress ring around the middle circle, closing 0->100% through each portion of the run */
+.tray-c-track { fill: none; stroke: var(--border-strong); stroke-width: 3.5; opacity: 0; pointer-events: none; }
+.tray-c-track.on { opacity: 0.45; }
+.tray-c-progress {
+    fill: none; stroke: var(--accent); stroke-width: 3.5; stroke-linecap: round;
+    opacity: 0; pointer-events: none; transition: stroke-dasharray 0.9s linear;
+}
+.tray-c-progress.on { opacity: 1; }
+.tray-c-progress[data-phase="postrun"] { stroke: var(--st-final); }
+.tray-c-progress[data-phase="notready"] { stroke: var(--warn); }
+@media (prefers-reduced-motion: reduce) { .tray-c-progress { transition: none; } }
+
 a.tray-center { cursor: pointer; outline: none; }
 a.tray-center:hover .tray-c-hit { fill: var(--bg-hover); }
 a.tray-center:focus-visible .tray-c-hit { stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; }

@@ -164,6 +164,7 @@ SEQ_TABLE_STATES = ("ended", "running", "waiting")
 SEQ_TABLE_MAX = 200
 _ALS_KEYS = ("post_washes_a", "post_washes_b", "slow_plunger", "sample_overlap",
              "recommended_abort_wait_s")
+_TIMING_KEYS = ("run_min", "postrun_min", "equil_min", "notready_min", "inject_min")
 
 
 def _clean_seq_table(raw: Any) -> Optional[dict]:
@@ -217,6 +218,14 @@ def _clean_als_info(raw: Any) -> Optional[dict]:
         "sample_overlap": overlap if isinstance(overlap, bool) else None,
         "recommended_abort_wait_s": _whole_or_none(raw.get("recommended_abort_wait_s"), 3600),
     }
+
+
+def _clean_method_timings(raw: Any) -> Optional[dict]:
+    """v10.4.1: per-phase durations (minutes) parsed from ChemStation's method."""
+    if not isinstance(raw, dict) or not any(k in raw for k in _TIMING_KEYS):
+        return None
+    out = {k: _minutes(raw.get(k)) for k in _TIMING_KEYS}
+    return out if any(v is not None for v in out.values()) else None
 
 
 def _clean_seq_runs(raw: Any) -> Optional[list]:
@@ -295,6 +304,8 @@ def clean_block(raw: Any) -> Optional[dict]:
         out["seq_table"] = _clean_seq_table(raw.get("seq_table"))
     if "als_info" in raw:                             # v10.4: autosampler timing info
         out["als_info"] = _clean_als_info(raw.get("als_info"))
+    if "method_timings" in raw:                       # v10.4.1: method per-phase durations
+        out["method_timings"] = _clean_method_timings(raw.get("method_timings"))
     if "table_note" in raw:              # v9.4 round 3: why the lab's table wasn't put back
         v = raw.get("table_note")
         out["table_note"] = v[:TEXT_MAX] if isinstance(v, str) else None
@@ -369,6 +380,8 @@ def _live_run_status(block: Optional[dict], seen: Any) -> Optional[dict]:
         out["seq_table"] = block["seq_table"]
     if block.get("als_info"):
         out["als_info"] = block["als_info"]
+    if block.get("method_timings"):
+        out["method_timings"] = block["method_timings"]
     return out
 
 

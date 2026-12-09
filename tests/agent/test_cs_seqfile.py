@@ -397,3 +397,57 @@ def test_parse_injector_method_upper_clamp_and_missing(tmp_path):
     )
     info = seqfile.parse_injector_method(mdir)
     assert info["recommended_abort_wait_s"] == 180    # max clamp
+
+
+# ── parse_method_timings ─────────────────────────────────────────────────────
+
+def test_parse_method_timings_gc1_and_gc2_simdistb_and_utf16(tmp_path):
+    # GC-1 SIMDISTB.M: 60 -> 270 @ 35 (6.00) -> 360 @ 25 (3.60) = 9.60 min, postrun 2.00, equil 0.50
+    m1 = tmp_path / "GC1_SIMDISTB.M"
+    m1.mkdir()
+    (m1 / "IQ1.MTH").write_text(
+        "GCPO 2.00,360\r\n"
+        "OVSP 0.50\r\n"
+        "OVTR 60,0.00,35.00,270.00,0.00,25.00,360.00,0.00,0.00,0.00\r\n",
+        encoding="ascii",
+    )
+    (m1 / "I7673.MTH").write_text(
+        "SetSolventPreWashes FRONT A 3\r\n"
+        "SetSolventPreWashes FRONT B 3\r\n"
+        "SetSampleWashes FRONT 3\r\n"
+        "SetSamplePumps FRONT 6\r\n"
+        "SetSlowPlungerEnable FRONT 2\r\n",
+        encoding="ascii",
+    )
+    t1 = seqfile.parse_method_timings(m1)
+    assert t1["run_min"] == 9.6
+    assert t1["postrun_min"] == 2.0
+    assert t1["equil_min"] == 0.5
+    assert t1["notready_min"] == 3.5          # (360-60)/100 + 0.5
+    assert t1["inject_min"] == 1.0            # (24 + 12 + 12 + 12) = 60s -> 1.0 min
+
+    # GC-2 SIMDISTB.M (UTF-16LE iq1.mth): extra 2.00 min final hold -> 11.60 min
+    m2 = tmp_path / "GC2_SIMDISTB.M"
+    m2.mkdir()
+    (m2 / "iq1.mth").write_bytes((
+        "GCPO 2.00,360\r\n"
+        "OVSP 0.50\r\n"
+        "OVTR 60,0.00,35.00,270.00,0.00,25.00,360.00,2.00,0.00,0.00\r\n"
+    ).encode("utf-16"))
+    t2 = seqfile.parse_method_timings(m2)
+    assert t2["run_min"] == 11.6
+    assert t2["postrun_min"] == 2.0
+    assert t2["equil_min"] == 0.5
+    assert t2["notready_min"] == 3.5
+    assert t2["inject_min"] is None
+
+    # Isothermal GC-TEST.M: 150 C hold 3.00 min, postrun 0.00
+    m3 = tmp_path / "GC-TEST.M"
+    m3.mkdir()
+    (m3 / "IQ1.MTH").write_text("GCPO 0.00,50\r\nOVSP 0.50\r\nOVTR 150,3.00,0.00\r\n", encoding="ascii")
+    t3 = seqfile.parse_method_timings(m3)
+    assert t3["run_min"] == 3.0
+    assert t3["postrun_min"] == 0.0
+    assert t3["notready_min"] == 0.5
+
+    assert seqfile.parse_method_timings(tmp_path / "missing.M") is None

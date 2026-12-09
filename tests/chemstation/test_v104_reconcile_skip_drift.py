@@ -749,3 +749,34 @@ def test_new_api_and_wallboard_routes(cshub, tmp_path, monkeypatch):
     assert r_ok.status_code == 200
     body = r_ok.get_json()
     assert body["removed"] == [s1, s2] and body["reloading_table"] is False
+
+
+def test_clean_block_and_live_summary_preserve_method_timings(cshub):
+    raw = dict(
+        MACRO_BLOCK,
+        stage="Post-run (processing the run)",
+        run_time_min=1.0,
+        run_time_at="2026-12-09 10:15:00",
+        polled_at="2026-12-09 10:15:00",
+        expected_run_min=11.6,
+        method_timings={
+            "run_min": 11.6,
+            "postrun_min": 2.0,
+            "equil_min": 0.5,
+            "notready_min": 3.5,
+            "inject_min": 0.85,
+            "ignored": 999,
+        },
+    )
+    cleaned = cs_status.clean_block(raw)
+    assert cleaned["method_timings"] == {
+        "run_min": 11.6,
+        "postrun_min": 2.0,
+        "equil_min": 0.5,
+        "notready_min": 3.5,
+        "inject_min": 0.85,
+    }
+    rs = cs_status._live_run_status(cleaned, "2026-12-09T18:15:00Z")
+    assert rs["method_timings"] == cleaned["method_timings"]
+    # Invalid / empty dict drops cleanly to None
+    assert cs_status.clean_block(dict(MACRO_BLOCK, method_timings={"bad": 1}))["method_timings"] is None

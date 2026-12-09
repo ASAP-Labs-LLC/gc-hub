@@ -1002,6 +1002,41 @@
         const age = runStatusAgeS(cs, nowMs);
         return b.run_time_min * 60 + lag + (age > AGE_SHOWN_S ? 0 : age);
     }
+    /** v10.4.1: seconds elapsed in the current ChemStation state (acq_status_since -> polled_at
+        on the GC's own clock, plus fresh browser tick), for stages without RT= (Injecting, Getting ready). */
+    function stageElapsedS(cs, nowMs) {
+        const b = cs && cs.block;
+        if (!b || !b.acq_status_since || !b.polled_at) return null;
+        const since = localMs(b.acq_status_since), polled = localMs(b.polled_at);
+        if (since === null || polled === null) return null;
+        const age = runStatusAgeS(cs, nowMs);
+        return Math.max(0, (polled - since) / 1000) + (age > AGE_SHOWN_S ? 0 : age);
+    }
+    /** v10.4.1: expected duration (minutes) of the current ChemStation run phase from the
+        method file (IQ1.MTH / I7673.MTH method_timings), falling back to expected_run_min. */
+    function stageExpectedMin(cs) {
+        const b = cs && cs.block;
+        if (!b || typeof b.stage !== 'string' || !b.stage) return null;
+        const s = b.stage;
+        const mt = b.method_timings && typeof b.method_timings === 'object' ? b.method_timings : null;
+        if (s === 'Data capture') {
+            if (mt && typeof mt.run_min === 'number' && mt.run_min > 0) return mt.run_min;
+            return typeof b.expected_run_min === 'number' && b.expected_run_min > 0 ? b.expected_run_min : null;
+        }
+        if (s.startsWith('Post-run')) {
+            if (mt && typeof mt.postrun_min === 'number') return mt.postrun_min > 0 ? mt.postrun_min : 0.5;
+            return typeof b.expected_run_min === 'number' && b.expected_run_min > 0 ? b.expected_run_min : null;
+        }
+        if (s === 'Injecting') {
+            return mt && typeof mt.inject_min === 'number' && mt.inject_min > 0 ? mt.inject_min : 0.75;
+        }
+        if (s === 'Getting ready (GC not ready yet)' || s === 'Waiting for the GC to be ready') {
+            if (mt && typeof mt.notready_min === 'number' && mt.notready_min > 0) return mt.notready_min;
+            if (mt && typeof mt.equil_min === 'number' && mt.equil_min > 0) return mt.equil_min;
+            return 3.0;
+        }
+        return null;
+    }
     function runStatusText(cs, nowMs, nameOf) {
         const b = cs && cs.block;
         if (!b || typeof b.stage !== 'string' || !b.stage) return null;
@@ -1009,7 +1044,8 @@
         const el = runElapsedS(cs, nowMs);
         if (el !== null) {
             let p = clockWords(el);
-            if (typeof b.expected_run_min === 'number') p += ' of about ' + clockWords(b.expected_run_min * 60);
+            const expMin = stageExpectedMin(cs);
+            if (typeof expMin === 'number' && expMin > 0) p += ' of about ' + clockWords(expMin * 60);
             parts.push(p);
         }
         if (Number.isInteger(b.vial)) {
@@ -1591,7 +1627,7 @@
         fromQcView, focusTest, bannerView, endView, stagesView, calRowsView, batchRowsView, beforeView,
         fromChemstation, durationWords, gcStateText, logStateText, cardText,
         stageView, stageWords, emptyTableConfirm, EMPTY_TABLE_LABEL, PUT_BACK_LABEL, runStatusText, runStatusWords,
-        runElapsedS, runStatusAgeS, AGE_SHOWN_S, hasPcSequence, pcRunKind, activeChemstationRun,
+        runElapsedS, stageElapsedS, stageExpectedMin, runStatusAgeS, AGE_SHOWN_S, hasPcSequence, pcRunKind, activeChemstationRun,
         pcRunText, pcRunWords, pcSequenceText, pcSequenceWords,
         csObservedRuns, csTimelineEta, csTimelineBlocks, csLiveBlock, csTimelineCaption, alsWarning,
     };

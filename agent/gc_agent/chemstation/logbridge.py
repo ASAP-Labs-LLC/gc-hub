@@ -203,6 +203,7 @@ class LogBridge:
         self._seq_table = None
         self._next_seq_table = 0.0
         self._als_info = None
+        self._method_timings = None
         self._als_method = None
         self._next_als_info = 0.0
         self._block = self.rules.block(log_found=False, inst_name=None,
@@ -345,7 +346,8 @@ class LogBridge:
         b = self.rules.block(log_found=bool(self.tail.found), inst_name=self.inst_name,
                              control_enabled=self.consent_fn(), polled_at=local,
                              ours=self._ours(), typed_at=self._typed_at(),
-                             seq_table=self._seq_table, als_info=self._als_info)
+                             seq_table=self._seq_table, als_info=self._als_info,
+                             method_timings=self._method_timings)
         b.update(self.macro.block())                       # v9.5: the GC Hub macro's state
         b["table_note"] = self.phase0.note                 # the lab's table not put back: why
         b["abort_supported"] = self.cmd_ok()               # abort is StopMethod
@@ -406,6 +408,7 @@ class LogBridge:
         method = self.rules.state.method
         if not method:
             self._als_info = None
+            self._method_timings = None
             self._als_method = None
             return
         if method != self._als_method or now >= self._next_als_info:
@@ -413,10 +416,13 @@ class LogBridge:
             self._next_als_info = now + ALS_INFO_EVERY_S
             try:
                 mpath = self._get_methods_path(now)
-                self._als_info = seqfile.parse_injector_method(os.path.join(mpath, method))
+                mdir = os.path.join(mpath, method)
+                self._als_info = seqfile.parse_injector_method(mdir)
+                self._method_timings = seqfile.parse_method_timings(mdir)
             except Exception as exc:
                 log.debug("could not read injector method info for %s: %s", method, exc)
                 self._als_info = None
+                self._method_timings = None
 
     def _run_table(self, events):
         """v9.4: the hub's sequence and control requests, then one pass of the

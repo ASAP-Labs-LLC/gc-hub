@@ -340,13 +340,29 @@
         return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
     }
 
+    /** v10.4.1: which portion of the run ChemStation is in (for the middle progress circle), or null when idle. */
+    function stagePhase(stage) {
+        if (typeof stage !== 'string' || !stage || stage === 'Ready') return null;
+        if (stage === 'Data capture') return 'capture';
+        if (stage.startsWith('Post-run')) return 'postrun';
+        if (stage === 'Injecting') return 'injecting';
+        if (stage === 'Getting ready (GC not ready yet)' || stage === 'Waiting for the GC to be ready') return 'notready';
+        return null;
+    }
+
     /** {words, short, vial, timer, fraction} for the tray, or null without a stage. */
     function runProgress(cs, nowMs) {
         const b = cs && cs.block;
         const stage = b && b[STAGE_FIELDS.stage];
         if (typeof stage !== 'string' || !stage) return null;
-        const el = RV.runElapsedS(cs, nowMs);
-        const exp = b[STAGE_FIELDS.expectedMin];
+        const phase = stagePhase(stage);
+        let el = RV.runElapsedS(cs, nowMs);
+        if (el === null && phase !== null && typeof RV.stageElapsedS === 'function') {
+            el = RV.stageElapsedS(cs, nowMs);
+        }
+        const exp = phase !== null && typeof RV.stageExpectedMin === 'function'
+            ? RV.stageExpectedMin(cs)
+            : b[STAGE_FIELDS.expectedMin];
         const v = b[STAGE_FIELDS.vial];
         return { words: stage, short: SHORT_WORDS[stage] || null, vial: Number.isInteger(v) ? v : null,
                  timer: el !== null ? mmss(el) : null,
@@ -373,8 +389,10 @@
         if (!o.agentLive) return { text: (o.name || 'The GC') + "'s computer isn't reporting.", fraction: null, onVial: null };
         if (starting) return { text: start.text + (start.slow ? ' · ' + start.slow : ''), fraction: null, onVial: null };
         const rs = s.run_status || {};
+        const extra = { acq_status: s.state || null, acq_status_since: s.since || null };
         const cs = { live: true,
-                     block: pcKind ? Object.assign({}, rs, { pc_run: s.pc_run, pc_data_file: s.pc_data_file || null }) : rs,
+                     block: pcKind ? Object.assign({}, extra, rs, { pc_run: s.pc_run, pc_data_file: s.pc_data_file || null })
+                                   : Object.assign({}, extra, rs),
                      readAt: typeof rs.read_at === 'number' ? rs.read_at : o.summarySeenAt,
                      statusAgeS: typeof rs.age_s === 'number' ? rs.age_s : 0 };
         const pr = hasRun ? runProgress(cs, o.nowMs) : null;
@@ -479,7 +497,7 @@
                 live: true,
                 block: Object.assign({
                     bridge: 'ok', service: s.service || 'log',
-                    acq_status: s.state || null, sequence_on: s.sequence_on,
+                    acq_status: s.state || null, acq_status_since: s.since || null, sequence_on: s.sequence_on,
                     pc_run: s.pc_run || null, pc_data_file: s.pc_data_file || null,
                 }, rs),
                 readAt: typeof rs.read_at === 'number' ? rs.read_at : (opts.summarySeenAt || nowMs),
@@ -561,7 +579,7 @@
                   CAP_HEIGHT, MIDDLE, textWidth, labelRadius, middleLayout, timelineBlockMeta,
                   geometry, turnFor, nearestTurn,
                   currentVial, runLabel, vialRuns, vialText, tracker, fromTray, stepVial, nearestVial,
-                  STAGE_FIELDS, runProgress, vialNamer, cardStage, overlayChemstationTray };
+                  STAGE_FIELDS, stagePhase, runProgress, vialNamer, cardStage, overlayChemstationTray };
     root.GCTrayLogic = api;
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

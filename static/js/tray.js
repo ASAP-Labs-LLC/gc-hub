@@ -143,6 +143,11 @@
             const injector = svg('g', { class: 'tray-injector', 'aria-hidden': 'true' },
                 svg('rect', { x: inj.x - 4.5, y: inj.y - 4.5, width: 9, height: 9, rx: 1.8,
                               transform: 'rotate(' + (-inj.angle) + ' ' + inj.x + ' ' + inj.y + ')' }));
+            const centerTrack = svg('circle', { class: 'tray-c-track', r: geom.rIn, cx: 0, cy: 0, 'aria-hidden': 'true' });
+            const centerProgress = svg('circle', {
+                class: 'tray-c-progress', r: geom.rIn, cx: 0, cy: 0, pathLength: 100,
+                transform: 'rotate(-90)', 'data-testid': 'tray-center-progress', 'aria-hidden': 'true',
+            });
             const capT = svg('text', { class: 'tray-c-cap', x: 0, y: 0 });
             const numT = svg('text', { class: 'tray-c-num', x: 0, y: 0 });
             const timeT = svg('text', { class: 'tray-c-time', x: 0, y: 0, 'data-testid': 'tray-timer' });
@@ -152,8 +157,8 @@
                       svg('circle', { class: 'tray-c-hit', r: geom.rIn - 4 }), capT, numT, timeT)
                 : svg('g', { class: 'tray-center', 'aria-hidden': 'true' }, capT, numT, timeT);
             if (o.runHref) for (const t of [capT, numT, timeT]) t.setAttribute('aria-hidden', 'true');
-            root.replaceChildren(svg('title', { text: o.label || 'The tray' }), turnG, injector, middle);
-            els = { byVial, cursor, capT, numT, timeT, progress, track, turnG };
+            root.replaceChildren(svg('title', { text: o.label || 'The tray' }), turnG, injector, centerTrack, centerProgress, middle);
+            els = { byVial, cursor, capT, numT, timeT, progress, track, centerTrack, centerProgress, turnG };
             middleKey = '';
             tabVial = 1;
         }
@@ -209,20 +214,34 @@
             if (v !== null && geom && v <= geom.size) {
                 cap = isCur && active === null && hl === null ? (stage && stage.short ? stage.short : 'Injecting') : 'Vial';
                 num = String(v);
+            } else if (stage && stage.short && stage.fraction !== null) {
+                cap = stage.short;
+                num = '';
             } else {
                 cap = 'Vials';
                 num = geom ? String(geom.size) : '';
             }
-            setMiddle(cap, num, isCur && stage && stage.timer ? stage.timer : '');
+            const showTime = (isCur || (v === null && active === null && hl === null)) && stage && stage.timer;
+            setMiddle(cap, num, showTime ? stage.timer : '');
         }
 
         function placeProgress() {
-            const p = current !== null && geom && stage && stage.fraction !== null ? geom.vials[current - 1] : null;
+            const hasFrac = !!(geom && stage && stage.fraction !== null && stage.fraction !== undefined);
+            const pct = hasFrac ? (Math.max(0, Math.min(1, stage.fraction)) * 100).toFixed(1) : '0.0';
+            const phase = stage && TL.stagePhase ? TL.stagePhase(stage.words) : null;
+            els.centerTrack.classList.toggle('on', hasFrac);
+            els.centerProgress.classList.toggle('on', hasFrac);
+            if (hasFrac) {
+                els.centerProgress.setAttribute('stroke-dasharray', pct + ' 100');
+                if (phase) els.centerProgress.setAttribute('data-phase', phase);
+                else els.centerProgress.removeAttribute('data-phase');
+            }
+            const p = current !== null && hasFrac ? geom.vials[current - 1] : null;
             els.progress.classList.toggle('on', !!p);
             els.track.classList.toggle('on', !!p);
             if (!p) return;
             for (const c of [els.progress, els.track]) { c.setAttribute('cx', p.x); c.setAttribute('cy', p.y); }
-            els.progress.setAttribute('stroke-dasharray', (stage.fraction * 100).toFixed(1) + ' 100');
+            els.progress.setAttribute('stroke-dasharray', pct + ' 100');
             // it starts at 12 o'clock on the screen, however far the tray has turned
             els.progress.setAttribute('transform', 'rotate(' + round2(-90 - turn) + ' ' + p.x + ' ' + p.y + ')');
         }
@@ -392,7 +411,7 @@
             GCTrayLogic.runProgress plus GCRunView's line), or null; cheap enough for a
             one-second tick. */
         function setStage(sv) {
-            stage = sv && current !== null ? sv : null;
+            stage = sv && (current !== null || (sv.fraction !== null && sv.fraction !== undefined)) ? sv : null;
             if (!els) return;
             if (current !== null) {
                 // the stage's words only: the timer is shown, never put in a name that would change each second

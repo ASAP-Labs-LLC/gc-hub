@@ -244,4 +244,58 @@ module.exports = (t) => {
     t.eq(wOverlap.sampleOverlap, true);
     t.eq(wOverlap.shortWait, false);
     t.eq(wOverlap.text.includes('Sample Overlap'), true);
+
+    // 9. v10.4.1: Center progress circle closes 0->1 across every portion of the run using method_timings
+    const MT = { run_min: 11.6, postrun_min: 2.0, equil_min: 0.5, notready_min: 3.5, inject_min: 1.0 };
+    t.eq([T.stagePhase('Data capture'), T.stagePhase('Post-run (processing the run)'),
+          T.stagePhase('Injecting'), T.stagePhase('Getting ready (GC not ready yet)'), T.stagePhase('Ready')],
+         ['capture', 'postrun', 'injecting', 'notready', null]);
+
+    // Data capture uses method_timings.run_min (even before rolling median expected_run_min exists)
+    const capCs = mkCs({
+        stage: 'Data capture', run_time_min: 5.8, expected_run_min: null, method_timings: MT,
+        run_time_at: wall(GC), polled_at: wall(GC),
+    }, { age_s: 0, run_status_age_s: 0 });
+    const pCap = T.runProgress(capCs, NOW);
+    t.eq(pCap.timer, '5:48');
+    t.eq(pCap.fraction.toFixed(2), '0.50');
+
+    // Post-run resets to 0->1 against postrun_min (2.0 min), and runStatusText shows "of about 2:00"
+    const postCs = mkCs({
+        acq_status: 'POSTRUN', stage: 'Post-run (processing the run)',
+        run_time_min: 1.0, expected_run_min: 11.6, method_timings: MT,
+        run_time_at: wall(GC), polled_at: wall(GC),
+    }, { age_s: 0, run_status_age_s: 0 });
+    const pPost = T.runProgress(postCs, NOW);
+    t.eq(pPost.timer, '1:00');
+    t.eq(pPost.fraction.toFixed(2), '0.50');
+    t.eq(RV.runStatusText(postCs, NOW).includes('1:00 of about 2:00'), true);
+
+    // Injecting uses acq_status_since -> polled_at against method_timings.inject_min (1.0 min)
+    const injCs = mkCs({
+        acq_status: 'INJECTING', stage: 'Injecting', run_time_min: null, run_time_at: null,
+        acq_status_since: wall(GC - 30000), polled_at: wall(GC), method_timings: MT,
+    }, { age_s: 0, run_status_age_s: 0 });
+    const pInj = T.runProgress(injCs, NOW);
+    t.eq(pInj.timer, '0:30');
+    t.eq(pInj.fraction.toFixed(2), '0.50');
+
+    // Getting ready (NOTREADY) closes against method_timings.notready_min (3.5 min = 210s)
+    const nrCs = mkCs({
+        acq_status: 'NOTREADY', stage: 'Getting ready (GC not ready yet)', run_time_min: null, run_time_at: null,
+        acq_status_since: wall(GC - 105000), polled_at: wall(GC), method_timings: MT,
+    }, { age_s: 0, run_status_age_s: 0 });
+    const pNr = T.runProgress(nrCs, NOW);
+    t.eq(pNr.timer, '1:45');
+    t.eq(pNr.fraction.toFixed(2), '0.50');
+
+    // Ready (idle) never shows a progress ring
+    const idleCs = mkCs({
+        acq_status: 'PRERUN', sequence_on: 0, pc_run: null, stage: 'Ready',
+        run_time_min: null, run_time_at: null, acq_status_since: wall(GC - 60000), polled_at: wall(GC),
+        method_timings: MT,
+    }, { age_s: 0, run_status_age_s: 0 });
+    const pIdle = T.runProgress(idleCs, NOW);
+    t.eq(pIdle.fraction, null);
+    t.eq(pIdle.timer, null);
 };

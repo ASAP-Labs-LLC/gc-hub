@@ -4,7 +4,7 @@
     sequence summaries, QC status pills, and open ChemStation prompt alerts.
     Text-only DOM; no inline script. -#}
 {% block title %}Lab Wallboard{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/tray.css') }}?v=2">
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/tray.css') }}?v=3">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/wallboard.css') }}?v=1">{% endblock %}
 {% block topbar %}
   <h1 class="wb-title">Lab Wallboard</h1>
@@ -26,9 +26,9 @@
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/sequence_logic.js') }}?v=3"></script>
 <script src="{{ url_for('static', filename='js/run_setup_logic.js') }}?v=12"></script>
-<script src="{{ url_for('static', filename='js/run_view.js') }}?v=18"></script>
-<script src="{{ url_for('static', filename='js/tray_logic.js') }}?v=5"></script>
-<script src="{{ url_for('static', filename='js/tray.js') }}?v=4"></script>
+<script src="{{ url_for('static', filename='js/run_view.js') }}?v=19"></script>
+<script src="{{ url_for('static', filename='js/tray_logic.js') }}?v=6"></script>
+<script src="{{ url_for('static', filename='js/tray.js') }}?v=5"></script>
 <script src="{{ url_for('static', filename='js/wallboard_logic.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/wallboard.js') }}?v=1"></script>
 {% endblock %}
