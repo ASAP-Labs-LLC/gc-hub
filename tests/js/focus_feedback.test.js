@@ -43,6 +43,15 @@ module.exports = (t) => {
     t.eq(dialog.needsResume, false);
     t.eq(dialog.actionLabel, 'Retry this run');
 
+    // 3b. Sampler Module Error Report (6890/7683 return-vial prompt) -> dedicated guidance
+    const sampler = RV.chemstationAlert(mkView('paused', {
+        state_detail: 'the Sampler Module Error Report window is open at the PC: close it first; nothing was written',
+    }), { gcName: 'GC-1' });
+    t.eq(sampler.kind, 'dialog');
+    t.eq(sampler.title, 'Sampler Module Error Report is open on GC-1');
+    t.eq(sampler.summary.includes('return the vial'), true);
+    t.eq(sampler.steps.some(s => s.includes('Sample Overlap')), true);
+
     // 4. CP busy / didn't answer -> cp-busy banner mentioning focus & dialogs
     const busy = RV.chemstationAlert(mkView('paused', {
         state_detail: "ChemStation's own processor (CP) didn't answer within 3 s: a dialog may be open, or something is running in it: close it first; nothing was written",

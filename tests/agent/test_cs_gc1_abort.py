@@ -142,7 +142,7 @@ def test_phase0_step4_timeout_names_open_dialog(tmp_path, hub, clock, monkeypatc
         dialog[0] = "the Return Vial window is open at the PC: close it first"
 
     kit.cs.stop_method = gc1_stop_hung_on_dialog
-    for _ in range(600):
+    for _ in range(900):
         kit.step(dt=2.0)
         if _done(kit, "csr_3"):
             break
@@ -150,6 +150,47 @@ def test_phase0_step4_timeout_names_open_dialog(tmp_path, hub, clock, monkeypatc
     f = kit.final("csr_3")
     assert f is not None and f["state"] == "failed", f
     assert "Return Vial" in f["error"] and "answer it" in f["error"].lower(), f["error"]
+
+
+def test_phase0_step4_waits_past_5_min_for_sampler_module_error_report(
+        tmp_path, hub, clock, monkeypatch):
+    """v10.3.1 (GC-1 2026-12-08 18:16-18:23): Sampler Module Error Report stayed
+    open ~8 min until answered at the PC; Step 4 waits up to STOP_DIALOG_WAIT_S
+    (15 min) and finishes done once answered."""
+    monkeypatch.setattr(progress, "MIN_S", 0.0)
+    monkeypatch.setattr(progress, "CLOSE_WAIT_S", 2.0)
+    kit = Kit(tmp_path, hub, clock)
+    dialog = [None]
+    kit.p0.dialog_fn = lambda: dialog[0]
+    kit.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
+    assert kit.req("abort-test", rid="csr_3", qc_name="AF26") == "sent"
+
+    orig_stop = kit.cs.stop_method
+    stop_at = [None]
+
+    def gc1_sampler_popup():
+        kit.cs.POSTRUN_S = 10 ** 6
+        kit.cs.phase, kit.cs.phase_at = "postrun", clock()
+        kit.cs.log("SEQ", "HandleGMStop, bStopReq=1")
+        kit.cs._acq("POSTRUN")
+        dialog[0] = "the Sampler Module Error Report window is open at the PC: close it first"
+        stop_at[0] = clock()
+
+    kit.cs.stop_method = gc1_sampler_popup
+    # Operator answers the pop-up at +480 s (8 min > old 5 min limit)
+    for _ in range(900):
+        if stop_at[0] is not None and dialog[0] is not None and clock() >= stop_at[0] + 480.0:
+            dialog[0] = None
+            orig_stop()
+        kit.step(dt=2.0)
+        if _done(kit, "csr_3"):
+            break
+
+    f = kit.final("csr_3")
+    assert f is not None and f["state"] == "done", f
+    assert f["result"]["restored"] is True
+    said = _progress_lines(kit, "csr_3")
+    assert any("Sampler Module Error Report" in s and "return the vial" in s for s in said), said
 
 
 def test_phase0_step4_retries_put_back_when_cp_is_busy_reloading_method(

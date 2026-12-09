@@ -1166,6 +1166,15 @@
                 'Close any pop-up or dialog window inside ChemStation if one is open.',
                 'Click "' + actionLabel + '" below to send the sequence again.',
             ];
+        } else if (/sampler module error report/.test(low)) {
+            kind = 'dialog';
+            title = 'Sampler Module Error Report is open on ' + gc;
+            summary = "ChemStation's autosampler popped up a \"Sampler Module Error Report\" prompt (asking to return the vial after an abort or sampler fault). ChemStation won't finish stopping or accept a new sequence until someone answers it at the GC computer.";
+            steps = [
+                'On ' + gc + "'s computer, check the autosampler tray/turret and answer the Sampler Module Error Report pop-up (click OK / Return Vial).",
+                "To avoid this pop-up on future aborts, turn off Sample Overlap in ChemStation's injector method and increase the GC's abort wait past its post-injection washes.",
+                'Click "' + actionLabel + '" below once ChemStation is Ready.',
+            ];
         } else if (/window is open at the pc|main window is disabled|prompt open at the pc/.test(low)) {
             kind = 'dialog';
             title = 'A ChemStation window is blocking ' + gc;

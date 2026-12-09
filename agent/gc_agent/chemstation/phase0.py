@@ -87,9 +87,11 @@ def injected_at(iso):
 BLOCK_WAIT_S = 3 * 3600      # the 2-row test block, start to its end
 BLANK_WAIT_S = 3600          # the blank's injection (ChemStation may wait to be ready)
 # GC-1 (2026-12-08, 6890 classic driver, SIMDISTB.M) runs a 2.00-min hardware POSTRUN
-# (~137 s with teardown) after StopMethod and can show a modal "return the vial?" prompt
-# until answered at the PC. 5 min covers both a 2-3 min post-run and answering a prompt.
+# (~137 s with teardown) after StopMethod and can show a modal "Sampler Module Error Report"
+# prompt until answered at the PC. 5 min covers post-run; 15 min when an open prompt waits
+# on a person walking over to the GC PC.
 STOP_WAIT_S = 300
+STOP_DIALOG_WAIT_S = 900
 RESTORE_WAIT_S = 30          # wait briefly when CP is busy reloading the method after seq_end
 RESTORE_RETRY_S = 5
 RID_RE = re.compile(r"[A-Za-z0-9_]{1,64}")
@@ -926,8 +928,13 @@ class Phase0:
             return "Starting the test table in ChemStation"
         if p["stage"] == "stopping":
             if p.get("dialog_why"):
+                phrase = _dialog_phrase(p["dialog_why"])
+                if "sampler module error report" in phrase.lower():
+                    return ("Stopping it during the blank (vial 1) — Sampler Module Error Report "
+                            "is open at the PC (autosampler asking to return the vial): answer it "
+                            "at the GC PC so the stop can finish")
                 return ("Stopping it during the blank (vial 1) — %s: answer it so the stop "
-                        "can finish" % _dialog_phrase(p["dialog_why"]))
+                        "can finish" % phrase)
             if p.get("acq_status") == "POSTRUN":
                 return ("Stopping it during the blank (vial 1) — ChemStation is finishing its "
                         "post-run")
@@ -1007,7 +1014,8 @@ class Phase0:
                 p["acq_status"] = st.acq_status
                 p["dialog_why"] = self.dialog_fn()
             limit = (BLANK_WAIT_S if p["stage"] == "running" and p["op"] == "abort-test"
-                     else STOP_WAIT_S if p["stage"] == "stopping" else BLOCK_WAIT_S)
+                     else (STOP_DIALOG_WAIT_S if p.get("dialog_why") else STOP_WAIT_S)
+                     if p["stage"] == "stopping" else BLOCK_WAIT_S)
             if now - p["since"] > limit:
                 self.pending = None
                 self._owe("the test run timed out")
