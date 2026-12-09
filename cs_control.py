@@ -40,7 +40,7 @@ PUBLIC = ("id", "op", "args", "issued_by", "issued_at", "expires_at")
 # v9.4 (spec §27): phase 0's steps, from the Setup page (run_setup.run_step)
 STEP_ARGS = {"read-table": (), "write-test-table": ("qc_name", "method", "inst_name"),
              "run-test": ("qc_name", "inst_name"), "abort-test": ("qc_name", "inst_name"),
-             "restore-table": ("inst_name",),
+             "restore-table": ("inst_name",), "clear-kept-table": (),
              "macro-check": (), "install-macro": (),          # v9.5: an op only
              # v9.5.2: someone's table emptied (a copy kept) and put back (cs_table)
              "empty-table": ("inst_name", "count", "first"), "put-table-back": ("inst_name",)}
@@ -50,6 +50,7 @@ RESULT_MAX = 64 * 1024
 ACCEPTED_FOR = {"run-test": timedelta(hours=4), "abort-test": timedelta(hours=2),
                 "read-table": timedelta(minutes=30), "write-test-table": timedelta(minutes=30),
                 "restore-table": timedelta(minutes=30),
+                "clear-kept-table": timedelta(minutes=10),
                 "macro-check": timedelta(minutes=10), "install-macro": timedelta(minutes=10),
                 "empty-table": timedelta(minutes=30), "put-table-back": timedelta(minutes=30)}
 ACCEPTED_DEFAULT = timedelta(minutes=15)

@@ -379,9 +379,18 @@
                     ...progressEls(x, 'step'),
                     x.rows ? tableEl(x.rows, x.summary, 'step-' + x.n) : null));
             }
-            out.push(h('div', { className: 'rs-step', 'data-testid': 'cs-restore', 'data-status': rv.status },
+            const canReset = rv.status === 'refused' || rv.status === 'failed'
+                || (steps[1] && steps[1].status === 'refused' && /hasn't been put back|Put the lab's table back/i.test(steps[1].text || ''));
+            const restoreBtns = [
                 btn('restore-table', "Put the lab's table back", false, restoreTable,
                     { disabled: locked || steps.some(x => x.status === 'sent') || rv.status === 'sent' ? true : null }),
+            ];
+            if (canReset) {
+                restoreBtns.push(btn('clear-kept-table', 'Reset kept table', false, clearKeptTable,
+                    { disabled: locked || steps.some(x => x.status === 'sent') || rv.status === 'sent' ? true : null }));
+            }
+            out.push(h('div', { className: 'rs-step', 'data-testid': 'cs-restore', 'data-status': rv.status },
+                h('div', { className: 'row' }, ...restoreBtns),
                 rv.text ? h('p', { className: 'rs-d', 'data-testid': 'restore-text', text: rv.text }) : null,
                 ...progressEls(rv, 'restore')));
             return out;
@@ -411,6 +420,17 @@
         function restoreTable() {
             return post(ADMIN + '/run-setup/step', { step: 'restore' }, 'tried',
                         'Sent to ' + NAME + "'s computer: it puts the lab's table back and reads it back.");
+        }
+
+        async function clearKeptTable() {
+            const a = await C.ask({
+                title: 'Reset pending lab table restore on ' + NAME + '?',
+                ok: 'Reset kept table',
+                text: "ChemStation's current sequence table on " + NAME + " will be left as-is (the saved backup file stays in the agent's folder), and you'll be able to run Step 2 again.",
+            });
+            if (!a) return;
+            return post(ADMIN + '/run-setup/step', { step: 'clear-kept' }, 'tried',
+                        'Sent to ' + NAME + "'s computer: clearing the pending table restore.");
         }
 
         // ── v9.5 (spec §28): the GC Hub macro, first in part 3 ─────────────────

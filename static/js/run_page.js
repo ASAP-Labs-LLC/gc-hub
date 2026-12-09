@@ -126,6 +126,7 @@
         renderBar();
         renderNotes();
         renderBanner();
+        renderCsAlert();
         renderIdle();
         renderGrid();
         renderQcCard();
@@ -229,6 +230,49 @@
         $('qcb-head').textContent = b.cutsHead;
         $('qcb-rows').replaceChildren(...b.cuts.map(c => h('tr', { className: c.ok ? null : 'out' },
             h('td', { text: c.test }), h('td', { text: c.value }), h('td', { text: c.limits }))));
+    }
+
+    function renderCsAlert() {
+        const box = $('cs-alert');
+        if (!box) return;
+        const a = RV.chemstationAlert(st.view, { gcName: NAME });
+        box.hidden = !a;
+        if (!a) return;
+        box.dataset.kind = a.kind;
+        $('csa-title').textContent = a.title;
+        $('csa-summary').textContent = a.summary;
+        $('csa-steps').replaceChildren(...a.steps.map(s => h('li', { text: s })));
+        const det = $('csa-detail');
+        det.hidden = !a.detail;
+        det.textContent = a.detail ? 'Reported by ' + NAME + ': ' + a.detail : '';
+        $('csa-actions').replaceChildren(
+            h('button', { type: 'button', className: 'btn btn-primary btn-sm', 'data-testid': 'cs-alert-retry',
+                          text: a.actionLabel, onclick: () => retryFromAlert(a) }),
+            h('button', { type: 'button', className: 'btn btn-sm', 'data-testid': 'cs-alert-show',
+                          text: 'Show the run', onclick: showGateRun })
+        );
+    }
+
+    async function retryFromAlert(a) {
+        barMsg('');
+        const r = await S.adminPost(seqPath() + '/runs/' + a.runId + '/resolve', { action: 'retry' }, { quiet: true });
+        if (!r || r.status === 403) return;
+        if (r.status !== 200) {
+            barMsg(r.status === 409 ? RV.refusalText(r.body) : ((r.body && r.body.error) || ('The hub answered HTTP ' + r.status + '.')), true);
+            return;
+        }
+        if (a.needsResume) {
+            const r2 = await S.adminPost(seqPath() + '/resume', {}, { quiet: true });
+            if (r2 && r2.status !== 200 && r2.status !== 403) {
+                barMsg(r2.status === 409 ? RV.refusalText(r2.body) : ((r2.body && r2.body.error) || ('The hub answered HTTP ' + r2.status + '.')), true);
+                await load(true);
+                return;
+            }
+            S.toast('Retrying and resuming sequence.');
+        } else {
+            S.toast('Sent back to the front of the queue.');
+        }
+        await load(true);
     }
 
     function renderIdle() {
@@ -944,6 +988,7 @@
         if (document.hidden || !st.loaded) return;
         renderBar();
         renderNotes();
+        renderCsAlert();
         renderIdle();
         if (st.view) { renderTimeline(); renderList(); }
         renderQcCard();

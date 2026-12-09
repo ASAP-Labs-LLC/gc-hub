@@ -407,3 +407,29 @@ def test_the_tests_sign_in_words_are_plain():
     assert set(labvision.NAMES_SIGN_IN_WORDS) == set(labvision.SIGN_IN_WORDS)
     for key, text in labvision.NAMES_SIGN_IN_WORDS.items():
         assert len(text) <= 160 and "token" not in text.lower() and "401" not in text, key
+
+
+def test_normalise_always_sorts_samples_low_to_high():
+    """v10.2.1: LabVision returns newest-first (descending); normalise always
+    sorts ascending (low to high) using natural numeric order."""
+    payload = {
+        "samples": [
+            {"lab_id": "26-1000", "tests": ["D2887"]},
+            {"lab_id": "26-100", "tests": ["D2887"]},
+            {"lab_id": "26-99", "tests": ["D2887"]},
+            {"lab_id": "44290", "tests": ["D2887"]},
+            {"lab_id": "44288", "tests": ["D2887"]},
+            {"lab_id": "44289", "tests": ["D2887"]},
+            {"lab_id": "44288", "tests": ["D2887 Ext."]},
+            {"lab_id": "999", "tests": ["D2887"]},
+            {"lab_id": "1000", "tests": ["D2887"]},
+        ]
+    }
+    got = labvision.normalise(payload)
+    assert [r["lab_id"] for r in got] == [
+        "26-99", "26-100", "26-1000",
+        "999", "1000",
+        "44288", "44289", "44290",
+    ]
+    assert next(r for r in got if r["lab_id"] == "44288")["tests"] == ["D2887", "D2887 Ext."]
+

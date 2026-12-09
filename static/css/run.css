@@ -55,6 +55,27 @@
 .cuts-tbl th:first-child, .cuts-tbl td:first-child { text-align: left; }
 .cuts-tbl tr.out td { color: var(--st-error); font-weight: 700; }
 
+/* v10.2.1: prominent alert banner when ChemStation isn't in focus / is minimized / blocks loading */
+.cs-alert {
+    display: flex; gap: var(--s4); align-items: flex-start; padding: var(--s4) var(--s5);
+    border-radius: var(--radius-card); border: 1.5px solid var(--bad);
+    background: linear-gradient(var(--bad-soft), var(--bad-soft)), var(--bg-card); color: var(--pill-error-fg);
+}
+.cs-alert .ic {
+    width: 28px; height: 28px; flex: none; border-radius: 50%; display: grid; place-items: center;
+    background: var(--st-error); color: var(--text-inverse); font-weight: 700;
+}
+.cs-alert .csa-body { min-width: 0; flex: 1; display: grid; gap: var(--s2); }
+.cs-alert h2 { font-size: var(--fs-lg); margin: 0; }
+.cs-alert p { margin: 0; font-size: var(--fs-sm); line-height: 1.5; }
+.cs-alert .csa-steps { margin: 0; padding-left: 1.25rem; display: grid; gap: 4px; font-size: var(--fs-sm); line-height: 1.45; }
+.cs-alert .csa-detail {
+    padding: var(--s2) var(--s3); border-radius: var(--radius-sm);
+    background: var(--bg-card); color: var(--text); border: 1px solid var(--border);
+    font-size: var(--fs-xs); overflow-wrap: anywhere;
+}
+.cs-alert .csa-actions { margin-top: var(--s1); }
+
 /* idle: the GC's live state and New sequence */
 .run-idle { padding: var(--s5); display: grid; gap: var(--s3); }
 .run-idle h2 { font-size: var(--fs-lg); }

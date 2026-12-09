@@ -51,10 +51,11 @@ from .cmderrors import CONSENT_OFF as CONSENT_LOST, AnswerMissing, CmdError, Not
 log = logging.getLogger("gc_agent.chemstation.phase0")
 
 OPS = ("read-table", "write-test-table", "run-test", "abort-test", "restore-table",
+       "clear-kept-table",                  # v10.2.1: reset pending restore without overwriting
        "empty-table", "put-table-back")     # v9.5.2: a person's word from the hub (labtable)
 ARGS = {"read-table": set(), "write-test-table": {"qc_name", "method", "inst_name"},
         "run-test": {"qc_name", "inst_name"}, "abort-test": {"qc_name", "inst_name"},
-        "restore-table": {"inst_name"},
+        "restore-table": {"inst_name"}, "clear-kept-table": set(),
         "empty-table": {"inst_name", "count", "first"}, "put-table-back": {"inst_name"}}
 BACKUP_DIR = "cs-table-backups"            # lab-table-<YYYYmmdd-HHMMSS>[-n].json, all kept
 NOT_BACK = ("The lab's table kept on %s hasn't been put back yet: press Put the lab's table "
@@ -403,10 +404,26 @@ def restore(cl, expected_inst):
         return _restore(cl, expected_inst)
 
 
+def clear_kept(cl):
+    """Mark the newest un-restored lab-table backup as dismissed so Step 2 can
+    run again without overwriting ChemStation's current table (v10.2.1). The
+    backup JSON file stays on disk in the agent's folder."""
+    k = _kept(cl)
+    if k is None or k.get("restored_at"):
+        return None
+    saved = k.get("saved_at", "an earlier day")
+    k["restored_at"] = datetime.now().isoformat(timespec="seconds")
+    k["dismissed"] = True
+    _write_json(k.pop("path"), k)
+    return saved
+
+
 def _still_ours(cl, k):
     """Round 3, B7: ChemStation still holds what the agent put there: the test
-    table (once written and read back), or what a write that stopped part-way
-    left (``_part_written``)."""
+    table (once written and read back), an empty table (0 rows: nothing to
+    overwrite), or what a write that stopped part-way left (``_part_written``)."""
+    if seqtable.row_count(cl) == 0:
+        return True
     if k.get("test_written"):
         return bool(k.get("qc_name")) and is_test_table(cl, k["qc_name"])
     return _part_written(cl, k)
@@ -459,7 +476,16 @@ def _restore(cl, expected_inst):
         raise Refusal(ALREADY_BACK % (k.get("saved_at", "an earlier day"), k["restored_at"]))
     seqtable.check_ready(cl, expected_inst)
     if not _still_ours(cl, k):
-        raise Refusal(NOT_TEST_NOW)
+        # v10.2.1: if ChemStation already holds the exact kept lab's table (e.g.
+        # ChemStation closed without saving the test table and reopened its own),
+        # mark the restore complete instead of soft-locking Step 2.
+        try:
+            _check_put_back(cl, k)
+        except seqtable.TableError:
+            raise Refusal(NOT_TEST_NOW)
+        k["restored_at"] = datetime.now().isoformat(timespec="seconds")
+        _write_json(k.pop("path"), k)
+        return len(k["rows"])
     try:
         _carried(cl, _put_back_cmds(k))           # v9.5: all of it, before the first DelTabRow
         cells = _put_back_cells(k)
@@ -679,6 +705,8 @@ class Phase0:
         busy = self.table_busy_fn if op in ("empty-table", "put-table-back") else self.busy_fn
         if busy():                         # review fix 8: not even a read
             raise Refusal("the hub's sequence is running on this GC; nothing was sent")
+        if op == "clear-kept-table":
+            return
         # round 3, A3: every step, the read too (it types tens to hundreds of readback
         # commands), only while the log shows ChemStation idle; unknown is not idle
         if not idle(st):
@@ -798,9 +826,19 @@ class Phase0:
 
     def _restore_table(self, rid, args):
         n = restore(self.cmd, args["inst_name"])
-        self.note = None
+        self.owed = self.note = None
         return self._final(rid, "done", result={"restored": True, "rows": n}, detail=(
             "Put the lab's table back: %d rows, read back and compared." % n))
+
+    def _clear_kept_table(self, rid, args):
+        saved = clear_kept(self.cmd)
+        self.owed = self.note = None
+        if saved is None:
+            return self._final(rid, "done", result={"cleared": True}, detail=(
+                "No pending lab's table restore was waiting; you can run Step 2 now."))
+        return self._final(rid, "done", result={"cleared": True, "saved_at": saved}, detail=(
+            "Cleared the pending restore (kept on %s; the copy stays in the agent's folder). "
+            "ChemStation's current table was left as-is; you can run Step 2 now." % saved))
 
     def _start_test(self, rid, op, args):
         """The test block, after the same checks as a hub block: new data-file

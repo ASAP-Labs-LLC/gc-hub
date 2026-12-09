@@ -16,12 +16,14 @@ HIDDEN = [("tooltips_class32", ""), ("ComboLBox", ""), ("Afx:00400000:0", ""),
 
 
 class FakeWindows:
-    def __init__(self, main_title=MAIN_TITLE):
-        self.main = Win(0x10010, main_title, MAIN_CLS, True, True, 0, 4242)
+    def __init__(self, main_title=MAIN_TITLE, minimized=False, foreground=True):
+        self.main = Win(0x10010, main_title, MAIN_CLS, True, True, 0, 4242,
+                        minimized=minimized, foreground=foreground)
         self.hidden = [Win(0x20000 + i, title, cls, False, True, 0, 4242)
                        for i, (cls, title) in enumerate(HIDDEN)]
         self.dialogs = []
         self.reads = 0
+        self.focus_calls = []
 
     def __call__(self):
         self.reads += 1
@@ -36,3 +38,14 @@ class FakeWindows:
     def close(self):
         self.dialogs = []
         self.main.enabled = True
+
+    def make_focus(self, succeed=True):
+        """Return a focus_fn(hwnd, minimized=False) for testing bring_to_front."""
+        def _focus(hwnd, minimized=False):
+            self.focus_calls.append((hwnd, bool(minimized)))
+            if succeed and hwnd == self.main.hwnd:
+                self.main.minimized = False
+                self.main.foreground = True
+                return True
+            return False
+        return _focus

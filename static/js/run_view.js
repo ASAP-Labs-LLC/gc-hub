@@ -1124,12 +1124,90 @@
         return parts.join(' · ');
     }
 
+    /** v10.2.1: prominent Run-page alert when a sequence failed to load because
+        ChemStation wasn't in focus, was minimized, had a dialog open, or didn't
+        answer. Returns null when nothing needs attention or when another card
+        (someone's table, a local PC sequence) already owns the message. */
+    function chemstationAlert(view, ctx) {
+        const seq = view && view.sequence;
+        if (!seq || !isActive(seq.state)) return null;
+        const runs = Array.isArray(view.runs) ? view.runs : [];
+        const gateId = view.gate && view.gate.run_id !== null && view.gate.run_id !== undefined ? view.gate.run_id : null;
+        let run = gateId !== null ? runs.find(r => r.id === gateId && NEEDS_PERSON.includes(r.state) && !r.resolution) : null;
+        if (!run) run = runs.find(r => NEEDS_PERSON.includes(r.state) && !r.resolution) || null;
+        if (!run) return null;
+        const detail = typeof run.state_detail === 'string' ? run.state_detail.trim() : '';
+        if (!detail) return null;
+        const low = detail.toLowerCase();
+        // Someone's table has the dedicated Empty Table action; local PC sequence has its own indicator
+        if (low.includes("holds a sequence the hub didn't write") || low.includes('running a sequence started at the gc')) {
+            return null;
+        }
+        const gc = (ctx && ctx.gcName) || 'this GC';
+        const needsResume = seq.state === 'paused';
+        const actionLabel = needsResume ? 'Retry & resume' : 'Retry this run';
+        const runLabel = run.kind === 'qc' ? 'the QC sample' : String(run.name || 'this run');
+        let kind, title, summary, steps;
+        if (/minimized|minimised|could not be restored/.test(low)) {
+            kind = 'focus';
+            title = 'ChemStation is minimized on ' + gc;
+            summary = "The sequence couldn't load on " + gc + " because ChemStation is minimized on the GC computer and couldn't be restored automatically.";
+            steps = [
+                'On ' + gc + "'s computer, click ChemStation in the taskbar to bring its window to the front.",
+                'Close any pop-up or dialog window inside ChemStation if one is open.',
+                'Click "' + actionLabel + '" below to send the sequence again.',
+            ];
+        } else if (/not in focus|brought to the front|online main window wasn't found/.test(low)) {
+            kind = 'focus';
+            title = "ChemStation isn't in focus on " + gc;
+            summary = "The sequence couldn't load on " + gc + " because ChemStation wasn't in front on the GC computer.";
+            steps = [
+                'On ' + gc + "'s computer, click ChemStation so its window is in front (not minimized or behind the browser).",
+                'Close any pop-up or dialog window inside ChemStation if one is open.',
+                'Click "' + actionLabel + '" below to send the sequence again.',
+            ];
+        } else if (/window is open at the pc|main window is disabled|prompt open at the pc/.test(low)) {
+            kind = 'dialog';
+            title = 'A ChemStation window is blocking ' + gc;
+            summary = "The sequence couldn't load while a dialog or table window is open in ChemStation.";
+            steps = [
+                'On ' + gc + "'s computer, bring ChemStation to the front and close the open window or dialog.",
+                'Click "' + actionLabel + '" below to send the sequence again.',
+            ];
+        } else if (/own processor \(cp\) didn't answer|didn't answer within 3 s|withdrew it|sequence can't start now|did not start the sequence/.test(low)) {
+            kind = 'cp-busy';
+            title = "ChemStation didn't answer on " + gc;
+            summary = "The sequence didn't load because ChemStation wasn't ready to take commands — it may not be in focus, or a window or dialog may be open on the GC computer.";
+            steps = [
+                'On ' + gc + "'s computer, click ChemStation to bring it to the front.",
+                'Close any open dialog (such as Sequence Table, Sample Info, or a message prompt).',
+                'Click "' + actionLabel + '" below to send the sequence again.',
+            ];
+        } else {
+            kind = 'load-error';
+            title = "Sequence couldn't load on " + gc;
+            summary = (Number.isInteger(run.vial) ? 'Vial ' + run.vial + ' (' + runLabel + ')' : cap(runLabel)) + ' did not start.';
+            steps = [
+                'Check the issue reported by ' + gc + "'s computer below.",
+                'Click "' + actionLabel + '" below once it is cleared.',
+            ];
+        }
+        return {
+            kind, title, summary, detail, steps,
+            runId: run.id,
+            vial: Number.isInteger(run.vial) ? run.vial : null,
+            runLabel,
+            needsResume,
+            actionLabel,
+        };
+    }
+
     const api = {
         ACTIVE, IN_FLIGHT, NEEDS_PERSON, LEGEND, STATE_WORDS, MARK_WORDS, HOLD_WORDS, REASONS,
         clock12, kindLabel, isActive, abortable, verdictOf, fromSequenceView, beforeFailIds, vialStates,
         plannedStarts, isLeased, timelineBlocks, timelineLayout, timelineCaption, progress, progressText, etaText,
         statePill, runningPill, qcPill, heldText, onHold, leaseText, cycleFromEta,
-        pauseReasonText, gateSentence, runMarks, runStatus, runActions, canMove, refusalText, shortCut, cutRows,
+        pauseReasonText, gateSentence, chemstationAlert, runMarks, runStatus, runActions, canMove, refusalText, shortCut, cutRows,
         fromQcView, focusTest, bannerView, endView, stagesView, calRowsView, batchRowsView, beforeView,
         fromChemstation, durationWords, gcStateText, logStateText, cardText,
         stageView, stageWords, emptyTableConfirm, EMPTY_TABLE_LABEL, PUT_BACK_LABEL, runStatusText, runStatusWords,

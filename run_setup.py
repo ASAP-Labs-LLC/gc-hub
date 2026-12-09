@@ -437,13 +437,14 @@ def save_settings(iid: str, body: Any, *, by: str, db=None) -> dict:
 
 # ── v9.4 (spec §27): phase 0's steps sent from Setup part 3 ────────────────────
 STEP_OPS = {1: "read-table", 2: "write-test-table", 3: "run-test", 4: "abort-test",
-            "restore": "restore-table"}
+            "restore": "restore-table", "clear-kept": "clear-kept-table"}
 STEPS_KEY = "cs_steps:{iid}"
 STEP_LIVE = ("pending", "delivered", "accepted")
 USUAL_S = run_setup_rules.USUAL_S       # v9.5.1: a step's usual time, until done on the GC
 STEP_WORDS = {"1": "reading the sequence table", "2": "writing the test table",
               "3": "running the test table", "4": "running it again and aborting it",
-              "restore": "putting the lab's table back"}
+              "restore": "putting the lab's table back",
+              "clear-kept": "clearing the pending table restore"}
 CONFIRM_TEXT = ("Confirm that someone is at the GC with vials 1 and 2 loaded (Blank and the QC "
                 "sample).")
 
@@ -505,16 +506,17 @@ def run_step(iid: str, step: Any, *, by: str, db=None, person: Any = None, confi
         if not cs_rules.valid_method(method):
             raise Refused("method", "Choose the GC's default method first (Tray and vials).")
         args["method"] = method
-    if step != 1:          # the agent checks ChemStation's window is this GC's (review fix 5)
+    if step not in (1, "clear-kept"):  # the agent checks ChemStation's window is this GC's (review fix 5)
         cs_name = cs_status.cs_name(inst)
         if not cs_rules.valid_sample_name(cs_name):
             raise Refused("name", "The GC's ChemStation name isn't one ChemStation accepts: set "
                                   "it in Tray and vials.")
         args["inst_name"] = cs_name
     req = cs_control.issue(iid, STEP_OPS[step], args, by=by, db=db, now=now)
-    prev = runs.get(str(step)) if isinstance(runs.get(str(step)), dict) else {}
+    run_key = "restore" if step == "clear-kept" else str(step)
+    prev = runs.get(run_key) if isinstance(runs.get(run_key), dict) else {}
     usual = prev.get("took_s") or prev.get("usual_s")      # v9.5.1: the last time it took
-    runs[str(step)] = {"request_id": req["id"], "op": STEP_OPS[step], "issued_by": by,
+    runs[run_key] = {"request_id": req["id"], "op": STEP_OPS[step], "issued_by": by,
                        "usual_s": usual if isinstance(usual, (int, float)) else None,
                        "issued_at": iso(now), "person": name, "qc_name": args.get("qc_name"),
                        "state": "pending", "detail": None, "error": None, "result": None,

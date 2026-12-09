@@ -471,7 +471,34 @@
         return { ok: true, why: '' };
     }
 
-    /** LabVision's samples for a day -> the drawer's items; greyed (off) with why. */
+    /** Natural ascending comparison for Lab IDs (low to high): numeric chunks
+        compare as integers so 999 < 1000 and 26-99 < 26-100; text chunks compare
+        case-insensitively with exact spelling as a deterministic tiebreak. */
+    function compareLabId(a, b) {
+        const sa = String(a || '');
+        const sb = String(b || '');
+        const pa = sa.split(/(\d+)/).filter(Boolean);
+        const pb = sb.split(/(\d+)/).filter(Boolean);
+        const len = Math.min(pa.length, pb.length);
+        for (let i = 0; i < len; i++) {
+            const da = /^\d+$/.test(pa[i]);
+            const db = /^\d+$/.test(pb[i]);
+            if (da !== db) return da ? -1 : 1;
+            if (da) {
+                const na = parseInt(pa[i], 10);
+                const nb = parseInt(pb[i], 10);
+                if (na !== nb) return na < nb ? -1 : 1;
+            } else {
+                const la = pa[i].toLowerCase();
+                const lb = pb[i].toLowerCase();
+                if (la !== lb) return la < lb ? -1 : 1;
+            }
+        }
+        if (pa.length !== pb.length) return pa.length - pb.length;
+        return sa === sb ? 0 : (sa < sb ? -1 : 1);
+    }
+
+    /** LabVision's samples for a day -> the drawer's items, always low to high; greyed (off) with why. */
     function labvisionItems(samples, rows) {
         const on = new Set((rows || []).filter(r => r.kind === 'sample').map(r => String(r.typed || '').trim().toLowerCase()));
         return (Array.isArray(samples) ? samples : [])
@@ -480,7 +507,8 @@
                 const id = s.lab_id.trim();
                 const off = on.has(id.toLowerCase()) ? 'already on this rack' : (s.already_run ? String(s.already_run) : null);
                 return { lab_id: id, customer: s.customer ? String(s.customer) : '', logged: hubClock(s.logged_at), off };
-            });
+            })
+            .sort((a, b) => compareLabId(a.lab_id, b.lab_id));
     }
 
     const api = {
@@ -490,7 +518,7 @@
         clock12, hubClock, whenText, durationText, cycleOf, buildDuration,
         nameFor, draftRuns, rowsFromRuns, startRows, checkBody,
         addRows, removeRow, moveRow, insertBelow, markerText, parseVialInput,
-        rowNotes, builderTray, countText, canStart, labvisionItems,
+        rowNotes, builderTray, countText, canStart, compareLabId, labvisionItems,
     };
     root.GCSequenceLogic = api;
     if (typeof module !== 'undefined' && module.exports) module.exports = api;

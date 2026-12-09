@@ -375,7 +375,8 @@ class MacroLink:
     def __init__(self, mailbox=None, consent_fn=None, clock=time.time, sleep=time.sleep,
                  mode="direct", fresh_s=FRESH_S, pickup_s=PICKUP_S,
                  answer_timeout_s=ANSWER_TIMEOUT_S, ask_total_s=ASK_TOTAL_S, answers_dir=None,
-                 on_sent=None, cp_guard=True, cmd_encoding="utf-16-le", windows_fn=None):
+                 on_sent=None, cp_guard=True, cmd_encoding="utf-16-le", windows_fn=None,
+                 focus_fn=None):
         if mode not in MODES:
             raise ValueError("mode is one of %s" % ", ".join(MODES))
         if cmd_encoding not in CMD_ENCODINGS:
@@ -396,6 +397,9 @@ class MacroLink:
         # GC-2 on 6d0b69f (finding 6): ChemStation's top-level windows, read only (None:
         # cswindows.chemstation_windows, looked up when used)
         self.windows_fn = windows_fn
+        # v10.2.1: optional Win32 focus hook (None: cswindows.focus_hwnd on Windows)
+        self.focus_fn = focus_fn
+        self._last_focus = None
         self._lock = threading.Lock()
         self.in_flight = None        # after a wait stopped: "taken-back" (never runs) or "claimed"
         self.late_wait_s = LATE_WAIT_S
@@ -632,6 +636,22 @@ class MacroLink:
             raise Unavailable(exc.reason)
         return MacroFound(self.heartbeat(), enabled=idle)
 
+    def ensure_focus(self):
+        """Bring ChemStation's online main window to the front before operating
+        on ChemStation (v10.2.1). Safe no-op on non-Windows or when tests inject
+        ``windows_fn`` without a ``focus_fn``."""
+        from . import cswindows
+        if self.focus_fn is None and (self.windows_fn is not None or sys.platform != "win32"):
+            return {"status": "skipped", "changed": False, "detail": None}
+        res = cswindows.bring_to_front(windows_fn=self.windows_fn, focus_fn=self.focus_fn,
+                                       sleep_fn=self.sleep)
+        self._last_focus = res
+        if res.get("changed"):
+            log.info("GC Hub macro: brought ChemStation to the front")
+        elif res.get("status") in ("minimized", "not_foreground"):
+            log.warning("GC Hub macro: %s", res.get("detail") or res["status"])
+        return res
+
     def window_why(self, recheck=True):
         """None when ChemStation shows only its online main window, enabled; else why
         not, naming the window (``cswindows.blocking``). A list that can't be read is
@@ -723,6 +743,11 @@ class MacroLink:
         ans, _lines = self._roundtrip([("C", cmd.text)], cmd.changes)
         err = _status_error(cmd.text, ans.status.get("0001"))
         if err is not None:
+            if isinstance(err, Busy) and isinstance(self._last_focus, dict) \
+                    and self._last_focus.get("status") == "not_foreground":
+                raise Busy("ChemStation is not in focus on the GC PC and didn't answer: click "
+                           "ChemStation on the GC PC to bring it to the front, then retry; "
+                           "%s was not sent" % cmd.text)
             raise err
 
     def send_many(self, cmds):
@@ -880,12 +905,20 @@ class MacroLink:
                 self._clear()
                 self._ready(changes, ncmds)      # under agent.lock: this one decides
                 commands = [text for k, text in lines if k == "C"]
+                if commands:
+                    focus = self.ensure_focus()
+                    if isinstance(focus, dict) and focus.get("status") == "minimized" and focus.get("detail"):
+                        raise Busy("%s; %s was not sent" % (focus["detail"], ", ".join(commands)))
                 if commands and self.mode == "direct" and self.cp_guard:
                     # stage-2 review: in DIRECT mode the macro runs a command in its own
                     # processor without asking CP, so the dialog check goes first, per file
                     # (v9.4 checked the window before every command)
                     ans, _t = self._file([("P", "CPIDLE")], None)
                     if (ans.status.get("0001") or ["?"])[0] != "OK":
+                        if isinstance(self._last_focus, dict) and self._last_focus.get("status") == "not_foreground":
+                            raise Busy("ChemStation is not in focus on the GC PC and didn't answer: "
+                                       "click ChemStation on the GC PC to bring it to the front, "
+                                       "then retry; %s was not sent" % ", ".join(commands))
                         raise Busy("%s; %s was not sent" % (CP_BUSY, ", ".join(commands)))
                 return self._file(lines, cap)
 

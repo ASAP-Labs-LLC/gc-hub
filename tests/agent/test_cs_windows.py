@@ -147,3 +147,82 @@ def test_after_a_run_the_post_run_report_is_inside_the_main_window_so_ready():
     wins = w()
     assert len(wins) == 29 and sum(1 for x in wins if x.visible) == 1
     assert cw.blocking(wins) is None
+
+
+# ── v10.2.1: bring ChemStation into focus before operating on it ─────────────
+def test_minimized_main_window_is_blocking_but_not_open_dialog():
+    w = FakeWindows(minimized=True, foreground=False)
+    wins = w()
+    assert "minimized" in cw.blocking(wins)
+    assert cw.open_dialog(wins) is None
+
+
+def test_bring_to_front_restores_minimized_and_focuses_unfocused():
+    w = FakeWindows(minimized=True, foreground=False)
+    sleeps = []
+    res = cw.bring_to_front(windows_fn=w, focus_fn=w.make_focus(True), sleep_fn=sleeps.append)
+    assert res == {"status": "focused", "changed": True, "detail": None}
+    assert w.focus_calls == [(w.main.hwnd, True)]
+    assert sleeps == [cw.FOCUS_SETTLE_S]
+    assert not w.main.minimized and w.main.foreground
+
+    # Already focused: no Win32 focus call or settle sleep needed
+    res2 = cw.bring_to_front(windows_fn=w, focus_fn=w.make_focus(True), sleep_fn=sleeps.append)
+    assert res2 == {"status": "already_focused", "changed": False, "detail": None}
+    assert len(w.focus_calls) == 1 and len(sleeps) == 1
+
+
+def test_bring_to_front_does_not_steal_focus_when_dialog_is_open():
+    w = FakeWindows(foreground=False)
+    w.open("Sequence Table: D7096")
+    res = cw.bring_to_front(windows_fn=w, focus_fn=w.make_focus(True))
+    assert res["status"] == "dialog" and not res["changed"]
+    assert "Sequence Table" in res["detail"]
+    assert w.focus_calls == []
+
+
+def test_check_ready_brings_unfocused_chemstation_to_front_before_cp_check(kit):
+    kit.win.main.foreground = False
+    kit.cl.focus_fn = kit.win.make_focus(True)
+    seqtable.check_ready(kit.cl, "D7096")
+    assert kit.win.focus_calls == [(kit.win.main.hwnd, False)]
+    assert kit.win.main.foreground is True
+
+
+def test_check_ready_restores_minimized_chemstation_and_proceeds(kit):
+    kit.win.main.minimized = True
+    kit.win.main.foreground = False
+    kit.cl.focus_fn = kit.win.make_focus(True)
+    seqtable.check_ready(kit.cl, "D7096")
+    assert kit.win.focus_calls == [(kit.win.main.hwnd, True)]
+    assert kit.win.main.minimized is False and kit.win.main.foreground is True
+
+
+def test_check_ready_reports_clear_error_when_minimized_cannot_be_restored(kit):
+    kit.win.main.minimized = True
+    kit.win.main.foreground = False
+    kit.cl.focus_fn = kit.win.make_focus(False)
+    with pytest.raises(seqtable.NotReady) as exc:
+        seqtable.check_ready(kit.cl, "D7096")
+    assert "ChemStation is minimized on the GC PC" in exc.value.reason
+    assert "nothing was written" in exc.value.reason
+
+
+def test_check_ready_reports_focus_error_when_unfocused_and_cp_busy(kit, monkeypatch):
+    kit.win.main.foreground = False
+    kit.cl.focus_fn = kit.win.make_focus(False)
+    monkeypatch.setattr(kit.cl, "cp_idle", lambda: False)
+    with pytest.raises(seqtable.NotReady) as exc:
+        seqtable.check_ready(kit.cl, "D7096")
+    assert "not in focus on the GC PC" in exc.value.reason
+    assert "nothing was written" in exc.value.reason
+
+
+def test_send_brings_chemstation_to_front_before_running_command(kit):
+    from gc_agent.chemstation import cmdbuild as cb
+    kit.win.main.foreground = False
+    kit.cl.focus_fn = kit.win.make_focus(True)
+    kit.cl.send(cb.clear_rows())
+    assert kit.win.focus_calls == [(kit.win.main.hwnd, False)]
+    assert kit.win.main.foreground is True
+

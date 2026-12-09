@@ -214,6 +214,36 @@ def test_restore_refuses_when_chemstation_no_longer_holds_the_test_table(gc2):
     assert [r["SampleName"] for r in gc2.cs.table] == ["someone's"] * 3
 
 
+def test_restore_puts_table_back_when_chemstation_is_empty(gc2):
+    """v10.2.1: emptying ChemStation's table (0 rows) never soft-locks restore."""
+    before = _lab_rows(gc2.cs)
+    gc2.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
+    gc2.cs.table = []
+    assert gc2.req("restore-table", rid="csr_2") == "done"
+    assert _lab_rows(gc2.cs) == before
+
+
+def test_restore_succeeds_if_chemstation_already_holds_kept_table(gc2):
+    """v10.2.1: if ChemStation closed and reopened with the lab's original table,
+    restore recognizes it and unblocks Step 2 without rewriting."""
+    orig = [dict(r) for r in gc2.cs.table]
+    gc2.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
+    gc2.cs.table = orig
+    assert gc2.req("restore-table", rid="csr_2") == "done"
+    assert gc2.req("write-test-table", rid="csr_3", qc_name="AF26", method="SIMDISTB.M") == "done"
+
+
+def test_clear_kept_table_unblocks_soft_lock_without_overwriting(gc2):
+    """v10.2.1: Reset kept table marks the stale backup dismissed, leaves
+    ChemStation's current table untouched, and lets Step 2 run again."""
+    gc2.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
+    gc2.cs.table = [dict(gc2.cs.columns, Vial=9, SampleName="other_seq")] * 3
+    assert gc2.req("write-test-table", rid="csr_2", qc_name="AF26", method="SIMDISTB.M") == "refused"
+    assert gc2.req("clear-kept-table", rid="csr_3") == "done"
+    assert [r["SampleName"] for r in gc2.cs.table] == ["other_seq"] * 3
+    assert gc2.req("write-test-table", rid="csr_4", qc_name="AF26", method="SIMDISTB.M") == "done"
+
+
 def test_restore_refuses_a_copy_already_put_back(gc2):
     gc2.req("write-test-table", rid="csr_1", qc_name="AF26", method="SIMDISTB.M")
     assert gc2.req("restore-table", rid="csr_2") == "done"

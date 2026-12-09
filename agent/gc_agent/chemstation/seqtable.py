@@ -446,13 +446,32 @@ def idle(st):
 
 
 def check_ready(cl, expected_inst):
-    """Before writing the table and before every RunSequence: the window takes
-    input (no dialog open) and is the GC's (its title names ``expected_inst``),
-    and ChemStation itself says, read back through the file, that a sequence
-    may start (StartSequenceAllowed() 1), none is on (_SequenceOn 0) and it is
-    idle (ACQSTATUS$). NotReady otherwise."""
+    """Before writing the table and before every RunSequence: bring ChemStation
+    to the front (v10.2.1), verify the window takes input (no dialog open, not
+    minimized) and is the GC's (its title names ``expected_inst``), and
+    ChemStation itself says, read back through the file, that a sequence may
+    start (StartSequenceAllowed() 1), none is on (_SequenceOn 0) and it is idle
+    (ACQSTATUS$). NotReady otherwise."""
+    ensure_focus = getattr(cl, "ensure_focus", None)
+    focus = ensure_focus() if ensure_focus is not None else None
+    if isinstance(focus, dict) and focus.get("status") == "minimized" and focus.get("detail"):
+        raise NotReady("%s; nothing was written" % focus["detail"])
     found = cl.find()
+    window_why = getattr(cl, "window_why", None)
     if not found.enabled:
+        # Check window state first so an open dialog or minimized window is named directly
+        why = None
+        if window_why is not None:
+            try:
+                why = window_why(recheck=False)
+            except TypeError:
+                why = window_why()
+        if why:
+            raise NotReady("%s; nothing was written" % why)
+        if isinstance(focus, dict) and focus.get("status") == "not_foreground":
+            raise NotReady("ChemStation is not in focus on the GC PC and didn't answer: click "
+                           "ChemStation on the GC PC to bring it to the front (and close any "
+                           "open dialog), then retry; nothing was written")
         # v9.5: the macro's own reason (ChemStation's processor didn't answer a no-op)
         raise NotReady("%s: close it first; nothing was written" % (
             getattr(found, "busy_why", None)
@@ -460,7 +479,6 @@ def check_ready(cl, expected_inst):
     # GC-2 on 6d0b69f (finding 6): with the Sequence Table window open CP still ran the
     # no-op; ChemStation's own windows say it (read only), and an OK there could write
     # its table over the hub's
-    window_why = getattr(cl, "window_why", None)
     why = window_why() if window_why is not None else None
     if why:
         raise NotReady("%s; nothing was written" % why)

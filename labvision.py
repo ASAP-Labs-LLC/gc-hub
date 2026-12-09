@@ -42,6 +42,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -151,9 +152,21 @@ def normalise_names(payload: Any) -> list:
     return sorted(out, key=lambda n: (n.casefold(), n))
 
 
+_NUM_SPLIT_RE = re.compile(r"(\d+)")
+
+
+def _lab_id_sort_key(lab_id: str) -> tuple:
+    """Natural ascending sort key (low to high): numeric runs compare as ints
+    so 999 < 1000 and 26-99 < 26-100; text runs compare case-insensitively
+    with exact spelling as a deterministic tiebreak."""
+    parts = _NUM_SPLIT_RE.split(lab_id)
+    return (tuple((0, int(p)) if p.isdigit() else (1, p.casefold()) for p in parts if p), lab_id)
+
+
 def normalise(payload: Any) -> list:
     """``[{lab_id, tests}]`` from LabVision's answer (a list, or ``samples`` /
-    ``data``); a Lab ID ChemStation would refuse, or a repeat, is left out."""
+    ``data``), sorted low to high by Lab ID; a Lab ID ChemStation would refuse,
+    or a repeat, is left out."""
     items = payload if isinstance(payload, list) else (
         payload.get("samples", payload.get("data")) if isinstance(payload, dict) else None)
     if not isinstance(items, list):
@@ -185,6 +198,7 @@ def normalise(payload: Any) -> list:
             continue
         seen.add(key)
         out.append({"lab_id": lab, "tests": tests[:20]})
+    out.sort(key=lambda row: _lab_id_sort_key(row["lab_id"]))
     return out
 
 

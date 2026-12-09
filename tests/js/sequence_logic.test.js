@@ -286,17 +286,25 @@ module.exports = (t) => {
         { ok: false, why: "LEM names no QC sample for this GC yet: choose its LEM machine on the instrument page, or set the machine's QC sample in LEM." });
     t.eq(SL.canStart(noQc, noQcV, 'SIMDISB.M', null, { qcName: 'AF26' }), { ok: true, why: '' });
 
-    // ── LabVision by date: greyed with why (on this rack: here; already run: the hub's words) ──
+    // ── LabVision by date: always sorted low to high; greyed with why (on this rack: here; already run: the hub's words) ──
     inAuckland(() => {
         t.eq(SL.labvisionItems([
             { lab_id: '26-1189', customer: 'Coastal', logged_at: '2026-12-01 08:12:00' },
             { lab_id: '26-1186', customer: 'North', logged_at: '2026-12-01T10:05:00' },
             { lab_id: '26-1180', customer: 'Harbor', logged_at: '2026-12-01 07:55:00', already_run: 'run on GC-1 today 10:14' },
             { lab_id: '' }, null], [{ typed: '26-1186', kind: 'sample', vial: null }]), [
-            { lab_id: '26-1189', customer: 'Coastal', logged: '8:12 am', off: null },
+            { lab_id: '26-1180', customer: 'Harbor', logged: '7:55 am', off: 'run on GC-1 today 10:14' },
             { lab_id: '26-1186', customer: 'North', logged: '10:05 am', off: 'already on this rack' },
-            { lab_id: '26-1180', customer: 'Harbor', logged: '7:55 am', off: 'run on GC-1 today 10:14' }]);
+            { lab_id: '26-1189', customer: 'Coastal', logged: '8:12 am', off: null }]);
     });
+    // natural numeric ascending order: 999 < 1000, 26-99 < 26-100 < 26-1000, 44288 < 44289 < 44290
+    t.eq(SL.labvisionItems([
+        { lab_id: '44290' }, { lab_id: '44288' }, { lab_id: '44289' },
+        { lab_id: '1000' }, { lab_id: '999' },
+        { lab_id: '26-1000' }, { lab_id: '26-100' }, { lab_id: '26-99' },
+    ], []).map(x => x.lab_id), [
+        '26-99', '26-100', '26-1000', '999', '1000', '44288', '44289', '44290',
+    ]);
 
     // review fixes: a bad Vial/Kind cell drops the row (as Python's parse_csv does)
     t.eq(SL.parseCsv('Lab ID,Vial,Kind\nAF26,x,qc\nAF27,3,bogus\n26-5,4,sample\n'), {
