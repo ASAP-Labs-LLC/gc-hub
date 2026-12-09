@@ -86,20 +86,12 @@
     }
 
     // The popup's list: one {name, saved, listed} box per name — the saved
-    // choices first (A to Z), then LabVision's others in its own order, so a
+    // choices first (A to Z), then LabVision's others (also A to Z), so a
     // saved test never vanishes even when LabVision's current list no longer
     // offers it. listed=false means the name isn't in LabVision's list now;
     // when LabVision's list wasn't read (listed_ok false), nothing is marked
     // missing. Junk in the answer (empty names, non-strings, duplicates,
     // names with a tab or newline) never becomes a box.
-    // The popup's list: one {name, saved, listed} box per name — the saved
-    // choices first (A to Z), then LabVision's others in LabVision's own
-    // order, so a saved test never vanishes even when LabVision's current
-    // list no longer offers it. listed=false means the name isn't in
-    // LabVision's list now; when LabVision's list wasn't read (listed_ok
-    // false), nothing is marked missing. Junk in the answer (empty names,
-    // non-strings, duplicates, names with a tab or newline) never becomes a
-    // box.
     function pickerItems(available, saved, listed_ok) {
         const avail = [];
         const availSet = new Set();
@@ -156,13 +148,13 @@
         return { ok: true, text: n + (n === 1 ? ' test' : ' tests') + ' chosen', error: null };
     }
 
-    // True when the popup's choice is the saved one: the same names, each
-    // spelled the same (order and case both matter).
+    // True when the popup's choice is the saved one: the same distinct names,
+    // each spelled the same (order does not matter; letter case does).
     function sameChoice(a, b) {
-        const A = a || [], B = b || [];
-        if (A.length !== B.length) { return false; }
-        const set = new Set(A);
-        for (const n of B) { if (!set.has(n)) { return false; } }
+        const setA = new Set(a || []);
+        const setB = new Set(b || []);
+        if (setA.size !== setB.size) { return false; }
+        for (const n of setB) { if (!setA.has(n)) { return false; } }
         return true;
     }
 
@@ -223,15 +215,20 @@
         return 'Chosen' + gc + '.';
     }
 
+    function article(name) {
+        return /^[aeiou]/i.test(String(name || '').trim()) ? 'an' : 'a';
+    }
+
     // The drawer's words for an empty sample list, naming the chosen tests.
     function emptyListText(tests) {
-        const names = tests || DEFAULT;
-        if (names.length === 1) { return 'No samples with a ' + names[0] + ' test were logged that day.'; }
+        const names = (Array.isArray(tests) && tests.length > 0) ? tests : DEFAULT;
+        const art = article(names[0]);
+        if (names.length === 1) { return 'No samples with ' + art + ' ' + names[0] + ' test were logged that day.'; }
         if (names.length === 2) {
-            return 'No samples with a ' + names[0] + ' or ' + names[1] + ' test were logged that day.';
+            return 'No samples with ' + art + ' ' + names[0] + ' or ' + names[1] + ' test were logged that day.';
         }
         if (names.length === 3) {
-            return 'No samples with an ' + names[0] + ', ' + names[1] + ' or ' + names[2] + ' test were logged that day.';
+            return 'No samples with ' + art + ' ' + names[0] + ', ' + names[1] + ' or ' + names[2] + ' test were logged that day.';
         }
         return 'No samples with any of the ' + names.length + ' chosen tests were logged that day.';
     }

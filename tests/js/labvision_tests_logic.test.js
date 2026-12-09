@@ -72,6 +72,8 @@ module.exports = function (t) {
         { ok: false, text: '21 tests chosen', error: 'Choose 20 tests at most.' });
     t.eq(L.sameChoice(['D86', 'D2887'], ['D2887', 'D86']), true);
     t.eq(L.sameChoice(['D86'], ['d86']), false);
+    t.eq(L.sameChoice(['D86', 'D2887'], ['D86', 'D86']), false);
+    t.eq(L.sameChoice(['D86', 'D86'], ['D86', 'D2887']), false);
     t.eq(L.postBody(['D86', ' D2887']), { tests: ['D2887', 'D86'] });
 
     // ── why LabVision's list isn't there ──────────────────────────────────
@@ -105,10 +107,14 @@ module.exports = function (t) {
 
     // ── the drawer ─────────────────────────────────────────────────────────
     t.eq(L.emptyListText(['D2887']), 'No samples with a D2887 test were logged that day.');
+    t.eq(L.emptyListText(['API']), 'No samples with an API test were logged that day.');
     t.eq(L.emptyListText(['D2887', 'D86']), 'No samples with a D2887 or D86 test were logged that day.');
+    t.eq(L.emptyListText(['API', 'D86']), 'No samples with an API or D86 test were logged that day.');
     t.eq(L.emptyListText(['A', 'B', 'C']), 'No samples with an A, B or C test were logged that day.');
+    t.eq(L.emptyListText(['D2887', 'D86', 'D445']), 'No samples with a D2887, D86 or D445 test were logged that day.');
     t.eq(L.emptyListText(['A', 'B', 'C', 'D']), 'No samples with any of the 4 chosen tests were logged that day.');
     t.eq(L.emptyListText(null), 'No samples with a D2887 test were logged that day.');
+    t.eq(L.emptyListText([]), 'No samples with a D2887 test were logged that day.');
     t.eq(L.savedLine('GC-1', ['D2887', 'D86']), 'Saved for GC-1: D2887, D86.');
     // a sample's chosen tests, shown when more than one test is chosen
     t.eq(L.sampleTests(['D2887', 'D86', 'D2887 Ext.'], ['D2887', 'D2887 Ext.']), 'D2887, D2887 Ext.');
