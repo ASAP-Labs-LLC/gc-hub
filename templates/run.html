@@ -6,7 +6,7 @@
     over it (Task U5). Text only; no inline script. -#}
 {% block title %}{{ instrument_name or instrument_id }} · Run{% endblock %}
 {% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='css/gc_pages.css') }}?v=6">
-<link rel="stylesheet" href="{{ url_for('static', filename='css/run.css') }}?v=6">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/run.css') }}?v=7">
 <link rel="stylesheet" href="{{ url_for('static', filename='css/tray.css') }}?v=2">{% endblock %}
 {% block topbar %}
   <nav class="crumbs" aria-label="Breadcrumb">
@@ -38,6 +38,10 @@
   </div>
   <div class="run-note" id="gate-note" data-testid="run-gate" role="status" aria-live="polite" hidden>
     <span class="glyph" id="gate-glyph" aria-hidden="true"></span><span class="note-text" id="gate-text"></span><span id="gate-way"></span>
+  </div>
+  <div class="run-note" id="als-note" data-testid="als-note" data-tone="warn" role="status" hidden>
+    <span class="glyph held" aria-hidden="true"></span><span class="note-text" id="als-text"></span>
+    <a class="btn btn-sm" id="als-setup-link" href="/setup?instrument={{ instrument_id|urlencode }}#live">Open setup</a>
   </div>
 
   <section class="qc-banner" id="qc-banner" data-testid="qc-banner" role="alert" hidden>
@@ -142,7 +146,12 @@
 
       <section class="card run-list" id="run-list" aria-labelledby="list-cap" hidden>
         <div class="list-head"><h2 class="cap" id="list-cap">Run order</h2><span class="caption" id="list-count"></span>
-          <span class="spacer"></span><button type="button" class="btn btn-sm" id="add-runs" data-testid="add-runs" hidden>Add runs…</button></div>
+          <span class="spacer"></span>
+          <span class="list-actions">
+            <button type="button" class="btn btn-sm" id="skip-selected" data-testid="skip-selected" hidden>Skip selected</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="reconcile-btn" data-testid="reconcile-runs" hidden>Sync completed runs</button>
+            <button type="button" class="btn btn-sm" id="add-runs" data-testid="add-runs" hidden>Add runs…</button>
+          </span></div>
         <p class="card-msg err" id="list-msg" data-testid="list-msg" role="alert" hidden></p>
         <div class="list-scroll" id="list-scroll" tabindex="-1">
           <table class="tbl runs-tbl" data-testid="run-list">
@@ -179,6 +188,16 @@
       <p class="tl-caption" id="tl-caption" data-testid="timeline-caption"></p>
     </section>
   </div>
+
+  <section class="card drift-card" id="drift-card" data-testid="drift-card" aria-labelledby="drift-cap" hidden>
+    <div class="card-head">
+      <h2 class="cap" id="drift-cap">QC &amp; Blank Drift</h2>
+      <span class="caption" id="drift-meta"></span>
+      <span class="spacer"></span>
+      <span class="caption" id="drift-legend"></span>
+    </div>
+    <div class="drift-grid" id="drift-charts" data-testid="drift-charts"></div>
+  </section>
 </main>
 
 <dialog class="sheet" id="pick-dialog" data-testid="pick-dialog" aria-labelledby="pick-title">
@@ -292,14 +311,15 @@
 {% include "_confirm_dialog.html" %}
 {% endblock %}
 {% block scripts %}
-<script src="{{ url_for('static', filename='js/sequence_logic.js') }}?v=2"></script>
+<script src="{{ url_for('static', filename='js/sequence_logic.js') }}?v=3"></script>
 <script src="{{ url_for('static', filename='js/run_setup_logic.js') }}?v=12"></script>
-<script src="{{ url_for('static', filename='js/run_view.js') }}?v=17"></script>
-<script src="{{ url_for('static', filename='js/tray_logic.js') }}?v=4"></script>
+<script src="{{ url_for('static', filename='js/run_view.js') }}?v=18"></script>
+<script src="{{ url_for('static', filename='js/tray_logic.js') }}?v=5"></script>
 <script src="{{ url_for('static', filename='js/tray.js') }}?v=4"></script>
 <script src="{{ url_for('static', filename='js/confirm_dialog.js') }}?v=1"></script>
 <script src="{{ url_for('static', filename='js/card_scan.js') }}?v=3"></script>
 <script src="{{ url_for('static', filename='js/labvision_tests_logic.js') }}?v=1"></script>
-<script src="{{ url_for('static', filename='js/sequence_builder.js') }}?v=3"></script>
-<script src="{{ url_for('static', filename='js/run_page.js') }}?v=14"></script>
+<script src="{{ url_for('static', filename='js/sequence_builder.js') }}?v=4"></script>
+<script src="{{ url_for('static', filename='js/drift_chart.js') }}?v=1"></script>
+<script src="{{ url_for('static', filename='js/run_page.js') }}?v=15"></script>
 {% endblock %}

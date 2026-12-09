@@ -511,6 +511,44 @@
             .sort((a, b) => compareLabId(a.lab_id, b.lab_id));
     }
 
+    /** Insert a QC row ({name: qcName, kind: 'qc', vial: null}) after every `everyN`
+        consecutive `sample` runs. Resets the sample counter whenever an existing `qc`
+        row is encountered, never inserts duplicate back-to-back QCs, and inserts a
+        trailing QC when the last streak reaches `everyN` (unless opts.trailing === false). */
+    function insertQcEvery(rows, everyN, qcName, opts) {
+        const list = Array.isArray(rows) ? rows : [];
+        const n = typeof everyN === 'number'
+            ? everyN
+            : (typeof everyN === 'string' && /^\d+$/.test(everyN.trim()) ? parseInt(everyN.trim(), 10) : NaN);
+        if (!Number.isInteger(n) || n < 1 || !list.length) return list.slice();
+        const label = typeof qcName === 'string' && qcName.trim() ? qcName.trim() : 'QC';
+        const trailing = !(opts && opts.trailing === false);
+        const out = [];
+        let samples = 0;
+        for (let i = 0; i < list.length; i++) {
+            const r = list[i];
+            out.push(r);
+            if (!r || typeof r !== 'object') continue;
+            if (r.kind === 'qc') {
+                samples = 0;
+                continue;
+            }
+            if (r.kind === 'sample') {
+                samples += 1;
+                if (samples >= n) {
+                    const next = i + 1 < list.length ? list[i + 1] : null;
+                    if (next && next.kind === 'qc') continue;
+                    const hasMoreSamples = list.slice(i + 1).some(x => x && x.kind === 'sample');
+                    if (hasMoreSamples || trailing) {
+                        out.push({ name: label, kind: 'qc', vial: null });
+                        samples = 0;
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
     const api = {
         RUN_KINDS, REUSABLE, MAX_RUNS, DEFAULT_CYCLE_MIN, SETTINGS_DEFAULTS,
         isVial, withDefaults, assignVials, vialForInsert, insertVials,
@@ -519,6 +557,7 @@
         nameFor, draftRuns, rowsFromRuns, startRows, checkBody,
         addRows, removeRow, moveRow, insertBelow, markerText, parseVialInput,
         rowNotes, builderTray, countText, canStart, compareLabId, labvisionItems,
+        insertQcEvery,
     };
     root.GCSequenceLogic = api;
     if (typeof module !== 'undefined' && module.exports) module.exports = api;

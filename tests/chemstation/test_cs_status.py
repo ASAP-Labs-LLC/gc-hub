@@ -3,6 +3,7 @@ answer carries cs_config and cs_sequence. Plus the live summary, status, the
 time helpers and cs_status.alert (never raises)."""
 from __future__ import annotations
 
+import hashlib
 import sys
 import types
 from datetime import datetime, timedelta, timezone
@@ -75,14 +76,15 @@ def test_record_block_none_changes_nothing(cshub):
 def test_heartbeat_answer(cshub):
     assert cs_status.heartbeat_answer("gc2", db=cshub.db) == {"cs_config": None, "cs_sequence": None}
     cshub.save_settings("gc2", cs_instrument=2, dde_service="GC 2 Online", stuck_minutes=15)
-    seq_id, _ = make_sequence(cshub.db, [{"name": "Blank", "kind": "blank"}])
+    seq_id, ids = make_sequence(cshub.db, [{"name": "Blank", "kind": "blank"}])
+    rev = hashlib.sha1(str(ids[0]).encode()).hexdigest()[:12]
     assert cs_status.heartbeat_answer("gc2", db=cshub.db) == {
         "cs_config": {"enabled": True, "instrument": 2, "dde_service": "GC 2 Online",
                       "stuck_minutes": 15, "log_enabled": False,
                       "macro_mode": "cp", "macro_cp_guard": True,
         "macro_cmd_encoding": "utf-16-le", "macro_install_allowed": False,
         "abort_wait_s": 60},            # v9.5
-        "cs_sequence": {"id": seq_id, "state": "running"}}         # v9.4: and its state
+        "cs_sequence": {"id": seq_id, "state": "running", "rev": rev}}  # v9.4 state; v10.4 rev
 
 
 def test_cs_name(cshub):
@@ -144,7 +146,8 @@ def test_heartbeat_without_a_block(client, cshub):
 
 def test_heartbeat_stores_the_block_and_answers(client, cshub):
     cshub.save_settings("gc2")
-    seq_id, _ = make_sequence(cshub.db, [{"name": "Blank", "kind": "blank"}])
+    seq_id, ids = make_sequence(cshub.db, [{"name": "Blank", "kind": "blank"}])
+    rev = hashlib.sha1(str(ids[0]).encode()).hexdigest()[:12]
     r = _hb(client, cshub.tokens["gc2"], chemstation=OK_BLOCK)
     assert r.status_code == 200
     assert r.get_json()["cs_config"] == {"enabled": True, "instrument": 1, "dde_service": None,
@@ -152,7 +155,7 @@ def test_heartbeat_stores_the_block_and_answers(client, cshub):
                                          "macro_mode": "cp", "macro_cp_guard": True,
         "macro_cmd_encoding": "utf-16-le", "macro_install_allowed": False,
         "abort_wait_s": 60}   # v9.5
-    assert r.get_json()["cs_sequence"] == {"id": seq_id, "state": "running"}     # v9.4
+    assert r.get_json()["cs_sequence"] == {"id": seq_id, "state": "running", "rev": rev}  # v10.4
     assert cs_store.agent_cs.get("gc2", db=cshub.db)[0]["acq_status"] == "STANDBY"
 
 

@@ -11,6 +11,7 @@ import logging
 import re
 import threading
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any, Optional
 
 import admin_auth
@@ -1350,6 +1351,129 @@ def edit_runs(seq_id: int, op: Any, *, by: str, db=None) -> dict:
                                         detail=dict(detail, sequence_id=seq_id))
     _published(seq["instrument_id"])
     return view(seq_id, db=db)
+
+
+def _find_sample_for_data_file(conn, iid: str, data_file: str) -> Optional[dict]:
+    """Find the newest non-stopped sample of ``iid`` whose ``source_name`` stem
+    matches ``data_file`` (case-insensitive, stripping ``.cdf``/``.CDF``)."""
+    df_cf = data_file.strip().casefold()
+    if not df_cf:
+        return None
+    esc = df_cf.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    rows = store._rows(conn.execute(
+        "SELECT id, lab_id, injection_dt, source_name, status FROM samples "
+        "WHERE instrument_id=? AND status!='stopped' AND source_name IS NOT NULL "
+        "AND (LOWER(source_name) IN (?, ?) "
+        "     OR LOWER(source_name) LIKE ? ESCAPE '\\' "
+        "     OR LOWER(source_name) LIKE ? ESCAPE '\\') "
+        "ORDER BY id DESC",
+        (iid, df_cf + ".cdf", df_cf, f"%/{esc}.cdf", f"%\\{esc}.cdf"),
+    ))
+    for row in rows:
+        stem = Path(str(row["source_name"]).replace("\\", "/")).stem.casefold()
+        if stem == df_cf:
+            return row
+    return None
+
+
+def reconcile(seq_id: int, *, by: str, db=None, now=None) -> dict:
+    """v10.4: reconcile waiting/failed/unknown runs of an active sequence
+    against completed CDF samples already stored for this GC."""
+    db = _db(db)
+    now = utc_now(now)
+    count = 0
+    finished = False
+    ran_count = 0
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            seq = _seq(seq_id, conn)
+            if seq["state"] not in cs_store.ACTIVE:
+                raise Refused("not-active", "Only a starting, running or paused sequence can be "
+                                            "reconciled.")
+            inst = _inst(seq["instrument_id"], conn)
+            for r in cs_store.runs.list_for(seq_id, db=conn):
+                if r["state"] not in ("waiting", "failed", "unknown") or r.get("resolution") is not None:
+                    continue
+                if cs_store.stopped_run_why(r):
+                    continue
+                if r["state"] == "failed" and "aborted" in (r.get("state_detail") or "").lower():
+                    continue
+                sample = None
+                if r.get("sample_id") is not None:
+                    cand = store.samples.get(r["sample_id"], db=conn)
+                    if cand is not None and cand.get("status") != "stopped":
+                        sample = cand
+                if sample is None and r.get("data_file"):
+                    sample = _find_sample_for_data_file(conn, seq["instrument_id"], str(r["data_file"]))
+                if sample is None:
+                    continue
+                ended = iso(cs_status.agent_local_to_utc(sample.get("injection_dt")) or now)
+                cs_store.runs.update(
+                    r["id"],
+                    state="ended",
+                    sample_id=sample["id"],
+                    ended_at=ended,
+                    state_detail=None,
+                    note="reconciled from completed CDF",
+                    db=conn,
+                )
+                count += 1
+            store.instrument_events.add(
+                conn, inst["id"], "sequence_edited", by=by,
+                detail={"sequence_id": seq_id, "action": "reconcile", "reconciled": count},
+            )
+            finished = _maybe_finish(conn, seq, now)
+            if finished:
+                ran_count = _ran_count(cs_store.runs.list_for(seq_id, db=conn))
+    if finished:
+        cs_status.alert(inst["id"], "sequence-finished",
+                        {"instrument": _name(inst), "runs": ran_count}, db=db, now=now)
+    _published(seq["instrument_id"])
+    return dict(view(seq_id, db=db, now=now), reconciled=count)
+
+
+def skip_runs(seq_id: int, run_ids: Any, *, by: str, db=None) -> dict:
+    """v10.4: bulk-skip waiting runs (marking them ``removed``); still refuses
+    offline-leased runs, but allows removing ``in_table`` runs while ChemStation
+    is online and running, waking the agent so it reloads the sequence table
+    after the current injection finishes."""
+    ids = _ids(run_ids, "run_ids")
+    db = _db(db)
+    now = utc_now()
+    hit_in_table = False
+    with store.connection(db) as conn:
+        with store.write_txn(conn):
+            seq = _seq(seq_id, conn)
+            if seq["state"] not in cs_store.ACTIVE:
+                raise Refused("not-active", "Runs change only while the sequence is starting, "
+                                            "running or paused (edit the draft instead).")
+            inst = _inst(seq["instrument_id"], conn)
+            rows = cs_store.runs.list_for(seq_id, db=conn)
+            lv = lease_view(seq, rows, agent_live=_agent_live(conn, inst["id"], now), now=now)
+            leased = set(lv["run_ids"]) if lv else set()
+            in_table = _in_table(conn, inst["id"], seq, rows)
+            by_id = {r["id"]: r for r in rows}
+            for rid in ids:
+                r = by_id.get(rid)
+                if r is None:
+                    raise NotFound(f"run {rid} is not in this sequence")
+                if r["state"] != "waiting":
+                    raise Refused("not-waiting", "Only waiting runs can be skipped.")
+                if rid in leased:
+                    raise Refused("leased", LEASED_TEXT)
+            hit_in_table = any(rid in in_table for rid in ids)
+            for rid in ids:
+                cs_store.runs.update(rid, state="removed", leased_at=None, db=conn)
+            check_qc_first(rows, cs_store.runs.list_for(seq_id, db=conn))
+            store.instrument_events.add(
+                conn, inst["id"], "sequence_edited", by=by,
+                detail={"removed": ids, "sequence_id": seq_id, "bulk_skip": True,
+                        "reloading_table": bool(hit_in_table)},
+            )
+    if hit_in_table:
+        wake_agent(inst["id"], by, db)
+    _published(seq["instrument_id"])
+    return dict(view(seq_id, db=db), removed=ids, reloading_table=bool(hit_in_table))
 
 
 # ── resolve (every hold has a way out; a QC is never passed by hand) ───────

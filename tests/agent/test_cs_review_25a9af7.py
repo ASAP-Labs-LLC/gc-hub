@@ -277,7 +277,8 @@ def test_a_later_file_that_fails_whole_says_what_ran_in_earlier_files(tmp_path, 
         pc.freeze()                                       # after the first file's answer
     link.on_sent = frozen
     with pytest.raises(Unavailable) as exc:
-        link.send_many([cb.set_text(i, "SampleName", "N%d" % i) for i in range(1, 26)])
+        link.send_many([cb.set_text(1 + i % 30, "SampleName", "N%d" % i)
+                        for i in range(ml.BATCH_C + 5)])
     assert "(%d commands ran in earlier files)" % ml.BATCH_C in exc.value.reason
 
 

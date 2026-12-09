@@ -23,6 +23,7 @@ import cs_control
 import cs_settings
 import cs_status
 import cs_store
+import drift
 import ingest_api
 import labvision
 import labvision_choice
@@ -132,6 +133,12 @@ def run_setup_page(iid):
     return redirect("/setup?instrument=" + quote(iid, safe="") + "#live", code=302)
 
 
+@bp.route("/wallboard", methods=["GET"])
+def wallboard_page():
+    """v10.4: lab wallboard view of every GC (session-gated)."""
+    return render_template("wallboard.html", app_version=version.APP_VERSION, nav="wallboard")
+
+
 # ── reads (session) ─────────────────────────────────────────────────────────
 
 @bp.route("/api/instruments/<iid>/chemstation", methods=["GET"])
@@ -197,6 +204,12 @@ def api_sequence(seq_id):
 @bp.route("/api/instruments/<iid>/qc", methods=["GET"])
 def api_qc(iid):
     return _ok(qc_check.view(iid, db=_db()))
+
+
+@bp.route("/api/instruments/<iid>/drift", methods=["GET"])
+def api_instrument_drift(iid):
+    """v10.4: recent blank peak intensities and judged QC half-band drift."""
+    return _ok(drift.instrument_drift(iid, db=_db()))
 
 
 @bp.route("/api/instruments/<iid>/run-setup", methods=["GET"])
@@ -474,6 +487,24 @@ def api_admin_sequence_runs(seq_id):
         return err
     op = {k: v for k, v in body.items() if k != "password"}
     return _ok(sequences.edit_runs(seq_id, op, by=_by(), db=_db()))
+
+
+@bp.route("/api/admin/sequences/<int:seq_id>/reconcile", methods=["POST"])
+def api_admin_sequence_reconcile(seq_id):
+    """v10.4: reconcile waiting/failed/unknown runs against completed CDFs."""
+    _body, err = _admin()
+    if err:
+        return err
+    return _ok(sequences.reconcile(seq_id, by=_by(), db=_db()))
+
+
+@bp.route("/api/admin/sequences/<int:seq_id>/skip-runs", methods=["POST"])
+def api_admin_sequence_skip_runs(seq_id):
+    """v10.4: bulk-skip waiting runs (including in-table runs when online)."""
+    body, err = _admin()
+    if err:
+        return err
+    return _ok(sequences.skip_runs(seq_id, body.get("run_ids"), by=_by(), db=_db()))
 
 
 @bp.route("/api/admin/sequences/<int:seq_id>/runs/<int:run_id>/resolve", methods=["POST"])

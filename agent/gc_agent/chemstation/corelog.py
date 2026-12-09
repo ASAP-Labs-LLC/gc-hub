@@ -100,6 +100,39 @@ SEQON_RE = re.compile(r"Get _SEQUENCEON==(\d+(?:\.\d+)?)\s*\Z")
 VIAL_RE = re.compile(r"szVial for LBK entry = (?:Vial )?(\d{1,4})\b")
 DATA_RE = re.compile(r"StartStateMachine, load Data .* file (?:.*\\)?([^\\]+\.D)\\[^\\]+\.M\\?\s*\Z",
                      re.I)
+DATA_DIR_RE = re.compile(
+    r"StartStateMachine, load Data .* file (.+?)[\\/][^\\/]+\.D[\\/][^\\/]+\.M[\\/]?\s*\Z",
+    re.I)
+RECENT_LINES_KEPT = 20
+_FAULT_MISSING_VIAL_RE = re.compile(
+    r"\b(?:missing\s+vial|vial\s+not\s+found|no\s+vial|vial\s+missing)\b", re.I)
+_FAULT_ALS_RE = re.compile(
+    r"\b(?:sampler\s+module|turret|syringe|injector\s+fault|als\s+error)\b", re.I)
+_FAULT_DETECTOR_RE = re.compile(
+    r"\b(?:flameout|flame\s+out|fid|detector)\b", re.I)
+_FAULT_OVEN_FLOW_RE = re.compile(
+    r"(?<![\\/])\b(?:oven|pressure|flow|temp(?:erature)?)\b(?![\\/])", re.I)
+
+
+def classify_fault(recent_texts, cause, vial):
+    """Classify an instrument abort's likely hardware cause from recent log line
+    texts into a plain-English phrase, or None when no known fault matches."""
+    if cause != "instrument" or not recent_texts:
+        return None
+    blob = "\n".join(str(t) for t in recent_texts if t)
+    if not blob:
+        return None
+    if _FAULT_MISSING_VIAL_RE.search(blob):
+        if vial is not None:
+            return "Vial %d missing in autosampler tray" % vial
+        return "Vial missing in autosampler tray"
+    if _FAULT_ALS_RE.search(blob):
+        return "Autosampler or syringe error"
+    if _FAULT_DETECTOR_RE.search(blob):
+        return "FID flameout or detector fault"
+    if _FAULT_OVEN_FLOW_RE.search(blob):
+        return "GC oven or carrier flow fault"
+    return None
 METHOD_RE = re.compile(r"WM_Method(?:Stored|Loaded) success: (.+\.M)\s*\Z")
 INNER_METHODS = ("RUN.M", "DA.M", "ACQ.M")          # the copies inside a run's .D folder
 SEQ_END_RE = re.compile(r"HandleEndPostSequence, bStopped=(\d)")
@@ -243,6 +276,9 @@ class LogState:
         self.data_file = None
         self.data_file_at = None         # when its line was logged: a run's comes after its
                                          # injection on GC-2, so pair by time, never by "now"
+        self.last_data_dir = None        # parent directory of the most recent .D folder in log
+        self._recent_lines = collections.deque(maxlen=RECENT_LINES_KEPT)
+        self._last_abort_recent = None
         self.method = None
         self.last_injection = None
         self.run_time_min = None         # v9.5.2: "TOP: RT=" (minutes in the state) ...
@@ -273,6 +309,7 @@ class LogState:
         if p is None or (now - p["at"]).total_seconds() <= ABORT_WINDOW_S:
             return []
         self.pending_abort = None
+        self._last_abort_recent = p.get("recent")
         return [self._abort(p["at"], p["vial"], "instrument", False)]
 
     def _seq(self, on, at, out):
@@ -333,6 +370,8 @@ class LogState:
         return xs[mid] if len(xs) % 2 else (xs[mid - 1] + xs[mid]) / 2.0
 
     def feed(self, line):
+        if line.text:
+            self._recent_lines.append(line.text)
         if line.at is None:
             return []
         at = line.at
@@ -411,7 +450,8 @@ class LogState:
                 last = self._last_abort_at
                 just_raised = last is not None and (at - last).total_seconds() <= ABORT_WINDOW_S
                 if self.pending_abort is None and not just_raised:
-                    self.pending_abort = {"at": at, "vial": self.vial}
+                    self.pending_abort = {"at": at, "vial": self.vial,
+                                          "recent": list(self._recent_lines)}
             elif kind == "run_error":
                 self._close_run(at, "failed")
                 out.extend(self.flush_abort(at))
@@ -419,11 +459,12 @@ class LogState:
                 last = self._last_abort_at
                 stopped = bool(value) and self.sequence_on == 1     # a sequence was running
                 if p is not None:
+                    self._last_abort_recent = list(p.get("recent") or ()) + list(self._recent_lines)
                     out.append(self._abort(p["at"], p["vial"], "instrument", stopped))
                 elif last is None or (at - last).total_seconds() > ABORT_WINDOW_S:
-                    out.append(self._abort(at, self.vial,
-                                           "person" if self.stop_requested else "instrument",
-                                           stopped))
+                    cause = "person" if self.stop_requested else "instrument"
+                    self._last_abort_recent = list(self._recent_lines) if cause == "instrument" else None
+                    out.append(self._abort(at, self.vial, cause, stopped))
                 self._last_abort_at = at
             elif kind == "vial":
                 self.vial, self._vial_at = value, at
@@ -432,6 +473,9 @@ class LogState:
                     self.seq_runs[-1]["vial"] = value
             elif kind == "data_file":
                 self.data_file, self.data_file_at = value, at
+                dm = DATA_DIR_RE.search(line.text)
+                if dm:
+                    self.last_data_dir = dm.group(1)
                 if self.seq_runs and self.last_injection is not None and at >= self.last_injection:
                     base = value[:-2] if value.upper().endswith(".D") else value
                     self.seq_runs[-1]["data_file"] = base
@@ -442,6 +486,7 @@ class LogState:
             elif kind == "cs_start":
                 if self.pending_abort is not None:           # raised before the session ends
                     p, self.pending_abort = self.pending_abort, None
+                    self._last_abort_recent = p.get("recent")
                     out.append(self._abort(p["at"], p["vial"], "instrument", False))
                 out.append({"kind": "start", "at": at, "had_session": prev_last is not None,
                             "prev_closing": self.closing, "prev_last": prev_last})
@@ -449,6 +494,8 @@ class LogState:
                 self._seq_latched = True
                 self.acq_status = self.acq_since = None
                 self.vial = self.data_file = self.data_file_at = self.method = None
+                self.last_data_dir = None
+                self._recent_lines.clear()
                 self.seq_runs = []
                 self._seq_run_n = 0
                 self.stop_requested = False
@@ -692,6 +739,18 @@ def methods_path(instrument=1, ini_path=None, env=None):
         return path
     base = (keys.get("_instpath$") or "").strip() or FALLBACK_INSTPATH % int(instrument)
     return ntpath.join(base, "METHODS")
+
+
+def data_path(instrument=1, ini_path=None, env=None):
+    """ChemStation's data folder: ``_DATAPATH$`` from ChemStation.ini's
+    ``[PCS,<n>]``, else ``<_INSTPATH$>DATA``, else ``C:\\Chem32\\<n>\\DATA``."""
+    import ntpath
+    keys = _pcs_keys(instrument, ini_path, env)
+    path = (keys.get("_datapath$") or "").strip()
+    if path:
+        return path
+    base = (keys.get("_instpath$") or "").strip() or FALLBACK_INSTPATH % int(instrument)
+    return ntpath.join(base, "DATA")
 
 
 def inst_name(instrument=1, ini_path=None, env=None):

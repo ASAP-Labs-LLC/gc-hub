@@ -59,8 +59,8 @@ MAX_LINES = 100              # a file; the macro takes up to 500, but checks cos
 STATEMENT_BUDGET = 20000     # ...a full readback file is at most this many (both passes)
 PER_LINE_S = 0.25            # the answer wait grows with the lines (a slow ChemStation)
 PER_C_S = 3.0                # ...and with each command (CPMAIN: CP's no-op, then its run)
-BATCH_C = 20                 # commands to a file (GC-2's restore: one a file, 16.7 min for 60
-                             # rows); the macro skips every line after one that failed
+BATCH_C = 50                 # commands to a file (well under MAX_LINES=100 and STATEMENT_BUDGET);
+                             # the macro skips every line after one that failed
 ORPHAN_S = 30.0              # an unclaimed cmd file this old has no writer waiting: taken back
 MAX_TEXT = 200               # "0001 Q " + the text: at most 207, so the macro's readback
                              # string (26 more) stays under 255 characters
@@ -75,7 +75,7 @@ LATE_POLL_S = 0.25
 WINDOW_RECHECK_S = 1.0       # a window that blocks is read again this much later
 REBEAT_S = 10.0              # after a stall: how long the macro gets to beat again (it beats
                              # every 2 s once back in its loop) before the next file
-LOCK_WAIT_S = 200.0          # the longest one command file takes (pickup + a full batch's
+LOCK_WAIT_S = 300.0          # the longest one command file takes (pickup + a full batch's
                              # answer + the late wait), and a margin
 # phase 0 decides (GC-2 writes UTF-16 LE; whether its Input # reads ANSI isn't known)
 CMD_ENCODINGS = ("utf-16-le", "ansi")

@@ -52,6 +52,7 @@ log = logging.getLogger("gc_agent.chemstation.seqrunner")
 
 KV = "cs_table"
 KV_LAST = "cs_table_last"      # the last block the agent wrote: its rows and column kinds
+KV_LAST_META = "cs_table_last_meta"  # the last block's hub seq id and run metadata (for re-attach)
 KV_ABORT = "cs_abort_watch"    # an abort being watched, so a restart can say so
 KV_CLEAR = "cs_table_clear"    # the hub's rows left in ChemStation's table, to empty later
 KV_TYPED = "cs_run_typed_at"   # v10.2: when the agent last typed RunSequence (its clock)
@@ -66,6 +67,7 @@ START_WAIT_S = 120
 # GC-1 (2026-12-08, 6890 classic driver, SIMDISTB.M) runs a 2.00-min hardware POSTRUN
 # (~137 s with teardown) after StopMethod: wait 5 min before retrying StopMethod.
 STOP_WAIT_S = 300        # StopMethod: the log must show it stopped by then
+STOP_DIALOG_CHECK_S = 15.0  # check for a blocking ChemStation modal prompt this soon after StopMethod
 STOP_TRIES = 3           # round 3, B6: then a person is asked and nothing more is typed
 ALS_WAIT_S = 60.0           # v9.5.2: an abort waits this long after the injection (phase0's)
 ABORT_WAIT_S = STOP_WAIT_S * STOP_TRIES + 30     # an abort's report waits for every try
@@ -167,6 +169,7 @@ class SeqRunner:
         self.pc_fn = pc_fn                       # v10.2: "sequence" while one started at the GC runs
         self.seq_id = None
         self.seq_state = None
+        self.seq_rev = None
         self.stopped_seq = None
         self.restarted = True
         self.next_ask = 0.0
@@ -205,15 +208,17 @@ class SeqRunner:
         self.ledger.set_kv(KV_ABORT, json.dumps(w) if w is not None else "")
 
     # ── from the heartbeat and the bridge ────────────────────────────────
-    def set_sequence(self, seq_id, state=None):
-        """The heartbeat's cs_sequence: its id (None: no active sequence) and
+    def set_sequence(self, seq_id, state=None, rev=None):
+        """The heartbeat's cs_sequence: its id (None: no active sequence),
         state (``paused`` pauses ChemStation's table; anything else, or a hub
-        that sends none, is running)."""
+        that sends none, is running), and optional ``rev`` (a change mid-block
+        drains the current block after the run in progress)."""
         if seq_id != self.seq_id:
             self.seq_id, self.next_ask, self.backoff = seq_id, 0.0, 0
             if seq_id is None:
                 self.stopped_seq = None
         self.seq_state = state if seq_id is not None else None
+        self.seq_rev = rev if seq_id is not None else None
 
     def note_try(self, cls):
         self.hub_unreachable = cls == "unreachable"
@@ -267,12 +272,15 @@ class SeqRunner:
             return None
 
     # ── one pass (the log bridge's thread) ───────────────────────────────
-    def step(self, st, events=()):
-        """One pass with the log's state (``logrules.Rules().state``) and the
-        events this pass raised."""
+    def step(self, st, events=(), seq_table=None):
+        """One pass with the log's state (``logrules.Rules().state``), the
+        events this pass raised, and the optional active ``.S`` ``seq_table``."""
         now = self.clock()
         if not self._recovered:
             self._recover(st, now)
+        if (self.t is None and st.sequence_on == 1 and self.seq_id is not None
+                and self.seq_state == "running"):
+            self._maybe_reattach(st, now, seq_table=seq_table)
         if self.t is not None:
             self._abort_queue(st, now)           # v9.5.2: a queued abort, once its time comes
             q = (self.t or {}).get("abort_queued")
@@ -448,7 +456,7 @@ class SeqRunner:
                 rows, kinds = seqtable.write_block(self.cmd, [run] + table)
                 written = True
                 self._drop_pending()    # the table holds this block now, not rows left before
-                self._set_last(rows, kinds)
+                self._set_last(rows, kinds, seq=seq, hub_rows=[run] + table)
                 seqtable.check_second_table(self.cmd)
                 seqtable.check_ready(self.cmd, run["instrument_name"])   # again, right before
         except (seqtable.TableError, CmdError) as exc:
@@ -495,7 +503,8 @@ class SeqRunner:
                   "broken": False, "drain": False, "start_unsure": unsure,
                   "pause_unsure_at": None, "stop_at": None, "edited": False,
                   "collisions_before": getattr(st, "edit_collisions", 0),
-                  "collisions": None}           # the baseline: when the sequence shows on
+                  "collisions": None,           # the baseline: when the sequence shows on
+                  "rev": self.seq_rev}
         self._save()
         if not unsure:
             self._report(run, "started")
@@ -511,8 +520,76 @@ class SeqRunner:
             return None
         return last if isinstance(last, dict) and isinstance(last.get("rows"), list) else None
 
-    def _set_last(self, rows, kinds):
+    def _last_meta(self):
+        raw = self.ledger.get_kv(KV_LAST_META)
+        try:
+            meta = json.loads(raw) if raw else None
+        except ValueError:
+            return None
+        return meta if isinstance(meta, dict) and isinstance(meta.get("rows"), list) else None
+
+    def _set_last(self, rows, kinds, seq=None, hub_rows=None):
         self.ledger.set_kv(KV_LAST, json.dumps({"rows": rows, "kinds": kinds}))
+        if seq is not None and hub_rows is not None:
+            meta_rows = [
+                {k: r[k] for k in ("id", "vial", "data_file", "name", "kind") if k in r}
+                for r in hub_rows
+            ]
+            self.ledger.set_kv(KV_LAST_META, json.dumps({"seq": seq, "rows": meta_rows}))
+
+    def _maybe_reattach(self, st, now, seq_table=None):
+        """Re-attach ``self.t`` when ChemStation is running our last-written block
+        for ``self.seq_id`` (exact case-insensitive ``data_file`` match only, so an
+        unrelated PC sequence is never adopted)."""
+        meta = self._last_meta()
+        if meta is None or meta.get("seq") != self.seq_id:
+            return False
+        curr_df = (seq_table or {}).get("curr_data_file") if isinstance(seq_table, dict) else None
+        if not curr_df:
+            df_at = getattr(st, "data_file_at", None)
+            seq_since = getattr(st, "seq_since", None)
+            if df_at is None or seq_since is None or df_at >= seq_since:
+                curr_df = getattr(st, "data_file", None)
+        if not curr_df:
+            return False
+        base = str(curr_df).strip()
+        if base.upper().endswith(".D"):
+            base = base[:-2].strip()
+        if not base:
+            return False
+        target = base.casefold()
+        rows = meta["rows"]
+        idx = next((i for i, r in enumerate(rows)
+                    if isinstance(r, dict) and isinstance(r.get("data_file"), str)
+                    and r["data_file"].strip().casefold() == target), None)
+        if idx is None:
+            return False
+        self.t = {
+            "seq": meta["seq"],
+            "rows": rows,
+            "injected": idx + 1,
+            "in_run": st.acq_status in RUNNING,
+            "seq_seen": True,
+            "since": now,
+            "pause_sent": False,
+            "stopping": False,
+            "last_inj": _iso(st.last_injection),
+            "expect": None,
+            "aborted_by": None,
+            "broken": False,
+            "drain": False,
+            "start_unsure": False,
+            "pause_unsure_at": None,
+            "stop_at": None,
+            "edited": False,
+            "collisions_before": getattr(st, "edit_collisions", 0),
+            "collisions": getattr(st, "edit_collisions", 0),
+            "rev": self.seq_rev,
+        }
+        self._save()
+        log.info("sequence %s: re-attached to ChemStation block at row %d/%d (%s)",
+                 self.seq_id, idx + 1, len(rows), base)
+        return True
 
     def _is_last(self):
         last = self._last()
@@ -778,21 +855,25 @@ class SeqRunner:
             self._injected(st)
         self._pending_data_file(st)
         if t["in_run"] and st.acq_status not in RUNNING and st.acq_since is not None \
-                and _iso(st.acq_since) >= t["last_inj"]:
+                and (t["last_inj"] is None or _iso(st.acq_since) >= t["last_inj"]):
             self._end_row("ended")
         if st.sequence_on != 1:
             return self._ended(st)
-        if t["stopping"] and t.get("stop_at") is not None and now - t["stop_at"] > STOP_WAIT_S \
-                and not t.get("stop_stuck"):
-            dlg = self.dialog_fn()
-            if dlg:
-                # A modal prompt (e.g. GC-1's "return the vial?") blocks CP anyway: don't
-                # spam extra StopMethod commands; tell the operator so they can answer it
-                self._stop_stuck(t, why=STOP_DIALOG_STUCK % _dialog_phrase(dlg))
-            elif t.get("stop_tries", 1) >= STOP_TRIES:
-                self._stop_stuck(t)                     # round 3, B6: no retry storm
-            else:
-                t["stopping"] = False                   # the log never showed it stopped: again
+        if t["stopping"] and t.get("stop_at") is not None and not t.get("stop_stuck"):
+            elapsed = now - t["stop_at"]
+            if elapsed >= STOP_DIALOG_CHECK_S:
+                dlg = self.dialog_fn()
+                if dlg:
+                    # A modal prompt (e.g. GC-1's "return the vial?") blocks CP anyway: don't
+                    # wait 5 min or spam StopMethod; alert the operator in 15 s
+                    why = STOP_DIALOG_STUCK % _dialog_phrase(dlg)
+                    self._stop_stuck(t, why=why)
+                    self.outbox.add_events([{"at": now, "kind": "error", "detail": why}])
+                elif elapsed > STOP_WAIT_S:
+                    if t.get("stop_tries", 1) >= STOP_TRIES:
+                        self._stop_stuck(t)             # round 3, B6: no retry storm
+                    else:
+                        t["stopping"] = False           # the log never showed it stopped: again
         if t.get("pause_unsure_at") is not None:
             if getattr(st, "pausing", False):          # the log: "HandleGMPause PAUSESTATE1"
                 t["pause_unsure_at"] = None
@@ -803,9 +884,17 @@ class SeqRunner:
             t["edited"] = True                  # review fix 10: a person edited the table
             self._save()
             log.warning("sequence %s: ChemStation's table was edited during the block", t["seq"])
+        if (self.seq_rev is not None and t.get("rev") is not None
+                and self.seq_rev != t["rev"] and self.seq_id == t["seq"]
+                and not t.get("reload_block")):
+            t["reload_block"] = True
+            self._save()
+            log.info("sequence %s: revision changed (%s -> %s); draining block after current run",
+                     t["seq"], t["rev"], self.seq_rev)
         if t.get("aborted_by") and not t["stopping"]:
             self._stop("the hub's abort, again", now)    # B6: at most STOP_TRIES in all
         elif (t.get("drain") or t.get("edited") or t.get("paused_for_hub")
+                or t.get("reload_block")
                 or self.seq_id != t["seq"] or self.seq_state == "paused"):
             if self.seq_state == "paused" and not t.get("paused_for_hub"):
                 # v10.3.2: once a hub pause is acted on mid-block (the operator may remove or
@@ -817,6 +906,7 @@ class SeqRunner:
             if (st.acq_status in RUNNING or t["in_run"]) and not getattr(st, "paused", False):
                 self._pause("the agent restarted" if t.get("drain")
                             else "the table was edited at the PC" if t.get("edited")
+                            else "the hub updated the sequence" if t.get("reload_block")
                             else "the hub paused the sequence" if (self.seq_state == "paused"
                                                                    or t.get("paused_for_hub"))
                             else "the hub's sequence is no longer active", now)

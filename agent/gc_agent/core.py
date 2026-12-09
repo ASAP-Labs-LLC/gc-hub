@@ -572,8 +572,9 @@ class Agent:
             self.bridge.set_sequence(sid)
             self.bridge.set_stuck_minutes(stuck)
         if self.logbridge is not None:
+            rev = seq.get("rev") if isinstance(seq, dict) and sid is not None else None
             self.logbridge.set_stuck_minutes(stuck)
-            self.logbridge.set_sequence(sid, state)
+            self.logbridge.set_sequence(sid, state, rev=rev)
 
     def _try_update(self, now):
         """The hourly or sha-mismatch self-update, never while a ChemStation

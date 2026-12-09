@@ -501,19 +501,34 @@
         }
         const observed = RV ? RV.csObservedRuns(cs, nowMs) : [];
         const seenVials = new Set();
+        const nameByVial = new Map();
         if (!hadCells) {
+            const byVial = new Map();
             for (const r of observed) {
                 if (!Number.isInteger(r.vial) || r.vial < 1 || r.vial > size) continue;
-                seenVials.add(r.vial);
-                const st = r.state === 'running' ? 'running' : (r.state === 'failed' ? 'problem' : 'done');
-                const label = r.dataFile || ('Vial ' + r.vial);
+                if (!byVial.has(r.vial)) byVial.set(r.vial, []);
+                byVial.get(r.vial).push(r);
+            }
+            for (const [vial, list] of byVial) {
+                seenVials.add(vial);
+                const pick = list.find(r => r.state === 'running')
+                    || list.find(r => r.state === 'failed')
+                    || list.filter(r => r.state === 'ended').pop()
+                    || list.find(r => r.state === 'waiting')
+                    || list[list.length - 1];
+                const st = pick.state === 'running' ? 'running'
+                    : (pick.state === 'failed' ? 'problem' : (pick.state === 'waiting' ? 'waiting' : 'done'));
+                const kind = pick.kind === 'blank' || pick.kind === 'qc' || pick.kind === 'cal' ? pick.kind : null;
+                const label = pick.name || pick.dataFile || ('Vial ' + vial);
+                nameByVial.set(vial, label);
                 const stateWord = st === 'running' ? 'Running at ChemStation'
-                    : (st === 'problem' ? 'Stopped / error' : 'Done');
-                const when = r.endMs ? ' · ended ' + SL.clock12(r.endMs)
-                    : (r.startMs && st === 'running' ? ' · since ' + SL.clock12(r.startMs) : '');
-                map.set(r.vial, {
-                    vial: r.vial, state: st, kind: null,
-                    text: 'Vial ' + r.vial + ': ' + label + ', ' + stateWord.toLowerCase(),
+                    : (st === 'problem' ? 'Stopped / error' : (st === 'waiting' ? 'Queued at ChemStation' : 'Done'));
+                const when = st === 'waiting' && pick.startMs ? ' · starts ~' + SL.clock12(pick.startMs)
+                    : (pick.endMs && !pick.estimatedTime ? ' · ended ' + SL.clock12(pick.endMs)
+                        : (pick.startMs && st === 'running' ? ' · since ' + SL.clock12(pick.startMs) : ''));
+                map.set(vial, {
+                    vial, state: st, kind,
+                    text: 'Vial ' + vial + ': ' + label + ', ' + stateWord.toLowerCase(),
                     lines: [label, stateWord + when], href: null,
                 });
             }
@@ -523,7 +538,7 @@
             seenVials.add(ar.vial);
             nextCurrent = ar.vial;
             const prev = map.get(ar.vial) || { vial: ar.vial, kind: null, href: null };
-            const label = ar.dataFile || (prev.lines && prev.lines[0] && prev.lines[0] !== 'Empty' ? prev.lines[0] : 'Vial ' + ar.vial);
+            const label = nameByVial.get(ar.vial) || ar.dataFile || (prev.lines && prev.lines[0] && prev.lines[0] !== 'Empty' ? prev.lines[0] : 'Vial ' + ar.vial);
             map.set(ar.vial, Object.assign({}, prev, {
                 vial: ar.vial, state: 'running',
                 text: 'Vial ' + ar.vial + ': ' + label + ', running at ChemStation',

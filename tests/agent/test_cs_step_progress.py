@@ -35,11 +35,12 @@ def test_the_words_name_the_phase_the_caller_gives(tmp_path, clock):
 
 def test_commands_say_how_many_have_gone_in(tmp_path, clock):
     pc, link, said = _link(tmp_path, clock)
-    cmds = [cb.set_text(1 + i % 60, "SampleName", "N%d" % i) for i in range(45)]
-    with link.phase("Writing the test table", "command", 45):
+    total = ml.BATCH_C + 25
+    cmds = [cb.set_text(1 + i % 60, "SampleName", "N%d" % i) for i in range(total)]
+    with link.phase("Writing the test table", "command", total):
         link.send_many(cmds)
-    assert said[-1] == "Writing the test table: 45 of 45 commands"
-    assert "Writing the test table: 20 of 45 commands" in said
+    assert said[-1] == "Writing the test table: %d of %d commands" % (total, total)
+    assert "Writing the test table: %d of %d commands" % (ml.BATCH_C, total) in said
 
 
 def test_no_progress_hook_says_nothing_and_changes_nothing(tmp_path, clock):

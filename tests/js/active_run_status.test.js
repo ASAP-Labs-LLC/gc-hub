@@ -163,4 +163,84 @@ module.exports = (t) => {
     });
     t.eq(ovHub.active, false);
     t.eq(ovHub.current, 3);
+
+    // 7. v10.4.0: Passive .S seq_table populates past, running, AND upcoming waiting vials with real names + ETA
+    const tableCs = mkCs({
+        sequence_on: 1, pc_run: 'sequence', pc_data_file: null, vial: 46, method: 'SIMDISTB.M',
+        expected_run_min: 12.0,
+        seq_runs: [
+            { line: 45, vial: 45, started_at: wall(GC - 16 * 60000), ended_at: wall(GC - 4 * 60000), data_file: 'GC2_R000168', state: 'ended' },
+            { line: 46, vial: 46, started_at: wall(GC - 4 * 60000), ended_at: null, data_file: 'GC2_R000169', state: 'running' },
+        ],
+        seq_table: {
+            name: 'DEF_GC1', current_line: 46, total: 4, curr_data_file: 'GC2_R000169',
+            rows: [
+                { line: 1, vial: 1, name: 'BLANK', data_file: 'GC2_R000125', inj: 1, kind: 'blank', state: 'ended' },
+                { line: 45, vial: 45, name: '26-1197', data_file: 'GC2_R000168', inj: 1, kind: 'sample', state: 'ended' },
+                { line: 46, vial: 46, name: '26-1198', data_file: 'GC2_R000169', inj: 1, kind: 'sample', state: 'running' },
+                { line: 47, vial: 47, name: '26-1199', data_file: 'GC2_R000170', inj: 1, kind: 'sample', state: 'waiting' },
+            ],
+        },
+    });
+    const obsTable = RV.csObservedRuns(tableCs, NOW);
+    t.eq(obsTable.length, 4);
+    t.eq(obsTable[0].state, 'ended');
+    t.eq(obsTable[0].name, 'BLANK');
+    t.eq(obsTable[0].kind, 'blank');
+    t.eq(obsTable[0].startMs < obsTable[1].startMs, true);
+    t.eq(obsTable[2].state, 'running');
+    t.eq(obsTable[2].name, '26-1198');
+    t.eq(obsTable[3].state, 'waiting');
+    t.eq(obsTable[3].name, '26-1199');
+    t.eq(obsTable[3].startMs > NOW, true);
+
+    const tBlocks = RV.csTimelineBlocks(tableCs, NOW);
+    t.eq(tBlocks.map(b => b.state), ['done', 'done', 'running', 'waiting']);
+    t.eq(tBlocks[0].text, 'Blank');
+    t.eq(tBlocks[2].text, '26-1198');
+    t.eq(tBlocks[3].text, '26-1199');
+
+    const tEta = RV.csTimelineEta(tableCs, NOW, 12);
+    t.eq(tEta.done, 2);
+    t.eq(tEta.running, 1);
+    t.eq(tEta.left, 1);
+    t.eq(tEta.total, 4);
+    t.eq(tEta.hasTable, true);
+    t.eq(tEta.finishAtMs > NOW + 15 * 60000, true);
+    const tCap = RV.csTimelineCaption(tBlocks, tableCs, NOW, 12);
+    t.eq(tCap.includes('3 of 4 runs'), true);
+    t.eq(tCap.includes('last run ends ~'), true);
+
+    const ovTable = T.overlayChemstationTray([], null, {
+        rack: { tray_size: 50 }, cs: tableCs, agentLive: true, nowMs: NOW, hubInFlight: false,
+    });
+    t.eq(ovTable.cells.find(c => c.vial === 1).state, 'done');
+    t.eq(ovTable.cells.find(c => c.vial === 1).kind, 'blank');
+    t.eq(ovTable.cells.find(c => c.vial === 46).state, 'running');
+    t.eq(ovTable.cells.find(c => c.vial === 46).lines[0], '26-1198');
+    t.eq(ovTable.cells.find(c => c.vial === 47).state, 'waiting');
+    t.eq(ovTable.cells.find(c => c.vial === 47).lines[0], '26-1199');
+
+    // 8. v10.4.0: ALS abort-wait / sample-overlap warning
+    const okAls = mkCs({
+        als_info: { method: 'SIMDISTB.M', post_washes_a: 2, post_washes_b: 2, sample_overlap: false, recommended_abort_wait_s: 45 },
+    });
+    t.eq(RV.alsWarning(okAls, { abort_wait_s: 60 }), null);
+
+    const shortAls = mkCs({
+        als_info: { method: 'SIMDISTB.M', post_washes_a: 5, post_washes_b: 5, sample_overlap: false, recommended_abort_wait_s: 75 },
+    });
+    const wShort = RV.alsWarning(shortAls, { abort_wait_s: 60 });
+    t.eq(wShort.shortWait, true);
+    t.eq(wShort.sampleOverlap, false);
+    t.eq(wShort.text.includes('10 post-injection washes'), true);
+    t.eq(wShort.text.includes('75 s'), true);
+
+    const overlapAls = mkCs({
+        als_info: { method: 'SIMDISTB.M', post_washes_a: 2, post_washes_b: 2, sample_overlap: true, recommended_abort_wait_s: 45 },
+    });
+    const wOverlap = RV.alsWarning(overlapAls, { abort_wait_s: 60 });
+    t.eq(wOverlap.sampleOverlap, true);
+    t.eq(wOverlap.shortWait, false);
+    t.eq(wOverlap.text.includes('Sample Overlap'), true);
 };

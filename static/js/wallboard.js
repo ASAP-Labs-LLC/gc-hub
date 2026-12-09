@@ -1,0 +1,328 @@
+/* wallboard.js: Lab Wallboard (/wallboard).
+
+   Loads /api/instruments via GCShell.getJSON, mounts GCTray.mount per enabled
+   GC (reused across redraws so tray rotation & timers stay intact), subscribes
+   to GCLiveAdapter for real-time agent and ChemStation updates, ticks the
+   header clock and card badges/stages every 1 s, refreshes instruments every
+   15 s, and wires the Fullscreen toggle. Text-only DOM (no HTML sinks). */
+(function () {
+    'use strict';
+
+    const S = window.GCShell;
+    const WL = window.GCWallboardLogic;
+    if (!S || !WL) return;
+
+    const h = S.h;
+    const $ = (id) => document.getElementById(id);
+    const enc = encodeURIComponent;
+
+    document.body.classList.add('wb-body');
+
+    let instruments = [];
+    const agents = {};           // iid -> merged live agent object
+    const cards = new Map();     // iid -> { el, statePill, stateGlyph, stateLabel, qcPill, prompt, promptText, stageBox, stageText, stageBar, stageFill, detail, statToday, statHeld }
+    const samplers = new Map();  // iid -> mounted GCTray host div
+
+    function chemstationMap() {
+        if (window.GCLive && typeof window.GCLive.chemstation === 'function') {
+            return window.GCLive.chemstation() || {};
+        }
+        return {};
+    }
+
+    function mergedInstrument(inst) {
+        const a = agents[inst.id] || inst.agent || null;
+        return Object.assign({}, inst, { agent: a });
+    }
+
+    function pillClassForTone(tone) {
+        if (tone === 'run') return 'pill wb-state-pill run';
+        if (tone === 'held') return 'pill wb-state-pill held';
+        if (tone === 'error') return 'pill wb-state-pill error';
+        return 'pill wb-state-pill';
+    }
+
+    function glyphForTone(tone, live) {
+        if (!live) return 'error';
+        if (tone === 'run') return 'working';
+        if (tone === 'held') return 'held';
+        if (tone === 'error') return 'error';
+        return 'final';
+    }
+
+    function samplerFor(inst) {
+        let host = samplers.get(inst.id);
+        if (!host) {
+            host = h('div', { className: 'wb-tray-host', 'data-testid': 'wallboard-tray', 'data-tray': inst.id });
+            samplers.set(inst.id, host);
+            if (window.GCTray && typeof window.GCTray.mount === 'function') {
+                window.GCTray.mount(host, { iid: inst.id, name: inst.name });
+            }
+        }
+        return host;
+    }
+
+    function buildCard(inst) {
+        const runHref = '/instruments/' + enc(inst.id) + '/run';
+        const stateGlyph = h('span', { className: 'glyph never', 'aria-hidden': 'true' });
+        const stateLabel = h('span', { text: 'Loading…' });
+        const statePill = h('span', { className: 'pill wb-state-pill', 'data-testid': 'wb-state-pill' }, stateGlyph, stateLabel);
+        const qcPill = h('span', { className: 'pill wb-qc-pill', 'data-testid': 'wb-qc-pill', hidden: true });
+
+        const promptText = h('span', { className: 'wb-prompt-text' });
+        const prompt = h('div', { className: 'wb-prompt', 'data-testid': 'wb-prompt', role: 'alert', hidden: true },
+            h('span', { className: 'wb-prompt-ic', 'aria-hidden': 'true', text: '!' }),
+            promptText);
+
+        const stageText = h('p', { className: 'wb-stage-text', 'data-testid': 'wb-stage-text' });
+        const stageFill = h('span', {});
+        const stageBar = h('div', {
+            className: 'wb-bar',
+            role: 'progressbar',
+            'aria-label': 'Current run progress',
+            'aria-valuemin': 0,
+            'aria-valuemax': 100,
+            hidden: true,
+        }, stageFill);
+        const stageBox = h('div', { className: 'wb-stage', 'data-testid': 'wb-stage', hidden: true }, stageText, stageBar);
+
+        const detail = h('p', { className: 'wb-detail', 'data-testid': 'wb-detail' });
+        const statToday = h('b', { text: '0' });
+        const statHeld = h('b', { text: '0' });
+
+        const trayWrap = h('div', { className: 'wb-tray-wrap' }, samplerFor(inst));
+        const info = h('div', { className: 'wb-info' }, stageBox, detail);
+
+        const el = h('article', {
+            className: 'card wb-card',
+            'data-testid': 'wallboard-card',
+            'data-instrument': inst.id,
+            'data-tone': 'idle',
+        },
+            h('header', { className: 'wb-head' },
+                h('h2', { className: 'wb-name' }, h('a', { href: runHref, text: inst.name || inst.id })),
+                h('div', { className: 'wb-badges' }, statePill, qcPill)),
+            prompt,
+            h('div', { className: 'wb-body' }, trayWrap, info),
+            h('footer', { className: 'wb-foot' },
+                h('span', { className: 'wb-stat' }, statToday, ' samples today'),
+                h('span', { className: 'wb-stat' }, statHeld, ' held'),
+                h('span', { className: 'spacer' }),
+                h('a', { className: 'link', href: runHref, text: 'Run page' })));
+
+        const rec = {
+            el, statePill, stateGlyph, stateLabel, qcPill,
+            prompt, promptText, stageBox, stageText, stageBar, stageFill,
+            detail, statToday, statHeld,
+        };
+        cards.set(inst.id, rec);
+        return rec;
+    }
+
+    function updateCard(inst, nowMs) {
+        const rec = cards.get(inst.id);
+        if (!rec) return;
+        const merged = mergedInstrument(inst);
+        const cs = chemstationMap()[inst.id] || null;
+        const model = WL.cardModel(merged, cs, nowMs);
+        const stage = WL.stageProgress(cs, model.live, nowMs);
+
+        rec.el.dataset.tone = model.tone;
+        rec.statePill.className = pillClassForTone(model.tone);
+        rec.stateGlyph.className = 'glyph ' + glyphForTone(model.tone, model.live);
+        if (rec.stateLabel.textContent !== model.badge) rec.stateLabel.textContent = model.badge;
+
+        if (model.qcBadge) {
+            rec.qcPill.hidden = false;
+            rec.qcPill.className = 'pill wb-qc-pill' + (model.qcBadge.tone ? ' ' + model.qcBadge.tone : '');
+            if (rec.qcPill.textContent !== model.qcBadge.text) rec.qcPill.textContent = model.qcBadge.text;
+        } else {
+            rec.qcPill.hidden = true;
+            rec.qcPill.textContent = '';
+        }
+
+        if (model.promptWarning) {
+            rec.prompt.hidden = false;
+            if (rec.promptText.textContent !== model.promptWarning) rec.promptText.textContent = model.promptWarning;
+        } else {
+            rec.prompt.hidden = true;
+            rec.promptText.textContent = '';
+        }
+
+        if (stage && stage.text) {
+            rec.stageBox.hidden = false;
+            if (rec.stageText.textContent !== stage.text) rec.stageText.textContent = stage.text;
+            if (typeof stage.fraction === 'number') {
+                const pct = Math.round(stage.fraction * 100);
+                rec.stageBar.hidden = false;
+                rec.stageFill.style.width = pct + '%';
+                rec.stageBar.setAttribute('aria-valuenow', String(pct));
+            } else {
+                rec.stageBar.hidden = true;
+            }
+        } else {
+            rec.stageBox.hidden = true;
+        }
+
+        if (rec.detail.textContent !== model.detail) rec.detail.textContent = model.detail;
+        rec.statToday.textContent = String(inst.today || 0);
+        rec.statHeld.textContent = String(inst.held || 0);
+    }
+
+    function renderGrid() {
+        const grid = $('wb-grid');
+        const status = $('wb-status');
+        if (!grid) return;
+        const enabled = WL.enabledInstruments(instruments);
+        grid.setAttribute('aria-busy', 'false');
+        if (!enabled.length) {
+            grid.replaceChildren();
+            if (status) {
+                status.textContent = 'No enabled instruments configured yet.';
+                status.hidden = false;
+            }
+            return;
+        }
+        if (status) status.hidden = true;
+
+        const nowMs = Date.now();
+        const nodes = [];
+        for (const inst of enabled) {
+            let rec = cards.get(inst.id);
+            if (!rec) rec = buildCard(inst);
+            updateCard(inst, nowMs);
+            nodes.push(rec.el);
+        }
+        // Only reorder/replace DOM children when the enabled GC list changed
+        const currentIds = Array.from(grid.children).map(el => el.dataset.instrument);
+        const nextIds = enabled.map(i => i.id);
+        if (currentIds.length !== nextIds.length || currentIds.some((id, idx) => id !== nextIds[idx])) {
+            grid.replaceChildren(...nodes);
+        }
+    }
+
+    function updateHeaderClockAndLive() {
+        const nowMs = Date.now();
+        const clock = $('wb-clock');
+        if (clock) clock.textContent = WL.formatClock(nowMs);
+
+        const dot = $('wb-live-dot');
+        const text = $('wb-live-text');
+        if (dot && text && window.GCLiveAdapter) {
+            const st = window.GCLiveAdapter.status();
+            if (st && st.connected) {
+                dot.dataset.state = 'live';
+                text.textContent = 'Live';
+            } else if (st && st.error) {
+                dot.dataset.state = 'error';
+                text.textContent = 'Reconnecting…';
+            } else {
+                dot.dataset.state = 'connecting';
+                text.textContent = 'Connecting…';
+            }
+        }
+    }
+
+    function tick() {
+        updateHeaderClockAndLive();
+        if (document.hidden) return;
+        const nowMs = Date.now();
+        for (const inst of WL.enabledInstruments(instruments)) {
+            updateCard(inst, nowMs);
+        }
+    }
+
+    let loading = false;
+    async function loadInstruments(background) {
+        if (loading) return;
+        loading = true;
+        try {
+            const r = await S.getJSON('/api/instruments', background === true);
+            if (r.status === 200 && r.body && Array.isArray(r.body.instruments)) {
+                instruments = r.body.instruments;
+                const readAt = Date.now();
+                for (const inst of instruments) {
+                    if (inst.agent) {
+                        agents[inst.id] = Object.assign({}, agents[inst.id] || {}, inst.agent, { read_at: readAt });
+                    }
+                }
+                renderGrid();
+            } else if (!instruments.length) {
+                const status = $('wb-status');
+                if (status) {
+                    status.textContent = (r.body && r.body.error) || ('Could not load instruments (HTTP ' + r.status + ').');
+                    status.hidden = false;
+                }
+            }
+        } catch (e) {
+            if (!instruments.length) {
+                const status = $('wb-status');
+                if (status) {
+                    status.textContent = "The hub can't be reached (" + ((e && e.message) || 'no answer') + ').';
+                    status.hidden = false;
+                }
+            }
+        } finally {
+            loading = false;
+        }
+    }
+
+    let reloadTimer = null;
+    function reloadSoon() {
+        clearTimeout(reloadTimer);
+        reloadTimer = setTimeout(() => loadInstruments(true), 300);
+    }
+
+    function onLive(update) {
+        const readAt = Date.now();
+        for (const a of (update && update.agents) || []) {
+            const old = agents[a.instrument_id] || {};
+            agents[a.instrument_id] = Object.assign({}, old, a, {
+                state: a.status !== undefined ? a.status : old.state,
+                read_at: typeof a.read_at === 'number' ? a.read_at : readAt,
+            });
+        }
+        if (update && (update.reset || (update.instruments && update.instruments.length))) {
+            reloadSoon();
+        }
+        tick();
+    }
+
+    // Fullscreen toggle
+    function syncFullscreenButton() {
+        const btn = $('wb-fullscreen');
+        if (!btn) return;
+        const active = !!document.fullscreenElement;
+        btn.textContent = active ? 'Exit fullscreen' : 'Fullscreen';
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+
+    const fsBtn = $('wb-fullscreen');
+    if (fsBtn) {
+        if (!document.documentElement.requestFullscreen) {
+            fsBtn.hidden = true;
+        } else {
+            fsBtn.addEventListener('click', () => {
+                if (document.fullscreenElement) {
+                    if (document.exitFullscreen) document.exitFullscreen().catch(() => {});
+                } else {
+                    document.documentElement.requestFullscreen().catch(() => {});
+                }
+            });
+            document.addEventListener('fullscreenchange', syncFullscreenButton);
+            syncFullscreenButton();
+        }
+    }
+
+    if (window.GCLiveAdapter) {
+        window.GCLiveAdapter.subscribe(onLive);
+    }
+    updateHeaderClockAndLive();
+    loadInstruments(false);
+
+    // 1 s clock & live stage/badge tick; 15 s background instruments refresh
+    setInterval(tick, 1000);
+    setInterval(() => { if (!document.hidden) loadInstruments(true); }, 15000);
+
+    window.GCWallboard = { reload: () => loadInstruments(false), tick };
+})();

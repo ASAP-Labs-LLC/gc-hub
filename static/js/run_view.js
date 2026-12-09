@@ -1303,21 +1303,137 @@
         return parsed;
     }
 
-    /** v10.3.2: runs observed in ChemStation's active sequence or single run (even when
-        not initiated by GC Hub), normalised to browser epoch ms with zero clock skew. */
+    function _inferCsKind(name, sampleType) {
+        if (sampleType === 1) return 'cal';
+        const s = String(name || '').trim().toUpperCase();
+        if (!s) return 'sample';
+        if (s === 'BLANK' || s.startsWith('BLANK ') || s.startsWith('BLANK_') || s.startsWith('BLANK-') || s === 'BLK') return 'blank';
+        if (s === 'CAL' || s.startsWith('CAL ') || s.startsWith('CAL_') || s.startsWith('CAL-') || s.startsWith('CALIB')) return 'cal';
+        if (s === 'QC' || s.startsWith('QC ') || s.startsWith('QC_') || s.startsWith('QC-')) return 'qc';
+        return 'sample';
+    }
+    function _normDf(df) {
+        return typeof df === 'string' && df.trim() ? df.trim().replace(/\.D$/i, '') : null;
+    }
+
+    /** v10.3.2 / v10.4.0: runs in ChemStation's active sequence or single run (even when
+        not initiated by GC Hub), normalised to browser epoch ms with zero clock skew.
+        Prefers passive .S seq_table rows (all past, current, and upcoming vials with real
+        sample names) merged with HPCORELOG seq_runs timestamps; falls back to seq_runs. */
     function csObservedRuns(cs, nowMs) {
         const ar = activeChemstationRun(cs, nowMs);
         if (!ar) return [];
         const b = cs.block;
         const offset = _gcClockOffsetMs(cs, nowMs);
         const raw = Array.isArray(b.seq_runs) ? b.seq_runs : [];
+        const expMin = typeof b.expected_run_min === 'number' && b.expected_run_min > 0 ? b.expected_run_min : SL.DEFAULT_CYCLE_MIN;
+        const cycMs = SL.cycleOf(expMin) * 60000;
+        const el = runElapsedS(cs, nowMs);
+        const fallbackCurStart = el !== null ? Math.round(nowMs - el * 1000) : nowMs;
+
+        const stTable = b.seq_table && typeof b.seq_table === 'object' && Array.isArray(b.seq_table.rows) && b.seq_table.rows.length
+            ? b.seq_table : null;
+        if (stTable) {
+            const byLine = new Map();
+            const byDf = new Map();
+            for (let i = 0; i < raw.length; i++) {
+                const r = raw[i];
+                if (!r || typeof r !== 'object') continue;
+                const line = Number.isInteger(r.line) && r.line > 0 ? r.line : null;
+                if (line !== null) byLine.set(line, r);
+                const df = _normDf(r.data_file);
+                if (df) byDf.set(df.toLowerCase(), r);
+            }
+            const tRows = stTable.rows.filter(r => r && typeof r === 'object');
+            let curLine = Number.isInteger(stTable.current_line) && stTable.current_line > 0 ? stTable.current_line : null;
+            if (curLine === null) {
+                const currDf = _normDf(stTable.curr_data_file) || _normDf(ar.dataFile);
+                if (currDf) {
+                    const hit = tRows.find((r, i) => {
+                        const rdf = _normDf(r.data_file);
+                        return rdf && rdf.toLowerCase() === currDf.toLowerCase();
+                    });
+                    if (hit) curLine = Number.isInteger(hit.line) && hit.line > 0 ? hit.line : (tRows.indexOf(hit) + 1);
+                }
+            }
+            if (curLine === null && Number.isInteger(b.seq_line) && b.seq_line > 0) curLine = b.seq_line;
+            if (curLine === null && ar.vial !== null) {
+                const hit = tRows.find(r => r.vial === ar.vial && r.state === 'running') || tRows.find(r => r.vial === ar.vial);
+                if (hit) curLine = Number.isInteger(hit.line) && hit.line > 0 ? hit.line : (tRows.indexOf(hit) + 1);
+            }
+            const out = [];
+            for (let i = 0; i < tRows.length; i++) {
+                const r = tRows[i];
+                const line = Number.isInteger(r.line) && r.line > 0 ? r.line : (i + 1);
+                const vial = Number.isInteger(r.vial) ? r.vial : null;
+                const df = _normDf(r.data_file);
+                const obs = byLine.get(line) || (df ? byDf.get(df.toLowerCase()) : null) || null;
+                let st;
+                if (obs && obs.state === 'failed') st = 'failed';
+                else if (curLine !== null && line === curLine) st = 'running';
+                else if (r.state === 'ended' || r.state === 'running' || r.state === 'waiting' || r.state === 'failed') st = r.state;
+                else if (obs) st = obs.state === 'running' || obs.state === 'failed' ? obs.state : 'ended';
+                else if (curLine !== null) st = line < curLine ? 'ended' : 'waiting';
+                else st = 'waiting';
+                const rawName = typeof r.name === 'string' && r.name.trim() ? r.name.trim() : null;
+                const kind = ['blank', 'qc', 'cal', 'sample', 'test'].includes(r.kind) ? r.kind : _inferCsKind(rawName, r.sample_type);
+                const obsStart = obs ? _gcLocalToMs(obs.started_at, offset) : null;
+                const obsEnd = obs ? _gcLocalToMs(obs.ended_at, offset) : null;
+                const obsDf = obs ? _normDf(obs.data_file) : null;
+                out.push({
+                    id: -line, position: line, vial,
+                    name: rawName || df || obsDf || (vial !== null ? 'Vial ' + vial : 'Run ' + line),
+                    dataFile: df || obsDf, kind, state: st,
+                    startMs: st === 'running' ? (obsStart !== null ? obsStart : fallbackCurStart) : obsStart,
+                    endMs: st === 'running' ? null : obsEnd,
+                    estimatedTime: false,
+                });
+            }
+            // Anchor earliest known timestamp (or current running row) and backfill/project missing times
+            let anchorIdx = out.findIndex(r => r.startMs !== null);
+            let curIdx = out.findIndex(r => r.state === 'running');
+            if (anchorIdx < 0) {
+                anchorIdx = curIdx >= 0 ? curIdx : 0;
+                if (out[anchorIdx]) {
+                    out[anchorIdx].startMs = fallbackCurStart;
+                    out[anchorIdx].estimatedTime = out[anchorIdx].state !== 'running';
+                }
+            }
+            const anchorMs = out[anchorIdx] ? out[anchorIdx].startMs : nowMs;
+            for (let i = anchorIdx - 1; i >= 0; i--) {
+                if (out[i].startMs === null) {
+                    const nextStart = out[i + 1].startMs;
+                    out[i].startMs = nextStart - cycMs;
+                    if (out[i].endMs === null) out[i].endMs = nextStart;
+                    out[i].estimatedTime = true;
+                }
+            }
+            let planAt = curIdx >= 0
+                ? Math.max(nowMs, out[curIdx].startMs + cycMs)
+                : Math.max(nowMs, anchorMs + cycMs);
+            for (let i = 0; i < out.length; i++) {
+                if (out[i].state === 'waiting') {
+                    out[i].startMs = planAt;
+                    out[i].endMs = null;
+                    out[i].estimatedTime = true;
+                    planAt += cycMs;
+                } else if (out[i].startMs === null) {
+                    const prevEnd = i > 0 ? (out[i - 1].endMs || (out[i - 1].startMs + cycMs)) : anchorMs;
+                    out[i].startMs = prevEnd;
+                    if (out[i].state !== 'running' && out[i].endMs === null) out[i].endMs = prevEnd + cycMs;
+                    out[i].estimatedTime = true;
+                }
+            }
+            return out;
+        }
+
         const out = [];
         for (let i = 0; i < raw.length; i++) {
             const r = raw[i];
             if (!r || typeof r !== 'object') continue;
             const line = Number.isInteger(r.line) && r.line > 0 ? r.line : (i + 1);
             const vial = Number.isInteger(r.vial) ? r.vial : null;
-            const df = typeof r.data_file === 'string' && r.data_file ? r.data_file : null;
+            const df = _normDf(r.data_file);
             const st = r.state === 'running' || r.state === 'failed' ? r.state : 'ended';
             const startMs = _gcLocalToMs(r.started_at, offset);
             const endMs = _gcLocalToMs(r.ended_at, offset);
@@ -1326,26 +1442,52 @@
                 name: df || (vial !== null ? 'Vial ' + vial : 'Run ' + line),
                 dataFile: df, kind: 'gc', state: st,
                 startMs: startMs !== null ? startMs : nowMs,
-                endMs,
+                endMs, estimatedTime: false,
             });
         }
         // Fallback when seq_runs is empty (older agent, or waiting for first injection)
         if (!out.length) {
-            const el = runElapsedS(cs, nowMs);
-            const startMs = el !== null ? Math.round(nowMs - el * 1000) : nowMs;
             const line = Number.isInteger(b.seq_line) && b.seq_line > 0 ? b.seq_line : 1;
             out.push({
                 id: -line, position: line, vial: ar.vial,
                 name: ar.dataFile || (ar.vial !== null ? 'Vial ' + ar.vial : 'ChemStation run'),
                 dataFile: ar.dataFile, kind: 'gc', state: 'running',
-                startMs, endMs: null,
+                startMs: fallbackCurStart, endMs: null, estimatedTime: false,
             });
         }
         return out;
     }
 
-    /** v10.3.2: timeline blocks for a ChemStation sequence/run not owned by a hub sequence
-        (works directly with RV.timelineLayout). */
+    /** v10.4.0: ETA and counts for a ChemStation sequence/run (full ETA when .S seq_table is present). */
+    function csTimelineEta(cs, nowMs, cycleMin) {
+        const rows = csObservedRuns(cs, nowMs);
+        if (!rows.length) return null;
+        const b = cs && cs.block;
+        const expMin = b && typeof b.expected_run_min === 'number' && b.expected_run_min > 0 ? b.expected_run_min : null;
+        const cycMin = expMin || cycleMin || SL.DEFAULT_CYCLE_MIN;
+        const cycMs = SL.cycleOf(cycMin) * 60000;
+        const done = rows.filter(r => r.state === 'ended' || r.state === 'failed').length;
+        const running = rows.filter(r => r.state === 'running').length;
+        const left = rows.filter(r => r.state === 'waiting').length;
+        const total = rows.length;
+        const hasTable = !!(b && b.seq_table && Array.isArray(b.seq_table.rows) && b.seq_table.rows.length);
+        let finishAtMs = null;
+        if (running || left) {
+            const cur = rows.find(r => r.state === 'running');
+            const el = runElapsedS(cs, nowMs);
+            let curRemMs = 0;
+            if (cur) {
+                if (el !== null) curRemMs = Math.max(0, cycMs - el * 1000);
+                else curRemMs = Math.max(0, cycMs - Math.max(0, nowMs - cur.startMs));
+            }
+            finishAtMs = Math.round(nowMs + curRemMs + left * cycMs);
+        }
+        const seqName = (b && b.seq_table && typeof b.seq_table.name === 'string' && b.seq_table.name) || null;
+        return { done, running, left, total, finishAtMs, hasTable, seqName };
+    }
+
+    /** v10.3.2 / v10.4.0: timeline blocks for a ChemStation sequence/run not owned by a hub
+        sequence (works directly with RV.timelineLayout; includes upcoming .S vials). */
     function csTimelineBlocks(cs, nowMs, opts) {
         const rows = csObservedRuns(cs, nowMs);
         if (!rows.length) return [];
@@ -1354,16 +1496,24 @@
         const cycMin = expMin || (opts && opts.cycleMin) || SL.DEFAULT_CYCLE_MIN;
         const cycMs = SL.cycleOf(cycMin) * 60000;
         return rows.map(r => {
-            const state = r.state === 'running' ? 'running' : (r.state === 'failed' ? 'problem' : 'done');
+            const state = r.state === 'running' ? 'running'
+                : (r.state === 'failed' ? 'problem' : (r.state === 'waiting' ? 'waiting' : 'done'));
             const start = r.startMs;
             const end = r.endMs !== null && r.endMs > start ? r.endMs : start + cycMs;
-            const when = state === 'running' ? 'running since ' + clock12(start)
-                : (r.endMs !== null ? (state === 'problem' ? 'stopped ' : 'ended ') + clock12(r.endMs) : STATE_WORDS[state]);
-            const label = r.dataFile || (r.vial !== null ? 'Vial ' + r.vial : 'Run ' + r.position);
+            let when;
+            if (state === 'running') when = 'running since ' + clock12(start);
+            else if (state === 'waiting') when = 'starts ~' + clock12(start);
+            else if (r.endMs !== null && !r.estimatedTime) when = (state === 'problem' ? 'stopped ' : 'ended ') + clock12(r.endMs);
+            else when = STATE_WORDS[state];
+            const kind = r.kind === 'gc' ? 'sample' : r.kind;
+            const text = kind === 'qc' ? 'QC' : kind === 'blank' ? 'Blank' : kind === 'cal' ? 'CAL'
+                : (r.name || r.dataFile || (r.vial !== null ? 'Vial ' + r.vial : 'Run ' + r.position));
+            const label = BLOCK_LABELS[kind] || '';
+            const titleName = r.name || r.dataFile || ('Run ' + r.position);
             return {
-                id: r.id, kind: 'sample', label: '', state, start, end,
-                title: '#' + r.position + ' · ' + label + (r.vial !== null && r.dataFile ? ' · vial ' + r.vial : '') + ' · ' + when,
-                offline: false, leased: false, vial: r.vial, text: label, held: false, csLive: true,
+                id: r.id, kind, label, state, start, end,
+                title: '#' + r.position + ' · ' + titleName + (r.vial !== null ? ' · vial ' + r.vial : '') + ' · ' + when,
+                offline: false, leased: false, vial: r.vial, text, held: false, csLive: true,
             };
         });
     }
@@ -1376,16 +1526,56 @@
         return blocks.find(x => x.state === 'running') || blocks[blocks.length - 1];
     }
 
-    /** v10.3.2: caption under the timeline when showing a ChemStation-initiated sequence/run. */
-    function csTimelineCaption(blocks, cs, nowMs) {
+    /** v10.3.2 / v10.4.0: caption under the timeline when showing a ChemStation-initiated sequence/run. */
+    function csTimelineCaption(blocks, cs, nowMs, cycleMin) {
         const parts = ['now ' + clock12(nowMs)];
+        const eta = csTimelineEta(cs, nowMs, cycleMin);
         const done = (blocks || []).filter(b => b.state === 'done').length;
         const cur = (blocks || []).find(b => b.state === 'running');
         if (cur) parts.push((cur.vial !== null ? 'vial ' + cur.vial : cur.text) + ' running');
-        if (done > 0) parts.push(done + ' done');
+        if (eta && eta.hasTable) {
+            parts.push((eta.done + eta.running) + ' of ' + eta.total + ' runs');
+            if (eta.finishAtMs !== null) parts.push('last run ends ~' + SL.whenText(eta.finishAtMs, nowMs));
+        } else if (done > 0) {
+            parts.push(done + ' done');
+        }
         const b = cs && cs.block;
         if (b && typeof b.method === 'string' && b.method) parts.push(b.method);
         return parts.join(' → ');
+    }
+
+    /** v10.4.0: warn if the active ChemStation injector method's post-injection washes exceed
+        the GC's configured abort_wait_s, or if Sample Overlap is enabled (which triggers the
+        Sampler Module Error Report pop-up on abort). Returns {text, tone, ...} or null. */
+    function alsWarning(cs, settings) {
+        const a = cs && cs.block && cs.block.als_info && typeof cs.block.als_info === 'object' ? cs.block.als_info : null;
+        if (!a) return null;
+        const sampleOverlap = a.sample_overlap === true;
+        const rec = typeof a.recommended_abort_wait_s === 'number' && Number.isFinite(a.recommended_abort_wait_s)
+            ? Math.round(a.recommended_abort_wait_s) : null;
+        const configured = settings && typeof settings.abort_wait_s === 'number' && settings.abort_wait_s > 0
+            ? Math.round(settings.abort_wait_s) : 60;
+        const shortWait = rec !== null && rec > configured;
+        if (!sampleOverlap && !shortWait) return null;
+        const method = (typeof a.method === 'string' && a.method)
+            || (typeof cs.block.method === 'string' && cs.block.method) || 'This method';
+        const washes = (typeof a.post_washes_a === 'number' ? a.post_washes_a : 0) +
+            (typeof a.post_washes_b === 'number' ? a.post_washes_b : 0);
+        const bits = [];
+        if (sampleOverlap) bits.push('Sample Overlap is turned on');
+        if (shortWait) {
+            const wPart = washes > 0 ? washes + ' post-injection washes (' : '';
+            bits.push(wPart + 'recommended abort wait ' + rec + ' s, currently ' + configured + ' s' + (wPart ? ')' : ''));
+        }
+        const fix = [];
+        if (sampleOverlap) fix.push("turn off Sample Overlap in ChemStation's injector method");
+        if (shortWait) fix.push('raise the abort wait to at least ' + rec + ' s in Setup');
+        const text = method + ': ' + bits.join(' and ') + '. To avoid the Sampler Module Error Report pop-up if a run is aborted, ' +
+            fix.join(' and ') + '.';
+        return {
+            text, tone: 'warn', sampleOverlap, shortWait,
+            recommendedWaitS: rec, configuredWaitS: configured, method,
+        };
     }
 
     const api = {
@@ -1399,7 +1589,7 @@
         stageView, stageWords, emptyTableConfirm, EMPTY_TABLE_LABEL, PUT_BACK_LABEL, runStatusText, runStatusWords,
         runElapsedS, runStatusAgeS, AGE_SHOWN_S, hasPcSequence, pcRunKind, activeChemstationRun,
         pcRunText, pcRunWords, pcSequenceText, pcSequenceWords,
-        csObservedRuns, csTimelineBlocks, csLiveBlock, csTimelineCaption,
+        csObservedRuns, csTimelineEta, csTimelineBlocks, csLiveBlock, csTimelineCaption, alsWarning,
     };
     root.GCRunView = api;
     if (typeof module !== 'undefined' && module.exports) module.exports = api;

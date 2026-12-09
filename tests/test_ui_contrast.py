@@ -267,6 +267,8 @@ PAGE_CSS = [ROOT / "static" / "css" / "admin.css", ROOT / "static" / "css" / "ca
             ROOT / "static" / "css" / "run.css",
             # v9.6: the round sampler tray (the Run page, the Instruments cards, the GC page)
             ROOT / "static" / "css" / "tray.css",
+            # v10.4.0: lab wallboard
+            ROOT / "static" / "css" / "wallboard.css",
             # the pages outside the shell: /login (and its splash), /admin/setup, "No GC result"
             ROOT / "static" / "css" / "entry.css"]
 CHECKED_FG = {p[0] for p in PAIRS}

@@ -233,7 +233,8 @@ def test_block_keys_are_the_bridge_block_and_a_detail():
                                             "macro_version",    # v9.5 (v9.4: cmdline)
                                             "stage", "run_time_min", "run_time_at",
                                             "expected_run_min", "vial", "seq_line",   # v9.5.2
-                                            "pc_run", "pc_data_file", "seq_runs")     # v10.2/v10.3.2
+                                            "pc_run", "pc_data_file", "seq_runs",     # v10.2/v10.3.2
+                                            "seq_table", "als_info")                  # v10.4
 
 
 def test_block_reading_the_log():
@@ -250,7 +251,8 @@ def test_block_reading_the_log():
                  # v9.5.2: what ChemStation is doing now (the one run took 11.61 min)
                  "stage": "Ready", "run_time_min": None, "run_time_at": None,
                  "expected_run_min": 11.61, "vial": None, "seq_line": None,
-                 "pc_run": None, "pc_data_file": None, "seq_runs": None}  # v10.2/v10.3.2
+                 "pc_run": None, "pc_data_file": None, "seq_runs": None,  # v10.2/v10.3.2
+                 "seq_table": None, "als_info": None}                     # v10.4
 
 
 @pytest.mark.parametrize("state,on,method_on", [
@@ -313,3 +315,115 @@ def test_a_closure_found_days_later_names_the_day():
     assert e["detail"] == ("ChemStation closed unexpectedly (seen when it started again at "
                            "2026-09-11 08:51:43)")
     assert e["at"] == T("2026-09-09 17:41:02.398")
+
+
+# ── v10.4: fault classifier, last_data_dir, data_path, seq_table / als_info ──
+
+@pytest.mark.parametrize("line_text,vial,expected", [
+    ("ALS: Missing vial at position 12", 12, "Vial 12 missing in autosampler tray"),
+    ("Vial not found during pickup", None, "Vial missing in autosampler tray"),
+    ("No vial detected", 5, "Vial 5 missing in autosampler tray"),
+    ("Vial missing", 8, "Vial 8 missing in autosampler tray"),
+    ("Sampler Module Error Report", 4, "Autosampler or syringe error"),
+    ("Turret jam during movement", 4, "Autosampler or syringe error"),
+    ("Syringe plunger stuck", None, "Autosampler or syringe error"),
+    ("Injector fault reported", 1, "Autosampler or syringe error"),
+    ("ALS error 402", 2, "Autosampler or syringe error"),
+    ("FID flameout detected", 3, "FID flameout or detector fault"),
+    ("Flame out on front channel", 3, "FID flameout or detector fault"),
+    ("Detector signal lost", 3, "FID flameout or detector fault"),
+    ("Oven failed to reach setpoint", 3, "GC oven or carrier flow fault"),
+    ("Inlet pressure out of range", 3, "GC oven or carrier flow fault"),
+    ("Carrier gas flow shutdown", 3, "GC oven or carrier flow fault"),
+    ("Column temp exceeded limit", 3, "GC oven or carrier flow fault"),
+    ("Loaded C:\\Chem32\\1\\TEMP\\foo.txt", 3, None),
+    ("ordinary attempt succeeded", 3, None),
+])
+def test_classify_fault(line_text, vial, expected):
+    assert corelog.classify_fault([line_text], "instrument", vial) == expected
+    assert corelog.classify_fault([line_text], "person", vial) is None
+
+
+def test_abort_detail_appends_classified_hardware_fault():
+    r = logrules.Rules()
+    ev = r.feed([
+        seq_on("2026-12-01 07:59:00.000"),
+        L("2026-12-01 08:00:00.000", "TOP: szVial for LBK entry = Vial 12"),
+        L("2026-12-01 08:00:05.000", "ACQ: ALS error: Missing vial in front tray"),
+        L("2026-12-01 08:00:06.000", "     ACQ_RUNREPLY_SEVEREERROR, bAbortMethod = TRUE"),
+        L("2026-12-01 08:00:06.200", "SEQ: HandleSeqRunDone RC_ERROR, bStopReq=1"),
+    ])
+    errs = [e for e in ev if e["kind"] == "error"]
+    assert len(errs) == 1
+    assert errs[0]["detail"] == (
+        "A run was stopped by an instrument error (vial 12); the sequence stopped: "
+        "Vial 12 missing in autosampler tray"
+    )
+    assert errs[0]["detail"].startswith(logrules.ABORT_INSTRUMENT)
+
+
+def test_person_abort_never_appends_hardware_fault():
+    r = logrules.Rules()
+    ev = r.feed([
+        seq_on("2026-12-01 07:59:00.000"),
+        L("2026-12-01 08:00:00.000", "TOP: szVial for LBK entry = Vial 12"),
+        L("2026-12-01 08:00:02.000", "ACQ: Turret check"),
+        L("2026-12-01 08:00:05.000", "SEQ: HandleGMStop, bStopReq=1"),
+        L("2026-12-01 08:00:06.000", "SEQ: HandleSeqRunDone RC_ERROR, bStopReq=1"),
+    ])
+    errs = [e for e in ev if e["kind"] == "error"]
+    assert len(errs) == 1
+    assert errs[0]["detail"] == "A run was stopped at the PC (vial 12); the sequence stopped"
+
+
+def test_flushed_pending_abort_keeps_fault_context():
+    r = logrules.Rules()
+    r.feed([
+        L("2026-12-01 08:00:00.000", "ACQ: FID flameout detected"),
+        L("2026-12-01 08:00:01.000", "     ACQ_RUNREPLY_SEVEREERROR, bAbortMethod = TRUE"),
+    ])
+    # Push >20 harmless lines before the 60 s flush
+    for s in range(2, 27):
+        r.feed([L("2026-12-01 08:00:%02d.000" % s, "TOP: RT=0.%d" % s)])
+    ev = r.tick(T("2026-12-01 08:01:02.000"))
+    errs = [e for e in ev if e["kind"] == "error"]
+    assert len(errs) == 1
+    assert errs[0]["detail"] == (
+        "A run was stopped by an instrument error: FID flameout or detector fault"
+    )
+
+
+def test_last_data_dir_and_data_path(tmp_path):
+    st = corelog.LogState()
+    assert st.last_data_dir is None
+    st.feed(L("2026-12-01 08:10:00.000",
+              "MTH: StartStateMachine, load Data 115d194 type 3 "
+              "file C:\\CHEM32\\1\\DATA\\SEQ-B\\GC2_R000099.D\\RUN.M\\"))
+    assert st.data_file == "GC2_R000099.D"
+    assert st.last_data_dir == "C:\\CHEM32\\1\\DATA\\SEQ-B"
+    st.feed(L("2026-12-01 09:00:00.000", "TOP: entering application's message loop - x"))
+    assert st.last_data_dir is None
+
+    ini = tmp_path / "ChemStation.ini"
+    ini.write_bytes((
+        "[PCS,1]\r\n_INSTPATH$=C:\\Chem32\\1\\\r\n_DATAPATH$=D:\\GCData\\\r\n"
+        "[PCS,2]\r\n_INSTPATH$=E:\\Chem32\\2\\\r\n"
+    ).encode("utf-16"))
+    assert corelog.data_path(1, ini_path=str(ini)) == "D:\\GCData\\"
+    assert corelog.data_path(2, ini_path=str(ini)) == "E:\\Chem32\\2\\DATA"
+    assert corelog.data_path(3, ini_path=str(ini)) == "C:\\Chem32\\3\\DATA"
+
+
+def test_block_carries_seq_table_and_als_info():
+    r = logrules.Rules()
+    st_tbl = {"name": "DEF_GC1.S", "current_line": 1, "total": 2, "curr_data_file": "R1", "rows": []}
+    als = {"post_washes_a": 3, "post_washes_b": 3, "slow_plunger": False,
+           "sample_overlap": None, "recommended_abort_wait_s": 61}
+    b = block(r, seq_table=st_tbl, als_info=als)
+    assert b["seq_table"] == st_tbl
+    assert b["als_info"] == als
+    b_missing = block(r, log_found=False, seq_table=st_tbl, als_info=als)
+    assert b_missing["seq_table"] is None and b_missing["als_info"] is None
+    r.process(False, T("2026-12-01 08:00:00.000"))
+    b_closed = block(r, seq_table=st_tbl, als_info=als)
+    assert b_closed["seq_table"] is None and b_closed["als_info"] is None

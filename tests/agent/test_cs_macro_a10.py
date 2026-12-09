@@ -211,5 +211,6 @@ def test_send_many_splits_a_long_list_into_files(pc):
     link = pc.link()
     sent = []
     link.on_sent = sent.append
-    link.send_many([cb.set_text(1 + i % 40, "SampleName", "N%d" % i) for i in range(45)])
-    assert [len(s["commands"]) for s in sent] == [ml.BATCH_C, ml.BATCH_C, 45 - 2 * ml.BATCH_C]
+    total = 2 * ml.BATCH_C + 5
+    link.send_many([cb.set_text(1 + i % 40, "SampleName", "N%d" % i) for i in range(total)])
+    assert [len(s["commands"]) for s in sent] == [ml.BATCH_C, ml.BATCH_C, 5]

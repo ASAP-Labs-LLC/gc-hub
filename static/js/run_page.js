@@ -31,7 +31,7 @@
     let ROW = null;                 // this GC's /api/instruments row (its setup summary, agent)
     let NAME = MAIN.dataset.name || IID;
 
-    const st = { seqs: null, view: null, draftId: null, qc: null, cs: null, setup: null, setupBody: null, loaded: false, problem: null };
+    const st = { seqs: null, view: null, draftId: null, qc: null, cs: null, setup: null, setupBody: null, drift: null, loaded: false, problem: null };
     let qcCount = 3;
     let hlVial = null;
     let hlRun = null;
@@ -39,6 +39,7 @@
     let pendingList = false;
     let recentAdded = false;
     let dragId = null;
+    const selectedSkipIds = new Set();
 
     const now = () => Date.now() + (st.view ? st.view.skewMs : 0);
     const seqState = () => (st.view && st.view.sequence ? st.view.sequence.state : null);
@@ -65,9 +66,10 @@
         const bg = background === true;
         const mine = ++loadSeq;
         try {
-            const [seqs, qc, cs, setup] = await Promise.all([
+            const [seqs, qc, cs, setup, drift] = await Promise.all([
                 S.getJSON(BASE + '/sequences', bg), S.getJSON(BASE + '/qc', bg),
-                S.getJSON(BASE + '/chemstation', bg), S.getJSON(BASE + '/run-setup', bg)]);
+                S.getJSON(BASE + '/chemstation', bg), S.getJSON(BASE + '/run-setup', bg),
+                S.getJSON(BASE + '/drift', bg).catch(() => ({ status: 0, body: null }))]);
             if (mine !== loadSeq) return;
             const readAt = Date.now();
             if (seqs.status !== 200 || !seqs.body) {
@@ -81,6 +83,7 @@
                 cs: cs.status === 200 ? RV.fromChemstation(cs.body, readAt) : null,
                 setup: setup.status === 200 ? RS.fromChecklist(setup.body, readAt) : null,
                 setupBody: setup.status === 200 ? setup.body : null,
+                drift: drift && drift.status === 200 ? drift.body : st.drift,
                 view: null, problem: null,
             };
             const active = Number.isInteger(seqs.body.active_id) ? seqs.body.active_id : null;
@@ -138,6 +141,7 @@
         renderGrid();
         renderQcCard();
         renderBefore();
+        renderDrift();
         if (!recentAdded) { S.addRecent({ href: location.pathname, label: NAME + ' · Run' }); recentAdded = true; }
     }
 
@@ -159,17 +163,21 @@
         $('qc-pill').textContent = qp ? qp.text : '';
         $('qc-pill').className = 'pill' + (qp ? ' ' + qp.tone : '');
         const eta = st.view ? RV.etaText(st.view, now(), { qcOnly: qcOnly() })
-            : (ar ? {
-                big: ar.stage || 'Running at GC',
-                small: (() => {
-                    const obs = RV.csObservedRuns(st.cs, nowMs);
-                    const done = obs.filter(x => x.state === 'ended').length;
-                    const parts = [];
-                    if (done > 0) parts.push(done + ' done');
-                    parts.push(ar.kind === 'sequence' ? 'sequence at ChemStation' : 'run at ChemStation');
-                    return parts.join(' · ');
-                })(),
-            } : { big: '', small: '' });
+            : (ar ? (() => {
+                const ce = RV.csTimelineEta(st.cs, nowMs, cycle());
+                if (ce && ce.hasTable) {
+                    return {
+                        big: ce.finishAtMs !== null ? 'done ~' + SL.whenText(ce.finishAtMs, nowMs) : (ar.stage || 'Running at GC'),
+                        small: (ce.done + ce.running) + ' of ' + ce.total + ' runs · ' + ce.left + ' left',
+                    };
+                }
+                const obs = RV.csObservedRuns(st.cs, nowMs);
+                const done = obs.filter(x => x.state === 'ended').length;
+                const parts = [];
+                if (done > 0) parts.push(done + ' done');
+                parts.push(ar.kind === 'sequence' ? 'sequence at ChemStation' : 'run at ChemStation');
+                return { big: ar.stage || 'Running at GC', small: parts.join(' · ') };
+            })() : { big: '', small: '' });
         $('eta-big').textContent = eta.big;
         $('eta-small').textContent = eta.small;
         renderActions();
@@ -216,6 +224,12 @@
         const lease = st.view ? st.view.lease : null;
         $('lease-note').hidden = !lease;
         $('lease-text').textContent = lease ? RV.leaseText(lease, st.view.runs, NAME) : '';
+        const alsBox = $('als-note');
+        if (alsBox) {
+            const aw = RV.alsWarning(st.cs, settings());
+            alsBox.hidden = !aw;
+            if (aw) $('als-text').textContent = aw.text;
+        }
         const note = $('gate-note');
         if (st.problem) { showProblem(st.problem); return; }          // the hub's answer failed: say so first
         if (!st.view || !st.view.gate) { note.hidden = true; return; }
@@ -471,7 +485,7 @@
                 h('span', { className: 'tl-sw' + (state === 'qc' ? ' k-qc' : ''), 'data-state': state === 'qc' ? 'waiting' : state,
                             'aria-hidden': 'true' }), h('span', { text: label }))));
         }
-        $('tl-caption').textContent = csOnly ? RV.csTimelineCaption(blocks, st.cs, nowMs) : RV.timelineCaption(blocks, v.eta, now());
+        $('tl-caption').textContent = csOnly ? RV.csTimelineCaption(blocks, st.cs, nowMs, cyc) : RV.timelineCaption(blocks, v.eta, now());
         if (focusRun !== null) {
             const li = $('timeline').querySelector('[data-run="' + focusRun + '"]');
             if (li) li.focus({ preventScroll: true });
@@ -530,10 +544,10 @@
     }
 
     // a redraw waits only while a run is dragged or a text field in the list is being
-    // edited; a focused button (Remove, a grip) is redrawn and its focus put back
+    // edited; a focused button or checkbox (Remove, Skip, a grip) is redrawn and its focus kept
     function listBusy() {
         const a = document.activeElement;
-        return dragId !== null || !!(a && $('run-rows').contains(a) && a.matches('input, textarea, select'));
+        return dragId !== null || !!(a && $('run-rows').contains(a) && a.matches('input:not([type="checkbox"]), textarea, select'));
     }
 
     /** What has the keyboard in the list: {run, sel, index} or null. */
@@ -558,18 +572,33 @@
         $('list-scroll').focus({ preventScroll: true });
     }
 
+    function updateSkipButton() {
+        const btn = $('skip-selected');
+        if (!btn) return;
+        const n = selectedSkipIds.size;
+        btn.hidden = n === 0 || !st.view || !RV.isActive(seqState());
+        if (n > 0) btn.textContent = 'Skip selected (' + n + ')';
+    }
+
     function renderList() {
         const v = st.view;
         if (listBusy()) { pendingList = true; return; }
         pendingList = false;
         const keep = focusKey();
         if (!v) {
+            selectedSkipIds.clear();
+            updateSkipButton();
+            if ($('reconcile-btn')) $('reconcile-btn').hidden = true;
             const nowMs = Date.now();
             const obs = RV.csObservedRuns(st.cs, nowMs);
+            const ce = RV.csTimelineEta(st.cs, nowMs, cycle());
             const done = obs.filter(r => r.state === 'ended').length;
             const running = obs.filter(r => r.state === 'running').length;
-            $('list-cap').textContent = 'ChemStation runs';
-            $('list-count').textContent = done + ' done · ' + running + ' running';
+            const waiting = obs.filter(r => r.state === 'waiting').length;
+            $('list-cap').textContent = ce && ce.seqName ? 'ChemStation · ' + ce.seqName : 'ChemStation runs';
+            $('list-count').textContent = ce && ce.hasTable
+                ? (done + running) + ' of ' + obs.length + ' runs · ' + waiting + ' left'
+                : done + ' done · ' + running + ' running';
             $('add-runs').hidden = true;
             const expMin = st.cs && st.cs.block && typeof st.cs.block.expected_run_min === 'number' && st.cs.block.expected_run_min > 0
                 ? st.cs.block.expected_run_min : SL.DEFAULT_CYCLE_MIN;
@@ -580,19 +609,22 @@
                     const left = Math.round(expMin - Math.max(0, (nowMs - r.startMs) / 60000));
                     stText = left > 0 ? 'running · ~' + left + ' min left' : 'running · ending soon';
                     tone = 'run';
+                } else if (r.state === 'waiting') {
+                    stText = r.startMs ? 'starts ~' + RV.clock12(r.startMs) : 'waiting';
                 } else if (r.state === 'failed') {
-                    stText = r.endMs ? 'stopped ' + RV.clock12(r.endMs) : 'stopped';
+                    stText = r.endMs && !r.estimatedTime ? 'stopped ' + RV.clock12(r.endMs) : 'stopped';
                     tone = 'error';
-                } else if (r.endMs) {
+                } else if (r.endMs && !r.estimatedTime) {
                     stText = 'done ' + RV.clock12(r.endMs);
                 }
+                const kindText = r.kind && r.kind !== 'gc' ? RV.kindLabel(r.kind) : 'GC';
                 return h('tr', { 'data-run': r.id, 'data-vial': r.vial === null ? null : r.vial,
                                  'data-testid': 'run-row', className: r.state === 'running' ? 'now' : null },
                     h('td', {}),
                     h('td', { className: 'm', text: String(r.position) }),
                     h('td', { text: r.vial === null ? '—' : String(r.vial) }),
                     h('td', { className: 'name', text: r.name }),
-                    h('td', { className: 'm', text: 'GC' }),
+                    h('td', { className: 'm', text: kindText }),
                     h('td', {}, h('span', { className: tone ? 'st-' + tone : null, text: stText })),
                     h('td', {}));
             }));
@@ -601,6 +633,17 @@
         }
         $('list-cap').textContent = 'Run order';
         const s = seqState();
+        const active = RV.isActive(s);
+        const waitingSet = new Set(v.runs.filter(r => r.state === 'waiting' && active).map(r => r.id));
+        for (const id of Array.from(selectedSkipIds)) {
+            if (!waitingSet.has(id)) selectedSkipIds.delete(id);
+        }
+        updateSkipButton();
+        const recBtn = $('reconcile-btn');
+        if (recBtn) {
+            const hasUnfinished = active && v.runs.some(r => r.state === 'waiting' || r.state === 'failed' || r.state === 'unknown');
+            recBtn.hidden = !hasUnfinished;
+        }
         const onHold = !!(v.eta && v.eta.on_hold);
         const starts = RV.plannedStarts(v.runs, { nowMs: now(), cycleMin: cycle(), onHold, qcOnly: qcOnly() });
         // a QC's result is late after the GC's verdict_minutes (cs_settings; 20 by default)
@@ -608,7 +651,7 @@
         const ctx = { nowMs: now(), starts, cycleMin: cycle(), qcOnly: qcOnly(), gate: v.gate, lease: v.lease, verdictMinutes: vm };
         const actx = { seqState: s, gate: v.gate, lease: v.lease, nowMs: now(), verdictMinutes: vm };
         $('list-count').textContent = RV.progressText(v.runs);
-        $('add-runs').hidden = !RV.isActive(s);
+        $('add-runs').hidden = !active;
         $('run-rows').replaceChildren(...v.runs.filter(r => r.state !== 'removed').map(r => runRow(r, ctx, actx)));
         if (keep) restoreFocus(keep);
         if (!listScrolled) {
@@ -624,11 +667,22 @@
         const mv = RV.canMove(r, actx);
         const acts = RV.runActions(r, actx);
         const waiting = r.state === 'waiting' && RV.isActive(actx.seqState);
+        const ctrl = waiting ? h('span', { className: 'row-ctrl' },
+            h('input', {
+                type: 'checkbox', 'data-skip-run': r.id, 'data-testid': 'skip-check',
+                checked: selectedSkipIds.has(r.id),
+                'aria-label': 'Select run ' + r.position + ' (' + r.name + ') to skip',
+                onchange: (ev) => {
+                    if (ev.target.checked) selectedSkipIds.add(r.id); else selectedSkipIds.delete(r.id);
+                    updateSkipButton();
+                },
+            }),
+            h('button', { type: 'button', className: 'grip', 'data-move': r.id, draggable: mv.ok ? 'true' : null,
+                          disabled: !mv.ok, 'aria-label': 'Move run ' + r.position + ' (arrow keys)',
+                          title: mv.ok ? 'Drag, or use the arrow keys, to move it' : mv.why, text: '⋮⋮' })) : null;
         return h('tr', { 'data-run': r.id, 'data-vial': r.vial === null || r.vial === undefined ? null : r.vial,
                          'data-testid': 'run-row', className: RV.IN_FLIGHT.includes(r.state) ? 'now' : null },
-            h('td', {}, waiting ? h('button', { type: 'button', className: 'grip', 'data-move': r.id, draggable: mv.ok ? 'true' : null,
-                                                disabled: !mv.ok, 'aria-label': 'Move run ' + r.position + ' (arrow keys)',
-                                                title: mv.ok ? 'Drag, or use the arrow keys, to move it' : mv.why, text: '⋮⋮' }) : null),
+            h('td', {}, ctrl),
             h('td', { className: 'm', text: String(r.position) }),
             h('td', { text: r.vial === null || r.vial === undefined ? '—' : String(r.vial) }),
             h('td', { className: 'name', text: r.name }),
@@ -699,6 +753,28 @@
         $('requeue-all').hidden = !b.count;
         $('requeue-all').textContent = b.count === 1 ? 'Put it back in the queue' : 'Put all ' + b.count + ' back in the queue';
         $('requeue-pick').hidden = b.count < 2;
+    }
+
+    function renderDrift() {
+        const card = $('drift-card');
+        const host = $('drift-charts');
+        const DC = window.GCDriftChart;
+        if (!card || !host || !DC || !st.drift) {
+            if (card) card.hidden = true;
+            return;
+        }
+        const qcs = Array.isArray(st.drift.qcs) ? st.drift.qcs : (Array.isArray(st.drift.qc) ? st.drift.qc : []);
+        const blanks = Array.isArray(st.drift.blanks) ? st.drift.blanks : [];
+        if (!qcs.length && !blanks.length) {
+            card.hidden = true;
+            return;
+        }
+        card.hidden = false;
+        const meta = $('drift-meta');
+        if (meta) meta.textContent = [qcs.length ? qcs.length + ' QC runs' : null, blanks.length ? blanks.length + ' blanks' : null].filter(Boolean).join(' · ');
+        if (typeof DC.render === 'function') {
+            DC.render(host, st.drift);
+        }
     }
 
     // ── changes (admin) ─────────────────────────────────────────────────────
@@ -1074,6 +1150,39 @@
         if (ids.length) post(ADMIN + '/qc-only/requeue', { sample_ids: ids }, ids.length + ' put back in the queue.', qcMsg);
     });
     $('add-runs').addEventListener('click', () => openBuilder('add'));
+    if ($('skip-selected')) {
+        $('skip-selected').addEventListener('click', async () => {
+            const ids = Array.from(selectedSkipIds);
+            if (!ids.length || !st.view) return;
+            const n = ids.length;
+            const ok = await C.ask({
+                title: 'Skip ' + n + ' selected run' + (n === 1 ? '' : 's') + '?',
+                ok: 'Skip ' + n + ' run' + (n === 1 ? '' : 's'),
+                text: 'The selected waiting runs will be skipped. If any are already queued in ChemStation, the current injection finishes and the updated sequence reloads automatically. Vials stay in the tray.',
+            });
+            if (!ok) return;
+            const res = await post(seqPath() + '/skip-runs', { run_ids: ids }, null, listMsg);
+            if (res) {
+                selectedSkipIds.clear();
+                updateSkipButton();
+                const skippedN = Array.isArray(res.removed) ? res.removed.length : (res.skipped || n);
+                const msg = (res.reloading_table || res.reload_queued)
+                    ? 'Skipped ' + skippedN + ' run(s); ChemStation will reload the updated table after the current injection.'
+                    : 'Skipped ' + skippedN + ' run(s).';
+                S.toast(msg);
+            }
+        });
+    }
+    if ($('reconcile-btn')) {
+        $('reconcile-btn').addEventListener('click', async () => {
+            if (!st.view) return;
+            const res = await post(seqPath() + '/reconcile', {}, null, listMsg);
+            if (res) {
+                const n = Number(res.reconciled || 0);
+                S.toast(n > 0 ? 'Synced ' + n + ' completed run' + (n === 1 ? '' : 's') + ' from saved data.' : 'Already up to date — no new completed runs found.');
+            }
+        });
+    }
 
     S.onInstruments((body) => {
         const inst = ((body && body.instruments) || []).find(i => i.id === IID);

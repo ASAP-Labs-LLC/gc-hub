@@ -47,6 +47,7 @@ mode and the dialog guard are the hub's settings (``macro_mode``,
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from datetime import datetime
@@ -54,7 +55,7 @@ from datetime import datetime
 import queue
 
 from . import (corelog, logrules, macroinstall, macrolink, macrosetup, macrostate, phase0,
-               poller)
+               poller, seqfile)
 from .cmderrors import CONSENT_OFF
 from .bridge import INVENTORY_EVERY_S, INVENTORY_RETRY_S
 from .outbox import Outbox
@@ -66,6 +67,8 @@ POLL_S = 2.0
 PROCESS_EVERY_S = 30.0
 INI_EVERY_S = 60.0           # ChemStation.ini read at most this often while the log is missing
 LOCATE_EVERY_S = 60.0        # v9.5: whether the macro is installed in CORE, read this often
+SEQ_TABLE_EVERY_S = 10.0     # active .S sequence table refresh interval while running
+ALS_INFO_EVERY_S = 600.0     # injector method metadata refresh interval (10 min)
 MACRO_MODE, MACRO_CP_GUARD = "cp", True   # the safe defaults until phase 0 decides (spec §28)
 MACRO_CMD_ENCODING = "utf-16-le"         # GC-2 writes UTF-16 LE; phase 0 says if ANSI reads too
 CRASH_SLACK_S = 60.0         # a WER report this much older than the last sighting still counts
@@ -195,6 +198,13 @@ class LogBridge:
         self._methods_path = None           # from ChemStation.ini, read at most every INI_EVERY_S
         self._methods_path_at = 0.0
         self._methods_unread = None
+        self._data_path = None              # from ChemStation.ini, read at most every INI_EVERY_S
+        self._data_path_at = 0.0
+        self._seq_table = None
+        self._next_seq_table = 0.0
+        self._als_info = None
+        self._als_method = None
+        self._next_als_info = 0.0
         self._block = self.rules.block(log_found=False, inst_name=None,
                                        control_enabled=False, polled_at=None)
         self._block.update(macro=None, macro_detail=None, macro_version=None)
@@ -208,10 +218,10 @@ class LogBridge:
         with self._lock:
             self._pending_stuck = minutes
 
-    def set_sequence(self, seq_id, state=None):
-        """The hub's active sequence and its state, for the table runner."""
+    def set_sequence(self, seq_id, state=None, rev=None):
+        """The hub's active sequence, its state, and optional revision, for the table runner."""
         with self._lock:
-            self._pending_seq = (seq_id, state)
+            self._pending_seq = (seq_id, state, rev)
         self._wake.set()
 
     def submit(self, req):
@@ -323,6 +333,8 @@ class LogBridge:
             for e in events:
                 e["at"] = _epoch(e["at"])
             self.outbox.add_events(events)
+        self._refresh_seq_table(now)
+        self._refresh_als_info(now)
         self._run_table(events)
         if now >= self._next_inventory:
             self._send_inventory(now)
@@ -332,7 +344,8 @@ class LogBridge:
         self.polled_at = local
         b = self.rules.block(log_found=bool(self.tail.found), inst_name=self.inst_name,
                              control_enabled=self.consent_fn(), polled_at=local,
-                             ours=self._ours(), typed_at=self._typed_at())
+                             ours=self._ours(), typed_at=self._typed_at(),
+                             seq_table=self._seq_table, als_info=self._als_info)
         b.update(self.macro.block())                       # v9.5: the GC Hub macro's state
         b["table_note"] = self.phase0.note                 # the lab's table not put back: why
         b["abort_supported"] = self.cmd_ok()               # abort is StopMethod
@@ -358,13 +371,61 @@ class LogBridge:
             log.info("GC Hub macro: %s", state.words())
         self.macro = state
 
+    def _get_data_path(self, now):
+        if self._data_path is None or now >= self._data_path_at + INI_EVERY_S:
+            self._data_path = corelog.data_path(self.cfg.get("instrument", 1), self.ini_path)
+            self._data_path_at = now
+        return self._data_path
+
+    def _get_methods_path(self, now):
+        if self._methods_path is None or now >= self._methods_path_at + INI_EVERY_S:
+            self._methods_path = corelog.methods_path(self.cfg.get("instrument", 1), self.ini_path)
+            self._methods_path_at = now
+        return self._methods_path
+
+    def _refresh_seq_table(self, now):
+        st = self.rules.state
+        active = (self.started and self.rules.cs_running is not False
+                  and (st.sequence_on == 1 or st.acq_status in logrules.RUNNING_STATES))
+        if not active:
+            self._seq_table = None
+            self._next_seq_table = 0.0
+            return
+        if now < self._next_seq_table:
+            return
+        self._next_seq_table = now + SEQ_TABLE_EVERY_S
+        try:
+            dp = self._get_data_path(now)
+            roots = [dp] if dp else []
+            self._seq_table = seqfile.find_active_sequence(
+                roots, recent_data_dir=st.last_data_dir, current_vial=st.vial)
+        except Exception as exc:
+            log.debug("could not read active sequence table: %s", exc)
+
+    def _refresh_als_info(self, now):
+        method = self.rules.state.method
+        if not method:
+            self._als_info = None
+            self._als_method = None
+            return
+        if method != self._als_method or now >= self._next_als_info:
+            self._als_method = method
+            self._next_als_info = now + ALS_INFO_EVERY_S
+            try:
+                mpath = self._get_methods_path(now)
+                self._als_info = seqfile.parse_injector_method(os.path.join(mpath, method))
+            except Exception as exc:
+                log.debug("could not read injector method info for %s: %s", method, exc)
+                self._als_info = None
+
     def _run_table(self, events):
         """v9.4: the hub's sequence and control requests, then one pass of the
         table runner on the log's state."""
         with self._lock:
             seq, self._pending_seq = self._pending_seq, None
         if seq is not None:
-            self.runner.set_sequence(*seq)
+            sid, state, rev = seq
+            self.runner.set_sequence(sid, state, rev=rev)
         while True:
             try:
                 _pri, _n, req = self._requests.get_nowait()
@@ -384,7 +445,7 @@ class LogBridge:
         except Exception:
             log.exception("the GC Hub macro's install failed")
         if self.started:
-            self.runner.step(self.rules.state, events)
+            self.runner.step(self.rules.state, events, seq_table=self._seq_table)
             self.phase0.step(self.rules.state)
 
     def _send_inventory(self, now):

@@ -23,6 +23,7 @@ contract §5, §6).
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import logging
 import re
@@ -159,6 +160,63 @@ def _whole_or_none(v: Any, top: int) -> Optional[int]:
 
 SEQ_RUN_STATES = ("running", "ended", "failed")
 SEQ_RUN_MAX = 50
+SEQ_TABLE_STATES = ("ended", "running", "waiting")
+SEQ_TABLE_MAX = 200
+_ALS_KEYS = ("post_washes_a", "post_washes_b", "slow_plunger", "sample_overlap",
+             "recommended_abort_wait_s")
+
+
+def _clean_seq_table(raw: Any) -> Optional[dict]:
+    """v10.4: ChemStation's sequence table snapshot (name, current line, rows)."""
+    if not isinstance(raw, dict):
+        return None
+    raw_rows = raw.get("rows")
+    if not isinstance(raw_rows, list):
+        return None
+    rows = []
+    for item in raw_rows[:SEQ_TABLE_MAX]:
+        if not isinstance(item, dict):
+            continue
+        state = item.get("state")
+        if state not in SEQ_TABLE_STATES:
+            continue
+        line = _whole_or_none(item.get("line"), 9999)
+        if not line:
+            line = len(rows) + 1
+        nm = item.get("name")
+        df = item.get("data_file")
+        rows.append({
+            "line": line,
+            "vial": _whole_or_none(item.get("vial"), 9999),
+            "name": nm[:80] if isinstance(nm, str) else "",
+            "data_file": df[:80] if isinstance(df, str) and df else None,
+            "state": state,
+        })
+    name = raw.get("name")
+    curr_df = raw.get("curr_data_file")
+    total = _whole_or_none(raw.get("total"), 9999)
+    return {
+        "name": name[:100] if isinstance(name, str) and name else None,
+        "current_line": _whole_or_none(raw.get("current_line"), 9999),
+        "total": total if total is not None else len(rows),
+        "curr_data_file": curr_df[:80] if isinstance(curr_df, str) and curr_df else None,
+        "rows": rows,
+    }
+
+
+def _clean_als_info(raw: Any) -> Optional[dict]:
+    """v10.4: autosampler timing hints read from ChemStation's method."""
+    if not isinstance(raw, dict) or not any(k in raw for k in _ALS_KEYS):
+        return None
+    slow = raw.get("slow_plunger")
+    overlap = raw.get("sample_overlap")
+    return {
+        "post_washes_a": _whole_or_none(raw.get("post_washes_a"), 999),
+        "post_washes_b": _whole_or_none(raw.get("post_washes_b"), 999),
+        "slow_plunger": slow if isinstance(slow, bool) else False,
+        "sample_overlap": overlap if isinstance(overlap, bool) else None,
+        "recommended_abort_wait_s": _whole_or_none(raw.get("recommended_abort_wait_s"), 3600),
+    }
 
 
 def _clean_seq_runs(raw: Any) -> Optional[list]:
@@ -233,6 +291,10 @@ def clean_block(raw: Any) -> Optional[dict]:
         out["pc_data_file"] = v[:TEXT_MAX] if out["pc_run"] and isinstance(v, str) and v else None
     if "seq_runs" in raw:                             # v10.3.2: runs observed in active GC run/seq
         out["seq_runs"] = _clean_seq_runs(raw.get("seq_runs"))
+    if "seq_table" in raw:                            # v10.4: ChemStation's full sequence table
+        out["seq_table"] = _clean_seq_table(raw.get("seq_table"))
+    if "als_info" in raw:                             # v10.4: autosampler timing info
+        out["als_info"] = _clean_als_info(raw.get("als_info"))
     if "table_note" in raw:              # v9.4 round 3: why the lab's table wasn't put back
         v = raw.get("table_note")
         out["table_note"] = v[:TEXT_MAX] if isinstance(v, str) else None
@@ -303,6 +365,10 @@ def _live_run_status(block: Optional[dict], seen: Any) -> Optional[dict]:
                _seen=seen)
     if block.get("seq_runs"):
         out["seq_runs"] = block["seq_runs"]
+    if block.get("seq_table"):
+        out["seq_table"] = block["seq_table"]
+    if block.get("als_info"):
+        out["als_info"] = block["als_info"]
     return out
 
 
@@ -527,8 +593,16 @@ def heartbeat_answer(iid: str, *, db=None) -> dict:
                "abort_wait_s": d["abort_wait_s"]}
     seq = cs_store.sequences.active_for(iid, db=db) if row.get("enabled", 1) else None
     # v9.4: the state too (paused pauses ChemStation's own sequence; older agents read the id)
-    return {"cs_config": cfg,
-            "cs_sequence": {"id": seq["id"], "state": seq["state"]} if seq else None}
+    # v10.4: rev is a compact hash of waiting run IDs in (position, id) order for live table reload
+    cs_seq = None
+    if seq:
+        waiting = sorted(
+            (r for r in cs_store.runs.list_for(seq["id"], db=db) if r["state"] == "waiting"),
+            key=lambda r: (r["position"], r["id"]),
+        )
+        rev = hashlib.sha1(",".join(str(r["id"]) for r in waiting).encode()).hexdigest()[:12]
+        cs_seq = {"id": seq["id"], "state": seq["state"], "rev": rev}
+    return {"cs_config": cfg, "cs_sequence": cs_seq}
 
 
 # ── live (memory only) ──────────────────────────────────────────────────────
@@ -892,6 +966,25 @@ def _name_time_run(conn, iid: str, lab_id: str, injection_dt: str):
     return best
 
 
+def _can_auto_reconcile(run: dict) -> bool:
+    """v10.4: exact data_file match heals waiting, unknown, or start-timeout failed
+    runs (never deliberately aborted/stopped runs or already-resolved runs)."""
+    if run.get("resolution") is not None:
+        return False
+    state = run.get("state")
+    if state in ("waiting", "unknown"):
+        return True
+    if state == "failed":
+        detail = run.get("state_detail")
+        if detail is None or not str(detail).strip():
+            return True
+        low = str(detail).lower()
+        if "aborted" in low:
+            return False
+        return "did not start" in low or "within" in low
+    return False
+
+
 def link_sample(conn, iid: str, sample_id: int, *, run_id: Optional[int], lab_id: str,
                 injection_dt: str, source_name: Optional[str],
                 run_folder: Optional[str] = None) -> Optional[int]:
@@ -900,18 +993,35 @@ def link_sample(conn, iid: str, sample_id: int, *, run_id: Optional[int], lab_id
     only the run's current data file links it; X-GC-Run-Folder alone links the
     run whose current data file it names, else (and without a header) the
     run's name and its current attempt's window decide."""
+    exact_match = False
     if run_id is not None:
         run = _header_run(conn, iid, run_id, source_name, run_folder)
+        exact_match = run is not None
     else:
         run = _folder_run(conn, iid, run_folder) if run_folder else None
-        if run is None:            # a folder that names no run: the name and the window
+        if run is not None:
+            exact_match = True
+        else:            # a folder that names no run: the name and the window
             run = _name_time_run(conn, iid, lab_id, injection_dt)
     if run is None:
         return None
-    cs_store.runs.update(run["id"], sample_id=sample_id, db=conn)
     why = cs_store.stopped_run_why(run)            # v9.5.1: reported stopped before its CDF came
     if why:
+        cs_store.runs.update(run["id"], sample_id=sample_id, db=conn)
         store.samples.mark_stopped(sample_id, why, db=conn)
+        return run["id"]
+    if exact_match and _can_auto_reconcile(run):
+        cs_store.runs.update(
+            run["id"],
+            sample_id=sample_id,
+            state="ended",
+            ended_at=iso(agent_local_to_utc(injection_dt) or utc_now()),
+            state_detail=None,
+            note="completed in ChemStation; matched by data file",
+            db=conn,
+        )
+    else:
+        cs_store.runs.update(run["id"], sample_id=sample_id, db=conn)
     return run["id"]
 
 

@@ -469,39 +469,80 @@ class PolicyDecisionTests(unittest.TestCase):
         self.assertIsNone(rp.manual_restart_wait("respawn", 5))
 
     def test_check_for_updates_staged_github_and_marker(self):
-        import restart_update as ru
+        import restart_policy as rp
         with tempfile.TemporaryDirectory() as t:
             d = Path(t)
             # 1. Newer release on GitHub, not staged yet -> writes check-requested marker
-            out = ru.check_for_updates(d, "v10.2.1", by="Ryan", now=1000.0,
+            out = rp.check_for_updates(d, "v10.2.1", by="Ryan", now=1000.0,
                                        fetch_fn=lambda: ("v10.3.0", None))
             self.assertEqual(out["staged"], None)
             self.assertEqual(out["latest"], "v10.3.0")
             self.assertTrue(out["update_available"])
             self.assertTrue(out["updater_nudged"])
-            self.assertTrue((d / ru.CHECK_REQUEST_FILE).exists())
+            self.assertTrue((d / rp.CHECK_REQUEST_FILE).exists())
 
             # 2. Already staged and matching latest -> no need to nudge again
-            (d / ru.CHECK_REQUEST_FILE).unlink()
+            (d / rp.CHECK_REQUEST_FILE).unlink()
             _staged(d, "v10.3.0", healthy=True)
-            out2 = ru.check_for_updates(d, "v10.2.1", by="Ryan", now=1010.0,
+            out2 = rp.check_for_updates(d, "v10.2.1", by="Ryan", now=1010.0,
                                         fetch_fn=lambda: ("v10.3.0", None))
             self.assertEqual(out2["staged"], "v10.3.0")
             self.assertTrue(out2["update_available"])
             self.assertFalse(out2["updater_nudged"])
-            self.assertFalse((d / ru.CHECK_REQUEST_FILE).exists())
+            self.assertFalse((d / rp.CHECK_REQUEST_FILE).exists())
 
             # 3. Up to date -> update_available is False
-            out3 = ru.check_for_updates(d, "v10.3.0", by="Ryan", now=1020.0,
+            out3 = rp.check_for_updates(d, "v10.3.0", by="Ryan", now=1020.0,
                                         fetch_fn=lambda: ("v10.3.0", None))
             self.assertFalse(out3["update_available"])
             self.assertEqual(out3["latest"], "v10.3.0")
 
             # 4. GitHub unreachable -> error propagated cleanly, no crash
-            out4 = ru.check_for_updates(d, "v10.3.0", by="Ryan", now=1030.0,
+            out4 = rp.check_for_updates(d, "v10.3.0", by="Ryan", now=1030.0,
                                         fetch_fn=lambda: (None, "could not reach GitHub"))
             self.assertFalse(out4["update_available"])
             self.assertEqual(out4["error"], "could not reach GitHub")
+
+    def test_write_check_request_and_fetch_latest_release(self):
+        import io
+        import urllib.error
+        from unittest import mock
+        import restart_policy as rp
+
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t)
+            p = d / rp.CHECK_REQUEST_FILE
+            self.assertTrue(rp.write_check_request(d, by="Alice", now=2000.0))
+            self.assertEqual(json.loads(p.read_text(encoding="utf-8")), {"by": "Alice", "at": 2000.0})
+            # Fresh marker (< 60 s) is preserved
+            os.utime(p, (2000.0, 2000.0))
+            self.assertTrue(rp.write_check_request(d, by="Bob", now=2010.0))
+            self.assertEqual(json.loads(p.read_text(encoding="utf-8"))["by"], "Alice")
+            # Stale marker (>= 60 s) is replaced
+            self.assertTrue(rp.write_check_request(d, by="Bob", now=2100.0))
+            self.assertEqual(json.loads(p.read_text(encoding="utf-8")), {"by": "Bob", "at": 2100.0})
+
+        class _Resp:
+            def __init__(self, body: bytes):
+                self._buf = io.BytesIO(body)
+            def read(self, n: int = -1) -> bytes:
+                return self._buf.read(n)
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+
+        with mock.patch("urllib.request.urlopen", return_value=_Resp(b'{"tag_name": "v10.4.0"}')):
+            self.assertEqual(rp.fetch_latest_release(token=""), ("v10.4.0", None))
+
+        err_403 = urllib.error.HTTPError(rp.GITHUB_RELEASES_URL, 403, "Forbidden", {}, None)
+        with mock.patch("urllib.request.urlopen", side_effect=err_403):
+            tag, err = rp.fetch_latest_release(token="")
+            self.assertIsNone(tag)
+            self.assertIn("rate limit", err)
+
+        with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("offline")):
+            self.assertEqual(rp.fetch_latest_release(token=""), (None, "could not reach GitHub"))
 
 
 if __name__ == "__main__":

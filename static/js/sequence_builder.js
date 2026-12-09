@@ -895,6 +895,49 @@
     });
 
     $('b-lv-btn').addEventListener('click', openLabVision);
+    const bTools = $('b-tools') || dlg.querySelector('.b-tools');
+    if (bTools && !$('b-autoqc-btn')) {
+        const autoQcSelect = h('select', {
+            id: 'b-autoqc-every',
+            'data-testid': 'builder-autoqc-every',
+            'aria-label': 'Auto-QC every N samples',
+            title: 'Insert a QC after this many consecutive samples',
+        },
+            h('option', { value: '10', text: 'Auto-QC: every 10' }),
+            h('option', { value: '15', text: 'Auto-QC: every 15' }),
+            h('option', { value: '20', text: 'Auto-QC: every 20' }));
+        autoQcSelect.style.height = '30px';
+        autoQcSelect.style.fontSize = 'var(--fs-sm)';
+        const autoQcBtn = h('button', {
+            type: 'button',
+            className: 'btn btn-sm',
+            id: 'b-autoqc-btn',
+            'data-testid': 'builder-autoqc-btn',
+            text: 'Insert QCs',
+        });
+        autoQcBtn.addEventListener('click', () => {
+            if (!o) return;
+            const everyN = parseInt(autoQcSelect.value, 10) || 10;
+            const nextRaw = SL.insertQcEvery(rows, everyN, o.qcName || 'QC');
+            const added = nextRaw.length - rows.length;
+            if (!added) {
+                S.toast('No QC runs needed for every ' + everyN + ' samples.');
+                return;
+            }
+            if (nextRaw.length > SL.MAX_RUNS) {
+                problems = ['A sequence holds at most ' + SL.MAX_RUNS + ' runs: nothing was added.'];
+                render();
+                return;
+            }
+            rows = nextRaw.map(r => (typeof r.typed === 'string'
+                ? r
+                : { typed: o.qcName || '', kind: r.kind, vial: r.vial }));
+            at = null;
+            S.toast('Inserted ' + added + ' QC run' + (added === 1 ? '' : 's') + ' (every ' + everyN + ' samples).');
+            changed();
+        });
+        bTools.append(autoQcSelect, autoQcBtn);
+    }
     if ($('lv-tests-btn')) $('lv-tests-btn').addEventListener('click', openTestsPicker);
     if ($('lvt-cancel')) $('lvt-cancel').addEventListener('click', closeTestsPicker);
     if ($('lvt-form')) $('lvt-form').addEventListener('submit', saveTestsPicker);

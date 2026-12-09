@@ -49,7 +49,9 @@ LOG_BLOCK_KEYS = BLOCK_KEYS + ("detail", "macro", "macro_detail", "macro_version
                                 "stage", "run_time_min", "run_time_at", "expected_run_min",
                                 "vial", "seq_line",
                                 # v10.2 / v10.3.2: PC-started runs and observed run history
-                                "pc_run", "pc_data_file", "seq_runs")
+                                "pc_run", "pc_data_file", "seq_runs",
+                                # v10.4: active .S sequence table and injector/ALS method info
+                                "seq_table", "als_info")
 MAX_TEXT = 200
 CLOSED_NORMAL = "ChemStation was closed"
 CLOSED_UNEXPECTED = "ChemStation closed unexpectedly"
@@ -232,6 +234,14 @@ class Rules:
                     detail += " (vial %d)" % c["vial"]
                 if c["seq_stopped"]:
                     detail += "; the sequence stopped"
+                if c["cause"] == "instrument":
+                    recent = getattr(st, "_last_abort_recent", None)
+                    if recent is None:
+                        recent = getattr(st, "_recent_lines", ())
+                    st._last_abort_recent = None
+                    fault = corelog.classify_fault(recent, c["cause"], c["vial"])
+                    if fault:
+                        detail += ": " + fault
                 out.append(event(c["at"], "error", to=st.acq_status, method=st.method,
                                  data_file=st.data_file, detail=detail))
             elif kind == "closed":
@@ -267,6 +277,7 @@ class Rules:
         for ln in lines:
             self.state.feed(ln)
         self.state.pending_abort = None          # an abort before the start raises nothing
+        self.state._last_abort_recent = None
         st = self.state
         self._acq_t = local_epoch(st.acq_since) if st.acq_since is not None else None
         self._seq_t = local_epoch(st.seq_since) if st.seq_since is not None else None
@@ -297,7 +308,7 @@ class Rules:
 
     # ── the heartbeat block (master §5 + detail) ─────────────────────────
     def block(self, log_found, inst_name, control_enabled, polled_at, ours=None,
-              typed_at=None):
+              typed_at=None, seq_table=None, als_info=None):
         """The heartbeat block. v10.2: ``ours`` (the agent follows the sequence on: True; not:
         False; None: not said, so nothing is claimed) and ``typed_at`` (the agent's last
         RunSequence, its clock) give ``pc_run`` / ``pc_data_file``."""
@@ -337,6 +348,8 @@ class Rules:
             b["pc_run"] = pc_run(st, ours, typed_at=typed_at, seq_t=self.seq_started_t())
             b["pc_data_file"] = pc_data_file(st) if b["pc_run"] else None
             b["seq_runs"] = st.seq_runs_block()
+            b["seq_table"] = seq_table
+            b["als_info"] = als_info
         for k, v in b.items():
             if isinstance(v, str):
                 b[k] = v[:MAX_TEXT]

@@ -24,8 +24,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Tuple
 
@@ -56,6 +59,14 @@ AUTO_RESTART_MIN_UPTIME_SECONDS = 3600
 # Under the updater, a manual restart this soon after starting is refused:
 # the updater allows only a few starts per 15 minutes before giving up.
 MANUAL_RESTART_MIN_UPTIME_SECONDS = 300
+
+# On-demand update check (v10.3; lives here, not in restart_update.py, which
+# must stay byte-identical to coa-reviewer's).
+CHECK_REQUEST_FILE = "check-requested"
+CHECK_STALE_SECONDS = 60.0
+GITHUB_RELEASES_URL = "https://api.github.com/repos/ASAP-Labs-LLC/gc-hub/releases/latest"
+CHECK_TIMEOUT_SECONDS = 6.0
+CHECK_MAX_BYTES = 128 * 1024
 
 
 def restart_mode(env: Optional[Mapping[str, str]] = None) -> str:
@@ -318,3 +329,102 @@ def await_switch(data_dir: Path, tag: str, at: float, *,
     except Exception:
         logger.exception("Restart watcher for %s failed", tag)
         return _after_watcher_error(data_dir)
+
+
+# ── On-demand update check ─────────────────────────────────────────────────
+
+def write_check_request(data_dir: Path | str, *, by: str, now: float) -> bool:
+    """Write a ``check-requested`` marker in ``data_dir`` so an updater that
+    supports on-demand checks polls GitHub immediately instead of waiting for
+    its next 5-minute interval. Replaces a stale unclaimed marker (> 60 s)."""
+    data_dir = Path(data_dir)
+    path = data_dir / CHECK_REQUEST_FILE
+    try:
+        data_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        logger.warning("could not create %s: %s", data_dir, exc)
+        return False
+    if path.exists():
+        try:
+            age = now - path.stat().st_mtime
+            if age < CHECK_STALE_SECONDS:
+                return True
+            path.unlink()
+        except OSError:
+            pass
+    payload = json.dumps({"by": by, "at": now}).encode("utf-8")
+    try:
+        fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+    except FileExistsError:
+        return True
+    except OSError as exc:
+        logger.warning("could not open %s: %s", path, exc)
+        return False
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+    except OSError as exc:
+        logger.warning("could not write %s: %s", path, exc)
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        return False
+    logger.info("update check requested by %s", by)
+    return True
+
+
+def fetch_latest_release(url: str = GITHUB_RELEASES_URL, *,
+                         timeout: float = CHECK_TIMEOUT_SECONDS,
+                         token: Optional[str] = None,
+                         user_agent: str = "gc-hub") -> Tuple[Optional[str], Optional[str]]:
+    """Read-only GET of GitHub's latest release tag. Returns ``(tag, None)`` or
+    ``(None, plain_error)``; never raises."""
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": user_agent,
+    }
+    tok = token if token is not None else (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"))
+    if tok and tok.strip():
+        headers["Authorization"] = "Bearer " + tok.strip()
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(CHECK_MAX_BYTES + 1)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 403:
+            return None, "GitHub rate limit reached; try again in a few minutes"
+        return None, f"GitHub answered HTTP {exc.code}"
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return None, "could not reach GitHub"
+    if len(raw) > CHECK_MAX_BYTES:
+        return None, "unexpectedly large answer from GitHub"
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return None, "unreadable answer from GitHub"
+    tag = str(doc.get("tag_name") or "").strip() if isinstance(doc, dict) else ""
+    if not tag or restart_update._parse_semver(tag) is None:
+        return None, "no release version in GitHub's answer"
+    return tag, None
+
+
+def check_for_updates(data_dir: Optional[Path | str], current_version: str, *,
+                      by: str, now: float,
+                      fetch_fn: Optional[Callable[[], Tuple[Optional[str], Optional[str]]]] = None) -> dict:
+    """Check whether a newer release is staged locally or published on GitHub,
+    and nudge the updater when staging is still needed."""
+    staged = restart_update.staged_update(data_dir, current_version) if data_dir is not None else None
+    latest, err = (fetch_fn or fetch_latest_release)()
+    github_newer = bool(latest and restart_update.is_upgrade(latest, current_version))
+    # Only ask the updater to poll when there isn't already a matching/newer staged release
+    need_stage = data_dir is not None and (not staged or (latest and restart_update.is_upgrade(latest, staged)))
+    nudged = write_check_request(data_dir, by=by, now=now) if need_stage else False
+    return {
+        "current": current_version,
+        "staged": staged,
+        "latest": latest,
+        "update_available": bool(staged or github_newer),
+        "updater_nudged": bool(nudged),
+        "error": err,
+    }

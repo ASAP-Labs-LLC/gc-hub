@@ -2646,9 +2646,9 @@ def api_updates_check():
         out["update_available"] = bool(out["staged"] or (
             out.get("latest") and restart_update.is_upgrade(out["latest"], version.APP_VERSION)))
         return jsonify(out)
-    out = restart_update.check_for_updates(
+    out = restart_policy.check_for_updates(
         data_dir, version.APP_VERSION, by=_who(), now=now,
-        fetch_fn=lambda: restart_update.fetch_latest_release(
+        fetch_fn=lambda: restart_policy.fetch_latest_release(
             user_agent=f"gc-hub/{version.APP_VERSION}"))
     with _update_check_lock:
         _update_check_last["at"] = now

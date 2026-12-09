@@ -295,3 +295,127 @@ def test_seq_runs_tracks_multi_vial_pc_sequence_history():
     b_idle = r.block(log_found=True, inst_name="GC-1", control_enabled=True,
                      polled_at=T("2026-12-08 10:25:06.000"), ours=False)
     assert b_idle["seq_runs"] is None
+
+
+# ── v10.4: logbridge wiring for seq_table, als_info, seq_rev ────────────────
+
+def _with_data_ini(tmp_path, parts, data_dir, meth_dir):
+    ini = tmp_path / "ChemStation_v104.ini"
+    ini.write_bytes((
+        "[PCS,1]\r\nInstName=D7096\r\n_METHPATH$=%s\r\n_DATAPATH$=%s\r\n"
+        % (meth_dir, data_dir)
+    ).encode("utf-16"))
+    parts.ini = str(ini)
+
+
+def test_logbridge_populates_seq_table_while_active_and_clears_when_idle(
+        tmp_path, hub, clock, parts):
+    from test_cs_seqfile import _make_s_bytes
+    data_dir = tmp_path / "DATA"
+    seq_dir = data_dir / "PCSEQ"
+    seq_dir.mkdir(parents=True)
+    meth_dir = tmp_path / "METHODS"
+    meth_dir.mkdir(exist_ok=True)
+    _with_data_ini(tmp_path, parts, data_dir, meth_dir)
+
+    (seq_dir / "PCSEQ.S").write_bytes(_make_s_bytes([
+        {"vial": 39, "name": "S39", "data_file": "GC2_R000099"},
+        {"vial": 40, "name": "S40", "data_file": "GC2_R000100"},
+    ], methods=["SIMDISTB", "SIMDISTB"]))
+    (seq_dir / "ACQUIRING.TXT").write_text("CURRDATAFILE:GC2_R000099.D\n", encoding="ascii")
+
+    lb = _bridge(tmp_path, hub, clock, parts)
+    lb.step()
+    assert lb.snapshot()["seq_table"] is None              # idle: cleared
+
+    _persons_sequence(parts, vial=39)
+    _steps(lb, parts, n=2)
+    st_tbl = lb.snapshot()["seq_table"]
+    assert st_tbl is not None
+    assert st_tbl["name"] == "PCSEQ.S"
+    assert st_tbl["current_line"] == 1
+    assert st_tbl["curr_data_file"] == "GC2_R000099"
+    assert [r["state"] for r in st_tbl["rows"]] == ["running", "waiting"]
+
+    # Update ACQUIRING.TXT: cached until 10 s elapse, then refreshed
+    (seq_dir / "ACQUIRING.TXT").write_text("CURRDATAFILE:GC2_R000100.D\n", encoding="ascii")
+    _steps(lb, parts, n=1, dt=2.0)
+    assert lb.snapshot()["seq_table"]["current_line"] == 1
+    _steps(lb, parts, n=5, dt=2.0)
+    assert lb.snapshot()["seq_table"]["current_line"] == 2
+    assert [r["state"] for r in lb.snapshot()["seq_table"]["rows"]] == ["ended", "running"]
+
+    # Stop sequence -> clears back to None
+    parts.cs.stop_method()
+    _steps(lb, parts, n=5, dt=2.0)
+    assert lb.snapshot()["sequence_on"] == 0
+    assert lb.snapshot()["seq_table"] is None
+
+
+def test_logbridge_populates_als_info_on_method_change(tmp_path, hub, clock, parts):
+    data_dir = tmp_path / "DATA"
+    data_dir.mkdir(exist_ok=True)
+    meth_dir = tmp_path / "METHODS"
+    sim_dir = meth_dir / "SIMDISTB.M"
+    sim_dir.mkdir(parents=True)
+    (sim_dir / "I7673.MTH").write_text(
+        "SetSolventPostWashes FRONT A 3\r\n"
+        "SetSolventPostWashes FRONT B 3\r\n"
+        "SetSlowPlungerEnable FRONT 1\r\n",
+        encoding="ascii",
+    )
+    (sim_dir / "RapidControl.InstrumentConfig.xml").write_text(
+        "<Cfg><SampleOverlap>false</SampleOverlap></Cfg>", encoding="utf-8"
+    )
+    (meth_dir / "OTHER.M").mkdir(parents=True)
+    _with_data_ini(tmp_path, parts, data_dir, meth_dir)
+
+    lb = _bridge(tmp_path, hub, clock, parts)
+    lb.step()
+    assert lb.snapshot()["als_info"] is None
+
+    parts.cs.log("MTH", "WM_MethodLoaded success: SIMDISTB.M")
+    _steps(lb, parts, n=1)
+    assert lb.snapshot()["als_info"] == {
+        "post_washes_a": 3,
+        "post_washes_b": 3,
+        "slow_plunger": True,
+        "sample_overlap": False,
+        "recommended_abort_wait_s": 76,
+    }
+
+    parts.cs.log("MTH", "WM_MethodLoaded success: OTHER.M")
+    _steps(lb, parts, n=1)
+    assert lb.snapshot()["als_info"] is None
+
+
+def test_logbridge_forwards_seq_rev_and_reattaches_via_seq_table(tmp_path, hub, clock, parts):
+    from test_cs_seqfile import _make_s_bytes
+    from gc_agent.chemstation import seqrunner
+    data_dir = tmp_path / "DATA"
+    seq_dir = data_dir / "HUBSEQ"
+    seq_dir.mkdir(parents=True)
+    meth_dir = tmp_path / "METHODS"
+    meth_dir.mkdir(exist_ok=True)
+    _with_data_ini(tmp_path, parts, data_dir, meth_dir)
+
+    hub.cs_next_script = [(200, go(BLANK, [QC]), 0)]
+    lb = _bridge(tmp_path, hub, clock, parts)
+    lb.step()
+    lb.set_sequence(7, "running", rev="revA")
+    _steps(lb, parts, n=3)
+    assert lb.runner.seq_rev == "revA"
+    assert lb.runner.t is not None and lb.runner.t["rev"] == "revA"
+
+    # Write active .S + ACQUIRING.TXT for BLANK, simulate runner losing self.t, and verify re-attach
+    (seq_dir / "HUBSEQ.S").write_bytes(_make_s_bytes([
+        {"vial": 1, "name": "Blank", "data_file": "GC2_R000001"},
+        {"vial": 2, "name": "AF26", "data_file": "GC2_R000002"},
+    ]))
+    (seq_dir / "ACQUIRING.TXT").write_text("CURRDATAFILE:GC2_R000001.D\n", encoding="ascii")
+    lb.runner.t = None
+    lb.runner._save()
+    lb._next_seq_table = 0.0
+    _steps(lb, parts, n=2)
+    assert lb.runner.t is not None
+    assert lb.runner.t["seq"] == 7 and lb.runner.t["injected"] == 1

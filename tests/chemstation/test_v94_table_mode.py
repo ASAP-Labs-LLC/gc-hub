@@ -8,6 +8,7 @@ sample QC only would hold. The heartbeat answer's
 runs can't be removed or moved while ChemStation runs them."""
 from __future__ import annotations
 
+import hashlib
 from datetime import timedelta
 
 import pytest
@@ -165,9 +166,10 @@ def test_the_route_takes_table(cshub):
 # ── the heartbeat names the state ───────────────────────────────────────────
 def test_the_heartbeat_names_the_sequence_and_its_state(cshub):
     cshub.ready()
-    seq_id, _ids = make_sequence(cshub.db, ROWS, state="paused")
+    seq_id, ids = make_sequence(cshub.db, ROWS, state="paused")
+    rev = hashlib.sha1(",".join(str(i) for i in ids).encode()).hexdigest()[:12]
     assert cs_status.heartbeat_answer("gc2", db=cshub.db)["cs_sequence"] == {
-        "id": seq_id, "state": "paused"}
+        "id": seq_id, "state": "paused", "rev": rev}
 
 
 # ── a table's runs stay put while ChemStation runs them ─────────────────────

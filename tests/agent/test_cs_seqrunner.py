@@ -478,3 +478,151 @@ def test_pause_then_resume_mid_run_still_drains_old_block(kit):
     assert kit.run_until(lambda: (2, "running") in kit.reports(), limit=2000)
     # Skipped/removed S2 (vial 12, run 4) never ran
     assert not any(r == 4 for r, _s in kit.reports())
+
+
+# ── v10.4: fast dialog detection, mid-run seq_rev reload, block re-attach ────
+
+def test_fast_abort_dialog_detection_alerts_in_15s_and_emits_outbox_error(kit):
+    dialog = [None]
+    kit.runner.dialog_fn = lambda: dialog[0]
+    _seq(kit, go(BLANK, [QC]))
+    assert kit.run_until(lambda: (1, "running") in kit.reports(), dt=1.0)
+    for _ in range(15):
+        kit.step(dt=5.0)
+
+    def stop_with_dialog():
+        kit.cs.POSTRUN_S = 10 ** 6
+        kit.cs.phase, kit.cs.phase_at = "postrun", kit.clock()
+        kit.cs.log("SEQ", "HandleGMStop, bStopReq=1")
+        kit.cs._acq("POSTRUN")
+        dialog[0] = "the Return Vial window is open at the PC: close it first"
+
+    kit.cs.stop_method = stop_with_dialog
+    t0 = kit.clock()
+    assert kit.runner.handle_request({"id": "csr_dlg", "op": "abort", "args": {},
+                                      "issued_by": "Ryan"}) == "sent"
+    # Before STOP_DIALOG_CHECK_S (15 s): not stuck yet
+    for _ in range(5):
+        kit.step(dt=2.0)
+    assert not kit.runner.t.get("stop_stuck")
+
+    # Cross 15 s (well before STOP_WAIT_S = 300 s): stop_stuck + outbox error event
+    for _ in range(5):
+        kit.step(dt=2.0)
+        if kit.runner.t.get("stop_stuck"):
+            break
+    assert kit.runner.t.get("stop_stuck") is True
+    assert kit.clock() - t0 < 30.0
+    assert kit.typed("StopMethod") == ["StopMethod"]
+    errs = [e for e in kit.hub.cs_events if e["kind"] == "error" and "Return Vial" in (e.get("detail") or "")]
+    assert len(errs) == 1
+    assert "answer it" in errs[0]["detail"]
+    # Stepping more emits no duplicate error event
+    for _ in range(10):
+        kit.step(dt=2.0)
+    errs2 = [e for e in kit.hub.cs_events if e["kind"] == "error" and "Return Vial" in (e.get("detail") or "")]
+    assert len(errs2) == 1
+
+
+def test_mid_run_seq_rev_change_drains_current_block_and_reloads(kit):
+    kit.runner.set_sequence(7, state="running", rev="rev1")
+    _seq(kit, go(S1, [S2, QC]))
+    assert kit.run_until(lambda: (3, "running") in kit.reports())
+    assert kit.runner.t["rev"] == "rev1"
+    # Hub updates the sequence queue (e.g. skip/reorder) without pausing
+    kit.runner.set_sequence(7, state="running", rev="rev2")
+    kit.step()
+    assert kit.typed("PauseSequence") == ["PauseSequence"]
+    assert kit.typed("StopMethod") == []            # finishes S1 first
+    kit.hub.cs_next_script = [(200, go(QC, []), 0)]
+    assert kit.run_until(lambda: kit.typed("StopMethod") == ["StopMethod"], limit=2000)
+    assert kit.run_until(lambda: (2, "running") in kit.reports(), limit=2000)
+    assert (3, "ended") in kit.reports()
+    assert not any(r == 4 for r, _s in kit.reports())
+
+
+def test_same_or_none_seq_rev_does_not_reload(kit):
+    kit.runner.set_sequence(7, state="running", rev="rev1")
+    _seq(kit, go(BLANK, [QC]))
+    assert kit.run_until(lambda: (1, "running") in kit.reports())
+    kit.runner.set_sequence(7, state="running", rev="rev1")
+    kit.step(2)
+    kit.runner.set_sequence(7, state="running", rev=None)
+    kit.step(2)
+    assert kit.typed("PauseSequence") == [] and kit.typed("StopMethod") == []
+    assert kit.run_until(lambda: (2, "ended") in kit.reports())
+
+
+def test_self_healing_reattach_from_seq_table_and_tracks_remaining_rows(kit, caplog):
+    import logging
+    kit.runner.set_sequence(7, state="running", rev="r1")
+    _seq(kit, go(S1, [S2, QC]))
+    assert kit.run_until(lambda: (3, "running") in kit.reports())
+    # Simulate runner losing self.t (e.g. START_WAIT_S timeout) while ChemStation runs our block
+    kit.ledger.set_kv(seqrunner.KV, "")
+    kit.runner = kit.make_runner()
+    kit.runner.set_sequence(7, state="running", rev="r1")
+    with caplog.at_level(logging.INFO, logger="gc_agent.chemstation.seqrunner"):
+        kit.runner.step(kit.rules.state, [], seq_table={"curr_data_file": "gc2_r000003"})
+    assert kit.runner.t is not None
+    assert kit.runner.t["seq"] == 7
+    assert kit.runner.t["injected"] == 1
+    assert kit.runner.t["in_run"] is True
+    assert kit.runner.t["seq_seen"] is True
+    assert kit.runner.t["rev"] == "r1"
+    assert any("sequence 7: re-attached to ChemStation block at row 1/3" in r.getMessage()
+               for r in caplog.records)
+    assert kit.run_until(lambda: (2, "ended") in kit.reports(), limit=3000)
+    assert (3, "ended") in kit.reports()
+    assert (4, "running") in kit.reports() and (4, "ended") in kit.reports()
+    assert (2, "running") in kit.reports() and (2, "ended") in kit.reports()
+
+
+def test_self_healing_reattach_from_log_data_file_with_dot_d(kit):
+    kit.runner.set_sequence(7, state="running", rev="r1")
+    _seq(kit, go(S1, [S2, QC]))
+    assert kit.run_until(lambda: (3, "running") in kit.reports())
+    kit.step(n=6)                                   # ensure st.data_file is populated for S1
+    assert kit.rules.state.data_file == "GC2_R000003.D"
+    kit.ledger.set_kv(seqrunner.KV, "")
+    kit.runner = kit.make_runner()
+    kit.runner.set_sequence(7, state="running", rev="r1")
+    kit.runner.step(kit.rules.state, [], seq_table=None)
+    assert kit.runner.t is not None
+    assert kit.runner.t["injected"] == 1 and kit.runner.t["in_run"] is True
+
+
+def test_self_healing_never_adopts_wrong_seq_unrelated_pc_seq_or_stale_data_file(kit):
+    from datetime import timedelta
+    kit.runner.set_sequence(7, state="running", rev="r1")
+    _seq(kit, go(S1, [S2, QC]))
+    assert kit.run_until(lambda: (3, "running") in kit.reports())
+    kit.step(n=6)
+    kit.ledger.set_kv(seqrunner.KV, "")
+
+    # 1. Different sequence id -> never re-attach
+    r_other = kit.make_runner()
+    r_other.set_sequence(99, state="running")
+    r_other.step(kit.rules.state, [], seq_table={"curr_data_file": "GC2_R000003"})
+    assert r_other.t is None
+
+    # 2. Sequence paused -> never re-attach
+    r_paused = kit.make_runner()
+    r_paused.set_sequence(7, state="paused")
+    r_paused.step(kit.rules.state, [], seq_table={"curr_data_file": "GC2_R000003"})
+    assert r_paused.t is None
+
+    # 3. Unrelated PC sequence data file -> never re-attach
+    r_pc = kit.make_runner()
+    r_pc.set_sequence(7, state="running")
+    r_pc.step(kit.rules.state, [], seq_table={"curr_data_file": "039F3901"})
+    assert r_pc.t is None
+
+    # 4. Stale st.data_file from an earlier sequence (data_file_at < seq_since) -> never re-attach
+    st = kit.rules.state
+    st.data_file = "GC2_R000003.D"
+    st.data_file_at = st.seq_since - timedelta(minutes=10)
+    r_stale = kit.make_runner()
+    r_stale.set_sequence(7, state="running")
+    r_stale.step(st, [], seq_table=None)
+    assert r_stale.t is None
