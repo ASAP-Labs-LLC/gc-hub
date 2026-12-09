@@ -233,3 +233,65 @@ def test_the_old_words_stay_when_it_isnt_known_whose_it_is(tmp_path, hub, clock,
     refused = [b for r, b in hub.cs_run_reports if r == 1 and b["state"] == "refused"]
     assert refused and refused[-1]["error"].startswith("ChemStation isn't idle by its log ("), refused
     assert "started at the GC" not in refused[-1]["error"]
+
+
+def test_single_run_started_at_gc_reports_pc_run_and_data_file():
+    """v10.3.2: a single run (no sequence on) started at the GC reports pc_run='run'
+    and its own data file once logged, and clears once idle."""
+    r = logrules.Rules()
+    r.feed([
+        _line("2026-12-08 10:00:00.000", "TOP: in ChkRunMethod"),
+        _line("2026-12-08 10:00:01.000", "TOP: szVial for LBK entry = Vial 14"),
+        _line("2026-12-08 10:00:05.000", "ACQ: AcqSetNewAcqCpStatus: RUN"),
+        _line("2026-12-08 10:02:05.000", "TOP: RT=2.0"),
+    ])
+    assert logrules.pc_run(r.state, ours=False) == "run"
+    assert logrules.pc_run(r.state, ours=True) is None
+    assert logrules.pc_run(r.state, ours=None) is None
+    assert logrules.pc_data_file(r.state) is None
+    b = r.block(log_found=True, inst_name="GC-2", control_enabled=True,
+                polled_at=T("2026-12-08 10:02:06.000"), ours=False)
+    assert (b["pc_run"], b["pc_data_file"], b["vial"], b["stage"]) == ("run", None, 14, "Data capture")
+    r.feed([_line("2026-12-08 10:09:00.000", "MTH: StartStateMachine, load Data 1 type 3 "
+                  "file C:\\CHEM32\\1\\DATA\\MANUAL\\26-5555.D\\RUN.M\\")])
+    assert logrules.pc_data_file(r.state) == "26-5555"
+    b2 = r.block(log_found=True, inst_name="GC-2", control_enabled=True,
+                 polled_at=T("2026-12-08 10:09:01.000"), ours=False)
+    assert (b2["pc_run"], b2["pc_data_file"]) == ("run", "26-5555")
+    r.feed([_line("2026-12-08 10:12:00.000", "ACQ: AcqSetNewAcqCpStatus: PRERUN")])
+    assert logrules.pc_run(r.state, ours=False) is None
+    assert logrules.pc_data_file(r.state) is None
+
+
+def test_seq_runs_tracks_multi_vial_pc_sequence_history():
+    """v10.3.2: ChemStation's log tracks every finished, failed, and currently running
+    injection in an active sequence so the website can render the tray and timeline."""
+    r = logrules.Rules()
+    r.feed([
+        _line("2026-12-08 10:00:00.000", "SEQ: HandleGMStart: sequence valid"),
+        _line("2026-12-08 10:00:05.000", "TOP: szVial for LBK entry = Vial 1"),
+        _line("2026-12-08 10:00:10.000", "ACQ: AcqSetNewAcqCpStatus: RUN"),
+        _line("2026-12-08 10:10:00.000", "MTH: StartStateMachine, load Data 1 type 3 "
+              "file C:\\CHEM32\\1\\DATA\\S\\BLANK1.D\\RUN.M\\"),
+        _line("2026-12-08 10:12:00.000", "ACQ: AcqSetNewAcqCpStatus: PRERUN"),
+        _line("2026-12-08 10:13:00.000", "TOP: szVial for LBK entry = Vial 5"),
+        _line("2026-12-08 10:13:05.000", "ACQ: AcqSetNewAcqCpStatus: RUN"),
+        _line("2026-12-08 10:15:05.000", "TOP: RT=2.0"),
+    ])
+    b = r.block(log_found=True, inst_name="GC-1", control_enabled=True,
+                polled_at=T("2026-12-08 10:15:06.000"), ours=False)
+    assert b["pc_run"] == "sequence"
+    assert b["seq_runs"] == [
+        {"line": 1, "vial": 1, "started_at": "2026-12-08T10:00:10",
+         "ended_at": "2026-12-08T10:12:00", "data_file": "BLANK1", "state": "ended"},
+        {"line": 2, "vial": 5, "started_at": "2026-12-08T10:13:05",
+         "ended_at": None, "data_file": None, "state": "running"},
+    ]
+    # Once the sequence ends, seq_runs is None on idle blocks
+    r.feed([
+        _line("2026-12-08 10:25:00.000", "ACQ: AcqSetNewAcqCpStatus: PRERUN"),
+        _line("2026-12-08 10:25:05.000", "SEQ: HandleEndPostSequence, bStopped=0"),
+    ])
+    b_idle = r.block(log_found=True, inst_name="GC-1", control_enabled=True,
+                     polled_at=T("2026-12-08 10:25:06.000"), ours=False)
+    assert b_idle["seq_runs"] is None

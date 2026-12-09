@@ -54,7 +54,7 @@ MACRO_VERSION_RE = re.compile(r"[0-9A-Za-z.+\-]{1,40}")
 _INT_KEYS = ("method_on", "sequence_on")
 _BOOL_KEYS = ("control_enabled", "abort_supported", "vial_supported")
 _RUN_STATES = ("starting", "running")
-PC_RUN_STATES = ("sequence",)   # v10.2: a sequence started at the GC, not by the hub
+PC_RUN_STATES = ("sequence", "run")  # v10.2/v10.3.2: sequence or single run started at the GC
 LIVE_KEYS = ("state", "since", "sequence_id", "gate_reason", "eta", "qc_only",
              "service", "sequence_on", "start_stage", "run_status",
              "pc_run", "pc_data_file")      # v9.1: the log's own sequence; v10.2: started at the GC
@@ -157,6 +157,37 @@ def _whole_or_none(v: Any, top: int) -> Optional[int]:
     return v if isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= top else None
 
 
+SEQ_RUN_STATES = ("running", "ended", "failed")
+SEQ_RUN_MAX = 50
+
+
+def _clean_seq_runs(raw: Any) -> Optional[list]:
+    """v10.3.2: runs observed in ChemStation's active sequence or single run."""
+    if not isinstance(raw, list) or not raw:
+        return None
+    out = []
+    for item in raw[-SEQ_RUN_MAX:]:
+        if not isinstance(item, dict):
+            continue
+        state = item.get("state")
+        started = local_text(item.get("started_at"))
+        if state not in SEQ_RUN_STATES or started is None:
+            continue
+        line = _whole_or_none(item.get("line"), 9999)
+        if not line:
+            line = len(out) + 1
+        df = item.get("data_file")
+        out.append({
+            "line": line,
+            "vial": _whole_or_none(item.get("vial"), 9999),
+            "started_at": started,
+            "ended_at": local_text(item.get("ended_at")),
+            "data_file": df[:80] if isinstance(df, str) and df else None,
+            "state": state,
+        })
+    return out or None
+
+
 def _run_status(raw: dict) -> dict:
     stage = raw.get("stage")
     return {"stage": stage[:80] if isinstance(stage, str) else None,
@@ -200,6 +231,8 @@ def clean_block(raw: Any) -> Optional[dict]:
         out["pc_run"] = pc if pc in PC_RUN_STATES else None
         v = raw.get("pc_data_file")
         out["pc_data_file"] = v[:TEXT_MAX] if out["pc_run"] and isinstance(v, str) and v else None
+    if "seq_runs" in raw:                             # v10.3.2: runs observed in active GC run/seq
+        out["seq_runs"] = _clean_seq_runs(raw.get("seq_runs"))
     if "table_note" in raw:              # v9.4 round 3: why the lab's table wasn't put back
         v = raw.get("table_note")
         out["table_note"] = v[:TEXT_MAX] if isinstance(v, str) else None
@@ -265,9 +298,12 @@ def _live_run_status(block: Optional[dict], seen: Any) -> Optional[dict]:
     ``age_s`` by ``live_summary``, never these internals)."""
     if not block or not block.get("stage"):
         return None
-    return dict(_run_status(block), polled_at=local_text(block.get("polled_at")),
-                _block_age={"stage": block.get("stage"), "polled_age_s": block.get("polled_age_s")},
-                _seen=seen)
+    out = dict(_run_status(block), polled_at=local_text(block.get("polled_at")),
+               _block_age={"stage": block.get("stage"), "polled_age_s": block.get("polled_age_s")},
+               _seen=seen)
+    if block.get("seq_runs"):
+        out["seq_runs"] = block["seq_runs"]
+    return out
 
 
 def _polled_age_from_hb(pa: Optional[str], hb_agent_time: Any, hb_last_seen: Any,

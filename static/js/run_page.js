@@ -44,6 +44,13 @@
     const seqState = () => (st.view && st.view.sequence ? st.view.sequence.state : null);
     const qcOnly = () => !!(st.qc && st.qc.qcOnly);
     const pcSeq = () => RV.hasPcSequence(st.cs, Date.now());
+    const pcRunKind = () => RV.pcRunKind(st.cs, Date.now());
+    const activeCsRun = () => RV.activeChemstationRun(st.cs, Date.now());
+    function activeCsText(nowMs) {
+        const ar = RV.activeChemstationRun(st.cs, nowMs);
+        if (!ar) return null;
+        return RV.pcRunText(st.cs, nowMs) || RV.runStatusText(st.cs, nowMs, vialName);
+    }
     function settings() {
         return Object.assign({}, SL.SETTINGS_DEFAULTS, (st.setup && st.setup.settings) || {}, (st.view && st.view.rack) || {});
     }
@@ -137,19 +144,32 @@
     // the top bar: the sequence's state, QC only, the run injecting, the latest QC (mockups)
     function renderBar() {
         renderStage();
-        const pill = RV.statePill(st.view, { qcOnly: qcOnly(), pcSequence: pcSeq() });
+        const nowMs = Date.now();
+        const ar = RV.activeChemstationRun(st.cs, nowMs);
+        const pill = RV.statePill(st.view, { qcOnly: qcOnly(), pcSequence: pcSeq(), pcRun: pcRunKind(), csRunning: !!ar });
         const sp = $('state-pill');
         sp.textContent = pill.text;
         sp.className = 'pill' + (pill.tone ? ' ' + pill.tone : '');
         $('qc-only-pill').hidden = !qcOnly();
-        const rp = st.view ? RV.runningPill(st.view.runs) : null;
+        const rp = RV.runningPill(st.view ? st.view.runs : [], st.cs, nowMs);
         $('running-pill').hidden = !rp;
         $('running-pill').textContent = rp || '';
         const qp = st.view && !qcOnly() ? RV.qcPill(st.view.runs) : null;
         $('qc-pill').hidden = !qp;
         $('qc-pill').textContent = qp ? qp.text : '';
         $('qc-pill').className = 'pill' + (qp ? ' ' + qp.tone : '');
-        const eta = RV.etaText(st.view, now(), { qcOnly: qcOnly() });
+        const eta = st.view ? RV.etaText(st.view, now(), { qcOnly: qcOnly() })
+            : (ar ? {
+                big: ar.stage || 'Running at GC',
+                small: (() => {
+                    const obs = RV.csObservedRuns(st.cs, nowMs);
+                    const done = obs.filter(x => x.state === 'ended').length;
+                    const parts = [];
+                    if (done > 0) parts.push(done + ' done');
+                    parts.push(ar.kind === 'sequence' ? 'sequence at ChemStation' : 'run at ChemStation');
+                    return parts.join(' · ');
+                })(),
+            } : { big: '', small: '' });
         $('eta-big').textContent = eta.big;
         $('eta-small').textContent = eta.small;
         renderActions();
@@ -202,14 +222,17 @@
         // a paused sequence shows who paused it and why, with Resume, whatever else holds
         const gate = seqState() === 'paused' ? { decision: 'hold', reason: 'paused' } : st.view.gate;
         // v10.3: when #cs-alert already owns a refused/failed/unknown load error with
-        // Retry & resume, suppress the redundant generic #gate-note above it
-        const csAlert = RV.chemstationAlert(st.view, { gcName: NAME });
+        // Retry & resume (or an active-run notice), suppress the redundant generic #gate-note above it
+        const nowMs = Date.now();
+        const ar = RV.activeChemstationRun(st.cs, nowMs);
+        const csAlert = RV.chemstationAlert(st.view, { gcName: NAME, csRunning: !!ar, csRunText: activeCsText(nowMs) });
         const pr = st.view.sequence && st.view.sequence.pause_reason;
         if (csAlert && (gate.reason === 'needs-a-person' || (gate.reason === 'paused' && ['refused', 'failed', 'unknown'].includes(pr)))) {
             note.hidden = true;
             return;
         }
-        const s = RV.gateSentence(gate, { gcName: NAME, runs: st.view.runs, sequence: st.view.sequence, nowMs: now(), pcSequence: pcSeq() });
+        const s = RV.gateSentence(gate, { gcName: NAME, runs: st.view.runs, sequence: st.view.sequence, nowMs: now(),
+                                          pcSequence: pcSeq(), pcRun: pcRunKind(), csRunning: !!ar });
         note.hidden = !s.text;
         note.dataset.tone = s.tone === 'info' ? '' : s.tone;
         $('gate-glyph').className = 'glyph ' + (s.tone === 'bad' ? 'error' : (s.tone === 'warn' ? 'held' : 'working'));
@@ -243,7 +266,9 @@
     function renderCsAlert() {
         const box = $('cs-alert');
         if (!box) return;
-        const a = RV.chemstationAlert(st.view, { gcName: NAME });
+        const nowMs = Date.now();
+        const ar = RV.activeChemstationRun(st.cs, nowMs);
+        const a = RV.chemstationAlert(st.view, { gcName: NAME, csRunning: !!ar, csRunText: activeCsText(nowMs) });
         box.hidden = !a;
         if (!a) return;
         box.dataset.kind = a.kind;
@@ -253,12 +278,14 @@
         const det = $('csa-detail');
         det.hidden = !a.detail;
         det.textContent = a.detail ? 'Reported by ' + NAME + ': ' + a.detail : '';
-        $('csa-actions').replaceChildren(
-            h('button', { type: 'button', className: 'btn btn-primary btn-sm', 'data-testid': 'cs-alert-retry',
-                          text: a.actionLabel, onclick: () => retryFromAlert(a) }),
-            h('button', { type: 'button', className: 'btn btn-sm', 'data-testid': 'cs-alert-show',
-                          text: 'Show the run', onclick: showGateRun })
-        );
+        const btns = [];
+        if (a.canRetry !== false) {
+            btns.push(h('button', { type: 'button', className: 'btn btn-primary btn-sm', 'data-testid': 'cs-alert-retry',
+                                    text: a.actionLabel, onclick: () => retryFromAlert(a) }));
+        }
+        btns.push(h('button', { type: 'button', className: 'btn btn-sm', 'data-testid': 'cs-alert-show',
+                                text: 'Show the run', onclick: showGateRun }));
+        $('csa-actions').replaceChildren(...btns);
     }
 
     async function retryFromAlert(a) {
@@ -287,11 +314,16 @@
         const idle = !st.view;
         $('run-idle').hidden = !idle;
         if (!idle) return;
-        const gs = RV.gcStateText(st.cs, Date.now(), st.setup ? st.setup.settings : null, st.setup ? st.setup.bridgeLocked : null, vialName);
+        const nowMs = Date.now();
+        const gs = RV.gcStateText(st.cs, nowMs, st.setup ? st.setup.settings : null, st.setup ? st.setup.bridgeLocked : null, vialName);
         $('idle-glyph').className = 'glyph ' + ({ error: 'error', held: 'held', final: 'final' }[gs.tone] || 'never');
         $('idle-text').textContent = gs.text;
         const draft = st.draftId !== null;
-        $('idle-title').textContent = draft ? 'A draft is waiting' : 'No sequence running';
+        const ar = RV.activeChemstationRun(st.cs, nowMs);
+        $('idle-title').textContent = ar
+            ? (ar.pc === 'sequence' ? 'Sequence running at ChemStation'
+               : ar.pc === 'run' ? 'Run in progress at ChemStation' : 'ChemStation is running')
+            : (draft ? 'A draft is waiting' : 'No sequence running');
         const acts = [h('button', { type: 'button', className: 'btn btn-primary', 'data-testid': 'new-sequence',
                                     text: draft ? 'Open the draft' : 'New sequence', onclick: openBuilder })];
         if (draft) acts.push(h('button', { type: 'button', className: 'btn btn-ghost btn-danger', 'data-testid': 'discard-draft', text: 'Discard the draft', onclick: discardDraft }));
@@ -307,12 +339,14 @@
 
     function renderGrid() {
         const v = st.view;
-        $('run-grid').hidden = !v && !qcOnly();
-        $('run-grid').classList.toggle('solo', !v);
-        $('run-left').hidden = !v;
-        $('run-tl').hidden = !v;
-        $('run-list').hidden = !v;
-        if (!v) return;
+        const csOnly = !v && !!activeCsRun();
+        const show = !!v || csOnly;
+        $('run-grid').hidden = !show && !qcOnly();
+        $('run-grid').classList.toggle('solo', !show);
+        $('run-left').hidden = !show;
+        $('run-tl').hidden = !show;
+        $('run-list').hidden = !show;
+        if (!show) return;
         renderTray();
         renderTimeline();
         renderList();
@@ -341,21 +375,32 @@
     // injecting: the words are GCRunView's (the status line in this card, renderStage); the
     // ring, the bar and the middle's timer come from GCTrayLogic.runProgress
     function stageNow() {
-        // v10.1.1 / v10.2: no ring or ticking timer from a GC PC that has stopped reporting (or a PC sequence)
+        // v10.1.1 / v10.3.2: no ring or ticking timer from a GC PC that has stopped reporting;
+        // when ChemStation is actively running (even if paused/failed or PC-started), show the
+        // live vial ring and timer on that vial
         const nowMs = Date.now();
-        if (!csLive(nowMs) || trayCurrent === null || pcSeq()) return null;
+        if (!csLive(nowMs) || trayCurrent === null) return null;
         const p = window.GCTrayLogic.runProgress(st.cs, nowMs);
         if (!p || (p.vial !== null && p.vial !== trayCurrent)) return null;
-        return Object.assign(p, { text: RV.runStatusText(st.cs, nowMs, vialName) });
+        const text = RV.pcRunText(st.cs, nowMs) || RV.runStatusText(st.cs, nowMs, vialName);
+        return Object.assign(p, { text });
     }
     function renderTray() {
         const s = settings();
+        const nowMs = Date.now();
         if (!trayView) trayView = window.GCTray.create($('tray'), { label: NAME + "'s tray, vial by vial" });
-        const { cells, current } = window.GCTray.cellsFromView(st.view, s, { nowMs: now(), qcOnly: qcOnly() });
-        trayCurrent = current;
-        trayView.draw({ size: s.tray_size, cells, current, stage: stageNow() });
+        const cv = window.GCTray.cellsFromView(st.view, s, { nowMs: now(), qcOnly: qcOnly() });
+        const hubInFlight = !!(st.view && RV.inFlight(st.view.runs));
+        const ov = window.GCTrayLogic.overlayChemstationTray(cv.cells, cv.current, {
+            rack: s, cs: st.cs, agentLive: csLive(nowMs), nowMs, hubInFlight,
+        });
+        trayCurrent = ov.current;
+        trayView.draw({ size: s.tray_size, cells: ov.cells, current: ov.current, stage: ov.active ? ov.stage : stageNow() });
         trayView.highlight(hlVial);
-        $('rack-cap').textContent = 'Tray · ' + s.tray_size + ' vials · ' + cells.filter(c => c.state !== 'empty').length + ' loaded';
+        const loaded = ov.cells.filter(c => c.state !== 'empty').length;
+        $('rack-cap').textContent = !st.view && ov.active
+            ? 'Tray · ' + s.tray_size + ' vials · ' + (loaded ? loaded + ' seen at GC' : 'running at GC')
+            : 'Tray · ' + s.tray_size + ' vials · ' + loaded + ' loaded';
         if (!$('legend').childElementCount) {
             $('legend').replaceChildren(...RV.LEGEND.map(l => h('li', {},
                 window.GCTray.swatch(l.state, l.kind), h('span', { text: l.label }))));
@@ -374,11 +419,22 @@
     let tlAuto = false;
     function renderTimeline() {
         const v = st.view;
+        const nowMs = Date.now();
+        const csOnly = !v;
+        const expMin = st.cs && st.cs.block && typeof st.cs.block.expected_run_min === 'number' && st.cs.block.expected_run_min > 0
+            ? st.cs.block.expected_run_min : null;
+        const cyc = v ? cycle() : (expMin || SL.DEFAULT_CYCLE_MIN);
         // held (paused, needs a person, the hub's hold): its waiting runs read as held; QC only
         // marks its waiting samples itself (qc-only-wait)
-        const held = RV.onHold(v, { qcOnly: false });
-        const blocks = RV.timelineBlocks(v.runs, { nowMs: now(), cycleMin: cycle(), qcOnly: qcOnly(),
-                                                   onHold: !!(v.eta && v.eta.on_hold), lease: v.lease });
+        const held = v ? RV.onHold(v, { qcOnly: false }) : false;
+        let blocks = v
+            ? RV.timelineBlocks(v.runs, { nowMs: now(), cycleMin: cyc, qcOnly: qcOnly(),
+                                          onHold: !!(v.eta && v.eta.on_hold), lease: v.lease })
+            : RV.csTimelineBlocks(st.cs, nowMs, { cycleMin: cyc });
+        if (v && !blocks.some(b => b.state === 'running') && activeCsRun()) {
+            const liveBlk = RV.csLiveBlock(st.cs, nowMs, cyc);
+            if (liveBlk) blocks = blocks.concat([liveBlk]);
+        }
         tlBlocks = blocks;
         // the keyboard: the runs are one tab stop (the focused one, else the run in flight, else the
         // first); a redraw puts the focus back on the same run
@@ -389,8 +445,8 @@
             const cur = blocks.find(b => b.state === 'running');
             tlTabRun = cur ? cur.id : (blocks.length ? blocks[0].id : null);
         }
-        const cyc = cycle();
-        const L = RV.timelineLayout(blocks, { nowMs: now(), cycleMin: cyc, pxPerMin: 7.4, minPx: 136, gapPx: 6 });
+        const refNow = v ? now() : nowMs;
+        const L = RV.timelineLayout(blocks, { nowMs: refNow, cycleMin: cyc, pxPerMin: 7.4, minPx: 136, gapPx: 6 });
         $('tl-canvas').style.width = L.width + 'px';
         $('timeline').replaceChildren(...blocks.map(b => {
             const at = L.items[b.id];
@@ -415,7 +471,7 @@
                 h('span', { className: 'tl-sw' + (state === 'qc' ? ' k-qc' : ''), 'data-state': state === 'qc' ? 'waiting' : state,
                             'aria-hidden': 'true' }), h('span', { text: label }))));
         }
-        $('tl-caption').textContent = RV.timelineCaption(blocks, v.eta, now());
+        $('tl-caption').textContent = csOnly ? RV.csTimelineCaption(blocks, st.cs, nowMs) : RV.timelineCaption(blocks, v.eta, now());
         if (focusRun !== null) {
             const li = $('timeline').querySelector('[data-run="' + focusRun + '"]');
             if (li) li.focus({ preventScroll: true });
@@ -439,14 +495,23 @@
     }
     let tlBlocks = [];
     function tickStage() {
-        const curLive = csLive(Date.now());
+        const nowMs = Date.now();
+        const curLive = csLive(nowMs);
         if (lastLive !== curLive) {
             lastLive = curLive;
-            if (st.view) renderStage();
+            if (st.view || RV.activeChemstationRun(st.cs, nowMs)) renderStage();
         }
-        if (!trayView || trayCurrent === null) return;
-        const sv = stageNow();
-        trayView.setStage(sv);
+        if (!st.view) {
+            if (RV.activeChemstationRun(st.cs, nowMs)) {
+                renderIdle();
+                renderStage();
+            } else {
+                return;
+            }
+        }
+        if (trayView && trayCurrent !== null) {
+            trayView.setStage(stageNow());
+        }
         const b = tlBlocks.find(x => x.state === 'running');
         const li = b ? $('timeline').querySelector('[data-run="' + b.id + '"]') : null;
         if (li) li.style.setProperty('--p', runFill(b));
@@ -498,6 +563,43 @@
         if (listBusy()) { pendingList = true; return; }
         pendingList = false;
         const keep = focusKey();
+        if (!v) {
+            const nowMs = Date.now();
+            const obs = RV.csObservedRuns(st.cs, nowMs);
+            const done = obs.filter(r => r.state === 'ended').length;
+            const running = obs.filter(r => r.state === 'running').length;
+            $('list-cap').textContent = 'ChemStation runs';
+            $('list-count').textContent = done + ' done · ' + running + ' running';
+            $('add-runs').hidden = true;
+            const expMin = st.cs && st.cs.block && typeof st.cs.block.expected_run_min === 'number' && st.cs.block.expected_run_min > 0
+                ? st.cs.block.expected_run_min : SL.DEFAULT_CYCLE_MIN;
+            $('run-rows').replaceChildren(...obs.map(r => {
+                let stText = 'done';
+                let tone = '';
+                if (r.state === 'running') {
+                    const left = Math.round(expMin - Math.max(0, (nowMs - r.startMs) / 60000));
+                    stText = left > 0 ? 'running · ~' + left + ' min left' : 'running · ending soon';
+                    tone = 'run';
+                } else if (r.state === 'failed') {
+                    stText = r.endMs ? 'stopped ' + RV.clock12(r.endMs) : 'stopped';
+                    tone = 'error';
+                } else if (r.endMs) {
+                    stText = 'done ' + RV.clock12(r.endMs);
+                }
+                return h('tr', { 'data-run': r.id, 'data-vial': r.vial === null ? null : r.vial,
+                                 'data-testid': 'run-row', className: r.state === 'running' ? 'now' : null },
+                    h('td', {}),
+                    h('td', { className: 'm', text: String(r.position) }),
+                    h('td', { text: r.vial === null ? '—' : String(r.vial) }),
+                    h('td', { className: 'name', text: r.name }),
+                    h('td', { className: 'm', text: 'GC' }),
+                    h('td', {}, h('span', { className: tone ? 'st-' + tone : null, text: stText })),
+                    h('td', {}));
+            }));
+            if (keep) restoreFocus(keep);
+            return;
+        }
+        $('list-cap').textContent = 'Run order';
         const s = seqState();
         const onHold = !!(v.eta && v.eta.on_hold);
         const starts = RV.plannedStarts(v.runs, { nowMs: now(), cycleMin: cycle(), onHold, qcOnly: qcOnly() });
@@ -645,13 +747,15 @@
         const kids = [];
         const aw = v && v.abort_words && v.abort_words.text;
         const sv = v ? RV.stageView(v.start_stage, nowMs, v.readAt) : null;   // the page's own clock, from readAt
-        const starting = !!(sv && sv.step !== 5);
-        const hasRun = !!(v && st.cs && st.cs.block && typeof st.cs.block.stage === 'string' && st.cs.block.stage);
-        const hasPc = !!(v && st.cs && st.cs.block && st.cs.block.pc_run === 'sequence');
+        const ar = RV.activeChemstationRun(st.cs, nowMs);
+        // Don't let an old refusal (step 0) hide live ChemStation progress when a run is going
+        const starting = !!(sv && sv.step !== 5 && !(sv.step === 0 && ar));
+        const hasRun = !!((v || ar) && st.cs && st.cs.block && typeof st.cs.block.stage === 'string' && st.cs.block.stage);
+        const hasPc = !!((v || ar) && st.cs && st.cs.block && (st.cs.block.pc_run === 'sequence' || st.cs.block.pc_run === 'run'));
         const live = csLive(nowMs);
         lastLive = live;
         const notReporting = !aw && (starting || hasRun || hasPc) && !live ? NAME + "'s computer isn't reporting." : null;
-        const pc = !notReporting && live && v ? RV.pcSequenceText(st.cs, nowMs) : null;
+        const pc = !notReporting && live && (v || ar) ? RV.pcRunText(st.cs, nowMs) : null;
         const rs = !notReporting && !pc && hasRun ? RV.runStatusText(st.cs, nowMs, vialName) : null;
         if (aw) kids.push(h('p', { className: 'stage-text', 'data-testid': 'stage-text', text: aw }));
         else if (notReporting) {
@@ -683,7 +787,7 @@
         // v10.1: the line above ticks (it is not live); a screen reader hears only its words,
         // rewritten when they change (the stage, the vial, a slow start, an abort)
         const said = aw || notReporting || (starting ? RV.stageWords(v.start_stage)
-            : (pc ? RV.pcSequenceWords(st.cs) : (rs ? RV.runStatusWords(st.cs, vialName) : (sv ? RV.stageWords(v.start_stage) : null)))) || '';
+            : (pc ? RV.pcRunWords(st.cs) : (rs ? RV.runStatusWords(st.cs, vialName) : (sv ? RV.stageWords(v.start_stage) : null)))) || '';
         const liveEl = $('stage-live');
         if (liveEl && liveEl.textContent !== said) liveEl.textContent = said;
     }
@@ -999,6 +1103,7 @@
         renderCsAlert();
         renderIdle();
         if (st.view) { renderTimeline(); renderList(); }
+        else { renderGrid(); }
         renderQcCard();
     }
     function safetyNet() { if (!document.hidden) load(true); }
@@ -1006,8 +1111,8 @@
     // v9.5.2: a stage's time moves on while it is shown
     setInterval(() => {
         if (document.hidden) return;
-        const ticking = st.cs && st.cs.block && (typeof st.cs.block.run_time_min === 'number' || pcSeq());
-        if (st.view && (st.view.start_stage || st.view.abort_words || ticking)) renderStage();
+        const ticking = st.cs && st.cs.block && (typeof st.cs.block.run_time_min === 'number' || !!activeCsRun());
+        if ((st.view && (st.view.start_stage || st.view.abort_words || ticking)) || (!st.view && ticking)) renderStage();
         if (!st.view && ticking) renderIdle();
     }, 5000);
     // v9.6: the live stage's timer ticks every second (the tray, its line, the timeline's run in flight)

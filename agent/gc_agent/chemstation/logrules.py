@@ -48,8 +48,8 @@ LOG_BLOCK_KEYS = BLOCK_KEYS + ("detail", "macro", "macro_detail", "macro_version
                                 # v9.5.2: what ChemStation is doing now (corelog)
                                 "stage", "run_time_min", "run_time_at", "expected_run_min",
                                 "vial", "seq_line",
-                                # v10.2: a sequence started at the GC, not by the hub (pc_run)
-                                "pc_run", "pc_data_file")
+                                # v10.2 / v10.3.2: PC-started runs and observed run history
+                                "pc_run", "pc_data_file", "seq_runs")
 MAX_TEXT = 200
 CLOSED_NORMAL = "ChemStation was closed"
 CLOSED_UNEXPECTED = "ChemStation closed unexpectedly"
@@ -76,27 +76,37 @@ def _iso(dt):
 
 
 def pc_run(st, ours, typed_at=None, seq_t=None):
-    """v10.2 (Ryan: "it says paused but a local sequence is running"): what ChemStation
-    runs that was started at the GC, not by the hub: "sequence", or None (no sequence on;
-    the hub's own: ``ours``, a block the table runner or a phase-0 test follows; or not
-    known: ``ours`` None, or the sequence came on within LATE_START_S of a RunSequence the
-    agent typed, ``typed_at``, ``seq_t``: the agent's clock). The agent's own state decides,
-    never a data-file name: a person's sequence can re-run the hub's rows and names."""
-    if ours is not False or st.sequence_on != 1 or st.seq_since is None:
+    """v10.2 / v10.3.2: what ChemStation runs that was started at the GC, not by the hub:
+    "sequence" (a sequence on that the agent is not following), "run" (a single run in
+    RUN/POSTRUN/INJECTING with no sequence on that the agent is not following), or None
+    (idle; the hub's own: ``ours`` True; or not known: ``ours`` None, or the sequence came
+    on within LATE_START_S of a RunSequence the agent typed, ``typed_at``, ``seq_t``: the
+    agent's clock). The agent's own state decides, never a data-file name."""
+    if ours is not False:
         return None
-    if typed_at is not None and seq_t is not None and \
-            -TYPED_SLACK_S <= seq_t - typed_at <= LATE_START_S:
-        return None
-    return "sequence"
+    if st.sequence_on == 1 and st.seq_since is not None:
+        if typed_at is not None and seq_t is not None and \
+                -TYPED_SLACK_S <= seq_t - typed_at <= LATE_START_S:
+            return None
+        return "sequence"
+    if st.sequence_on != 1 and st.acq_status in RUNNING_STATES:
+        return "run"
+    return None
 
 
 def pc_data_file(st):
     """The run in progress's own data file (no ".D"), once ChemStation's log names it: at or
-    after the run's injection, which came after the sequence started; else None (GC-2 names
-    a run's file near its end, so until then the name in the log is the run before's)."""
+    after the run's injection (and, for a sequence, an injection after the sequence started);
+    else None (GC-2 names a run's file near its end, so until then the name in the log is
+    the run before's)."""
     at, inj, since = st.data_file_at, st.last_injection, st.seq_since
     name = st.data_file
-    if not name or at is None or inj is None or since is None or inj < since or at < inj:
+    if not name or at is None or inj is None or at < inj:
+        return None
+    if st.sequence_on == 1:
+        if since is None or inj < since:
+            return None
+    elif st.acq_status not in RUNNING_STATES:
         return None
     return name[:-2] if name.upper().endswith(".D") else name
 
@@ -323,9 +333,10 @@ class Rules:
             b["expected_run_min"] = round(exp, 2) if exp is not None else None
             b["vial"] = st.vial
             b["seq_line"] = st.seq_injections if st.sequence_on == 1 and st.seq_injections else None
-            # v10.2: a sequence started at the GC (the agent isn't following it)
+            # v10.2 / v10.3.2: PC-started runs and runs observed in the active sequence/run
             b["pc_run"] = pc_run(st, ours, typed_at=typed_at, seq_t=self.seq_started_t())
             b["pc_data_file"] = pc_data_file(st) if b["pc_run"] else None
+            b["seq_runs"] = st.seq_runs_block()
         for k, v in b.items():
             if isinstance(v, str):
                 b[k] = v[:MAX_TEXT]

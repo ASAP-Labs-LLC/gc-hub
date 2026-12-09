@@ -507,16 +507,36 @@
                                   nowMs: Date.now(), view, current });
         }
         function showTracker(t, nowMs) {
-            const tr = TL.tracker(t, nowMs, { pcSequence: !!(summary && summary.pc_run === 'sequence' && agentLive()) });
+            const live = agentLive();
+            const pcSeq = !!(live && summary && summary.pc_run === 'sequence');
+            const pcRun = live && summary && summary.pc_run === 'run' ? 'run' : null;
+            const csRun = !!(live && summary && (summary.sequence_on === 1 ||
+                ['RUN', 'POSTRUN', 'INJECTING'].includes(summary.state)));
+            const tr = TL.tracker(t, nowMs, { pcSequence: pcSeq, pcRun, csRunning: csRun });
             if (line.textContent !== tr.text) line.textContent = tr.text;      // aria-live: only real news
             line.dataset.tone = tr.tone;
             host.dataset.state = tr.tone;
         }
         function tickStage() {
+            const prevKey = summaryKey;
             readSummary();
+            if (summaryKey !== prevKey && last) {
+                render();
+                return;
+            }
             const sv = stageNow();
             stageL.show(sv);
-            tray.setStage(sv ? sv.onVial : null);
+            let vialStage = sv ? sv.onVial : null;
+            if (!vialStage && last) {
+                const t = TL.fromTray(last, readAt);
+                const hubInFlight = !!(t.view && RV.inFlight(t.view.runs));
+                const ov = TL.overlayChemstationTray([], current, {
+                    rack: t.rack, summary, summarySeenAt: summaryAt,
+                    agentLive: agentLive(), nowMs: Date.now(), hubInFlight,
+                });
+                if (ov.active && ov.stage) vialStage = ov.stage;
+            }
+            tray.setStage(vialStage);
             if (last) {
                 const t = TL.fromTray(last, readAt);
                 showTracker(t, Date.now() + (t.view ? t.view.skewMs : 0));
@@ -529,10 +549,16 @@
             const nowMs = Date.now() + skew;
             const cv = cellsFromView(t.view, t.rack, { nowMs, qcOnly: t.qcOnly });
             view = t.view;
-            current = cv.current;
             readSummary();
+            const hubInFlight = !!(t.view && RV.inFlight(t.view.runs));
+            const ov = TL.overlayChemstationTray(cv.cells, cv.current, {
+                rack: t.rack, summary, summarySeenAt: summaryAt,
+                agentLive: agentLive(), nowMs: Date.now(), hubInFlight,
+            });
+            current = ov.current;
             const sv = stageNow();
-            tray.draw({ size: t.rack.tray_size, cells: cv.cells, current, stage: sv ? sv.onVial : null });
+            tray.draw({ size: t.rack.tray_size, cells: ov.cells, current,
+                        stage: ov.active ? ov.stage : (sv ? sv.onVial : null) });
             showTracker(t, nowMs);
             stageL.show(sv);
         }

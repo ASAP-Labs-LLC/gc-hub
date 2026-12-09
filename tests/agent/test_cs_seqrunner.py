@@ -434,3 +434,47 @@ def test_chemstation_already_paused_is_stopped_even_if_its_state_line_lags(kit):
     kit.cs.log("SEQ", "HandleSeqRunDone, bStopReq=0 wOverStop=0 wPaused=1")
     kit.step()
     assert kit.typed("StopMethod") == ["StopMethod"]
+
+
+def test_slow_table_write_does_not_falsely_fail_start_timeout(kit):
+    """v10.3.2: START_WAIT_S counts from after RunSequence returns, not before
+    write_block() (a large table whose write + readback exceeds 120 s must not
+    immediately report row 0 failed while ChemStation is starting the block)."""
+    orig_send = kit.runner.cmd.send
+
+    def slow_send(cmd):
+        res = orig_send(cmd)
+        if cmd.text == "RunSequence":
+            kit.clock.advance(150.0)     # simulate > START_WAIT_S spent writing + RunSequence
+        return res
+
+    kit.runner.cmd.send = slow_send
+    _seq(kit, go(S1, [S2, QC]))
+    kit.step()                           # write_block + RunSequence
+    assert kit.runner.t is not None
+    # Simulate ChemStation's log lagging by one poll before showing sequence_on=1
+    kit.cs.seq_on = 0
+    kit.rules.state.sequence_on = 0
+    kit.step()
+    assert kit.runner.t is not None
+    assert not any(state == "failed" for _r, state in kit.reports())
+    kit.cs.seq_on = 1
+    assert kit.run_until(lambda: (3, "running") in kit.reports())
+
+
+def test_pause_then_resume_mid_run_still_drains_old_block(kit):
+    """v10.3.2: if the operator pauses mid-run (e.g. removes/skips waiting samples)
+    and resumes before the run in progress ends, the agent still stops the old
+    ChemStation block after that run so /next can send the updated block."""
+    _seq(kit, go(S1, [S2, QC]))
+    assert kit.run_until(lambda: (3, "running") in kit.reports())
+    kit.runner.set_sequence(7, state="paused")
+    kit.step()
+    assert kit.typed("PauseSequence") == ["PauseSequence"]
+    # Operator edits queue and resumes while S1 is still injecting
+    kit.runner.set_sequence(7, state="running")
+    kit.hub.cs_next_script = [(200, go(QC, []), 0)]
+    assert kit.run_until(lambda: kit.typed("StopMethod") == ["StopMethod"], limit=2000)
+    assert kit.run_until(lambda: (2, "running") in kit.reports(), limit=2000)
+    # Skipped/removed S2 (vial 12, run 4) never ran
+    assert not any(r == 4 for r, _s in kit.reports())

@@ -95,6 +95,7 @@ STAGE_WORDS = {"NOTREADY": "Getting ready (GC not ready yet)", "RUN": "Data capt
                "POSTRUN": "Post-run (processing the run)", "INJECTING": "Injecting",
                "INITIALIZING": "Starting up", "POWEROFF": "Powered off"}
 RUN_LENGTHS_KEPT = 5
+MAX_SEQ_RUNS = 50            # v10.3.2: runs observed in the current sequence/run (newest kept)
 SEQON_RE = re.compile(r"Get _SEQUENCEON==(\d+(?:\.\d+)?)\s*\Z")
 VIAL_RE = re.compile(r"szVial for LBK entry = (?:Vial )?(\d{1,4})\b")
 DATA_RE = re.compile(r"StartStateMachine, load Data .* file (?:.*\\)?([^\\]+\.D)\\[^\\]+\.M\\?\s*\Z",
@@ -248,6 +249,8 @@ class LogState:
         self.run_time_at = None          # ... and when it was logged
         self.run_lengths = []            # the last runs' lengths (RUN to its end), minutes
         self.seq_injections = 0          # injections since the sequence on started
+        self.seq_runs = []               # v10.3.2: [{line, vial, started_at, ended_at, data_file, state}]
+        self._seq_run_n = 0
         self.started_at = None
         self.closing = False
         self.closed = False
@@ -305,6 +308,22 @@ class LogState:
             return 0.0
         return self.run_time_min
 
+    def _close_run(self, at, state="ended"):
+        if self.seq_runs and self.seq_runs[-1]["state"] == "running":
+            self.seq_runs[-1]["state"] = state
+            self.seq_runs[-1]["ended_at"] = at
+
+    def seq_runs_block(self):
+        """v10.3.2: runs observed in the active sequence or single run (newest MAX_SEQ_RUNS),
+        serialized for the heartbeat block, or None when idle."""
+        if not self.seq_runs or (self.sequence_on != 1
+                                 and self.acq_status not in ("RUN", "POSTRUN", "INJECTING")):
+            return None
+        fmt = lambda dt: dt.strftime("%Y-%m-%dT%H:%M:%S") if dt is not None else None
+        return [{"line": r["line"], "vial": r["vial"], "started_at": fmt(r["started_at"]),
+                 "ended_at": fmt(r["ended_at"]), "data_file": r["data_file"],
+                 "state": r["state"]} for r in self.seq_runs]
+
     def expected_run_min(self):
         """The median of this GC's last runs (RUN to its end), or None."""
         xs = sorted(self.run_lengths)
@@ -331,9 +350,23 @@ class LogState:
                             self.run_lengths = (self.run_lengths + [length])[-RUN_LENGTHS_KEPT:]
                     self.acq_status, self.acq_since = value, at
                     if value == "RUN":
+                        self._close_run(at, "ended")
                         self.last_injection = at         # the run started: injected
                         if self.sequence_on == 1:
                             self.seq_injections += 1
+                            self._seq_run_n += 1
+                        else:
+                            self.seq_runs = []
+                            self._seq_run_n = 1
+                        self.seq_runs.append({
+                            "line": self._seq_run_n, "vial": self.vial,
+                            "started_at": at, "ended_at": None,
+                            "data_file": None, "state": "running",
+                        })
+                        if len(self.seq_runs) > MAX_SEQ_RUNS:
+                            self.seq_runs = self.seq_runs[-MAX_SEQ_RUNS:]
+                    elif value not in ("RUN", "POSTRUN", "INJECTING"):
+                        self._close_run(at, "ended")
             elif kind == "seq_on":
                 if value == 0:
                     self._seq(False, at, out)
@@ -352,10 +385,13 @@ class LogState:
                 self._seq_latched = False
                 self.stop_requested = False
                 self.vial = None
+                self.seq_runs = []
+                self._seq_run_n = 0
                 if self.sequence_on == 1:          # a new sequence: its own start time
                     self.seq_since = at
                 self._seq(True, at, out)
             elif kind == "seq_end":
+                self._close_run(at, "failed" if self.acq_status == "RUN" else "ended")
                 self.pausing = self.paused = False
                 self._seq_latched = True
                 self._seq(False, at, out)
@@ -377,6 +413,7 @@ class LogState:
                 if self.pending_abort is None and not just_raised:
                     self.pending_abort = {"at": at, "vial": self.vial}
             elif kind == "run_error":
+                self._close_run(at, "failed")
                 out.extend(self.flush_abort(at))
                 p, self.pending_abort = self.pending_abort, None
                 last = self._last_abort_at
@@ -390,8 +427,14 @@ class LogState:
                 self._last_abort_at = at
             elif kind == "vial":
                 self.vial, self._vial_at = value, at
+                if self.seq_runs and self.seq_runs[-1]["state"] == "running" \
+                        and self.seq_runs[-1]["vial"] is None:
+                    self.seq_runs[-1]["vial"] = value
             elif kind == "data_file":
                 self.data_file, self.data_file_at = value, at
+                if self.seq_runs and self.last_injection is not None and at >= self.last_injection:
+                    base = value[:-2] if value.upper().endswith(".D") else value
+                    self.seq_runs[-1]["data_file"] = base
             elif kind == "method":
                 if value != self.method:
                     out.append({"kind": "method", "method": value, "at": at})
@@ -406,6 +449,8 @@ class LogState:
                 self._seq_latched = True
                 self.acq_status = self.acq_since = None
                 self.vial = self.data_file = self.data_file_at = self.method = None
+                self.seq_runs = []
+                self._seq_run_n = 0
                 self.stop_requested = False
                 self.started_at = at
                 self.closing = self.closed = False

@@ -94,6 +94,9 @@ SOMEONES = ("ChemStation's sequence table still holds a sequence the hub didn't 
 PC_SEQUENCE = ("ChemStation is running a sequence started at the GC (%s): the hub writes "
                "nothing while it runs; retry it once that sequence has ended; nothing was "
                "written")
+PC_RUN = ("ChemStation is running a run started at the GC (%s): the hub writes "
+          "nothing while it runs; retry it once that run has ended; nothing was "
+          "written")
 HUBS_LEFT = ("the hub's own unfinished rows are still in ChemStation's table (left when %s%s): "
              "the agent empties them once nothing is open at the PC and no sequence is on; "
              "nothing was written")
@@ -415,8 +418,11 @@ class SeqRunner:
             return ("ChemStation's instrument is %r, the hub sent %r"
                     % (inst, run["instrument_name"]))
         if not seqtable.idle(st):
-            if self.pc_fn is not None and self.pc_fn() == "sequence":
+            pc = self.pc_fn() if self.pc_fn is not None else None
+            if pc == "sequence":
                 return PC_SEQUENCE % _pc_now(st)
+            if pc == "run":
+                return PC_RUN % _pc_now(st)
             return ("ChemStation isn't idle by its log (%s%s): a run or a sequence may be "
                     "going; nothing was written" % (st.acq_status or "no state yet",
                                                     ", sequence on" if st.sequence_on == 1
@@ -479,8 +485,12 @@ class SeqRunner:
             log.warning("RunSequence: %s; following ChemStation's log", exc.reason)
         except CmdError as exc:
             return self._report(run, "refused", "RunSequence was not typed: %s" % exc.reason)
+        # v10.3.2: measure START_WAIT_S from when RunSequence actually returned, never from
+        # before write_block() (writing + reading back a large table could exceed 120 s and
+        # falsely fail row 0 while ChemStation is starting/running the block)
+        started_at = self.clock()
         self.t = {"seq": seq, "rows": [run] + table, "injected": 0, "in_run": False,
-                  "seq_seen": False, "since": now, "pause_sent": False, "stopping": False,
+                  "seq_seen": False, "since": started_at, "pause_sent": False, "stopping": False,
                   "last_inj": _iso(st.last_injection), "expect": run["id"], "aborted_by": None,
                   "broken": False, "drain": False, "start_unsure": unsure,
                   "pause_unsure_at": None, "stop_at": None, "edited": False,
@@ -727,7 +737,10 @@ class SeqRunner:
     def _watch(self, st, events, now):
         t = self.t
         if not t["seq_seen"]:
-            if st.sequence_on == 1:
+            inj0 = _iso(st.last_injection)
+            new_inj = (st.acq_status in RUNNING and inj0 is not None
+                       and (t["last_inj"] is None or inj0 > t["last_inj"]))
+            if st.sequence_on == 1 or new_inj:
                 t["seq_seen"] = True
                 # round 3, B1: the edit-collision baseline is taken now, not before
                 # RunSequence: GC-2 logs that line at the start of most sequences
@@ -792,13 +805,20 @@ class SeqRunner:
             log.warning("sequence %s: ChemStation's table was edited during the block", t["seq"])
         if t.get("aborted_by") and not t["stopping"]:
             self._stop("the hub's abort, again", now)    # B6: at most STOP_TRIES in all
-        elif (t.get("drain") or t.get("edited") or self.seq_id != t["seq"]
-                or self.seq_state == "paused"):
+        elif (t.get("drain") or t.get("edited") or t.get("paused_for_hub")
+                or self.seq_id != t["seq"] or self.seq_state == "paused"):
+            if self.seq_state == "paused" and not t.get("paused_for_hub"):
+                # v10.3.2: once a hub pause is acted on mid-block (the operator may remove or
+                # reorder waiting runs and click Resume before the current run ends), finish
+                # stopping this stale block after the current run so /next sends a fresh block
+                t["paused_for_hub"] = True
+                self._save()
             # stop after the run in progress: Pause while a run is on, then StopMethod
             if (st.acq_status in RUNNING or t["in_run"]) and not getattr(st, "paused", False):
                 self._pause("the agent restarted" if t.get("drain")
                             else "the table was edited at the PC" if t.get("edited")
-                            else "the hub paused the sequence" if self.seq_state == "paused"
+                            else "the hub paused the sequence" if (self.seq_state == "paused"
+                                                                   or t.get("paused_for_hub"))
                             else "the hub's sequence is no longer active", now)
             else:
                 self._stop("the run in progress ended", now)

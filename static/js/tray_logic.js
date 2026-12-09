@@ -242,20 +242,23 @@
     function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
 
     /** The tracker line under the tray. t = {kind: 'active'|'draft'|null, view: GCRunView.fromSequenceView(...),
-        qcOnly}. opts.pcSequence: ChemStation is running a sequence started at the GC (v10.2). */
+        qcOnly}. opts.pcSequence / opts.pcRun / opts.csRunning: ChemStation is actively running (v10.2/v10.3.2). */
     function tracker(t, nowMs, opts) {
         const pc = !!(opts && opts.pcSequence);
-        const pcParts = pc ? ['sequence running at GC'] : [];
+        const pcRun = !pc && opts && opts.pcRun === 'run';
+        const csRun = !pc && !pcRun && !!(opts && opts.csRunning);
+        const tag = pc ? 'sequence running at GC' : (pcRun ? 'run running at GC' : (csRun ? 'ChemStation running' : null));
+        const pcParts = tag ? [tag] : [];
         const v = t && t.view;
         const seq = v && v.sequence;
         if (!seq || !t.kind) {
-            return pc ? { text: 'No hub sequence · sequence running at GC', tone: 'run' }
-                      : { text: 'No sequence', tone: 'idle' };
+            return tag ? { text: 'No hub sequence · ' + tag, tone: 'run' }
+                       : { text: 'No sequence', tone: 'idle' };
         }
         const runs = live(v.runs);
         const loaded = new Set(runs.filter(r => Number.isInteger(r.vial)).map(r => r.vial)).size;
         if (t.kind === 'draft' || seq.state === 'draft') {
-            return { text: ['Idle', plural(loaded, 'vial') + ' loaded'].concat(pcParts).join(' · '), tone: pc ? 'run' : 'idle' };
+            return { text: ['Idle', plural(loaded, 'vial') + ' loaded'].concat(pcParts).join(' · '), tone: tag ? 'run' : 'idle' };
         }
         if (seq.state === 'starting') {
             return { text: ['Starting', plural(loaded, 'vial') + ' loaded'].concat(pcParts).join(' · '), tone: 'held' };
@@ -361,20 +364,22 @@
         const s = (o && o.summary) || {};
         const onSeq = s.sequence_id !== null && s.sequence_id !== undefined;
         const start = onSeq ? RV.stageView(s.start_stage, o.nowMs, o.summarySeenAt) : null;
-        const starting = !!(start && start.step !== 5);
-        const pc = s.pc_run === 'sequence';
+        const pcKind = s.pc_run === 'sequence' || s.pc_run === 'run' ? s.pc_run : null;
         const hasRun = !!(s.run_status && s.run_status.stage);
-        if (!starting && !hasRun && !pc) return null;
+        const csActive = !!(pcKind || s.sequence_on === 1 || ['RUN', 'POSTRUN', 'INJECTING'].includes(s.state));
+        // Don't let an old refusal (step 0) hide live ChemStation run progress
+        const starting = !!(start && start.step !== 5 && !(start.step === 0 && csActive));
+        if (!starting && !hasRun && !pcKind) return null;
         if (!o.agentLive) return { text: (o.name || 'The GC') + "'s computer isn't reporting.", fraction: null, onVial: null };
         if (starting) return { text: start.text + (start.slow ? ' · ' + start.slow : ''), fraction: null, onVial: null };
         const rs = s.run_status || {};
         const cs = { live: true,
-                     block: pc ? Object.assign({}, rs, { pc_run: s.pc_run, pc_data_file: s.pc_data_file || null }) : rs,
+                     block: pcKind ? Object.assign({}, rs, { pc_run: s.pc_run, pc_data_file: s.pc_data_file || null }) : rs,
                      readAt: typeof rs.read_at === 'number' ? rs.read_at : o.summarySeenAt,
                      statusAgeS: typeof rs.age_s === 'number' ? rs.age_s : 0 };
         const pr = hasRun ? runProgress(cs, o.nowMs) : null;
-        if (pc) {
-            return { text: RV.pcSequenceText(cs, o.nowMs), fraction: pr ? pr.fraction : null, onVial: null };
+        if (pcKind) {
+            return { text: RV.pcRunText(cs, o.nowMs), fraction: pr ? pr.fraction : null, onVial: null };
         }
         const text = RV.runStatusText(cs, o.nowMs, vialNamer(o.view));
         const cur = o.current;
@@ -455,11 +460,93 @@
         return parts.join(' · ');
     }
 
+    /** v10.3.2: overlay ChemStation's live active run (and observed seq_runs history) onto
+        a tray's cells/current/stage whenever no hub run is in flight, so even a sequence or
+        run started directly at ChemStation turns the tray, colours completed vials green,
+        lights the active vial, draws its progress ring and ticks the center timer.
+        o = { rack, cs, summary, summarySeenAt, agentLive, nowMs, hubInFlight }. */
+    function overlayChemstationTray(cells, current, o) {
+        const opts = o || {};
+        if (opts.hubInFlight || opts.agentLive === false) {
+            return { cells: cells || [], current, stage: null, active: false, liveCount: 0 };
+        }
+        const nowMs = typeof opts.nowMs === 'number' ? opts.nowMs : Date.now();
+        let cs = opts.cs || null;
+        if (!cs && opts.summary && typeof opts.summary === 'object') {
+            const s = opts.summary;
+            const rs = s.run_status && typeof s.run_status === 'object' ? s.run_status : {};
+            cs = {
+                live: true,
+                block: Object.assign({
+                    bridge: 'ok', service: s.service || 'log',
+                    acq_status: s.state || null, sequence_on: s.sequence_on,
+                    pc_run: s.pc_run || null, pc_data_file: s.pc_data_file || null,
+                }, rs),
+                readAt: typeof rs.read_at === 'number' ? rs.read_at : (opts.summarySeenAt || nowMs),
+                statusAgeS: typeof rs.age_s === 'number' ? rs.age_s : 0,
+            };
+        }
+        const ar = cs && RV ? RV.activeChemstationRun(cs, nowMs) : null;
+        if (!ar) return { cells: cells || [], current, stage: null, active: false, liveCount: 0 };
+        const s = SL.withDefaults(opts.rack);
+        const size = s.tray_size;
+        const hadCells = Array.isArray(cells) && cells.length > 0;
+        const map = new Map();
+        if (hadCells) {
+            for (const c of cells) map.set(c.vial, Object.assign({}, c));
+        } else {
+            for (let v = 1; v <= size; v++) {
+                map.set(v, { vial: v, state: 'empty', kind: null, text: 'Vial ' + v + ': empty', lines: ['Empty'], href: null });
+            }
+        }
+        const observed = RV ? RV.csObservedRuns(cs, nowMs) : [];
+        const seenVials = new Set();
+        if (!hadCells) {
+            for (const r of observed) {
+                if (!Number.isInteger(r.vial) || r.vial < 1 || r.vial > size) continue;
+                seenVials.add(r.vial);
+                const st = r.state === 'running' ? 'running' : (r.state === 'failed' ? 'problem' : 'done');
+                const label = r.dataFile || ('Vial ' + r.vial);
+                const stateWord = st === 'running' ? 'Running at ChemStation'
+                    : (st === 'problem' ? 'Stopped / error' : 'Done');
+                const when = r.endMs ? ' · ended ' + SL.clock12(r.endMs)
+                    : (r.startMs && st === 'running' ? ' · since ' + SL.clock12(r.startMs) : '');
+                map.set(r.vial, {
+                    vial: r.vial, state: st, kind: null,
+                    text: 'Vial ' + r.vial + ': ' + label + ', ' + stateWord.toLowerCase(),
+                    lines: [label, stateWord + when], href: null,
+                });
+            }
+        }
+        let nextCurrent = current;
+        if (Number.isInteger(ar.vial) && ar.vial >= 1 && ar.vial <= size) {
+            seenVials.add(ar.vial);
+            nextCurrent = ar.vial;
+            const prev = map.get(ar.vial) || { vial: ar.vial, kind: null, href: null };
+            const label = ar.dataFile || (prev.lines && prev.lines[0] && prev.lines[0] !== 'Empty' ? prev.lines[0] : 'Vial ' + ar.vial);
+            map.set(ar.vial, Object.assign({}, prev, {
+                vial: ar.vial, state: 'running',
+                text: 'Vial ' + ar.vial + ': ' + label + ', running at ChemStation',
+                lines: [label, 'Running at ChemStation'],
+            }));
+        }
+        const pr = runProgress(cs, nowMs);
+        const text = RV ? (RV.pcRunText(cs, nowMs) || RV.runStatusText(cs, nowMs)) : null;
+        const stage = pr && nextCurrent !== null && (pr.vial === null || pr.vial === nextCurrent)
+            ? Object.assign({}, pr, { text: text || pr.words }) : null;
+        const outCells = [];
+        for (let v = 1; v <= size; v++) {
+            const c = map.get(v);
+            if (c) outCells.push(c);
+        }
+        return { cells: outCells, current: nextCurrent, stage, active: true, liveCount: seenVials.size };
+    }
+
     const api = { VIEW, R_OUT, R_IN, RINGS, R_INJECTOR, HOME, PER_SPOKE, STATE_CUES, markPath, vialLetter, KIND_LETTERS,
                   CAP_HEIGHT, MIDDLE, textWidth, labelRadius, middleLayout, timelineBlockMeta,
                   geometry, turnFor, nearestTurn,
                   currentVial, runLabel, vialRuns, vialText, tracker, fromTray, stepVial, nearestVial,
-                  STAGE_FIELDS, runProgress, vialNamer, cardStage };
+                  STAGE_FIELDS, runProgress, vialNamer, cardStage, overlayChemstationTray };
     root.GCTrayLogic = api;
     if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

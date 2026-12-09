@@ -130,3 +130,42 @@ def test_start_refusal_points_at_pc_sequence(cshub):
         sequences.start("gc2", by="Ryan", db=cshub.db)
     assert exc2.value.reason == "gc-busy"
     assert "started at the GC" not in exc2.value.message
+
+
+def test_single_pc_run_cleaned_and_refused_in_words(cshub):
+    run_block = dict(PC_BLOCK, sequence_on=0, pc_run="run", pc_data_file="26-5555")
+    b = cs_status.clean_block(run_block)
+    assert (b["pc_run"], b["pc_data_file"]) == ("run", "26-5555")
+    cshub.ready()
+    cshub.heartbeat("gc2", block=run_block)
+    sequences.save_draft("gc2", runs=[{"name": "Blank", "kind": "blank", "vial": 1},
+                                      {"name": "AF26", "kind": "qc", "vial": 2}],
+                         method=METHOD, by="Ryan", db=cshub.db)
+    with pytest.raises(cs_status.Refused) as exc:
+        sequences.start("gc2", by="Ryan", db=cshub.db)
+    assert exc.value.reason == "gc-busy"
+    assert "run started at the GC" in exc.value.message
+
+
+def test_seq_runs_cleaned_and_forwarded_in_live_summary(client, cshub):
+    gc_now = datetime.now()
+    seq_runs = [
+        {"line": 1, "vial": 1, "started_at": "2026-12-08T09:20:00",
+         "ended_at": "2026-12-08T09:32:00", "data_file": "BLANK1", "state": "ended"},
+        {"line": 2, "vial": 39, "started_at": "2026-12-08T09:38:00",
+         "ended_at": None, "data_file": None, "state": "running"},
+        {"line": 3, "vial": 99999, "started_at": "not-a-time", "state": "bogus"},  # dropped
+    ]
+    block = dict(PC_BLOCK, polled_at=gc_now.strftime(FMT),
+                 run_time_at=gc_now.strftime(FMT), seq_runs=seq_runs)
+    r = client.post("/api/agent/heartbeat",
+                    headers={"Authorization": f"Bearer {cshub.tokens['gc2']}"},
+                    json={"version": "v10.3.2", "state": "idle",
+                          "agent_time": gc_now.strftime(FMT), "chemstation": block})
+    assert r.status_code == 200
+    live = cs_status.live_summary()["gc2"]
+    assert len(live["run_status"]["seq_runs"]) == 2
+    assert live["run_status"]["seq_runs"][0]["vial"] == 1
+    assert live["run_status"]["seq_runs"][0]["data_file"] == "BLANK1"
+    assert live["run_status"]["seq_runs"][1]["vial"] == 39
+    assert live["run_status"]["seq_runs"][1]["state"] == "running"
