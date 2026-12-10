@@ -20,6 +20,7 @@ import re
 import secrets
 import threading
 import time
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -40,6 +41,8 @@ log = logging.getLogger("qc_check")
 
 LIMITS_KEY = "lem_qc:{uid}"
 PAIRING_KEY = "cs_pairing:{iid}"
+QC_SAMPLES_PATH = "/api/qc-samples"
+CORRECTIONS_PATH = "/api/machines/{uid}/corrections"
 MEMORY_SECONDS = 60.0
 RETRY_AFTER_FAILURE_SECONDS = 30.0
 HUB_ROW_SLACK = timedelta(seconds=60)
@@ -53,15 +56,18 @@ _lock = threading.Lock()
 _memory: dict = {}        # uid -> (monotonic, QcSpecs)
 _failed: dict = {}        # uid -> monotonic of the last failed fetch
 _unreachable: set = set()  # v9.2: uids whose last fetch got no answer from LEM at all
+_samples_cache: Optional[tuple[float, str, Any]] = None  # v10.5.3: (monotonic, base_url, /api/qc-samples)
 _clock = time.monotonic
 
 
 def reset_cache() -> None:
     """Tests only."""
+    global _samples_cache
     with _lock:
         _memory.clear()
         _failed.clear()
         _unreachable.clear()
+        _samples_cache = None
 
 
 def lem_unreachable(uid: Optional[str]) -> bool:
@@ -82,6 +88,54 @@ def _conf() -> dict:
 
 def _default_fetch(base_url: str) -> Any:
     return lem_machines.fetch_json(base_url + lem_machines.PATH)
+
+
+def _default_fetch_qc_samples(base_url: str) -> Any:
+    return lem_machines.fetch_json(base_url + QC_SAMPLES_PATH)
+
+
+def _default_fetch_corrections(base_url: str, uid: str) -> Any:
+    return lem_machines.fetch_json(
+        base_url + CORRECTIONS_PATH.format(uid=urllib.parse.quote(uid, safe="")))
+
+
+def _cached_qc_samples(base_url: str) -> Any:
+    global _samples_cache
+    now_m = _clock()
+    with _lock:
+        hit = _samples_cache
+        if hit is not None and hit[1] == base_url and now_m - hit[0] <= MEMORY_SECONDS:
+            return hit[2]
+    data = _default_fetch_qc_samples(base_url)
+    with _lock:
+        _samples_cache = (_clock(), base_url, data)
+    return data
+
+
+def _hydrate_missing_specs(base_url: str, uid: str, entry: dict, specs: qc_gate.QcSpecs,
+                           now: datetime) -> tuple[dict, qc_gate.QcSpecs]:
+    """v10.5.3: when LEM's ``qc_targets`` names a standard (e.g. AJ26) whose
+    limits aren't yet in bench-published ``effective_specs``, pull the standard's
+    limits from ``/api/qc-samples`` and the machine's corrections from
+    ``/api/machines/<uid>/corrections``."""
+    missing = qc_gate.missing_target_specs(specs)
+    if not missing:
+        return entry, specs
+    try:
+        samples_payload = _cached_qc_samples(base_url)
+        corrs_payload = _default_fetch_corrections(base_url, uid)
+    except Exception as exc:  # noqa: BLE001 - fall back to whatever /api/machines returned
+        log.warning("qc_check: LEM library fallback for %s failed (%s)", uid, type(exc).__name__)
+        return entry, specs
+    filled_entry = qc_gate.fill_specs_from_library(entry, samples_payload, corrs_payload)
+    filled_specs = qc_gate.parse_qc_specs({"machines": [filled_entry]}, uid, now)
+    if filled_specs is None:
+        return entry, specs
+    resolved = len(missing) - len(qc_gate.missing_target_specs(filled_specs))
+    if resolved > 0:
+        log.info("qc_check: filled %d missing QC spec(s) for %s from LEM /api/qc-samples",
+                 resolved, uid)
+    return filled_entry, filled_specs
 
 
 def _machine_entry(payload: Any, uid: str) -> Optional[dict]:
@@ -123,20 +177,24 @@ def limits(iid: str, *, db=None, now=None, fetch=None) -> Optional[qc_gate.QcSpe
         failed_at = _failed.get(uid)
     if fetch is not False and (failed_at is None
                                or _clock() - failed_at >= RETRY_AFTER_FAILURE_SECONDS):
-        specs, payload = None, None
+        specs, payload, entry = None, None, None
+        base_url = lem_machines.resolve_url(_conf())
         try:
-            payload = (fetch or _default_fetch)(lem_machines.resolve_url(_conf()))
+            payload = (fetch or _default_fetch)(base_url)
             with _lock:
                 _unreachable.discard(uid)
             specs = qc_gate.parse_qc_specs(payload, uid, now)
+            entry = _machine_entry(payload, uid)
         except Exception as exc:  # noqa: BLE001 - LEM down: the last good answer
             log.warning("qc_check: LEM limits for %s not fetched (%s)", uid, type(exc).__name__)
             if payload is None:
                 with _lock:
                     _unreachable.add(uid)
-        if specs is not None:
+        if specs is not None and entry is not None:
+            if fetch is None and qc_gate.missing_target_specs(specs):
+                entry, specs = _hydrate_missing_specs(base_url, uid, entry, specs, now)
             store.settings_kv.set(LIMITS_KEY.format(uid=uid), json.dumps(
-                {"machine": _machine_entry(payload, uid), "fetched_at": iso(now)}), db=db)
+                {"machine": entry, "fetched_at": iso(now)}), db=db)
             with _lock:
                 _memory[uid] = (_clock(), specs)
                 _failed.pop(uid, None)
@@ -328,12 +386,18 @@ def _first_failed_cut(verdict) -> dict:
     return {}
 
 
-def _limits_record(specs) -> dict:
+def _limits_record(specs, qc_name: Optional[str] = None) -> dict:
     if specs is None:
         return {"source": None}
+    items = list(specs.specs.items())
+    if qc_name:
+        key = qc_name.strip().casefold()
+        matched = [pair for pair in items if pair[0][0] == key]
+        if matched:
+            items = matched
     return {"source": "lem", "uid": specs.uid, "fetched_at": iso(specs.fetched_at),
             "specs": [{"test": t, "low": sp.low, "high": sp.high, "expected": sp.expected,
-                       "correction": sp.correction} for (_n, t), sp in specs.specs.items()]}
+                       "correction": sp.correction} for (_n, t), sp in items]}
 
 
 def _skip_names(conn, inst: dict) -> set:
@@ -441,7 +505,7 @@ def _record(db, now, inst: dict, s: dict, rev_no: int, run: Optional[dict], qc_n
                 sample_id=s["id"], revision=rev_no, instrument_id=iid,
                 run_id=run["id"] if run else None, qc_name=qc_name, injection_dt=s["injection_dt"],
                 at=iso(now), outcome=verdict.outcome, reason=verdict.reason,
-                cuts=[dict(c) for c in verdict.cuts], limits=_limits_record(specs), first=first,
+                cuts=[dict(c) for c in verdict.cuts], limits=_limits_record(specs, qc_name), first=first,
                 db=conn)
             store.instrument_events.add(conn, iid, "qc_verdict", by=QC_BY, detail={
                 "sample_id": s["id"], "revision": rev_no, "outcome": verdict.outcome,
@@ -508,13 +572,20 @@ def _rejudge(db, now: datetime, v: dict) -> bool:
                 return False
             cs_store.verdicts.update(v["id"], outcome=verdict.outcome, reason=verdict.reason,
                                      cuts=[dict(c) for c in verdict.cuts],
-                                     limits=_limits_record(specs), updated_at=iso(now), db=conn)
+                                     limits=_limits_record(specs, v["qc_name"]),
+                                     updated_at=iso(now), db=conn)
             store.instrument_events.add(conn, iid, "qc_verdict", by=QC_BY, detail={
                 "sample_id": v["sample_id"], "revision": v["revision"],
                 "outcome": verdict.outcome, "rejudged": True})
             if verdict.outcome == "fail":
                 fail = _fail_in(conn, inst, s, verdict, now)
+            active_running = (verdict.outcome == "pass"
+                              and (cs_store.sequences.active_for(iid, db=conn) or {}).get("state") == "running")
     _after_verdict(db, now, inst, s, verdict, False, fail)
+    if verdict.outcome == "pass":
+        live.publish("sequence", {"instrument_id": iid})
+        if active_running:
+            sequences.wake_agent(iid, QC_BY, db)
     return True
 
 

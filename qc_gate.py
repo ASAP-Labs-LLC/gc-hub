@@ -135,6 +135,143 @@ def parse_qc_specs(payload, uid: str, fetched_at: datetime) -> QcSpecs | None:
                    specs=specs, fetched_at=fetched_at)
 
 
+def missing_target_specs(specs: QcSpecs | None) -> tuple[tuple[str, str], ...]:
+    """``(casefolded sample, test_name)`` pairs named in ``qc_targets`` that
+    have no valid entry in ``effective_specs`` (e.g. after a QC standard
+    changeover in LEM before the bench module republishes ``effective_specs``)."""
+    if specs is None:
+        return ()
+    return tuple(
+        (sample_cf, test)
+        for sample_cf, tests in specs.targets.items()
+        for test in tests
+        if (sample_cf, test) not in specs.specs
+    )
+
+
+def _library_band(test_entry: Mapping) -> tuple[float, float, float] | None:
+    """``(expected, low, high)`` from one ``/api/qc-samples`` test entry, or ``None``."""
+    expected = _number(test_entry.get("expected"))
+    if expected is None:
+        return None
+    low = _number(test_entry.get("low"))
+    high = _number(test_entry.get("high"))
+    if low is None or high is None:
+        std_dev = _number(test_entry.get("std_dev"))
+        k = _number(test_entry.get("k"))
+        if std_dev is None or std_dev < 0 or k is None or k <= 0:
+            return None
+        low = expected - k * std_dev
+        high = expected + k * std_dev
+    if low > high:
+        return None
+    return expected, low, high
+
+
+def fill_specs_from_library(machine: Mapping, qc_samples_payload: Any,
+                            corrections_payload: Any) -> dict:
+    """Fill ``qc_targets`` missing from ``machine['effective_specs']`` using
+    LEM's ``/api/qc-samples`` library and ``/api/machines/<uid>/corrections``.
+
+    Existing valid ``effective_specs`` entries are never overwritten. Under
+    ISO/IEC 17025 §7.8.2, ``corrections_payload`` MUST carry a ``corrections``
+    list (otherwise nothing is filled — a failed corrections read must never
+    silently assume ``0.0``). Returns a new machine dict when any spec was
+    added, else a shallow copy of ``machine``.
+    """
+    out = dict(machine) if isinstance(machine, Mapping) else {}
+    if not out:
+        return out
+    if not isinstance(qc_samples_payload, Mapping) or not isinstance(corrections_payload, Mapping):
+        return out
+    raw_samples = qc_samples_payload.get("samples")
+    raw_corrs = corrections_payload.get("corrections")
+    if not isinstance(raw_samples, list) or not isinstance(raw_corrs, list):
+        return out
+
+    # Parse per-test correction factors; mark any corrupted entry as unreadable
+    # so we never silently default a broken correction to 0.0.
+    corr_map: dict[str, float | None] = {}
+    for item in raw_corrs:
+        if not isinstance(item, Mapping):
+            continue
+        tname = item.get("test_name")
+        if not _text(tname):
+            continue
+        corr_map[tname.strip()] = _number(item.get("correction"))
+
+    # Index /api/qc-samples by sample_id_val first, then name as fallback
+    library: dict[str, dict[str, Mapping]] = {}
+    for entry in raw_samples:
+        if not isinstance(entry, Mapping):
+            continue
+        tests_map: dict[str, Mapping] = {}
+        for t in _list(entry.get("tests")):
+            if isinstance(t, Mapping) and _text(t.get("name")):
+                tests_map.setdefault(t["name"], t)
+        if not tests_map:
+            continue
+        sid_val = entry.get("sample_id_val")
+        sname = entry.get("name")
+        if _text(sid_val):
+            library.setdefault(_key(sid_val), tests_map)
+        if _text(sname):
+            library.setdefault(_key(sname), tests_map)
+
+    existing_list = list(_list(out.get("effective_specs")))
+    have: set[tuple[str, str]] = set()
+    for entry in existing_list:
+        sp = _spec(entry)
+        if sp is not None:
+            have.add((_key(sp.sample), sp.test_name))
+
+    added = False
+    seen_targets: set[tuple[str, str]] = set()
+    for target in _list(out.get("qc_targets")):
+        if not isinstance(target, Mapping):
+            continue
+        sample, test = target.get("sample"), target.get("test")
+        if not (_text(sample) and _text(test)):
+            continue
+        sample_clean = sample.strip()
+        key = (_key(sample_clean), test)
+        if key in have or key in seen_targets:
+            continue
+        seen_targets.add(key)
+        test_entry = (library.get(key[0]) or {}).get(test)
+        if test_entry is None:
+            continue
+        band = _library_band(test_entry)
+        if band is None:
+            continue
+        corr_key = test.strip()
+        if corr_key in corr_map:
+            correction = corr_map[corr_key]
+            if correction is None:
+                continue
+        else:
+            correction = 0.0
+        expected, low, high = band
+        units = test_entry.get("units")
+        existing_list.append({
+            "test_name": test,
+            "sample_id": sample_clean,
+            "expected": expected,
+            "low": low,
+            "high": high,
+            "correction": correction,
+            "units": units if isinstance(units, str) else "",
+            "last_qc_value": None,
+            "last_qc_at": "",
+        })
+        have.add(key)
+        added = True
+
+    if added:
+        out["effective_specs"] = existing_list
+    return out
+
+
 def _no_verdict(reason: str) -> Verdict:
     return Verdict(outcome="no-verdict", reason=reason, cuts=())
 
